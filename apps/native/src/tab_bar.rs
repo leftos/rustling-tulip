@@ -306,6 +306,7 @@ impl RootView {
         self.menu = None;
         self.pane_ui.menu = None;
         self.close_pane_overflow_menu(window, cx);
+        self.close_viewer_menu(window, cx);
         self.tab_menu = Some(TabMenu {
             tab_id: tab_id.to_owned(),
             at,
@@ -1160,6 +1161,7 @@ impl RootView {
             || self.changes.file_menu.is_some()
             || self.flyout_open
             || self.accounts_popover_open()
+            || self.viewer_menu.is_some()
     }
 
     /// Shows `tab_id` as a click on its pill does.

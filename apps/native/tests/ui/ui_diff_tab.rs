@@ -1039,10 +1039,90 @@ fn the_folder_gives_way_before_a_long_file_name(cx: &mut TestAppContext) {
     let mut h = Harness::with(cx, &dir, &focused());
     squeezed_name(&mut h, &format!("src/deep/{LONG_NAME}"));
     let folder = h.bounds("diff-path-folder");
+    let path = h.bounds("diff-path");
     assert!(
-        folder.size.width < px(1.0),
-        "the folder is gone before the name shrinks: {folder:?}"
+        !on_line_one(folder, path),
+        "the folder is gone before the name shrinks: {folder:?} in {path:?}"
     );
+}
+
+/// The folder slot's narrowest width at the default 12 px header text:
+/// 2.5 ems.
+const FOLDER_MIN: f32 = 30.0;
+
+/// The header's gap between the path box and the mode text.
+const HEADER_GAP: f32 = 8.0;
+
+/// Whether the folder slot `folder` is painted on the path box's one line.
+fn on_line_one(folder: gpui::Bounds<gpui::Pixels>, path: gpui::Bounds<gpui::Pixels>) -> bool {
+    folder.origin.x >= px(0.0) && folder.top() < path.bottom() - px(0.5)
+}
+
+/// The width the diff header's file name box is painted at in a `width` px
+/// window.
+fn diff_name_width_at(h: &mut Harness<'_>, width: f32) -> gpui::Pixels {
+    resize(h, (width, 600.0));
+    h.bounds("diff-path-name").size.width
+}
+
+#[gpui::test]
+fn a_diff_header_cuts_the_file_name_only_when_the_bar_has_no_room_for_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &focused());
+    shown_diff(&mut h, "docs/notes/footer.rs");
+    let whole = diff_name_width_at(&mut h, 1920.0);
+    assert!(whole > px(0.0), "the name is painted at 1920 px");
+    assert!(
+        h.bounds("diff-mode").origin.x > px(0.0),
+        "the mode text is painted at 1920 px"
+    );
+    let mut folder_yielded = false;
+    for width in (100_u16..=480).map(|n| f32::from(n) * 4.0) {
+        let name = diff_name_width_at(&mut h, width);
+        let path = h.bounds("diff-path");
+        let folder = h.bounds("diff-path-folder");
+        let room = h.bounds("diff-mode").origin.x - px(HEADER_GAP) - path.origin.x;
+        let name_whole = (name - whole).abs() <= px(0.5);
+        let folder_seen = on_line_one(folder, path);
+        if room >= whole - px(0.5) {
+            assert!(
+                name_whole,
+                "at {width} px the bar has {room:?} for the {whole:?} name, drawn {name:?}"
+            );
+        }
+        if name < whole - px(0.5) {
+            assert!(
+                !folder_seen,
+                "at {width} px the name is cut to {name:?} while the folder {folder:?} shows in {path:?}"
+            );
+        }
+        folder_yielded |= name_whole && !folder_seen;
+    }
+    assert!(
+        folder_yielded,
+        "some width shows the whole name with the folder gone"
+    );
+}
+
+#[gpui::test]
+fn a_diff_header_never_draws_a_lone_folder_ellipsis(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &focused());
+    shown_diff(&mut h, "docs/notes/footer.rs");
+    resize(&mut h, (1920.0, 600.0));
+    let (folder, path) = (h.bounds("diff-path-folder"), h.bounds("diff-path"));
+    assert!(
+        on_line_one(folder, path),
+        "at 1920 px the folder {folder:?} shows in {path:?}"
+    );
+    for width in (100_u16..=300).map(|n| f32::from(n) * 4.0) {
+        resize(&mut h, (width, 600.0));
+        let (folder, path) = (h.bounds("diff-path-folder"), h.bounds("diff-path"));
+        assert!(
+            !on_line_one(folder, path) || folder.size.width >= px(FOLDER_MIN - 0.5),
+            "at {width} px the folder {folder:?} shows in {path:?}, narrower than {FOLDER_MIN} px"
+        );
+    }
 }
 
 #[gpui::test]

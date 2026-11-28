@@ -463,6 +463,12 @@
     },
     {
       "paths": [
+        "apps/native/src/path_box.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native::ui) & (test(/^(ui_diff_tab)::/) | test(/^(ui_viewer|ui_viewer_md|ui_viewer_tabs)::/) | test(/^ui_phone_viewer::/)))"
+    },
+    {
+      "paths": [
         "apps/native/src/diff_tab_view.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^diff_tab_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_diff_tab)::/))"
@@ -1274,6 +1280,13 @@
         "apps/native/src/viewer_tab.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^viewer_tab::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_viewer|ui_viewer_md|ui_viewer_tabs)::/))"
+    },
+    {
+      "paths": [
+        "apps/native/src/viewer_header_fit.rs",
+        "apps/native/src/viewer_menu.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^viewer_header_fit::/)) | (binary_id(rustling-tulip-native::ui) & (test(/^(ui_viewer|ui_viewer_md|ui_viewer_tabs)::/) | test(/^ui_phone_viewer::/)))"
     },
     {
       "paths": [

@@ -566,6 +566,162 @@ fn a_viewer_header_never_draws_a_lone_folder_ellipsis(cx: &mut TestAppContext) {
     }
 }
 
+/// A window as wide as the `viewer-md` shot's, the sidebar open.
+const SHOT_WIDTH: f32 = 1000.0;
+/// A window whose viewer header folds its actions for any file name.
+const FOLDING_WIDTH: f32 = 700.0;
+
+/// Resizes the window to `width` px and lets the header measure itself.
+fn resize_to(h: &mut Harness<'_>, width: f32) {
+    h.cx.simulate_resize(gpui::size(px(width), px(640.0)));
+    h.cx.run_until_parked();
+}
+
+/// The selectors of the header's four action buttons.
+const ACTIONS: [&str; 4] = [
+    "viewer-open-default-v1",
+    "viewer-reveal-v1",
+    "viewer-copy-path-v1",
+    "viewer-copy-all-v1",
+];
+
+#[gpui::test]
+fn a_narrow_viewer_header_folds_its_actions_and_shows_the_file_name_whole(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(
+        dir.path(),
+        "README.md",
+        b"# Readme
+",
+    );
+    let mut h = showing(cx, &dir, &file);
+    assert!(
+        h.root(|root, _| !root.sidebar_collapsed()),
+        "the sidebar is open"
+    );
+    let whole = name_width_at(&mut h, 1920.0);
+    resize_to(&mut h, SHOT_WIDTH);
+    let name = h.bounds("viewer-path-name").size.width;
+    assert!(
+        (name - whole).abs() <= px(0.5),
+        "README.md is drawn whole: {name:?} for {whole:?}"
+    );
+    assert!(drawn(&mut h, "viewer-md-rendered-v1"), "the toggle stays");
+    assert!(drawn(&mut h, "viewer-more-v1"), "the ⋯ button shows");
+    for action in ACTIONS {
+        assert!(!drawn(&mut h, action), "{action} folds into the menu");
+    }
+}
+
+#[gpui::test]
+fn a_wide_viewer_header_keeps_its_actions_inline(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(
+        dir.path(),
+        "README.md",
+        b"# Readme
+",
+    );
+    let mut h = showing(cx, &dir, &file);
+    resize_to(&mut h, 1920.0);
+    for action in ACTIONS {
+        assert!(drawn(&mut h, action), "{action} shows in the bar");
+    }
+    assert!(!drawn(&mut h, "viewer-more-v1"), "no ⋯ button");
+}
+
+#[gpui::test]
+fn the_viewer_more_menu_copies_the_path(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(
+        dir.path(),
+        "docs/notes.txt",
+        b"alpha
+beta
+",
+    );
+    let mut h = showing(cx, &dir, &file);
+    resize_to(&mut h, FOLDING_WIDTH);
+    h.click_on("viewer-more-v1");
+    h.click_on("viewer-menu-copy-path-v1");
+    assert_eq!(h.clipboard(), Some(file.to_string_lossy().into_owned()));
+    assert!(
+        !drawn(&mut h, "viewer-menu-copy-path-v1"),
+        "the menu closes after its row runs"
+    );
+}
+
+#[gpui::test]
+fn the_viewer_more_menu_disables_copy_all_until_the_text_loads(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = dir.path().join("docs").join("gone.txt");
+    let mut h = showing(cx, &dir, &file);
+    resize_to(&mut h, FOLDING_WIDTH);
+    h.click_on("viewer-more-v1");
+    assert!(
+        drawn(&mut h, "viewer-menu-copy-path-v1"),
+        "the menu is open"
+    );
+    h.click_on("viewer-menu-copy-all-v1");
+    assert_eq!(h.clipboard(), None, "a disabled row copies nothing");
+    assert!(
+        drawn(&mut h, "viewer-menu-copy-all-v1"),
+        "a press on a disabled row leaves the menu open"
+    );
+}
+
+#[gpui::test]
+fn the_viewer_more_menu_blocks_tab_shortcuts(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(
+        dir.path(),
+        "docs/notes.txt",
+        b"alpha
+",
+    );
+    let mut h = showing(cx, &dir, &file);
+    resize_to(&mut h, FOLDING_WIDTH);
+    h.click_on("viewer-more-v1");
+    assert!(
+        drawn(&mut h, "viewer-menu-copy-path-v1"),
+        "the menu is open"
+    );
+    h.keys("ctrl-tab");
+    assert_eq!(
+        h.root(|root, _| root.active_tab_id().map(str::to_owned))
+            .as_deref(),
+        Some("v1"),
+        "Ctrl+Tab leaves the tab under the open menu"
+    );
+}
+
+#[gpui::test]
+fn opening_another_menu_closes_the_viewer_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(
+        dir.path(),
+        "docs/notes.txt",
+        b"alpha
+",
+    );
+    let mut h = showing(cx, &dir, &file);
+    resize_to(&mut h, FOLDING_WIDTH);
+    h.click_on("viewer-more-v1");
+    assert!(
+        drawn(&mut h, "viewer-menu-copy-path-v1"),
+        "the menu is open"
+    );
+    h.root_update(rustling_tulip_native::RootView::open_more_menu);
+    assert!(
+        h.root(|root, _| root.sidebar_more_open()),
+        "the sidebar's ⋯ opens"
+    );
+    assert!(
+        !drawn(&mut h, "viewer-menu-copy-path-v1"),
+        "the viewer's ⋯ menu gives way"
+    );
+}
+
 #[gpui::test]
 fn a_markdown_tab_keeps_its_body_text_size(cx: &mut TestAppContext) {
     let dir = TestDir::new();

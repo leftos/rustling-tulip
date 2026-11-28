@@ -144,6 +144,7 @@ impl RootView {
         self.close_more_menu(window, cx);
         self.close_empty_pane_menu(window, cx);
         self.close_pane_overflow_menu(window, cx);
+        self.close_viewer_menu(window, cx);
         self.close_shell_menu(window, cx);
         self.overlays
             .opened(Overlay::LinkMenu, window.window_handle().window_id());

@@ -4901,7 +4901,7 @@ impl HeaderText<'_> {
 
 /// The width `text` takes in `family` at `weight` and `size`, in px: the
 /// sum of its characters' advances.
-fn text_width(
+pub(crate) fn text_width(
     cx: &App,
     text: &str,
     family: impl Into<SharedString>,

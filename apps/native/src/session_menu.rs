@@ -1205,6 +1205,7 @@ impl RootView {
         self.close_shell_menu(window, cx);
         self.close_empty_pane_menu(window, cx);
         self.close_pane_overflow_menu(window, cx);
+        self.close_viewer_menu(window, cx);
         self.close_dispatch_menu(window, cx);
         // A menu open in another window hands that window's keyboard back.
         self.close_session_menu(window, cx);
@@ -4342,6 +4343,7 @@ impl RootView {
         self.close_more_menu(window, cx);
         self.close_empty_pane_menu(window, cx);
         self.close_pane_overflow_menu(window, cx);
+        self.close_viewer_menu(window, cx);
         self.close_link_menu(window, cx);
         self.close_dispatch_menu(window, cx);
         self.overlays

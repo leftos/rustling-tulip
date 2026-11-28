@@ -336,6 +336,7 @@ impl RootView {
         self.close_session_menu(window, cx);
         self.close_shell_menu(window, cx);
         self.close_pane_overflow_menu(window, cx);
+        self.close_viewer_menu(window, cx);
         self.close_dispatch_menu(window, cx);
         self.tab_menu = None;
         self.overlays
@@ -486,6 +487,7 @@ impl RootView {
         self.close_more_menu(window, cx);
         self.close_container_menu(window, cx);
         self.close_dispatch_menu(window, cx);
+        self.close_viewer_menu(window, cx);
         self.overlays.opened(
             Overlay::PaneOverflowMenu,
             window.window_handle().window_id(),
@@ -556,7 +558,7 @@ impl RootView {
     }
 
     /// The open empty-pane menu and the open ⋯ menu, each over its layer,
-    /// while window `here` draws it.
+    /// while window `here` draws it, then a viewer header's open ⋯ menu.
     pub(crate) fn pane_menu_layers(
         &self,
         here: WindowId,
@@ -572,6 +574,7 @@ impl RootView {
                 .into_iter()
                 .flatten(),
         );
+        layers.extend(self.viewer_menu_layer(cx).into_iter().flatten());
         layers
     }
 
@@ -864,7 +867,8 @@ impl RootView {
     }
 
     /// A key while the pane-close dialog, the empty pane's menu or a
-    /// header's ⋯ menu is open; returns whether it was taken. Only the
+    /// header's ⋯ menu, a pane's or a viewer's, is open; returns whether it
+    /// was taken. Only the
     /// window that draws the dialog or the menu hands it keys. The menus
     /// take only Esc. The Move panes
     /// dialog's keys go through [`Self::on_move_panes_key`].
@@ -893,7 +897,7 @@ impl RootView {
             self.close_pane_overflow_menu(window, cx);
             return true;
         }
-        false
+        self.on_viewer_menu_key(keystroke, window, cx)
     }
 }
 

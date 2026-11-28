@@ -10,27 +10,31 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable,
-    HighlightStyle, Hsla, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ScrollStrategy, SharedString, Stateful, StyledText, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, relative, uniform_list,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, Hsla, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful,
+    StyledText, Subscription, UniformListScrollHandle, WeakEntity, Window, canvas, div, point,
+    prelude::*, px, svg, uniform_list,
 };
 use protocol::{ClientMessage, DaemonMessage, TabContent};
 
+use crate::assets::SIDEBAR_MORE_ICON;
 use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
 use crate::diff_tab::split_path;
 use crate::driver_id::DriverId as _;
-use crate::ellipsis::ellipsized;
 use crate::fonts;
+use crate::grid_view::text_width;
 use crate::notices::ToastKind;
 use crate::open::OpenJob;
 use crate::open_view::{Origin, Route, Then};
+use crate::path_box::{PathBoxIds, path_box};
 use crate::remote_mode::LOCAL_FILES_REASON;
 use crate::syntax::{self, Highlighted, TokenClass};
 use crate::target::HostKey;
 use crate::text_input::{TextChanged, TextInput, TextInputEvent};
 use crate::ui_theme::{UiTheme, theme};
 use crate::viewer_find::{self, Match, Segment, Tint};
+use crate::viewer_header_fit::{self, ViewerHeaderFit};
 use crate::viewer_md_view::markdown_toggle;
 use crate::viewer_tab::{
     self, Activation, FindBar, MarkdownMode, OPEN_FAILED_TITLE, ReadFailure, ViewerOrigin,
@@ -40,16 +44,20 @@ use crate::{RootView, UI_TEXT_SIZE, tooltip};
 
 /// The header's height, the diff tab's: a fixed strip above the scrolling text.
 const HEADER_HEIGHT: f32 = 42.0;
-const HEADER_PAD_LEFT: f32 = 14.0;
-const HEADER_PAD_RIGHT: f32 = 10.0;
-/// The room between the file name and its folder, in px.
-const PATH_GAP: f32 = 6.0;
-/// The narrowest the header's folder box draws at, in ems of the header's
-/// text size: room for a character, a kept `/` and `…` at any UI weight;
-/// with less room it wraps out of sight.
-const PATH_FOLDER_MIN: f32 = 2.5;
-/// The header path's line height, as a multiple of its text size.
-const PATH_LINE_HEIGHT: f32 = 1.625;
+const HEADER_PAD_LEFT: f32 = viewer_header_fit::PAD_LEFT;
+const HEADER_PAD_RIGHT: f32 = viewer_header_fit::PAD_RIGHT;
+/// A compact button's side padding and border, in px, as `buttons` draws
+/// it.
+const COMPACT_BUTTON_PAD: f32 = 12.0;
+const COMPACT_BUTTON_BORDER: f32 = 1.0;
+/// The room between the Rendered and Source buttons, as `markdown_toggle`
+/// draws it.
+const TOGGLE_GAP: f32 = 4.0;
+/// The ⋯ button's icon side, in px, and its tooltip.
+const MORE_ICON_SIZE: f32 = 15.0;
+const MORE_TIP: &str = "More actions";
+/// The room between the header's bottom edge and its ⋯ menu, in px.
+const MENU_BELOW_HEADER: f32 = 4.0;
 /// The gutter's line numbers' size and the room right of them, the diff
 /// view's.
 const GUTTER_TEXT_SIZE: f32 = 11.0;
@@ -70,9 +78,12 @@ pub(crate) fn viewer_body_id(tab_id: &str) -> String {
     format!("viewer-{tab_id}")
 }
 
-/// The header's file name and folder, as their ellipsis probe ids.
-const PATH_NAME: &str = "viewer-path-name";
-const PATH_FOLDER: &str = "viewer-path-folder";
+/// The header's path box's selectors.
+const PATH_IDS: PathBoxIds = PathBoxIds {
+    root: "viewer-path",
+    name: "viewer-path-name",
+    folder: "viewer-path-folder",
+};
 /// A find match's tint: the accent, lighter than a selected row's
 /// [`UiTheme::input_selection`], so a match on a selected row still shows.
 fn find_match_bg(t: &UiTheme) -> u32 {
@@ -128,7 +139,7 @@ impl FindAction {
 
 /// A header button's action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeaderAction {
+pub(crate) enum HeaderAction {
     OpenDefault,
     Reveal,
     CopyPath,
@@ -136,14 +147,14 @@ enum HeaderAction {
 }
 
 impl HeaderAction {
-    const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 4] = [
         Self::OpenDefault,
         Self::Reveal,
         Self::CopyPath,
         Self::CopyAll,
     ];
 
-    fn selector(self, tab_id: &str) -> String {
+    pub(crate) fn selector(self, tab_id: &str) -> String {
         let name = match self {
             Self::OpenDefault => "open-default",
             Self::Reveal => "reveal",
@@ -153,7 +164,7 @@ impl HeaderAction {
         format!("viewer-{name}-{tab_id}")
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::OpenDefault => "Open in default app",
             Self::Reveal => "Reveal",
@@ -389,6 +400,9 @@ impl RootView {
         self.viewer_tabs.retain(|tab_id, _| {
             tab_id == PHONE_VIEWER_ID || paths.iter().any(|(id, _)| id == tab_id)
         });
+        self.viewer_headers
+            .retain(|tab_id, _| self.viewer_tabs.contains_key(tab_id));
+        self.drop_stale_viewer_menu();
         let opens_local_files = self.capabilities().opens_local_files();
         let download_root = self.remote_files_root.as_ref().ok().map(PathBuf::as_path);
         let markdown_default = self.viewer_markdown_default();
@@ -936,8 +950,9 @@ impl RootView {
         }
     }
 
-    /// A header button of tab `tab_id` was pressed.
-    fn press_viewer_button(
+    /// A header button of tab `tab_id` was pressed, or its row in the ⋯
+    /// menu.
+    pub(crate) fn press_viewer_button(
         &mut self,
         tab_id: &str,
         action: HeaderAction,
@@ -1024,7 +1039,12 @@ impl RootView {
                 .size_full()
                 .text_size(fonts::ui_px(cx, UI_TEXT_SIZE))
                 .text_color(gpui::rgb(t.text))
-                .child(viewer_header(tab_id, tab, cx))
+                .child(viewer_header(
+                    tab_id,
+                    tab,
+                    self.viewer_headers.get(tab_id).copied(),
+                    cx,
+                ))
                 .children(viewer_find_bar(tab_id, tab, cx))
                 .children(banner)
                 .children(lines)
@@ -1306,36 +1326,167 @@ fn find_button(
         }))
 }
 
-/// The header: the file's name whole and its folder dimmed, then the open
-/// and copy buttons.
-fn viewer_header(tab_id: &str, tab: &ViewerTab, cx: &mut Context<RootView>) -> Div {
+/// The header: the file's name whole and its folder dimmed, the Rendered /
+/// Source toggle of a Markdown tab, then the open and copy buttons, or the
+/// ⋯ button that holds them once the header at its last measured bounds
+/// `header` cannot show them beside the whole name.
+fn viewer_header(
+    tab_id: &str,
+    tab: &ViewerTab,
+    header: Option<Bounds<Pixels>>,
+    cx: &mut Context<RootView>,
+) -> Div {
     let t = theme(cx);
-    let opens = tab.origin() != ViewerOrigin::NotAvailable;
-    let loaded = tab.text().is_some();
-    let buttons = HeaderAction::ALL.map(|action| {
-        let enabled = match action {
-            HeaderAction::OpenDefault | HeaderAction::Reveal => opens,
-            HeaderAction::CopyPath => true,
-            HeaderAction::CopyAll => loaded,
-        };
-        header_button(tab_id, action, enabled, cx)
-    });
+    let toggle = markdown_toggle(tab_id, tab, cx);
+    let fold_at = header
+        .filter(|header| header_fit(tab, toggle.is_some(), header.size.width, cx).folds())
+        .map(|header| {
+            point(
+                header.right() - px(viewer_header_fit::PAD_RIGHT),
+                header.bottom() + px(MENU_BELOW_HEADER),
+            )
+        });
     let selector = format!("viewer-header-{tab_id}");
-    div()
+    let row = div()
         .driver_id(move || selector)
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(viewer_header_fit::GAP))
         .h(fonts::ui_px(cx, HEADER_HEIGHT))
         .pl(px(HEADER_PAD_LEFT))
         .pr(px(HEADER_PAD_RIGHT))
         .bg(gpui::rgb(t.surface))
         .border_b_1()
         .border_color(gpui::rgb(t.line))
-        .child(path_box(tab.path(), &t, fonts::ui_px(cx, UI_TEXT_SIZE)))
-        .children(markdown_toggle(tab_id, tab, cx))
-        .children(buttons)
+        .child(header_probe(tab_id, cx))
+        .child(path_box(
+            &PATH_IDS,
+            tab.path(),
+            &t,
+            fonts::ui_px(cx, UI_TEXT_SIZE),
+        ))
+        .children(toggle);
+    match fold_at {
+        Some(at) => row.child(more_button(tab_id, at, cx)),
+        None => row.children(
+            HeaderAction::ALL
+                .map(|action| header_button(tab_id, action, action_enabled(action, tab), cx)),
+        ),
+    }
+}
+
+/// Whether a header button, or its row in the ⋯ menu, can be pressed for
+/// `tab`: the open buttons while the tab's file can be opened here, Copy
+/// all once its text has loaded, Copy path always.
+pub(crate) fn action_enabled(action: HeaderAction, tab: &ViewerTab) -> bool {
+    match action {
+        HeaderAction::OpenDefault | HeaderAction::Reveal => {
+            tab.origin() != ViewerOrigin::NotAvailable
+        }
+        HeaderAction::CopyPath => true,
+        HeaderAction::CopyAll => tab.text().is_some(),
+    }
+}
+
+/// What `tab`'s header has to fit in `width`: its file name, its toggle
+/// when `toggled`, and its action buttons, measured in the fonts and sizes
+/// they are drawn in.
+fn header_fit(tab: &ViewerTab, toggled: bool, width: Pixels, cx: &App) -> ViewerHeaderFit {
+    let text = fonts::ui_px(cx, UI_TEXT_SIZE);
+    let measure = |label: &str, weight: FontWeight| {
+        text_width(
+            cx,
+            label,
+            fonts::ui_family(cx),
+            fonts::ui_weight(cx, weight),
+            text,
+        )
+    };
+    let button = |label: &str, weight: FontWeight| {
+        measure(label, weight) + 2.0 * (COMPACT_BUTTON_PAD + COMPACT_BUTTON_BORDER)
+    };
+    let toggle = match tab.markdown().filter(|_| toggled) {
+        Some(shown) => {
+            let weight = |mode| {
+                if mode == shown {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                }
+            };
+            button("Rendered", weight(MarkdownMode::Rendered))
+                + button("Source", weight(MarkdownMode::Source))
+                + TOGGLE_GAP
+        }
+        None => 0.0,
+    };
+    ViewerHeaderFit {
+        width: width / px(1.0),
+        text: text / px(1.0),
+        name: measure(split_path(tab.path()).0, FontWeight::NORMAL),
+        toggle,
+        actions: HeaderAction::ALL
+            .iter()
+            .map(|action| button(action.label(), FontWeight::NORMAL))
+            .collect(),
+    }
+}
+
+/// Records the header's bounds of tab `tab_id` on the root view; a change
+/// redraws the window after the frame, since gpui drops a notify made while
+/// it draws.
+fn header_probe(tab_id: &str, cx: &mut Context<RootView>) -> impl IntoElement {
+    let root = cx.weak_entity();
+    let tab_id = tab_id.to_owned();
+    canvas(
+        move |bounds, _, cx| {
+            // Fails only when the root view is gone, and the header with it.
+            let moved = root
+                .update(cx, |root, _| {
+                    root.viewer_headers.insert(tab_id, bounds) != Some(bounds)
+                })
+                .unwrap_or(false);
+            if moved {
+                cx.defer(move |cx| {
+                    root.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The ⋯ button a narrow header shows in place of its actions: a press
+/// opens their menu of tab `tab_id` with its top right corner at `at`.
+fn more_button(tab_id: &str, at: Point<Pixels>, cx: &mut Context<RootView>) -> Stateful<Div> {
+    let t = theme(cx);
+    let tab_id = tab_id.to_owned();
+    outlined_button(
+        crate::fonts::ui_text_size(cx),
+        crate::fonts::ui_weight_shift(cx),
+        &format!("viewer-more-{tab_id}"),
+        ButtonSize::Compact,
+        true,
+        Layer::Base,
+        &t,
+    )
+    .flex_none()
+    .child(
+        svg()
+            .path(SIDEBAR_MORE_ICON)
+            .size(px(MORE_ICON_SIZE))
+            .flex_none()
+            .text_color(gpui::rgb(t.text_2)),
+    )
+    .tooltip(tooltip(MORE_TIP))
+    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.open_viewer_menu(&tab_id, at, window, cx);
+    }))
 }
 
 /// A header button; a disabled open button's tooltip says why.
@@ -1364,74 +1515,6 @@ fn header_button(
     button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
         this.press_viewer_button(&tab_id, action, window, cx);
     }))
-}
-
-/// The file name whole, then its folder, which gives up its end to an
-/// ellipsis as room runs out; the full path is the tooltip over either text.
-/// The box takes the header's free room. The folder's slot wraps to a
-/// second, clipped line once less than `PATH_FOLDER_MIN` ems of it would
-/// fit beside the name, so it never shows a lone `…`; only then is the name
-/// cut at its end, as it never grows past the box. `text` is the header's
-/// text size.
-fn path_box(path: &str, t: &UiTheme, text: Pixels) -> Div {
-    let line = text * PATH_LINE_HEIGHT;
-    let folder_min = text * PATH_FOLDER_MIN;
-    let (name, folder) = split_path(path);
-    let ellipsis_box = || {
-        div()
-            .relative()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-    };
-    let name = ellipsis_box()
-        .driver_id(|| PATH_NAME.to_owned())
-        .id("viewer-path-name")
-        .flex_none()
-        .max_w(relative(1.0))
-        .text_color(gpui::rgb(t.text))
-        .children(ellipsized(
-            PATH_NAME,
-            SharedString::from(name.to_owned()),
-            StyledText::new(name.to_owned()),
-        ))
-        .tooltip(tooltip(path.to_owned()));
-    div()
-        .driver_id(|| "viewer-path".to_owned())
-        .flex()
-        .flex_1()
-        .flex_wrap()
-        .h(line)
-        .line_height(line)
-        .gap(px(PATH_GAP))
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(name)
-        .when(!folder.is_empty(), |row| {
-            row.child(
-                div()
-                    .driver_id(|| PATH_FOLDER.to_owned())
-                    .flex()
-                    .flex_1()
-                    .flex_basis(folder_min)
-                    .min_w(folder_min)
-                    .overflow_hidden()
-                    .child(
-                        ellipsis_box()
-                            .id("viewer-path-folder")
-                            .flex_none()
-                            .max_w(relative(1.0))
-                            .text_color(gpui::rgb(t.subtle))
-                            .children(ellipsized(
-                                PATH_FOLDER,
-                                SharedString::from(folder.to_owned()),
-                                StyledText::new(folder.to_owned()),
-                            ))
-                            .tooltip(tooltip(path.to_owned())),
-                    ),
-            )
-        })
 }
 
 #[cfg(test)]

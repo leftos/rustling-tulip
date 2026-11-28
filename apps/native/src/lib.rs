@@ -130,6 +130,7 @@ mod pane_close_view;
 mod pane_header_fit;
 mod pane_menu;
 mod paste_upload;
+mod path_box;
 pub mod perf_pills;
 mod perf_pills_view;
 pub mod phone;
@@ -224,7 +225,9 @@ mod undo_view;
 pub mod update;
 mod update_view;
 mod viewer_find;
+mod viewer_header_fit;
 mod viewer_md_view;
+mod viewer_menu;
 mod viewer_tab;
 mod viewer_tab_view;
 mod viewer_text;
@@ -1580,6 +1583,11 @@ pub struct RootView {
     diff_opens: diff_tab::DiffOpens,
     /// The state of every viewer tab, by tab id.
     viewer_tabs: HashMap<String, viewer_tab::ViewerTab>,
+    /// Each viewer tab's header bounds at the last frame, by tab id: what
+    /// its fit is judged on.
+    viewer_headers: HashMap<String, gpui::Bounds<Pixels>>,
+    /// The open ⋯ menu of a narrow viewer header.
+    viewer_menu: Option<viewer_menu::ViewerMenu>,
     /// The viewer opens out, and the tab one waits to activate.
     viewer_opens: viewer_tab::ViewerOpens,
     /// The follow tab opens out, and the tab one waits to activate.
@@ -2142,6 +2150,8 @@ impl RootView {
             diff_tabs: HashMap::new(),
             diff_opens: diff_tab::DiffOpens::default(),
             viewer_tabs: HashMap::new(),
+            viewer_headers: HashMap::new(),
+            viewer_menu: None,
             viewer_opens: viewer_tab::ViewerOpens::default(),
             follow_opens: follow_tab_view::FollowOpens::default(),
             follow_scrolls: HashMap::new(),

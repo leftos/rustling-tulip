@@ -11,8 +11,7 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent,
-    Pixels, SharedString, Stateful, StyledText, Subscription, Task, Window, canvas, div,
-    prelude::*, px, relative, svg,
+    Pixels, Stateful, Subscription, Task, Window, canvas, div, prelude::*, px, svg,
 };
 use protocol::{ClientMessage, DaemonMessage, TabContent};
 
@@ -25,13 +24,12 @@ use crate::diff_model::{DiffModel, DiffOptions};
 use crate::diff_tab::{
     Built, DiffTabBody, DiffTabHeader, DiffTabState, DiffTarget, HIGHLIGHT_LABEL, HIGHLIGHT_TIP,
     LOADING_TEXT, Landed, OPEN_FAILED_TITLE, Snapshot, WHITESPACE_LABEL, WHITESPACE_TIP,
-    split_path,
 };
 use crate::diff_view::{DiffView, Nav};
 use crate::driver_id::DriverId as _;
-use crate::ellipsis::ellipsized;
 use crate::fonts::{FontSettings, ui_px};
 use crate::notices::ToastKind;
+use crate::path_box::{PathBoxIds, path_box};
 use crate::popouts::PopoutKey;
 use crate::source_control::ScKey;
 use crate::syntax::{self, Highlighted};
@@ -47,8 +45,6 @@ const HEADER_PAD_RIGHT: f32 = 10.0;
 const NARROW_HEADER_WIDTH: f32 = 900.0;
 /// A narrow header toggle's icon side, in px.
 const TOGGLE_ICON_SIZE: f32 = 14.0;
-/// The room between the file name and its folder, in px.
-const PATH_GAP: f32 = 6.0;
 /// A change button's side, in px: a square box with about 4 px round its
 /// icon.
 const NAV_BUTTON_SIZE: f32 = 24.0;
@@ -442,6 +438,7 @@ impl DiffTabView {
         let t = theme(cx);
         let mode = div()
             .id("diff-mode")
+            .driver_id(|| "diff-mode".to_owned())
             .flex_none()
             .text_color(gpui::rgb(t.muted))
             .child(header.mode.clone())
@@ -479,9 +476,13 @@ impl DiffTabView {
             .border_b_1()
             .border_color(gpui::rgb(t.line))
             .child(Self::width_probe(cx))
-            .child(path_box(&header.path, &t))
+            .child(path_box(
+                &PATH_IDS,
+                &header.path,
+                &t,
+                ui_px(cx, UI_TEXT_SIZE),
+            ))
             .child(mode)
-            .child(div().flex_1())
             .child(whitespace)
             .child(highlight)
             .child(count)
@@ -489,57 +490,12 @@ impl DiffTabView {
     }
 }
 
-/// The path box's file name and folder, as their selectors and ellipsis
-/// probe ids.
-const PATH_NAME: &str = "diff-path-name";
-const PATH_FOLDER: &str = "diff-path-folder";
-
-/// The file name, then its folder, which gives up its end to an ellipsis as
-/// room runs out; the full path is the tooltip. The name keeps its width
-/// until the folder is gone, then is cut at its end the same way, as it
-/// never grows past the box.
-fn path_box(path: &str, t: &UiTheme) -> Stateful<Div> {
-    let (name, folder) = split_path(path);
-    let ellipsis_box = || {
-        div()
-            .relative()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-    };
-    let name = ellipsis_box()
-        .driver_id(|| PATH_NAME.to_owned())
-        .flex_none()
-        .max_w(relative(1.0))
-        .text_color(gpui::rgb(t.text))
-        .children(ellipsized(
-            PATH_NAME,
-            SharedString::from(name.to_owned()),
-            StyledText::new(name.to_owned()),
-        ));
-    div()
-        .id("diff-path")
-        .driver_id(|| "diff-path".to_owned())
-        .flex()
-        .gap(px(PATH_GAP))
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(name)
-        .when(!folder.is_empty(), |path| {
-            path.child(
-                ellipsis_box()
-                    .driver_id(|| PATH_FOLDER.to_owned())
-                    .text_color(gpui::rgb(t.subtle))
-                    .children(ellipsized(
-                        PATH_FOLDER,
-                        SharedString::from(folder.to_owned()),
-                        StyledText::new(folder.to_owned()),
-                    )),
-            )
-        })
-        .tooltip(tooltip(path.to_owned()))
-}
+/// The header's path box's selectors.
+const PATH_IDS: PathBoxIds = PathBoxIds {
+    root: "diff-path",
+    name: "diff-path-name",
+    folder: "diff-path-folder",
+};
 
 /// A header checkbox that asks the root view for `event`, checked when `on`.
 /// A `narrow` one shows an icon for its label, which joins its tooltip.
