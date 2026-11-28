@@ -273,6 +273,7 @@ impl RootView {
         let tap = (self.shape == crate::RootShape::Phone).then(|| file_fetch::PhoneTap {
             session: source.session.map(str::to_owned),
             path: link.target.clone(),
+            host_label: self.host_label_of(source.host),
         });
         match source.folders {
             LinkFolders::Session => self.fetch_session_link(link, source, tap, cx),
@@ -461,7 +462,7 @@ impl RootView {
             },
         );
         let title = format!("Fetching {name} from {}", self.host_label_of(&host));
-        self.push_toast_spec(
+        self.push_fetch_toast(
             ToastSpec {
                 kind: ToastKind::Info,
                 title,
@@ -497,7 +498,7 @@ impl RootView {
                 file_fetch::fetch_name(&first),
                 self.host_label_of(host)
             );
-            self.push_toast_spec(
+            self.push_fetch_toast(
                 ToastSpec {
                     kind: ToastKind::Info,
                     title,
@@ -713,6 +714,16 @@ impl RootView {
             }
             None => self.push_toast(ToastKind::Warning, title, detail, cx),
         }
+    }
+
+    /// Pushes the fetch toast `spec`: the phone draws no toasts at all, so
+    /// its root's list never grows with a fetch's progress; the phone's
+    /// fetch flows say how each went in the phone's own pages.
+    fn push_fetch_toast(&mut self, spec: ToastSpec, cx: &mut Context<Self>) {
+        if self.shape == crate::RootShape::Phone {
+            return;
+        }
+        self.push_toast_spec(spec, cx);
     }
 
     /// Fetches the first of a link's `readings` that names a file, trying
@@ -970,7 +981,7 @@ impl RootView {
         };
         tracing::info!(%id, %host, rel = %rel_path, host_path = sent.host_path, "fetching a folder");
         self.send_to(&host_key, file_fetch::folder_message(id.clone(), &sent));
-        self.push_toast_spec(
+        self.push_fetch_toast(
             ToastSpec {
                 kind: ToastKind::Info,
                 title: format!("Fetching folder {name} from {host}"),
@@ -988,6 +999,9 @@ impl RootView {
     /// toast; with `on_change`, only when the shown bytes changed. Once the
     /// user closed that toast it stays closed.
     fn show_folder_progress(&mut self, id: &str, on_change: bool, cx: &mut Context<Self>) {
+        if self.shape == crate::RootShape::Phone {
+            return;
+        }
         let Some(entry) = self.fetches.get_mut(id) else {
             return;
         };
@@ -1035,6 +1049,9 @@ impl RootView {
     /// fetch that reports in the Fetch file… dialog, a page's media and a
     /// folder's fetch show no such toast.
     fn show_file_progress(&mut self, id: &str, on_change: bool, cx: &mut Context<Self>) {
+        if self.shape == crate::RootShape::Phone {
+            return;
+        }
         let Some(entry) = self.fetches.get_mut(id) else {
             return;
         };
@@ -1149,7 +1166,7 @@ impl RootView {
         tracing::info!(%id, %host, rel = %rel_path, popup, host_path = sent.host_path, "fetching a file");
         self.send_to(&host_key, file_fetch::file_message(id.clone(), &sent));
         if !popup {
-            self.push_toast_spec(
+            self.push_fetch_toast(
                 ToastSpec {
                     kind: ToastKind::Info,
                     title: format!("Fetching {name} from {host}"),
@@ -1494,7 +1511,7 @@ impl RootView {
             abort_writer(id, &entry);
             let host = entry.host_key().clone();
             self.dismiss_toast_key(&fetching_toast_key(id, entry.group()), cx);
-            self.push_too_old(&host, entry.file_name(), None, cx);
+            self.push_too_old(&host, entry.file_name(), entry.tap(), cx);
             return;
         }
         // The retried reading is the same tap's fetch on the phone.
@@ -2153,8 +2170,12 @@ impl RootView {
     }
 
     /// The plain file fetch `id` is saved: its done toast, in place of its
-    /// Fetching toast, offers to fetch the file's whole folder.
+    /// Fetching toast, offers to fetch the file's whole folder. The phone
+    /// draws no toast, and its saved copy opens in its own page.
     fn push_file_fetched(&mut self, id: &str, entry: &FetchEntry, cx: &mut Context<Self>) {
+        if self.shape == crate::RootShape::Phone {
+            return;
+        }
         let key = fetching_toast_key(id, entry.group());
         let spec = ToastSpec {
             kind: ToastKind::Info,
@@ -2172,7 +2193,8 @@ impl RootView {
     }
 
     /// The folder fetch `id` is saved at `path`: its toast says so, with how
-    /// many files came, and offers to reveal it.
+    /// many files came, and offers to reveal it. The phone draws no toast,
+    /// and its browser says how the folder went.
     fn push_folder_fetched(
         &mut self,
         id: &str,
@@ -2180,6 +2202,9 @@ impl RootView {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) {
+        if self.shape == crate::RootShape::Phone {
+            return;
+        }
         let files = entry.announced().map_or(0, |announced| announced.files);
         let spec = ToastSpec {
             kind: ToastKind::Info,
@@ -2262,8 +2287,22 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for id in self.fetches.drop_stats_of(host) {
+        for (id, tap) in self.fetches.drop_stats_of(host) {
             self.dismiss_toast_key(&id, cx);
+            let Some(tap) = tap else {
+                continue;
+            };
+            // The phone draws no toast: the page of the session the tap came
+            // from says why the path never got its answer. The label is the
+            // one the tap captured, since the connection may be gone.
+            let detail = format!("The connection to {} closed.", tap.host_label);
+            self.warn_tap(
+                host,
+                Some(&tap),
+                &failed_title(file_fetch::file_name(&tap.path)),
+                Some(detail),
+                cx,
+            );
         }
         for (id, entry) in self.fetches.take_unfinished(host) {
             let reason = format!("The connection to {} closed.", entry.host_label());

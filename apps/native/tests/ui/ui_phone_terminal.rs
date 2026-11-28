@@ -2304,6 +2304,19 @@ fn terminal_showing<'a>(cx: &'a mut TestAppContext, dir: &TestDir, lines: &[&str
     terminal_output(h, lines)
 }
 
+/// [`terminal_showing`] over a host that also lists its session's folders,
+/// which a path outside them is asked about before it is fetched.
+fn folders_terminal_showing<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TestDir,
+    lines: &[&str],
+) -> Harness<'a> {
+    let mut h = paths_phone_with(cx, dir, &[protocol::FEATURE_SESSION_FOLDERS]);
+    h.click_on(&row("n"));
+    h.host(&saved_remote()).sent();
+    terminal_output(h, lines)
+}
+
 /// [`terminal_showing`] over a host that lists none of the path features:
 /// no host paths, no session folders, no folder fetches. There `n` works in
 /// a worktree of `r1` at [`REPO_ROOT`], its one folder.
@@ -2689,16 +2702,49 @@ fn a_tapped_file_already_fetching_says_so_on_the_phone(cx: &mut TestAppContext) 
         path_note(&mut h).as_deref(),
         Some("Already fetching notes.txt")
     );
-    // The "Fetching notes.txt from …" info toast the first tap pushed is the
-    // desktop's, and the root holds it on the phone too; only a failure
-    // toast would mean the note was not the phone's answer.
-    let titles = toast_titles(&mut h);
-    assert!(
-        !titles
-            .iter()
-            .any(|title| title.starts_with("Couldn't fetch")
-                || title.starts_with("Already fetching")),
-        "no failure toast: {titles:?}"
+    assert_eq!(toast_titles(&mut h), Vec::<String>::new(), "no toast");
+}
+
+#[gpui::test]
+fn a_fetched_file_leaves_no_toast_on_the_phone(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = terminal_showing(cx, &dir, &[NOTES]);
+    tap_cell(&mut h, 3, 0);
+    let sent = stat_answered(&mut h, NOTES, protocol::PathKind::File);
+    let id = sent
+        .iter()
+        .find_map(|msg| match msg {
+            ClientMessage::FetchFile { id, .. } | ClientMessage::FetchHostFile { id, .. } => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .expect("the tapped file is fetched");
+    h.host(&saved_remote())
+        .send(DaemonMessage::FileFetchStarted {
+            id: id.clone(),
+            resolved_path: NOTES.to_owned(),
+            size: 5,
+        });
+    h.cx.run_until_parked();
+    assert_eq!(
+        toast_titles(&mut h),
+        Vec::<String>::new(),
+        "no toast as it starts"
+    );
+    // "text\n"
+    h.host(&saved_remote()).send(DaemonMessage::FileChunk {
+        id: id.clone(),
+        seq: 0,
+        data_b64: "dGV4dAo=".to_owned(),
+    });
+    h.host(&saved_remote())
+        .send(DaemonMessage::FileFetchDone { id });
+    h.cx.run_until_parked();
+    assert_eq!(
+        toast_titles(&mut h),
+        Vec::<String>::new(),
+        "no toast once it is saved"
     );
 }
 
@@ -2715,6 +2761,99 @@ fn a_tap_on_a_host_too_old_for_folders_says_why_on_the_phone(cx: &mut TestAppCon
     let note = format!(
         "{REMOTE} runs an older rustling-tulip that cannot send folders. Update it to fetch folders."
     );
+    assert_eq!(path_note(&mut h).as_deref(), Some(note.as_str()));
+    assert!(drawn(&mut h, "phone-path-note"), "the line shows");
+    assert_eq!(toast_titles(&mut h), Vec::<String>::new(), "no toast");
+}
+
+#[gpui::test]
+fn a_tap_on_a_non_root_folder_of_a_host_too_old_for_folders_says_why_on_the_phone(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = older_terminal_showing(cx, &dir, &["src/"]);
+
+    tap_cell(&mut h, 1, 0);
+    h.cx.run_until_parked();
+
+    let sent = h.host(&saved_remote()).sent();
+    let (id, path) = sent
+        .iter()
+        .find_map(|msg| match msg {
+            ClientMessage::FetchFile { id, path, .. }
+            | ClientMessage::FetchHostFile { id, path } => Some((id.clone(), path.clone())),
+            _ => None,
+        })
+        .expect("the folder is fetched as a file");
+    assert!(
+        path.contains("src"),
+        "the tapped folder is fetched: {sent:?}"
+    );
+    h.host(&saved_remote()).send(DaemonMessage::FileFetchError {
+        id,
+        error: "C:/r1/src is a directory".to_owned(),
+    });
+    h.cx.run_until_parked();
+
+    let note = format!(
+        "{REMOTE} runs an older rustling-tulip that cannot send folders. Update it to fetch folders."
+    );
+    assert_eq!(path_note(&mut h).as_deref(), Some(note.as_str()));
+    assert!(drawn(&mut h, "phone-path-note"), "the line shows");
+    assert_eq!(toast_titles(&mut h), Vec::<String>::new(), "no toast");
+}
+
+#[gpui::test]
+fn a_tapped_path_whose_stat_is_out_when_the_connection_closes_says_why_on_the_phone(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = terminal_showing(cx, &dir, &[NOTES]);
+    tap_cell(&mut h, 3, 0);
+    let sent = h.host(&saved_remote()).sent();
+    assert!(
+        !stats(&sent).is_empty(),
+        "the tapped path is asked about: {sent:?}"
+    );
+    // The host closes its connection before it says what the path names.
+    let target: Target = saved_remote();
+    let mut conn = Connection::for_target(target.clone());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    let _ = conn.on_closed("dropped".to_owned());
+    h.host(&target).event(NetEvent::State(conn));
+    h.cx.run_until_parked();
+
+    let note = format!("The connection to {REMOTE} closed.");
+    assert_eq!(path_note(&mut h).as_deref(), Some(note.as_str()));
+    assert!(drawn(&mut h, "phone-path-note"), "the line shows");
+    assert_eq!(toast_titles(&mut h), Vec::<String>::new(), "no toast");
+}
+
+#[gpui::test]
+fn a_tapped_path_whose_folder_list_is_out_when_the_connection_closes_says_why_on_the_phone(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = folders_terminal_showing(cx, &dir, &["/elsewhere/notes.txt"]);
+    tap_cell(&mut h, 3, 0);
+    h.cx.run_until_parked();
+    let sent = h.host(&saved_remote()).sent();
+    assert!(
+        sent.iter()
+            .any(|msg| matches!(msg, ClientMessage::ListSessionFolders { .. })),
+        "the path outside the session's folders asks for their list: {sent:?}"
+    );
+    // The host closes its connection before it lists the session's folders.
+    let target: Target = saved_remote();
+    let mut conn = Connection::for_target(target.clone());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    let _ = conn.on_closed("dropped".to_owned());
+    h.host(&target).event(NetEvent::State(conn));
+    h.cx.run_until_parked();
+
+    let note = format!("The connection to {REMOTE} closed.");
     assert_eq!(path_note(&mut h).as_deref(), Some(note.as_str()));
     assert!(drawn(&mut h, "phone-path-note"), "the line shows");
     assert_eq!(toast_titles(&mut h), Vec::<String>::new(), "no toast");

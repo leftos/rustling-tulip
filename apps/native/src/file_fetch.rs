@@ -1233,11 +1233,14 @@ pub struct PendingStat {
 
 /// A path tapped on the phone, carried with its own fetch through the ask
 /// for its session's folders and every stat of its readings: the session
-/// whose page it was tapped on, and the path as tapped.
+/// whose page it was tapped on, the path as tapped, and the host's label
+/// when it was tapped, since a note about it may be written after the
+/// host's connection is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneTap {
     pub session: Option<String>,
     pub path: String,
+    pub host_label: String,
 }
 
 impl PendingStat {
@@ -1449,14 +1452,22 @@ impl FetchRegistry {
     }
 
     /// Drops every stat and folder ask from `host`, returning the dropped
-    /// asks' ids, whose toasts go with them.
-    pub fn drop_stats_of(&mut self, host: &HostKey) -> Vec<String> {
-        self.stats.retain(|_, stat| stat.host != *host);
+    /// asks' ids, each with the phone's tap it carried: the toast keyed by
+    /// the id goes with it, and a tap says on its session's page why it
+    /// never got its answer.
+    pub fn drop_stats_of(&mut self, host: &HostKey) -> Vec<(String, Option<PhoneTap>)> {
         let mut dropped = Vec::new();
+        self.stats.retain(|id, stat| {
+            let keep = stat.host != *host;
+            if !keep {
+                dropped.push((id.clone(), stat.tap.clone()));
+            }
+            keep
+        });
         self.folder_asks.retain(|id, ask| {
             let keep = ask.host != *host;
             if !keep {
-                dropped.push(id.clone());
+                dropped.push((id.clone(), ask.tap.clone()));
             }
             keep
         });
