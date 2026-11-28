@@ -4,12 +4,21 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.19.2-alpha
+
+### Highlights
+
+- In Chat, a Rewind restore drops the right turns when the screen repaints late, later prompts land first, or the prompt was sent twice.
+- An agent installed as a .cmd in a folder whose path holds a space, such as Program Files, starts in a workspace again.
+- A Claude Code older than 2.1.152 no longer stops each new session at a Settings Warning before its first prompt.
+- On the iPhone, a file shared from iCloud Drive or another Files provider arrives instead of being dropped.
+
 ### Fixed
 
 - On the iPhone, changing how long Finished alerts wait no longer shows notifications as off when the phone briefly cannot read its keys.
-- On the phone, a tapped folder on a host too old to send folders, or a tapped path whose host disconnects, now says why on the session page.
+- On the phone, a tapped folder on a host too old to send folders, or a path whose host disconnects, now says why.
 - An agent installed as a .cmd in a folder whose path holds a space, such as Program Files, starts in a workspace again.
-- In Chat, a Rewind restore drops the right turns when the screen repaints late, when later prompts land before it, and when the same prompt was sent twice.
+- In Chat, a Rewind restore drops the right turns when the screen repaints late, later prompts land first, or the prompt was sent twice.
 - On the phone, a share interrupted while it was being written no longer leaves a file behind in the app's storage for good.
 - In Chat, a running script's live card appears when its description wraps, and keeps an issue number that ends its description.
 - On the phone, a tap right after a short sideways flick of the Needs you tray reaches its card instead of being swallowed.
@@ -20,13 +29,12 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The app picks Claude's account file the way Claude Code does when a `.config.json` is empty or its name's case differs.
 - The Dashboard answers a question with previews whose option labels wrap, instead of refusing it as unreadable.
 - The diff tab's header hides its folder when the bar is tight, instead of drawing a lone dot beside the file name.
-- On the iPhone, pinching an image in the viewer zooms with the fingers instead of a little past them.
+- On the iPhone, pinching a viewer image zooms with the fingers, and dragging a zoomed image moves diagonally instead of along one axis.
 - A Claude Code older than 2.1.152 no longer stops each new session at a Settings Warning before its first prompt.
-- On the phone, dragging a zoomed image in the viewer moves it diagonally with the finger instead of along one axis.
 
 ### Changed
 
-- In a narrow window the file viewer folds Open in default app, Reveal, Copy path and Copy all into a ⋯ menu, so the file name shows whole.
+- In a narrow window the file viewer folds its Open, Reveal and Copy buttons into a ⋯ menu, so the file name shows whole.
 
 ## v0.19.1-alpha
 
