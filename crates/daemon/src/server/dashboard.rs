@@ -1962,19 +1962,26 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn answer_prompt_refuses_an_unreadable_question_as_unreadable() {
+        async fn answer_prompt_answers_a_preview_question_whose_labels_wrap() {
             let mut w = waiting(
                 "dash-answer-preview",
                 PREVIEW_QUESTION,
                 shaped(SHAPE_PREVIEW_ASKED, 3, true),
             );
             w.answer(PromptChoice::Option { index: 1 }).await;
-            w.refused(
-                CHAT_REFUSED,
-                PROMPT_UNREADABLE,
-                "a preview question, whose wrapped option labels read shorter than the hook's",
-            )
-            .await;
+            assert_eq!(w.term.typed().await, DOWN, "Down to the second option");
+            let on_second = edited(
+                &edited(
+                    PREVIEW_QUESTION,
+                    "❯ 1. An option label of some",
+                    "  1. An option label of some",
+                ),
+                "  2. An option label of some",
+                "❯ 2. An option label of some",
+            );
+            w.term.show(&on_second).await;
+            w.types_and_ends(ENTER, "then Enter picks the second option")
+                .await;
         }
 
         #[tokio::test]

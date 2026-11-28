@@ -1880,9 +1880,9 @@ mod tests {
                 previewed(
                     PREVIEW_W120_QUESTION,
                     &[
-                        (1, "An option label of some"),
-                        (2, "An option label of some"),
-                        (3, "An option label of some"),
+                        (1, "An option label of some length 1"),
+                        (2, "An option label of some length 2"),
+                        (3, "An option label of some length 3"),
                     ],
                     1,
                     &[("Shape", false, true)],

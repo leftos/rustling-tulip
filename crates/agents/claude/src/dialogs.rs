@@ -2343,10 +2343,12 @@ struct QuestionOptions {
 /// The options among a question step's `rows`: each numbered row's label
 /// (its box taken off, `Type something.` without its period), the deeper
 /// indented rows under it joined as its description ([`push_row`], in a
-/// dialog `width` columns wide). `selected` is the tick on a multi-select
-/// question and the cursor otherwise. The `Next` row and `Chat about this`
-/// are not options.
-fn question_options(rows: &[String], width: usize) -> QuestionOptions {
+/// dialog `width` columns wide). Cut at a preview's `column`, a deeper row
+/// that wraps on from the label's last drawn row continues the label
+/// ([`joins_label`]) until one does not; the rows from there down are the
+/// description. `selected` is the tick on a multi-select question and the
+/// cursor otherwise. The `Next` row and `Chat about this` are not options.
+fn question_options(rows: &[String], width: usize, column: Option<usize>) -> QuestionOptions {
     let mut found = QuestionOptions {
         options: Vec::new(),
         multi: false,
@@ -2354,10 +2356,14 @@ fn question_options(rows: &[String], width: usize) -> QuestionOptions {
     };
     let mut indent = 0;
     let mut upper = "";
+    let mut label_row = "";
+    let mut wraps = false;
     for row in rows {
         if let Some(option) = numbered(row) {
             indent = option.indent;
             upper = "";
+            label_row = row;
+            wraps = column.is_some();
             let (ticked, label) = checkbox(option.label);
             found.multi |= ticked.is_some();
             if option.selected {
@@ -2375,15 +2381,20 @@ fn question_options(rows: &[String], width: usize) -> QuestionOptions {
             });
             continue;
         }
-        let text = row.trim();
-        let unmarked = text.strip_prefix(CURSOR).unwrap_or(text).trim();
-        if text.is_empty() || unmarked == NEXT_ROW || indent_of(row) <= indent {
+        let Some(text) = deeper_text(row, indent) else {
             upper = "";
             continue;
-        }
+        };
         if let Some(last) = found.options.last_mut() {
-            let description = last.description.get_or_insert_with(String::new);
-            push_row(description, upper, text, width);
+            if joins_label(column, wraps, label_row, text) {
+                last.label.push(' ');
+                last.label.push_str(text);
+                label_row = row;
+            } else {
+                wraps = false;
+                let description = last.description.get_or_insert_with(String::new);
+                push_row(description, upper, text, width);
+            }
             upper = row;
         }
     }
@@ -2391,6 +2402,37 @@ fn question_options(rows: &[String], width: usize) -> QuestionOptions {
         .options
         .retain(|option| option.label != CHAT_ABOUT_THIS);
     found
+}
+
+/// The text of `row` as a line under the option whose number row is `indent`
+/// spaces in: `row` trimmed, while it is not blank, is not the `Next` row,
+/// and is drawn deeper than `indent`.
+fn deeper_text(row: &str, indent: usize) -> Option<&str> {
+    let text = row.trim();
+    let unmarked = text.strip_prefix(CURSOR).unwrap_or(text).trim();
+    if text.is_empty() || unmarked == NEXT_ROW || indent_of(row) <= indent {
+        return None;
+    }
+    Some(text)
+}
+
+/// Whether the deeper row `text` under an option whose last drawn label row
+/// is `label_row` wraps on from it: only when the rows were cut at a preview
+/// `column` and the label is still wrapping, and `text`'s first word does not
+/// fit the cells left after `label_row`.
+fn joins_label(column: Option<usize>, wraps: bool, label_row: &str, text: &str) -> bool {
+    column.is_some_and(|column| wraps && continues_label(label_row, text, column))
+}
+
+/// Whether the label row `upper` and the row `text` under it are one wrapped
+/// label: `text`'s first word would spill past `column` given what `upper`
+/// already fills.
+fn continues_label(upper: &str, text: &str, column: usize) -> bool {
+    let word = text
+        .split_whitespace()
+        .next()
+        .map_or(0, |word| word.chars().count());
+    upper.trim_end().chars().count() + 1 + word >= column
 }
 
 /// A question step's options among `rows` (its first option down to its
@@ -2407,7 +2449,7 @@ fn options_and_preview(
     width: usize,
 ) -> Option<(QuestionOptions, Option<String>)> {
     if !footer.contains(NOTES_HINT) {
-        return Some((question_options(rows, width), None));
+        return Some((question_options(rows, width, None), None));
     }
     if footer.contains(NOTES_EDITOR) {
         return None;
@@ -2418,8 +2460,8 @@ fn options_and_preview(
         .map(|found| found.left)
         .or_else(|| notes_column(rows));
     let options = match column {
-        Some(column) => question_options(&cut_at_cell(rows, column), width),
-        None => question_options(rows, width),
+        Some(column) => question_options(&cut_at_cell(rows, column), width, Some(column)),
+        None => question_options(rows, width, None),
     };
     let preview = found
         .map(|found| preview_text(rows, &found))
@@ -3693,8 +3735,8 @@ fn panel_step(cursor: Option<usize>, row: usize) -> ViewStep {
 )]
 mod tests {
     use super::{
-        clear_draft_recipe, is_path_token, next_view_key, read, read_draft, read_styled, read_view,
-        read_view_styled, recipe, review_body, server_row, spinner_above,
+        clear_draft_recipe, is_path_token, next_view_key, options_and_preview, read, read_draft,
+        read_styled, read_view, read_view_styled, recipe, review_body, server_row, spinner_above,
     };
     use agent_api::{
         AnswerRefusal, DraftReading, Key, KeyHolder, RecipeStep, ScreenExpect, ViewGoal,
@@ -4159,7 +4201,11 @@ mod tests {
     fn preview_readings() -> [PreviewReading; 9] {
         let layout: &[&str] = &["Grid", "List"];
         let style: &[&str] = &["Type hints", "Plain"];
-        let shape: &[&str] = &["An option label of some"; 3];
+        let shape: &[&str] = &[
+            "An option label of some length 1",
+            "An option label of some length 2",
+            "An option label of some length 3",
+        ];
         [
             (
                 include_str!(
@@ -4262,6 +4308,9 @@ mod tests {
                 .map(|option| option.label.as_str())
                 .collect();
             assert_eq!(read_labels, labels, "{subject}");
+            for option in &prompt.options {
+                assert_eq!(option.description, None, "{subject}");
+            }
             assert_eq!(prompt.cursor, Some(cursor), "{subject}");
             assert_eq!(prompt.preview.as_deref(), Some(preview), "{subject}");
         }
@@ -4280,6 +4329,92 @@ mod tests {
         ));
         assert_eq!(plain.kind, ChatPromptKind::Question);
         assert_eq!(plain.preview, None);
+    }
+
+    /// A preview question's footer, offering notes.
+    const PREVIEW_FOOTER: &str =
+        "Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel";
+
+    /// The options `rows` read as on a preview question whose options column
+    /// is `column` cells wide: a `Notes:` row drawn at that column marks the
+    /// column, as a capture draws it.
+    fn preview_options(rows: &[&str], column: usize) -> Vec<ChatOption> {
+        let mut rows: Vec<String> = rows.iter().map(|row| (*row).to_owned()).collect();
+        rows.push(format!("{}Notes: press n to add notes", " ".repeat(column)));
+        let (found, _) =
+            options_and_preview(&rows, PREVIEW_FOOTER, 120).expect("a preview question's options");
+        found.options
+    }
+
+    #[test]
+    fn a_preview_question_joins_an_option_label_wrapped_under_the_column() {
+        let options = preview_options(&["❯ 1. An option label of some", "    length 1"], 34);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "An option label of some length 1");
+        assert_eq!(options[0].description, None);
+    }
+
+    #[test]
+    fn a_preview_question_reads_a_deeper_row_under_a_short_label_as_its_description() {
+        let options = preview_options(&["❯ 1. Yes", "     The short answer"], 34);
+        assert_eq!(options[0].label, "Yes");
+        assert_eq!(options[0].description.as_deref(), Some("The short answer"));
+    }
+
+    #[test]
+    fn a_preview_question_joins_a_label_wrapped_over_three_rows() {
+        let options = preview_options(
+            &[
+                "❯ 1. An option label of some",
+                "    length one and then some more",
+                "    and more",
+            ],
+            34,
+        );
+        assert_eq!(
+            options[0].label,
+            "An option label of some length one and then some more and more"
+        );
+        assert_eq!(options[0].description, None);
+    }
+
+    #[test]
+    fn a_preview_question_reads_a_row_after_a_short_wrap_as_a_description() {
+        let options = preview_options(
+            &[
+                "❯ 1. An option label of some",
+                "    length 1",
+                "    The short note",
+            ],
+            34,
+        );
+        assert_eq!(options[0].label, "An option label of some length 1");
+        assert_eq!(options[0].description.as_deref(), Some("The short note"));
+    }
+
+    #[test]
+    fn a_preview_question_joins_a_two_digit_options_label_at_its_own_indent() {
+        let options = preview_options(&["  10. An option label of some", "     length 10"], 34);
+        assert_eq!(options[0].number, 10);
+        assert_eq!(options[0].label, "An option label of some length 10");
+        assert_eq!(options[0].description, None);
+    }
+
+    #[test]
+    fn a_plain_question_reads_a_deeper_row_as_its_description() {
+        let rows: Vec<String> = ["❯ 1. An option label of some", "    length 1"]
+            .iter()
+            .map(|row| (*row).to_owned())
+            .collect();
+        let (found, preview) = options_and_preview(
+            &rows,
+            "Enter to select · ↑/↓ to navigate · Esc to cancel",
+            120,
+        )
+        .expect("a question's options");
+        assert_eq!(preview, None);
+        assert_eq!(found.options[0].label, "An option label of some");
+        assert_eq!(found.options[0].description.as_deref(), Some("length 1"));
     }
 
     /// An idle 2.1.330 screen, whose prompt box is empty.
