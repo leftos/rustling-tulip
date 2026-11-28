@@ -1722,6 +1722,90 @@ fn ctrl_click_on_a_selection_inside_a_link_opens_the_link(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn ctrl_hover_inside_a_selection_underlines_the_selected_path(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    let shown = "Videos/My Draft 1 (levelled).mp4";
+    h.pty("s1", format!("copy: {shown}. done").as_bytes());
+    select_on_grid(&mut h, shown);
+
+    let (row, col) = find_on_grid(&mut h, "Draft");
+    let on = h.cell_center("p1", col, row);
+    h.hover(on, ctrl());
+    assert_eq!(
+        h.hovered_link("p1").as_deref(),
+        Some(shown),
+        "the selection reads as the path a Ctrl+click opens"
+    );
+    assert!(
+        drawn(&mut h, BOTH_GESTURES),
+        "the selection names both gestures"
+    );
+}
+
+#[gpui::test]
+fn releasing_ctrl_over_a_selection_removes_its_underline(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    let shown = "Videos/My Draft 1 (levelled).mp4";
+    h.pty("s1", format!("copy: {shown}. done").as_bytes());
+    select_on_grid(&mut h, shown);
+
+    let (row, col) = find_on_grid(&mut h, "Draft");
+    let on = h.cell_center("p1", col, row);
+    h.hover(on, ctrl());
+    assert_eq!(
+        h.hovered_link("p1").as_deref(),
+        Some(shown),
+        "the selection is underlined"
+    );
+    h.set_modifiers(Modifiers::none());
+    assert_eq!(
+        h.hovered_link("p1"),
+        None,
+        "releasing Ctrl takes the underline away"
+    );
+    assert!(!drawn(&mut h, BOTH_GESTURES), "and the tip with it");
+}
+
+#[gpui::test]
+fn ctrl_hover_on_a_selection_inside_a_link_underlines_the_link(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    write_file(dir.path(), "src/a.rs");
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.pty("s1", b"see src/a.rs:12 now");
+    select_on_grid(&mut h, "a.rs");
+
+    let (row, col) = find_on_grid(&mut h, "a.rs");
+    let on = h.cell_center("p1", col + 1, row);
+    h.hover(on, ctrl());
+    h.cx.run_until_parked(); // the existence check
+    assert_eq!(
+        h.hovered_link("p1").as_deref(),
+        Some("src/a.rs:12"),
+        "the detected link wins over a selection inside it"
+    );
+}
+
+#[gpui::test]
+fn ctrl_hover_over_a_url_selection_underlines_only_the_url(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = attached(cx, &dir, session("s1").build());
+    let url = "https://example.com/a";
+    h.pty("s1", format!("see {url} now").as_bytes());
+    select_on_grid(&mut h, url);
+
+    let (row, col) = find_on_grid(&mut h, url);
+    let on = h.cell_center("p1", col + 10, row);
+    h.hover(on, ctrl());
+    assert_eq!(
+        h.hovered_link("p1").as_deref(),
+        Some(url),
+        "a URL selection is never read as a path"
+    );
+}
+
+#[gpui::test]
 fn prose_after_a_path_stays_split_when_no_spaced_file_exists(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let first = write_file(dir.path(), "foo.txt");

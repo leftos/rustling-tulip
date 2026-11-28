@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- Holding Ctrl over a selection that Ctrl+click would open now underlines it and shows how to open it, as it does for a detected link.
+
 ## v0.19.2-alpha
 
 ### Highlights

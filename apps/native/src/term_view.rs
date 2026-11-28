@@ -2162,10 +2162,9 @@ impl TerminalPane {
         // press of a multi-click acts; the later ones do nothing.
         if event.button == MouseButton::Left
             && event.modifiers.secondary(cx)
-            && let Some(link) = self.cell_within(event.position).and_then(|cell| {
-                self.selection_link_at(cell.row, cell.col)
-                    .or_else(|| self.link_at(cell.row, cell.col))
-            })
+            && let Some(link) = self
+                .cell_within(event.position)
+                .and_then(|cell| self.link_under(cell.row, cell.col))
         {
             if event.click_count == 1 {
                 cx.emit(self.link_click(link, event));
@@ -2780,11 +2779,19 @@ impl TerminalPane {
         self.follow_card(cx);
     }
 
-    /// The link Ctrl+hover underlines: the one under the mouse while Ctrl is
-    /// held.
+    /// The link Ctrl+hover underlines: the one a Ctrl+click would open under
+    /// the mouse while Ctrl is held, the selection read as a path, else the
+    /// detected link.
     pub fn hovered_link(&self) -> Option<TerminalLink> {
         let (row, col) = self.links.cell.filter(|_| self.links.active)?;
-        self.link_at(row, col)
+        self.link_under(row, col)
+    }
+
+    /// The link a Ctrl+click on viewport cell (`row`, `col`) opens: the
+    /// selection read as a path, else the detected link.
+    fn link_under(&self, row: usize, col: usize) -> Option<TerminalLink> {
+        self.selection_link_at(row, col)
+            .or_else(|| self.link_at(row, col))
     }
 
     /// The selection read as a path, when viewport cell (`row`, `col`) is
