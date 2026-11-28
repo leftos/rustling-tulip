@@ -309,7 +309,9 @@ Claude shows its trust dialog in any folder it has not trusted, a fresh worktree
 
 A shell outside pwsh, powershell, cmd, nu, fish, sh, bash, zsh, dash and ksh (WSL, including its bash, stays on the direct spawn until RT-956), a cmd line carrying `%` or `!`, and legacy PowerShell's argument passing host no agent: Claude is then the PTY child, as it is for a plugin without `shell_resume`.
 
-So does an agent that runs through cmd.exe (a `.cmd` or `.bat` shim, or cmd.exe itself) typed into pwsh, powershell, Nushell, fish or a POSIX shell when an argument holds `%`, `!`, `"`, `^`, `&`, `|`, `<`, `>`, CR or LF; the direct spawn then refuses any such argument with a `Couldn't start session` failure naming the character and the argument, before the tracer starts (`direct_args` in `server/spawn/shell.rs`).
+So does an agent that runs through cmd.exe (a `.cmd` or `.bat` shim, or cmd.exe itself) typed into pwsh, powershell, Nushell, fish or a POSIX shell when an argument holds `%`, `!`, `"`, `^`, `&`, `|`, `<`, `>`, CR or LF; the direct spawn then refuses any such argument with a `Couldn't start session` failure naming the character and the argument, before the tracer starts (`direct_args` in `server/spawn/shell.rs`). A cmd-run agent also refuses an argument that is a bare `/?` (CALL would print its help and wait for a key; one holding whitespace is quoted and passes), and one typed into a cmd shell refuses `^` too (CALL doubles it); the refusal hint lists `/?`.
+
+The spawn's cmd fallback for a `.cmd` the daemon cannot unwrap as an npm shim is `cmd.exe /d /c call <path> …` (`resolve_agent_program` in `server/spawn/shell.rs`). The `call` keeps cmd.exe from stripping the first and last quote of a `/c` line holding more than one quoted string, which a path with a space plus a quoted argument (every workspace spawn's prelude) is. portable-pty 0.9 escapes an inner quote as `\"` and has no raw-argument API, so a cmd `/c` shape must work as a plain argument list: a bare first word after `/c` works, and `/s` with outer quotes cannot be built.
 
 `daemon.log` says which fallback ran ("the agent's command line cannot be typed into this shell; spawning the agent directly", "the agent cannot be typed into this shell; spawning the agent directly", "no shell to host the agent; spawning the agent directly").
 
@@ -317,7 +319,7 @@ A hosted launch logs "spawn_interactive_session: the agent is typed into the she
 
 ConPTY sends a cursor-position query (`ESC[6n`) at startup and paints nothing until it is answered. On Windows the tracer answers that one query with `ESC[1;1R` and removes it before the ring (`cursor_query.rs`), since a session may start with no pane, no client or no daemon: a preset, an auto-resume, another device or `rustling-tulipd spawn`.
 
-The daemon cannot answer in its place, because `clients` is normally empty at the first chunk, holds forwarders with no terminal, and looks empty during a resync. The tracer stops looking at the first byte outside a CSI sequence, so a child's own query is never eaten. A client's terminal answers every later query, and `feed_history` still answers the startup query of a session on an older tracer.
+The daemon cannot answer in its place, because `clients` is normally empty at the first chunk, holds forwarders with no terminal, and looks empty during a resync. The tracer stops looking at the first byte outside a CSI sequence, so a child's own query is never eaten. A probe that spawns through portable-pty's ConPTY must answer that query too, or the child waits at 0 CPU until the gate kills it as stalled. A client's terminal answers every later query, and `feed_history` still answers the startup query of a session on an older tracer.
 
 ## Live git watcher
 

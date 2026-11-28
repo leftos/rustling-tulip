@@ -19,14 +19,14 @@ use std::path::{Path, PathBuf};
 /// 1. `CreateProcess` does NOT execute `.cmd` or `.bat` directly, so
 ///    a raw `.cmd` path passed to portable-pty silently fails (the
 ///    tracer's pipe never opens; daemon times out after 10s).
-/// 2. Even wrapping with `cmd.exe /d /c <shim>.cmd` is enough for the
-///    process to launch — but inside portable-pty's pseudo-console
+/// 2. Even wrapping with `cmd.exe /d /c call <shim>.cmd` is enough for
+///    the process to launch — but inside portable-pty's pseudo-console
 ///    that chain (cmd.exe → npm shim → node.exe → real binary) ends
 ///    up swallowing the child's stdout: the agent never renders, and
 ///    flags like `--dangerously-skip-permissions` look like they're
 ///    being ignored because the user sees no output at all. The same
-///    `cmd.exe /d /c <shim>.cmd …` argv works fine in a real Windows
-///    console and from `PowerShell`, so it's specific to the
+///    `cmd.exe /d /c call <shim>.cmd …` argv works fine in a real
+///    Windows console and from `PowerShell`, so it's specific to the
 ///    portable-pty + cmd.exe boundary.
 ///
 /// We dodge both by, when the `.cmd` is an npm-style shim, peeking
@@ -38,7 +38,15 @@ use std::path::{Path, PathBuf};
 /// Order of preference for a `.cmd` shim:
 ///   1. native binary → `(<bin>/<stem>.exe, [...])`.
 ///   2. JS entrypoint → `(node.exe, [<bin>/<stem>.js, ...])`.
-///   3. Fallback     → `(cmd.exe, ["/d", "/c", <shim-path>, ...])`.
+///   3. Fallback     → `(cmd.exe, ["/d", "/c", "call", <shim-path>, ...])`.
+///
+/// The `call` in the fallback is load-bearing. cmd.exe strips the first
+/// and last quote of a `/c` line that holds more than one quoted string,
+/// which a shim path holding a space plus any quoted argument (a
+/// workspace spawn's `--append-system-prompt` prelude) is; the line then
+/// runs only up to the first space of the path. A bare word straight
+/// after `/c` means nothing is stripped, and the batch file gets every
+/// argument whole.
 ///
 /// Native `.exe`s and anything else flow through with the resolved
 /// path unchanged. When `which` can't find the program at all (custom
@@ -65,7 +73,12 @@ pub(crate) fn resolve_agent_program(name: &str) -> (String, Vec<String>) {
         if matches!(ext.as_deref(), Some("cmd" | "bat")) {
             return (
                 "cmd.exe".to_string(),
-                vec!["/d".to_string(), "/c".to_string(), path_str],
+                vec![
+                    "/d".to_string(),
+                    "/c".to_string(),
+                    "call".to_string(),
+                    path_str,
+                ],
             );
         }
     }
@@ -89,7 +102,7 @@ pub(crate) fn resolve_agent_program(name: &str) -> (String, Vec<String>) {
 ///
 /// Returns `None` if the shim doesn't match either pattern (custom
 /// wrapper `.cmd`, non-npm CLI, etc.) — caller falls back to
-/// `cmd.exe /d /c <shim>`.
+/// `cmd.exe /d /c call <shim>`.
 #[cfg(windows)]
 fn npm_shim_to_native_program(shim: &Path) -> Option<(PathBuf, Vec<String>)> {
     let dir = shim.parent()?;
@@ -747,6 +760,21 @@ fn mangled_by_legacy_parsing(arg: &str) -> bool {
     arg.is_empty() || arg.contains('"') || arg.ends_with('\\')
 }
 
+/// Whether a line typed into `family` cannot carry `arg` because the agent runs
+/// through cmd.exe: any character of [`CMD_SHIM_REFUSED`] on a shell other than
+/// cmd, which hands cmd.exe its arguments as typed. A line that types
+/// `cmd.exe /d /c call …` (`line_types_cmd`) also refuses `^`, which CALL
+/// doubles even inside the quotes the shell adds, and CALL's `/?` (see
+/// [`CmdRefused::help_switch`]); a bare program word runs the batch file
+/// itself, where neither acts on them.
+fn typed_into_cmd_refuses(family: ShellFamily, arg: &str, line_types_cmd: bool) -> bool {
+    let metacharacter = match family {
+        ShellFamily::Cmd => line_types_cmd && arg.contains('^'),
+        _ => cmd_shim_refuses(arg).is_some(),
+    };
+    metacharacter || (line_types_cmd && CmdRefused::help_switch(arg).is_some())
+}
+
 /// `argv`, the program first, as one line `family` runs. `None` when cmd
 /// cannot carry an argument: one holding a double quote, a line break, `%`
 /// or `!`.
@@ -947,14 +975,58 @@ fn cmd_shim_refuses(arg: &str) -> Option<char> {
     arg.chars().find(|ch| CMD_SHIM_REFUSED.contains(ch))
 }
 
+/// What cmd.exe would act on in an argument it runs a batch file with, as the
+/// refusal shows it.
+#[derive(Debug, Clone, Copy)]
+enum CmdRefused {
+    /// A character of [`CMD_SHIM_REFUSED`].
+    Character(char),
+    /// CALL's own `/?` help switch.
+    HelpSwitch,
+}
+
+impl CmdRefused {
+    /// What `arg` holds that cmd.exe would act on; `None` for one it hands the
+    /// batch file whole.
+    fn of(arg: &str) -> Option<Self> {
+        if let Some(ch) = cmd_shim_refuses(arg) {
+            return Some(Self::Character(ch));
+        }
+        Self::help_switch(arg)
+    }
+
+    /// CALL takes a `/?` it sees unquoted as its own help switch: it prints
+    /// CALL's help and waits for a key, and the batch file never starts. The
+    /// tracer quotes an argument holding a space, tab, LF, vertical tab or
+    /// double quote, so a `/?` in one passes; other whitespace (a no-break
+    /// space, an ideographic space) goes out unquoted and is no escape.
+    fn help_switch(arg: &str) -> Option<Self> {
+        const QUOTED_ON: [char; 5] = [' ', '\t', '\n', '\x0b', '"'];
+        let quoted = arg.contains(QUOTED_ON);
+        (arg.contains("/?") && !quoted).then_some(Self::HelpSwitch)
+    }
+
+    /// How a refusal shows it: the character, `CR` or `LF` for a line break, or
+    /// `/?` for CALL's help switch.
+    fn shown(self) -> String {
+        match self {
+            Self::Character('\r') => "CR".to_owned(),
+            Self::Character('\n') => "LF".to_owned(),
+            Self::Character(ch) => ch.to_string(),
+            Self::HelpSwitch => "/?".to_owned(),
+        }
+    }
+}
+
 /// A direct spawn refused because cmd.exe runs the agent and would act on a
-/// character of one of its arguments, which a quoted argv cannot escape.
+/// character of one of its arguments, or take one as CALL's help switch, which
+/// a quoted argv cannot escape.
 #[derive(Debug)]
 pub(super) struct CmdShimRefusal {
     /// The file name of the batch file cmd.exe runs, else of the program.
     shim: String,
-    /// The first refused character found.
-    character: char,
+    /// What cmd.exe would act on.
+    refused: CmdRefused,
     /// What the refused argument is, as the refusal names it.
     argument: &'static str,
     /// The plugin's program override variable, which the hint names.
@@ -963,11 +1035,7 @@ pub(super) struct CmdShimRefusal {
 
 impl From<CmdShimRefusal> for SpawnFailure {
     fn from(refusal: CmdShimRefusal) -> Self {
-        let shown = match refusal.character {
-            '\r' => "CR".to_owned(),
-            '\n' => "LF".to_owned(),
-            ch => ch.to_string(),
-        };
+        let shown = refusal.refused.shown();
         Self {
             title: "Couldn't start session".to_owned(),
             detail: format!(
@@ -975,7 +1043,7 @@ impl From<CmdShimRefusal> for SpawnFailure {
                 refusal.shim, refusal.argument
             ),
             hint: Some(format!(
-                "Remove % ! \" ^ & | < >, or point the launch command or {} at the agent's .exe.",
+                "Remove % ! \" ^ & | < > /?, or point the launch command or {} at the agent's .exe.",
                 refusal.program_env_var
             )),
         }
@@ -986,9 +1054,9 @@ impl From<CmdShimRefusal> for SpawnFailure {
 /// which carry the batch file's path.
 const AGENT_PATH: &str = "the agent's path";
 
-/// The first argument of a direct spawn that cmd.exe would act on, as its
-/// refused character and its name: `program`, `prepend` and `extra` by where
-/// they come from, a plugin argument by the prompt it equals or the flag
+/// The first argument of a direct spawn that cmd.exe would act on, as what it
+/// refuses there and the argument's name: `program`, `prepend` and `extra` by
+/// where they come from, a plugin argument by the prompt it equals or the flag
 /// before it.
 fn refused_cmd_shim_arg(
     program: &str,
@@ -996,7 +1064,7 @@ fn refused_cmd_shim_arg(
     plugin_args: &[String],
     extras: &[(&[String], &'static str)],
     initial_prompt: Option<&str>,
-) -> Option<(char, &'static str)> {
+) -> Option<(CmdRefused, &'static str)> {
     let leading = std::iter::once(program)
         .chain(prepend.iter().map(String::as_str))
         .map(|arg| (arg, AGENT_PATH));
@@ -1013,7 +1081,7 @@ fn refused_cmd_shim_arg(
     leading
         .chain(own)
         .chain(extras)
-        .find_map(|(arg, name)| cmd_shim_refuses(arg).map(|ch| (ch, name)))
+        .find_map(|(arg, name)| CmdRefused::of(arg).map(|refused| (refused, name)))
 }
 
 /// How a refusal names the plugin argument `arg`, which follows `previous`.
@@ -1148,7 +1216,8 @@ impl AgentCommandChoice {
     /// # Errors
     ///
     /// `program` runs through cmd.exe and an argument holds a character cmd
-    /// would act on (see [`cmd_shim_refuses`]).
+    /// would act on, or CALL would take one as its `/?` help switch (see
+    /// [`CmdRefused`]).
     pub(super) fn direct_args(
         &self,
         program: &str,
@@ -1157,7 +1226,7 @@ impl AgentCommandChoice {
         initial_prompt: Option<&str>,
     ) -> Result<Vec<String>, CmdShimRefusal> {
         if runs_through_cmd(program)
-            && let Some((character, argument)) = refused_cmd_shim_arg(
+            && let Some((refused, argument)) = refused_cmd_shim_arg(
                 program,
                 &prepend,
                 &plugin_args,
@@ -1178,7 +1247,7 @@ impl AgentCommandChoice {
             };
             return Err(CmdShimRefusal {
                 shim: shown.to_owned(),
-                character,
+                refused,
                 argument,
                 program_env_var: self.program_env_var,
             });
@@ -1263,12 +1332,14 @@ pub(super) fn plan_launch(
     let legacy_refused = legacy_argument_passing(&shell.program, resolved_program)
         && quoted_args().any(|arg| mangled_by_legacy_parsing(arg));
     // A shell other than cmd hands the arguments to cmd.exe as they are, and
-    // cmd would act on its metacharacters; the direct spawn refuses them.
-    // `agent.program` is checked, not argv's first word, so a program word
-    // typed verbatim that resolves to a batch file counts too.
-    let cmd_refused = family != ShellFamily::Cmd
-        && runs_through_cmd(agent.program)
-        && quoted_args().any(|arg| cmd_shim_refuses(arg).is_some());
+    // cmd would act on its metacharacters; the direct spawn refuses them too.
+    // `^` under CALL and CALL's `/?` matter only for a line that types
+    // `cmd.exe /d /c call …`, not one whose program word is a batch file run
+    // as it is. `agent.program` is checked, not argv's first word, so a
+    // program word typed verbatim that resolves to a batch file counts too.
+    let line_types_cmd = agent.typed.program_word.is_none();
+    let cmd_refused = runs_through_cmd(agent.program)
+        && quoted_args().any(|arg| typed_into_cmd_refuses(family, arg, line_types_cmd));
     let line = typed_command(family, agent.argv, agent.typed)
         .and_then(|command| launch_line(family, agent.cwd, &command))
         .filter(|_| !legacy_refused && !cmd_refused);
@@ -2001,7 +2072,7 @@ mod launch_tests {
     #[test]
     fn a_cmd_run_agent_typed_into_powershell_falls_back_on_a_cmd_metacharacter() {
         for program in [
-            &["cmd.exe", "/d", "/c", r"C:\bin\claude.cmd"][..],
+            &["cmd.exe", "/d", "/c", "call", r"C:\bin\claude.cmd"][..],
             &[r"C:\bin\claude.cmd"],
         ] {
             let mut argv = strings(program);
@@ -2019,6 +2090,56 @@ mod launch_tests {
         assert!(
             typed_line(shell("pwsh.exe", "pwsh"), &exe).is_some(),
             "an .exe agent takes the & as it is"
+        );
+    }
+
+    #[test]
+    fn a_cmd_run_agent_typed_into_cmd_refuses_a_caret() {
+        let argv = strings(&[
+            "cmd.exe",
+            "/d",
+            "/c",
+            "call",
+            r"C:\bin\claude.cmd",
+            "--model",
+            "a^b",
+        ]);
+        assert!(
+            typed_line(shell("cmd.exe", "cmd"), &argv).is_none(),
+            "CALL doubles the ^ even inside the quotes cmd would add"
+        );
+        let exe = strings(&[r"C:\bin\claude.exe", "--model", "a^b"]);
+        assert!(
+            typed_line(shell("cmd.exe", "cmd"), &exe).is_some(),
+            "an .exe agent takes the ^ inside the quotes cmd adds"
+        );
+    }
+
+    #[test]
+    fn a_bare_word_batch_typed_into_cmd_keeps_its_caret_and_help_switch() {
+        let plugin_args = strings(&["--model", "a^b", "why/?"]);
+        let typed = TypedCommand {
+            program_word: Some("mytool"),
+            extra: "",
+            spawn_args: &[],
+        };
+        let batch = AgentLaunch {
+            program: r"C:\tools\mytool.cmd",
+            typed,
+            ..agent(&plugin_args, None)
+        };
+        let launch = plan_launch(true, Some(shell("cmd.exe", "cmd")), batch);
+        let line = match launch {
+            Launch::Direct => None,
+            Launch::InShell(launch) => launch
+                .injectors
+                .first()
+                .and_then(|typed| texts(typed).first().map(|(line, _)| (*line).to_owned())),
+        };
+        assert_eq!(
+            line.as_deref(),
+            Some(r#"cd /d "C:\work\repo" && mytool --model "a^b" why/?"#),
+            "cmd runs the batch file itself, where neither CALL nor cmd acts on the ^ or the /?"
         );
     }
 
@@ -2171,7 +2292,7 @@ mod launch_tests {
                 typed_line(shell("powershell.exe", "powershell"), &argv).is_none(),
                 "Windows PowerShell mangles {arg:?}"
             );
-            let through_cmd = strings(&["cmd.exe", "/d", "/c", r"C:\bin\claude.cmd", arg]);
+            let through_cmd = strings(&["cmd.exe", "/d", "/c", "call", r"C:\bin\claude.cmd", arg]);
             assert!(
                 typed_line(shell("pwsh.exe", "pwsh"), &through_cmd).is_none(),
                 "cmd.exe running the agent mangles {arg:?}"
@@ -2526,6 +2647,7 @@ mod launch_command_tests {
         let shim = vec![
             "/d".to_owned(),
             "/c".to_owned(),
+            "call".to_owned(),
             r"C:\npm\claude.cmd".to_owned(),
         ];
         let plugin_args = vec!["--model".to_owned(), "opus".to_owned(), prompt.to_owned()];
@@ -2541,7 +2663,7 @@ mod launch_command_tests {
         assert_eq!(
             failure.hint.as_deref(),
             Some(
-                "Remove % ! \" ^ & | < >, or point the launch command or RUSTLING_TULIP_CLAUDE at the agent's .exe."
+                "Remove % ! \" ^ & | < > /?, or point the launch command or RUSTLING_TULIP_CLAUDE at the agent's .exe."
             )
         );
         assert!(
@@ -2563,6 +2685,87 @@ mod launch_command_tests {
     }
 
     #[test]
+    fn a_cmd_shim_direct_spawn_refuses_a_bare_help_switch() {
+        let plugin =
+            agent_registry::plugin(&agent_registry::default_agent()).expect("Claude is registered");
+        let chosen =
+            choose_agent_command(plugin, &command("", ""), &no_env).expect("the command splits");
+        let shim = r"C:\Program Files\tool\claude.cmd";
+        let prepend = vec![
+            "/d".to_owned(),
+            "/c".to_owned(),
+            "call".to_owned(),
+            shim.to_owned(),
+        ];
+        for arg in ["/?", "why/?"] {
+            let refusal = chosen
+                .direct_args(
+                    "cmd.exe",
+                    prepend.clone(),
+                    vec!["--".to_owned(), arg.to_owned()],
+                    Some(arg),
+                )
+                .expect_err("CALL would print its help and never start the agent");
+            assert_eq!(
+                refusal.argument, "the initial prompt",
+                "cmd.exe takes CALL's help switch for {arg:?}"
+            );
+            assert_eq!(
+                SpawnFailure::from(refusal).detail,
+                "`claude.cmd` runs through cmd.exe, which would run or rewrite the `/?` in the initial prompt."
+            );
+        }
+        let prompt = "what does /? do";
+        assert!(
+            chosen
+                .direct_args(
+                    "cmd.exe",
+                    prepend,
+                    vec!["--".to_owned(), prompt.to_owned()],
+                    Some(prompt),
+                )
+                .is_ok(),
+            "cmd quotes an argument holding whitespace, so CALL leaves its /? alone"
+        );
+    }
+
+    #[test]
+    fn a_help_switch_beside_a_no_break_space_is_still_refused() {
+        let plugin =
+            agent_registry::plugin(&agent_registry::default_agent()).expect("Claude is registered");
+        let chosen =
+            choose_agent_command(plugin, &command("", ""), &no_env).expect("the command splits");
+        let prepend = vec![
+            "/d".to_owned(),
+            "/c".to_owned(),
+            "call".to_owned(),
+            r"C:\Program Files\tool\claude.cmd".to_owned(),
+        ];
+        let prompt = "why\u{a0}/?";
+        let refusal = chosen
+            .direct_args(
+                "cmd.exe",
+                prepend.clone(),
+                vec!["--".to_owned(), prompt.to_owned()],
+                Some(prompt),
+            )
+            .expect_err("the tracer leaves a no-break space unquoted, so CALL takes the /?");
+        assert_eq!(refusal.argument, "the initial prompt");
+        let prompt = "what does /? do";
+        assert!(
+            chosen
+                .direct_args(
+                    "cmd.exe",
+                    prepend,
+                    vec!["--".to_owned(), prompt.to_owned()],
+                    Some(prompt),
+                )
+                .is_ok(),
+            "a space is one of the characters the tracer quotes on"
+        );
+    }
+
+    #[test]
     fn a_cmd_shim_direct_spawn_takes_a_workspace_prelude() {
         let plugin =
             agent_registry::plugin(&agent_registry::default_agent()).expect("Claude is registered");
@@ -2577,6 +2780,7 @@ mod launch_command_tests {
         let shim = vec![
             "/d".to_owned(),
             "/c".to_owned(),
+            "call".to_owned(),
             r"C:\npm\claude.cmd".to_owned(),
         ];
         assert!(
@@ -2603,7 +2807,12 @@ mod launch_command_tests {
         let chosen =
             choose_agent_command(plugin, &command("", ""), &no_env).expect("the command splits");
         let shim = r"C:\Users\R&D\AppData\Roaming\custom\claude.cmd";
-        let prepend = vec!["/d".to_owned(), "/c".to_owned(), shim.to_owned()];
+        let prepend = vec![
+            "/d".to_owned(),
+            "/c".to_owned(),
+            "call".to_owned(),
+            shim.to_owned(),
+        ];
         let refusal = chosen
             .direct_args(
                 "cmd.exe",
@@ -3391,13 +3600,48 @@ mod tests {
 
         /// A `.cmd` that isn't an npm shim (no sibling `node_modules`)
         /// should return `None` so the caller can fall back to the
-        /// `cmd.exe /d /c <shim>` path.
+        /// `cmd.exe /d /c call <shim>` path.
         #[test]
         fn non_npm_shim_returns_none() {
             let scratch = Scratch::new("non-npm");
             let shim = scratch.path().join("randomtool.cmd");
             touch(&shim);
             assert!(npm_shim_to_native_program(&shim).is_none());
+        }
+
+        /// A `.cmd` the resolver cannot unwrap runs through cmd.exe, which
+        /// strips the first and last quote of a `/c` line holding more than one
+        /// quoted string (RT-2252): the batch file must still start, and get a
+        /// quoted argument whole, when its own path holds a space.
+        #[test]
+        fn a_cmd_fallback_in_a_folder_with_a_space_takes_a_quoted_argument() {
+            let scratch = Scratch::new("cmd-fallback");
+            let dir = scratch.path().join("has space");
+            fs::create_dir_all(&dir).unwrap();
+            let shim = dir.join("echoargs.cmd");
+            let out = dir.join("out.txt");
+            fs::write(&shim, "@echo off\r\n>\"%RT_ECHO_OUT%\" echo [%*]\r\n").unwrap();
+
+            let (program, prepend) = super::super::resolve_agent_program(shim.to_str().unwrap());
+            let status = std::process::Command::new(&program)
+                .args(&prepend)
+                .args([
+                    "--append-system-prompt",
+                    "You are in a workspace",
+                    "--model",
+                    "opus",
+                ])
+                .env("RT_ECHO_OUT", &out)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            let echoed = fs::read_to_string(&out).unwrap_or_default();
+            assert_eq!(
+                echoed.trim_end(),
+                r#"[--append-system-prompt "You are in a workspace" --model opus]"#,
+                "cmd.exe ran {program} {prepend:?} and exited {status}"
+            );
         }
     }
 }
