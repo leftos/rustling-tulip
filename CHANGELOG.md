@@ -4,6 +4,11 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- On Windows, a session's past conversations, slash commands and Claude settings come from the same Claude folder its logins and folder trust use.
+- The app picks Claude's account file the way Claude Code does when a `.config.json` is empty or its name's case differs.
+
 ## v0.19.1-alpha
 
 ### Highlights

@@ -6,10 +6,11 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use agent_api::{CatalogContext, CatalogEntry, CatalogKind, CatalogSource};
+use agent_api::{CatalogContext, CatalogEntry, CatalogKind, CatalogSource, ResolvedRows};
+use claude_accounts::resolve_config_home;
 use tracing::debug;
 
-use crate::transcripts::{CONFIG_DIR_VAR, home_from_config_dir};
+use crate::home;
 
 /// The most entries a catalog answers.
 const MAX_ENTRIES: usize = 500;
@@ -88,16 +89,16 @@ const BUILT_INS: [(&str, &str, bool); 23] = [
 /// The commands and skills `ctx`'s session can invoke, sorted by name.
 pub(crate) fn catalog(ctx: &CatalogContext<'_>) -> Vec<CatalogEntry> {
     catalog_from(
-        std::env::var_os(CONFIG_DIR_VAR),
+        |name: &str| std::env::var_os(name),
         ctx.home.map(Path::to_path_buf),
         ctx.roots,
     )
 }
 
-/// [`catalog`] from the `CLAUDE_CONFIG_DIR` value `env` and the home folder
-/// `home`, over `roots`.
+/// [`catalog`] from the process environment `env` and the OS home folder `home`, over `roots`. The user's
+/// entries come from Claude Code's config home ([`resolve_config_home`]); a relative `CLAUDE_CONFIG_DIR` gives none.
 fn catalog_from(
-    env: Option<OsString>,
+    env: impl Fn(&str) -> Option<OsString>,
     home: Option<PathBuf>,
     roots: &[PathBuf],
 ) -> Vec<CatalogEntry> {
@@ -106,13 +107,17 @@ fn catalog_from(
 
 /// [`catalog_from`], reading each `.claude` folder with `budget`.
 fn catalog_with(
-    env: Option<OsString>,
+    env: impl Fn(&str) -> Option<OsString>,
     home: Option<PathBuf>,
     roots: &[PathBuf],
     budget: Budget,
 ) -> Vec<CatalogEntry> {
     let mut entries = built_ins();
-    if let Some(config) = home_from_config_dir(env, home) {
+    let rows = ResolvedRows::default();
+    let config = home::child_env_with(&rows, env)
+        .ok()
+        .and_then(|env| resolve_config_home(env, || home));
+    if let Some(config) = config {
         read(&config, &CatalogSource::User, budget, &mut entries);
     }
     for root in roots {
@@ -549,6 +554,17 @@ mod tests {
     use std::path::{Path, PathBuf};
     use uuid::Uuid;
 
+    /// An environment with no variable set.
+    fn no_env(_: &str) -> Option<OsString> {
+        None
+    }
+
+    /// An environment whose only variable is `CLAUDE_CONFIG_DIR`, set to `dir`.
+    fn config_dir_env(dir: impl Into<OsString>) -> impl Fn(&str) -> Option<OsString> {
+        let dir = dir.into();
+        move |name: &str| (name == "CLAUDE_CONFIG_DIR").then(|| dir.clone())
+    }
+
     /// RAII scratch folder under the OS temp root. Drop removes the tree.
     struct Scratch {
         path: PathBuf,
@@ -653,7 +669,7 @@ mod tests {
             "home/.claude/commands/unclosed.md",
             "---\ndescription: never closed\n",
         );
-        let entries = catalog_from(None, Some(scratch.home()), &[scratch.path().join("repo")]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[scratch.path().join("repo")]);
 
         let deploy = find(&entries, "deploy");
         assert_eq!(deploy.source, CatalogSource::User);
@@ -683,7 +699,7 @@ mod tests {
             "home/.claude/commands/git/tag/annotate.md",
             "Annotate a tag.\n",
         );
-        let entries = catalog_from(None, Some(scratch.home()), &[]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[]);
 
         assert_eq!(
             find(&entries, "git:release").description.as_deref(),
@@ -711,7 +727,7 @@ mod tests {
             "repo/.claude/skills/deploy/SKILL.md",
             "---\nname: ship\ndescription: Ship the release.\n---\n",
         );
-        let entries = catalog_from(None, Some(scratch.home()), &[scratch.path().join("repo")]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[scratch.path().join("repo")]);
 
         let retro = find(&entries, "retro");
         assert_eq!(retro.kind, CatalogKind::Skill);
@@ -740,7 +756,7 @@ mod tests {
             "repo/.claude/skills/deploy/SKILL.md",
             "---\ndescription: Skill deploy.\n---\n",
         );
-        let entries = catalog_from(None, Some(scratch.home()), &[scratch.path().join("repo")]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[scratch.path().join("repo")]);
 
         let review = find(&entries, "review");
         assert_eq!(review.source, CatalogSource::Project);
@@ -773,7 +789,7 @@ mod tests {
 
     #[test]
     fn catalog_flags_overlay_built_ins_as_opening_the_terminal() {
-        let entries = catalog_from(None, None, &[]);
+        let entries = catalog_from(no_env, None, &[]);
         assert_eq!(entries.len(), BUILT_INS.len());
 
         let in_terminal = [
@@ -861,7 +877,7 @@ mod tests {
         fs::create_dir_all(scratch.path().join("home/.claude/commands/notes.md"))
             .expect("create a folder named like a command");
         let entries = catalog_from(
-            None,
+            no_env,
             Some(scratch.home()),
             &[scratch.path().join("also-absent")],
         );
@@ -872,7 +888,7 @@ mod tests {
         assert_eq!(entries.len(), BUILT_INS.len() + 1);
 
         let absent = catalog_from(
-            Some(OsString::from(scratch.path().join("absent"))),
+            config_dir_env(scratch.path().join("absent")),
             None,
             &[scratch.path().join("also-absent")],
         );
@@ -887,7 +903,7 @@ mod tests {
         let roots: &[PathBuf] = &[];
 
         let overridden = catalog_from(
-            Some(OsString::from(scratch.path().join("override"))),
+            config_dir_env(scratch.path().join("override")),
             Some(scratch.home()),
             roots,
         );
@@ -897,12 +913,29 @@ mod tests {
         );
         assert!(!overridden.iter().any(|entry| entry.name == "from-home"));
 
-        let empty = catalog_from(Some(OsString::new()), Some(scratch.home()), roots);
+        let empty = catalog_from(config_dir_env(""), Some(scratch.home()), roots);
         assert_eq!(
             find(&empty, "from-home").description.as_deref(),
             Some("Home.")
         );
         assert!(!empty.iter().any(|entry| entry.name == "from-override"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn catalog_reads_user_profile_s_claude_folder() {
+        let scratch = Scratch::new("profile");
+        scratch.write("profile/.claude/commands/from-profile.md", "Profile.\n");
+        scratch.write("home/.claude/commands/from-home.md", "Home.\n");
+        let profile = scratch.path().join("profile").into_os_string();
+        let env = move |name: &str| (name == "USERPROFILE").then(|| profile.clone());
+        let entries = catalog_from(env, Some(scratch.home()), &[]);
+
+        assert_eq!(
+            find(&entries, "from-profile").description.as_deref(),
+            Some("Profile.")
+        );
+        assert!(!entries.iter().any(|entry| entry.name == "from-home"));
     }
 
     #[test]
@@ -916,7 +949,7 @@ mod tests {
             "home/.claude/commands/a/b/c/d/e/deeper.md",
             "Five folders down.\n",
         );
-        let entries = catalog_from(None, Some(scratch.home()), &[]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[]);
 
         assert!(entries.iter().any(|entry| entry.name == "a:b:c:d:deep"));
         assert!(!entries.iter().any(|entry| entry.name == "a:b:c:d:e:deeper"));
@@ -928,7 +961,7 @@ mod tests {
         scratch.write("home/.claude/commands/loop.md", "Loop.\n");
         let commands = scratch.path().join("home/.claude/commands");
         link_dir(&commands, &commands.join("self"));
-        let entries = catalog_from(None, Some(scratch.home()), &[]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[]);
 
         assert_eq!(
             entries
@@ -952,7 +985,7 @@ mod tests {
             scratch.write(&format!("repo/.claude/commands/two-{index}.md"), "Body.\n");
         }
         let entries = catalog_with(
-            None,
+            no_env,
             Some(scratch.home()),
             &[scratch.path().join("repo")],
             Budget {
@@ -1001,7 +1034,7 @@ mod tests {
         let scratch = Scratch::new("not-a-file");
         let folder = scratch.path().join("home/.claude/commands/x.md");
         fs::create_dir_all(&folder).expect("create a folder named like a command");
-        let entries = catalog_from(None, Some(scratch.home()), &[]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[]);
 
         assert!(!entries.iter().any(|entry| entry.name == "x"));
         assert_eq!(entries.len(), BUILT_INS.len());
@@ -1014,7 +1047,7 @@ mod tests {
             "home/.claude/commands/bom.md",
             "\u{feff}---\ndescription: Written by PowerShell\n---\n\nBody.\n",
         );
-        let entries = catalog_from(None, Some(scratch.home()), &[]);
+        let entries = catalog_from(no_env, Some(scratch.home()), &[]);
 
         assert_eq!(
             find(&entries, "bom").description.as_deref(),

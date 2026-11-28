@@ -324,24 +324,48 @@ const CUSTOM_OAUTH_VAR: &str = "CLAUDE_CODE_CUSTOM_OAUTH_URL";
 const USER_PROFILE_VAR: &str = "USERPROFILE";
 
 /// Claude Code's config home and global config as Claude Code finds them, from `env`, the environment it runs with,
-/// `os_home`, the OS's home folder, and `has_content`, whether a file exists and is not empty ([`file_has_content`] on
-/// disk). An empty variable counts as unset.
+/// `os_home`, the OS's home folder, `probe`, what a path is ([`probe_disk`] on disk; `None` when it cannot be
+/// stat'ed), and `listed`, whether a file's exact name is in its folder's listing ([`name_listed`] on disk). An empty
+/// variable counts as unset.
 ///
 /// - The config home is `CLAUDE_CONFIG_DIR` when it is set, else `<home>/.claude`, where home is `USERPROFILE` on
-///   Windows when it is set, else `os_home`. With `CLAUDE_CONFIG_DIR` set neither `USERPROFILE` nor `os_home` is
-///   consulted, and `has_content` is only asked about a file inside it.
-/// - The global config is `<config home>/.config.json` when that file is not empty, else `.claude.json` in
-///   `CLAUDE_CONFIG_DIR`, or in home when it is unset; `.claude-custom-oauth.json` in its place when
-///   `CLAUDE_CODE_CUSTOM_OAUTH_URL` is set.
+///   Windows when it is set, else `os_home` ([`resolve_config_home`]). With `CLAUDE_CONFIG_DIR` set neither
+///   `USERPROFILE` nor `os_home` is consulted, and `probe` and `listed` are only asked about files inside it.
+/// - The global config is `<config home>/.config.json` or `.claude.json` in `CLAUDE_CONFIG_DIR`, or in home when it
+///   is unset (`.claude-custom-oauth.json` in its place when `CLAUDE_CODE_CUSTOM_OAUTH_URL` is set), by Claude Code's
+///   rule: `.config.json` is a candidate when it is a file holding at least one byte or writable. A candidate wins
+///   when `.claude.json` cannot be stat'ed; an empty one loses to an existing `.claude.json`; a non-empty one wins when
+///   `.claude.json` is not a file or is empty, and otherwise unless its folder's listing lacks its exact name.
 ///
 /// The config lock follows the chosen file ([`ClaudePaths::config_lock`]). The live login is kept in the live
 /// credential file ([`LiveStore::File`]). `None` when no home is found.
 pub fn resolve_claude_paths(
     env: impl Fn(&str) -> Option<OsString>,
     os_home: impl FnOnce() -> Option<PathBuf>,
-    has_content: impl Fn(&Path) -> bool,
+    probe: impl Fn(&Path) -> Option<FileFacts>,
+    listed: impl Fn(&Path) -> Option<bool>,
 ) -> Option<ClaudePaths> {
-    resolve_paths_on(cfg!(windows), env, os_home, has_content)
+    resolve_paths_on(cfg!(windows), env, os_home, probe, listed)
+}
+
+/// Claude Code's config home as [`resolve_claude_paths`] finds it, from `env` and `os_home` alone: no file is
+/// read. `None` when no home is found.
+pub fn resolve_config_home(
+    env: impl Fn(&str) -> Option<OsString>,
+    os_home: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    config_home_on(cfg!(windows), env, os_home).map(|(home, _)| home)
+}
+
+/// What a probe saw at a path: whether it is a file, its length, and whether it is writable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFacts {
+    /// Whether the path is a file.
+    pub is_file: bool,
+    /// Its length in bytes.
+    pub len: u64,
+    /// Whether it may be written: on Windows not read-only, on Unix any write bit set.
+    pub writable: bool,
 }
 
 /// [`resolve_claude_paths`] with `windows` saying whether `USERPROFILE` is read.
@@ -349,34 +373,89 @@ fn resolve_paths_on(
     windows: bool,
     env: impl Fn(&str) -> Option<OsString>,
     os_home: impl FnOnce() -> Option<PathBuf>,
-    has_content: impl Fn(&Path) -> bool,
+    probe: impl Fn(&Path) -> Option<FileFacts>,
+    listed: impl Fn(&Path) -> Option<bool>,
 ) -> Option<ClaudePaths> {
-    let set = |name: &str| env(name).filter(|value| !value.is_empty());
-    let (config_home, config_folder) = if let Some(dir) = set(CONFIG_DIR_VAR) {
-        let dir = PathBuf::from(dir);
-        (dir.clone(), dir)
-    } else {
-        let profile = if windows { set(USER_PROFILE_VAR) } else { None };
-        let home = profile.map(PathBuf::from).or_else(os_home)?;
-        (home.join(".claude"), home)
-    };
-    let legacy = config_home.join(".config.json");
-    if has_content(&legacy) {
-        return Some(ClaudePaths::new(config_home, legacy));
-    }
-    let suffix = if set(CUSTOM_OAUTH_VAR).is_some() {
+    let (config_home, config_folder) = config_home_on(windows, &env, os_home)?;
+    let suffix = if env(CUSTOM_OAUTH_VAR).is_some_and(|value| !value.is_empty()) {
         "-custom-oauth"
     } else {
         ""
     };
-    let global_config = config_folder.join(format!(".claude{suffix}.json"));
+    let legacy = config_home.join(".config.json");
+    let claude = config_folder.join(format!(".claude{suffix}.json"));
+    let global_config = pick_global_config(legacy, claude, probe, listed);
     Some(ClaudePaths::new(config_home, global_config))
 }
 
-/// Whether `path` is a file holding at least one byte.
+/// The config home and the folder that holds `.claude.json`: `CLAUDE_CONFIG_DIR` for both when it is set, else
+/// `<home>/.claude` and home, where home is `USERPROFILE` when `windows` and it is set, else `os_home`.
+fn config_home_on(
+    windows: bool,
+    env: impl Fn(&str) -> Option<OsString>,
+    os_home: impl FnOnce() -> Option<PathBuf>,
+) -> Option<(PathBuf, PathBuf)> {
+    let set = |name: &str| env(name).filter(|value| !value.is_empty());
+    if let Some(dir) = set(CONFIG_DIR_VAR) {
+        let dir = PathBuf::from(dir);
+        return Some((dir.clone(), dir));
+    }
+    let profile = if windows { set(USER_PROFILE_VAR) } else { None };
+    let home = profile.map(PathBuf::from).or_else(os_home)?;
+    Some((home.join(".claude"), home))
+}
+
+/// Claude Code's pick between `legacy` (`.config.json`) and `claude` (`.claude.json`), the rule
+/// [`resolve_claude_paths`] states. `listed` is asked only when both are non-empty files.
+fn pick_global_config(
+    legacy: PathBuf,
+    claude: PathBuf,
+    probe: impl Fn(&Path) -> Option<FileFacts>,
+    listed: impl Fn(&Path) -> Option<bool>,
+) -> PathBuf {
+    let candidate =
+        probe(&legacy).filter(|facts| facts.is_file && (facts.len > 0 || facts.writable));
+    let Some(legacy_facts) = candidate else {
+        return claude;
+    };
+    let Some(claude_facts) = probe(&claude) else {
+        return legacy;
+    };
+    if legacy_facts.len == 0 {
+        return claude;
+    }
+    if !claude_facts.is_file || claude_facts.len == 0 || listed(&legacy) != Some(false) {
+        return legacy;
+    }
+    claude
+}
+
+/// What `path` is on disk, `None` when it cannot be stat'ed for any reason.
 #[must_use]
-pub fn file_has_content(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+pub fn probe_disk(path: &Path) -> Option<FileFacts> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileFacts {
+        is_file: meta.is_file(),
+        len: meta.len(),
+        writable: !meta.permissions().readonly(),
+    })
+}
+
+/// Whether `path`'s folder lists its exact name, compared case-sensitively: `Some(false)` when it does not or the
+/// folder is not found, `None` on any other listing error or a path with no file name. An entry that cannot be read
+/// is skipped.
+#[must_use]
+pub fn name_listed(path: &Path) -> Option<bool> {
+    let name = path.file_name()?;
+    let folder = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match fs::read_dir(folder) {
+        Ok(entries) => Some(entries.flatten().any(|entry| entry.file_name() == name)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// `<parent>/<name>.lock` for `<parent>/<name>`, a trailing separator ignored.
@@ -397,7 +476,7 @@ fn sibling_lock(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     /// An absolute folder on this platform.
     fn absolute(name: &str) -> PathBuf {
@@ -415,19 +494,194 @@ mod tests {
         }
     }
 
-    /// The paths resolved on Windows from `pairs`, an OS home of `os`, and the files in `full` the only ones with
-    /// content.
+    /// A writable file of `len` bytes.
+    fn file(len: u64) -> FileFacts {
+        FileFacts {
+            is_file: true,
+            len,
+            writable: true,
+        }
+    }
+
+    /// A read-only file of `len` bytes.
+    fn read_only(len: u64) -> FileFacts {
+        FileFacts {
+            writable: false,
+            ..file(len)
+        }
+    }
+
+    /// A folder.
+    fn folder() -> FileFacts {
+        FileFacts {
+            is_file: false,
+            len: 0,
+            writable: true,
+        }
+    }
+
+    /// The facts of `path` in `facts`, `None` (cannot stat) for any path not in it.
+    fn probe_of(facts: &[(PathBuf, FileFacts)]) -> impl Fn(&Path) -> Option<FileFacts> + '_ {
+        move |path| {
+            facts
+                .iter()
+                .find(|(known, _)| known == path)
+                .map(|(_, facts)| *facts)
+        }
+    }
+
+    /// The paths resolved on Windows from `pairs`, an OS home of `os`, the files in `facts` the only ones
+    /// that can be stat'ed, and every probed file listed in its folder.
     fn resolve(
         pairs: &[(&'static str, PathBuf)],
         os: &str,
-        full: &[PathBuf],
+        facts: &[(PathBuf, FileFacts)],
     ) -> Option<ClaudePaths> {
         resolve_paths_on(
             true,
             env_of(pairs),
             || Some(absolute(os)),
-            |path| full.iter().any(|file| file == path),
+            probe_of(facts),
+            |_| Some(true),
         )
+    }
+
+    /// Which file [`pick_global_config`] picks for a `.config.json` of `config_json` and a `.claude.json` of
+    /// `claude_json` (`None`: cannot stat), its folder's listing answering `listing`, and whether the listing
+    /// was asked.
+    fn pick(
+        config_json: Option<FileFacts>,
+        claude_json: Option<FileFacts>,
+        listing: Option<bool>,
+    ) -> (&'static str, bool) {
+        let dir = absolute("cfg");
+        let (legacy, claude) = (dir.join(".config.json"), dir.join(".claude.json"));
+        let asked = Cell::new(false);
+        let chosen = pick_global_config(
+            legacy.clone(),
+            claude.clone(),
+            |path| {
+                if path == legacy {
+                    config_json
+                } else if path == claude {
+                    claude_json
+                } else {
+                    None
+                }
+            },
+            |path| {
+                assert_eq!(path, legacy, "the listing was asked about another file");
+                asked.set(true);
+                listing
+            },
+        );
+        let name = if chosen == legacy {
+            ".config.json"
+        } else if chosen == claude {
+            ".claude.json"
+        } else {
+            "another file"
+        };
+        (name, asked.get())
+    }
+
+    #[test]
+    fn global_config_row1_neither_file_found_names_claude_json() {
+        assert_eq!(pick(None, None, None), (".claude.json", false));
+    }
+
+    #[test]
+    fn global_config_row2_a_missing_config_json_names_claude_json() {
+        assert_eq!(pick(None, Some(file(5)), None), (".claude.json", false));
+    }
+
+    #[test]
+    fn global_config_row3_an_empty_writable_config_json_wins_when_claude_json_is_missing() {
+        assert_eq!(pick(Some(file(0)), None, None), (".config.json", false));
+    }
+
+    #[test]
+    fn global_config_row4_an_empty_read_only_config_json_loses_to_a_missing_claude_json() {
+        assert_eq!(
+            pick(Some(read_only(0)), None, None),
+            (".claude.json", false)
+        );
+    }
+
+    #[test]
+    fn global_config_row5_an_empty_config_json_loses_to_a_non_empty_claude_json() {
+        assert_eq!(
+            pick(Some(file(0)), Some(file(5)), None),
+            (".claude.json", false)
+        );
+    }
+
+    #[test]
+    fn global_config_row6_an_empty_config_json_loses_to_an_empty_claude_json() {
+        assert_eq!(
+            pick(Some(file(0)), Some(file(0)), None),
+            (".claude.json", false)
+        );
+    }
+
+    #[test]
+    fn global_config_row7_a_non_empty_config_json_wins_when_claude_json_is_missing() {
+        assert_eq!(pick(Some(file(5)), None, None), (".config.json", false));
+        assert_eq!(
+            pick(Some(read_only(5)), None, None),
+            (".config.json", false)
+        );
+    }
+
+    #[test]
+    fn global_config_row8_a_non_empty_config_json_beats_an_empty_claude_json() {
+        assert_eq!(
+            pick(Some(file(5)), Some(file(0)), Some(false)),
+            (".config.json", false)
+        );
+    }
+
+    #[test]
+    fn global_config_row9_a_non_empty_config_json_beats_a_claude_json_folder() {
+        assert_eq!(
+            pick(Some(file(5)), Some(folder()), Some(false)),
+            (".config.json", false)
+        );
+    }
+
+    #[test]
+    fn global_config_row10_a_listed_non_empty_config_json_beats_a_non_empty_claude_json() {
+        assert_eq!(
+            pick(Some(file(5)), Some(file(5)), Some(true)),
+            (".config.json", true)
+        );
+    }
+
+    #[test]
+    fn global_config_row11_an_unlisted_config_json_loses_to_a_non_empty_claude_json() {
+        assert_eq!(
+            pick(Some(file(5)), Some(file(5)), Some(false)),
+            (".claude.json", true)
+        );
+    }
+
+    #[test]
+    fn global_config_row12_a_listing_error_keeps_a_non_empty_config_json() {
+        assert_eq!(
+            pick(Some(file(5)), Some(file(5)), None),
+            (".config.json", true)
+        );
+    }
+
+    #[test]
+    fn global_config_row13_a_config_json_folder_names_claude_json() {
+        for claude_json in [None, Some(file(0)), Some(file(5)), Some(folder())] {
+            assert_eq!(
+                pick(Some(folder()), claude_json, Some(true)),
+                (".claude.json", false),
+                "{claude_json:?}"
+            );
+        }
     }
 
     #[test]
@@ -463,7 +717,10 @@ mod tests {
         let paths = resolve(
             &[(CONFIG_DIR_VAR, dir.clone())],
             "os",
-            &[dir.join(".config.json"), dir.join(".claude.json")],
+            &[
+                (dir.join(".config.json"), file(5)),
+                (dir.join(".claude.json"), file(5)),
+            ],
         );
         assert_eq!(
             paths,
@@ -477,7 +734,10 @@ mod tests {
         let paths = resolve(
             &[(CONFIG_DIR_VAR, dir.clone())],
             "os",
-            &[dir.join(".claude.json")],
+            &[
+                (dir.join(".config.json"), file(0)),
+                (dir.join(".claude.json"), file(5)),
+            ],
         );
         assert_eq!(
             paths,
@@ -505,7 +765,7 @@ mod tests {
         let paths = resolve(
             &[(USER_PROFILE_VAR, profile.clone())],
             "os",
-            std::slice::from_ref(&legacy),
+            &[(legacy.clone(), file(5))],
         );
         assert_eq!(
             paths,
@@ -534,7 +794,13 @@ mod tests {
     fn off_windows_user_profile_is_ignored() {
         let os = absolute("os");
         let pairs = [(USER_PROFILE_VAR, absolute("profile"))];
-        let paths = resolve_paths_on(false, env_of(&pairs), || Some(os.clone()), |_| false);
+        let paths = resolve_paths_on(
+            false,
+            env_of(&pairs),
+            || Some(os.clone()),
+            |_| None,
+            |_| Some(true),
+        );
         assert_eq!(
             paths,
             Some(ClaudePaths::new(
@@ -545,23 +811,104 @@ mod tests {
     }
 
     #[test]
+    fn resolve_config_home_is_the_resolvers_config_home() {
+        let dir = absolute("cfg");
+        let profile = absolute("profile");
+        let os = absolute("os");
+        let cases = [
+            (vec![(CONFIG_DIR_VAR, dir.clone())], Some(dir.clone())),
+            (
+                vec![(CONFIG_DIR_VAR, PathBuf::new())],
+                Some(os.join(".claude")),
+            ),
+            (vec![], Some(os.join(".claude"))),
+        ];
+        for (pairs, expected) in cases {
+            assert_eq!(
+                resolve_config_home(env_of(&pairs), || Some(os.clone())),
+                expected,
+                "{pairs:?}"
+            );
+        }
+        assert_eq!(resolve_config_home(env_of(&[]), || None), None);
+        let with_profile = [(USER_PROFILE_VAR, profile.clone())];
+        let expected = if cfg!(windows) {
+            profile.join(".claude")
+        } else {
+            os.join(".claude")
+        };
+        assert_eq!(
+            resolve_config_home(env_of(&with_profile), || Some(os.clone())),
+            Some(expected)
+        );
+    }
+
+    /// A scratch folder named for this process and `label`, made empty.
     #[expect(
         clippy::expect_used,
         reason = "a test fails loudly on a broken scratch dir"
     )]
-    fn file_has_content_needs_a_file_of_at_least_one_byte() {
-        let dir = std::env::temp_dir().join(format!("rt-paths-content-{}", std::process::id()));
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rt-paths-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create the scratch dir");
-        let (empty, one, missing) = (dir.join("empty"), dir.join("one"), dir.join("missing"));
+        dir
+    }
+
+    #[test]
+    #[expect(
+        clippy::expect_used,
+        reason = "a test fails loudly on a broken scratch dir"
+    )]
+    fn probe_disk_reports_kind_length_and_write_access() {
+        let dir = scratch("probe");
+        let (empty, one, locked, missing) = (
+            dir.join("empty"),
+            dir.join("one"),
+            dir.join("locked"),
+            dir.join("missing"),
+        );
         fs::write(&empty, b"").expect("write the empty file");
         fs::write(&one, b"x").expect("write the one-byte file");
+        fs::write(&locked, b"").expect("write the read-only file");
+        let writable = fs::metadata(&locked)
+            .expect("stat the read-only file")
+            .permissions();
+        let mut locked_perms = writable.clone();
+        locked_perms.set_readonly(true);
+        fs::set_permissions(&locked, locked_perms).expect("make the file read-only");
+        let seen = [
+            probe_disk(&empty),
+            probe_disk(&one),
+            probe_disk(&locked),
+            probe_disk(&missing),
+        ];
+        let folder = probe_disk(&dir).map(|facts| facts.is_file);
+        let _ = fs::set_permissions(&locked, writable);
+        let _ = fs::remove_dir_all(&dir);
+        let [empty, one, locked, missing] = seen;
+        assert_eq!(empty, Some(file(0)));
+        assert_eq!(one, Some(file(1)));
+        assert_eq!(locked, Some(read_only(0)));
+        assert_eq!(missing, None);
+        assert_eq!(folder, Some(false));
+    }
+
+    #[test]
+    #[expect(
+        clippy::expect_used,
+        reason = "a test fails loudly on a broken scratch dir"
+    )]
+    fn name_listed_needs_the_exact_name_in_the_folder() {
+        let dir = scratch("listed");
+        fs::write(dir.join("Probe.json"), b"{}").expect("write the listed file");
         let seen = (
-            file_has_content(&empty),
-            file_has_content(&one),
-            file_has_content(&missing),
+            name_listed(&dir.join("Probe.json")),
+            name_listed(&dir.join("probe.json")),
+            name_listed(&dir.join("gone").join("Probe.json")),
         );
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(seen, (false, true, false));
+        assert_eq!(seen, (Some(true), Some(false), Some(false)));
     }
 
     #[test]
@@ -573,7 +920,7 @@ mod tests {
         let legacy = resolve(
             &[(CONFIG_DIR_VAR, dir.clone())],
             "os",
-            &[dir.join(".config.json")],
+            &[(dir.join(".config.json"), file(5))],
         )
         .map(|paths| paths.config_lock());
         assert_eq!(legacy, Some(dir.join(".config.json.lock")));
@@ -601,12 +948,16 @@ mod tests {
             },
             |path| {
                 probed.borrow_mut().push(path.to_path_buf());
-                false
+                Some(file(5))
+            },
+            |path| {
+                probed.borrow_mut().push(path.to_path_buf());
+                Some(true)
             },
         );
         assert_eq!(
             paths,
-            Some(ClaudePaths::new(dir.clone(), dir.join(".claude.json")))
+            Some(ClaudePaths::new(dir.clone(), dir.join(".config.json")))
         );
         assert!(
             !asked.borrow().iter().any(|name| name == USER_PROFILE_VAR),
@@ -614,9 +965,11 @@ mod tests {
             asked.borrow()
         );
         assert!(!*os_home_read.borrow(), "the OS home was read");
-        assert!(
-            !probed.borrow().is_empty(),
-            "the config dir's .config.json was not probed"
+        assert_eq!(
+            probed.borrow().len(),
+            3,
+            "both files were not stat'ed and the folder listed: {:?}",
+            probed.borrow()
         );
         assert!(
             probed.borrow().iter().all(|path| path.starts_with(&dir)),

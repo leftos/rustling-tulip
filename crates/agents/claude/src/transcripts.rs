@@ -11,9 +11,10 @@ use std::fs::{self, DirEntry, File};
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use crate::home;
 use agent_api::{ConversationQuery, FoundConversation, ResolvedRows, is_plain_id};
 use chrono::{DateTime, Utc};
-use directories::UserDirs;
+use claude_accounts::resolve_config_home;
 use serde_json::Value;
 use tracing::debug;
 
@@ -50,40 +51,23 @@ fn find_in(claude_home: &Path, query: &ConversationQuery<'_>) -> Vec<FoundConver
     }
 }
 
-/// Claude Code's home for a session whose rows are `rows`, as its child sees
-/// it: the last `CLAUDE_CONFIG_DIR` row when the rows name one, else the
-/// daemon's; `<home>/.claude` when that is unset or empty. Empty rows give
-/// the daemon's own Claude home.
+/// Claude Code's config home for a session whose rows are `rows`, as its child sees it: the
+/// resolver's config home ([`resolve_config_home`]) in the child's environment ([`home::child_env`]),
+/// so `CLAUDE_CONFIG_DIR` when set, else `<home>/.claude` with home `USERPROFILE` on Windows when set, else the OS
+/// home. Empty rows give the daemon's own config home. `None` when no home is found or `CLAUDE_CONFIG_DIR` is
+/// relative.
 pub(crate) fn claude_home(rows: &ResolvedRows) -> Option<PathBuf> {
-    let home = UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
-    claude_home_from(rows, std::env::var_os(CONFIG_DIR_VAR), home)
+    claude_home_with(rows, |name: &str| std::env::var_os(name), home::os_home)
 }
 
-fn claude_home_from(
+/// [`claude_home`] over the daemon's `process` environment and the OS home `os_home`.
+fn claude_home_with(
     rows: &ResolvedRows,
-    env: Option<OsString>,
-    home: Option<PathBuf>,
+    process: impl Fn(&str) -> Option<OsString>,
+    os_home: impl FnOnce() -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    // A row replaces the daemon's variable in the child's environment, even
-    // when it is empty.
-    let config_dir = match rows.get(CONFIG_DIR_VAR) {
-        Some(row) => Some(OsString::from(row)),
-        None => env,
-    };
-    home_from_config_dir(config_dir, home)
-}
-
-/// Claude Code's home from a `CLAUDE_CONFIG_DIR` value `config_dir`: that
-/// folder when it is set and not empty, else `<home>/.claude`, `None` when
-/// neither is known.
-pub(crate) fn home_from_config_dir(
-    config_dir: Option<OsString>,
-    home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    match config_dir {
-        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => home.map(|home| home.join(".claude")),
-    }
+    let env = home::child_env_with(rows, process).ok()?;
+    resolve_config_home(env, os_home)
 }
 
 /// The folder name Claude Code files a working directory's transcripts under:
@@ -367,7 +351,7 @@ fn tidy_title(raw: &str) -> Option<String> {
 )]
 mod tests {
     use super::{
-        candidates, claude_home_from, encode_project_dir, find_in, known_conversation, project_dir,
+        candidates, claude_home_with, encode_project_dir, find_in, known_conversation, project_dir,
         subagent_transcript_path, subagents_dir, transcript_exists, transcript_path,
     };
     use agent_api::{ConversationQuery, FoundConversation, ResolvedRows};
@@ -468,41 +452,61 @@ mod tests {
         assert_eq!(encode_project_dir(r"\\host\share\x"), "--host-share-x");
     }
 
-    #[test]
-    fn claude_home_prefers_config_dir_then_home() {
-        let no_rows = ResolvedRows::default();
-        let home = Some(PathBuf::from("/home/u"));
-        assert_eq!(
-            claude_home_from(&no_rows, Some(OsString::from("/cfg")), home.clone()),
-            Some(PathBuf::from("/cfg"))
-        );
-        assert_eq!(
-            claude_home_from(&no_rows, None, home.clone()),
-            Some(Path::new("/home/u").join(".claude"))
-        );
-        assert_eq!(
-            claude_home_from(&no_rows, Some(OsString::new()), home),
-            Some(Path::new("/home/u").join(".claude")),
-            "an empty CLAUDE_CONFIG_DIR counts as unset"
-        );
-        assert_eq!(claude_home_from(&no_rows, None, None), None);
+    /// An absolute folder on this platform.
+    fn absolute(name: &str) -> PathBuf {
+        let root = if cfg!(windows) { r"X:\" } else { "/" };
+        Path::new(root).join(name)
+    }
+
+    /// A process environment of `pairs`, every other variable unset.
+    fn process_of<'a>(
+        pairs: &'a [(&'static str, PathBuf)],
+    ) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.clone().into_os_string())
+        }
+    }
+
+    /// Rows that set `CLAUDE_CONFIG_DIR` to `dir`.
+    fn config_dir_row(dir: &str) -> ResolvedRows {
+        ResolvedRows::new(vec![("CLAUDE_CONFIG_DIR".to_string(), dir.to_string())])
     }
 
     #[test]
-    fn a_session_config_dir_row_beats_the_environment() {
+    fn claude_home_with_takes_the_process_config_dir_then_the_os_home() {
+        let no_rows = ResolvedRows::default();
+        let cfg = absolute("cfg");
+        let os = absolute("os");
+        let process = [("CLAUDE_CONFIG_DIR", cfg.clone())];
+        assert_eq!(
+            claude_home_with(&no_rows, process_of(&process), || Some(os.clone())),
+            Some(cfg)
+        );
+        assert_eq!(
+            claude_home_with(&no_rows, process_of(&[]), || Some(os.clone())),
+            Some(os.join(".claude"))
+        );
+        assert_eq!(claude_home_with(&no_rows, process_of(&[]), || None), None);
+    }
+
+    #[test]
+    fn claude_home_with_a_config_dir_row_beats_the_process_value() {
         let session = Scratch::new("row-home");
         let daemon = Scratch::new("env-home");
         session.transcript(CWD, "mine.jsonl", &[user(CWD, "hi")], at(10));
         daemon.transcript(CWD, "other.jsonl", &[user(CWD, "hi")], at(10));
-        let env = Some(daemon.home().as_os_str().to_owned());
+        let process = [("CLAUDE_CONFIG_DIR", daemon.home().to_path_buf())];
         let rows = ResolvedRows::new(vec![(
             "claude_config_dir".to_string(),
             session.home().display().to_string(),
         )]);
-        let empty_row = ResolvedRows::new(vec![("CLAUDE_CONFIG_DIR".to_string(), String::new())]);
 
         let find = |rows: &ResolvedRows, known_id: Option<&str>| {
-            let home = claude_home_from(rows, env.clone(), None).expect("a Claude home");
+            let home =
+                claude_home_with(rows, process_of(&process), || None).expect("a Claude home");
             let query = ConversationQuery {
                 folder: Path::new(CWD),
                 window: Some((at(0), at(23))),
@@ -515,12 +519,62 @@ mod tests {
         assert_eq!(ids(&find(&rows, None)), ["mine"]);
         assert_eq!(ids(&find(&rows, Some("mine"))), ["mine"]);
         assert_eq!(ids(&find(&rows, Some("other"))), [] as [&str; 0]);
+        assert_eq!(ids(&find(&ResolvedRows::default(), None)), ["other"]);
+    }
+
+    #[test]
+    fn claude_home_with_an_empty_config_dir_row_means_unset() {
+        let process = [("CLAUDE_CONFIG_DIR", absolute("cfg"))];
+        let os = absolute("os");
         assert_eq!(
-            claude_home_from(&empty_row, env.clone(), Some(PathBuf::from("/home/u"))),
-            Some(Path::new("/home/u").join(".claude")),
+            claude_home_with(&config_dir_row(""), process_of(&process), || Some(
+                os.clone()
+            )),
+            Some(os.join(".claude")),
             "an empty row hides the daemon's variable from the child, which then uses its default home"
         );
-        assert_eq!(ids(&find(&ResolvedRows::default(), None)), ["other"]);
+    }
+
+    #[test]
+    fn claude_home_with_a_relative_config_dir_has_no_home() {
+        let os = || Some(absolute("os"));
+        assert_eq!(
+            claude_home_with(&config_dir_row("relative"), process_of(&[]), os),
+            None
+        );
+        let process = [("CLAUDE_CONFIG_DIR", PathBuf::from("relative"))];
+        assert_eq!(
+            claude_home_with(&ResolvedRows::default(), process_of(&process), os),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_home_with_reads_user_profile_before_the_os_home() {
+        let profile = absolute("profile");
+        let process = [("USERPROFILE", profile.clone())];
+        assert_eq!(
+            claude_home_with(&ResolvedRows::default(), process_of(&process), || Some(
+                absolute("os")
+            )),
+            Some(profile.join(".claude"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_home_with_a_config_dir_row_beats_user_profile() {
+        let cfg = absolute("cfg");
+        let process = [("USERPROFILE", absolute("profile"))];
+        assert_eq!(
+            claude_home_with(
+                &config_dir_row(&cfg.display().to_string()),
+                process_of(&process),
+                || Some(absolute("os"))
+            ),
+            Some(cfg)
+        );
     }
 
     #[test]
@@ -748,17 +802,17 @@ mod tests {
 
     #[test]
     fn transcript_path_uses_the_session_config_dir_row() {
-        let rows = ResolvedRows::new(vec![("CLAUDE_CONFIG_DIR".to_string(), "/cfg".to_string())]);
+        let rows = config_dir_row(&absolute("cfg").display().to_string());
 
         assert_eq!(
             transcript_path(Path::new(CWD), "abc-1", &rows),
-            Some(project_dir(Path::new("/cfg"), CWD).join("abc-1.jsonl"))
+            Some(project_dir(&absolute("cfg"), CWD).join("abc-1.jsonl"))
         );
     }
 
     #[test]
     fn transcript_path_rejects_ids_that_are_not_plain() {
-        let rows = ResolvedRows::new(vec![("CLAUDE_CONFIG_DIR".to_string(), "/cfg".to_string())]);
+        let rows = config_dir_row(&absolute("cfg").display().to_string());
 
         for id in [r"..\x", "../x", "a/b", ""] {
             assert_eq!(transcript_path(Path::new(CWD), id, &rows), None, "{id:?}");
@@ -767,8 +821,8 @@ mod tests {
 
     #[test]
     fn subagent_transcript_path_honours_the_config_dir_row() {
-        let rows = ResolvedRows::new(vec![("CLAUDE_CONFIG_DIR".to_string(), "/cfg".to_string())]);
-        let main = project_dir(Path::new("/cfg"), CWD).join("abc-1.jsonl");
+        let rows = config_dir_row(&absolute("cfg").display().to_string());
+        let main = project_dir(&absolute("cfg"), CWD).join("abc-1.jsonl");
 
         assert_eq!(
             subagent_transcript_path(Path::new(CWD), "abc-1", "a1b2", &rows),
@@ -778,7 +832,7 @@ mod tests {
 
     #[test]
     fn subagent_transcript_path_rejects_ids_that_are_not_plain() {
-        let rows = ResolvedRows::new(vec![("CLAUDE_CONFIG_DIR".to_string(), "/cfg".to_string())]);
+        let rows = config_dir_row(&absolute("cfg").display().to_string());
 
         for id in [r"..\x", "../x", "a/b", ""] {
             assert_eq!(

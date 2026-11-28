@@ -3,14 +3,13 @@
 //! records nothing when the user answers, so the plugin records it, under
 //! Claude Code's own config lock, before the spawn.
 
-use crate::transcripts::CONFIG_DIR_VAR;
+use crate::home::{self, Relative, child_env};
 use agent_api::{AgentError, ResolvedRows};
 use claude_accounts::{
-    ClaudeCodeLocks, ClaudePaths, file_has_content, resolve_claude_paths, update_global_config,
+    ClaudeCodeLocks, ClaudePaths, name_listed, probe_disk, resolve_claude_paths,
+    update_global_config,
 };
-use directories::UserDirs;
 use serde_json::{Map, Value};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The field of a `projects` entry that records the trust dialog's Yes.
@@ -81,62 +80,16 @@ fn all_trusted(bytes: &[u8], keys: &[String]) -> bool {
     })
 }
 
-/// Where a spawn's Claude Code keeps its home, by the child's own rule.
-#[derive(Debug, PartialEq, Eq)]
-enum ConfigDir {
-    /// `CLAUDE_CONFIG_DIR` unset or empty: `<user home>/.claude`, with the config at
-    /// `<user home>/.claude.json` by default ([`resolve_claude_paths`]).
-    Default,
-    /// An absolute `CLAUDE_CONFIG_DIR`, holding the config (`.claude.json` by default).
-    Dir(PathBuf),
-    /// A relative `CLAUDE_CONFIG_DIR`, which the daemon does not resolve.
-    Relative,
-}
-
-/// The `CLAUDE_CONFIG_DIR` the child sees: the spawn's `row` when there is one,
-/// since a row replaces the daemon's variable in the child's environment even
-/// when it is empty, else the daemon's own `process` value. Empty means unset.
-fn config_dir(row: Option<&str>, process: Option<OsString>) -> ConfigDir {
-    let value = match (row, process) {
-        (Some(row), _) => OsString::from(row),
-        (None, Some(process)) => process,
-        (None, None) => return ConfigDir::Default,
-    };
-    if value.is_empty() {
-        return ConfigDir::Default;
-    }
-    let dir = PathBuf::from(value);
-    if dir.is_absolute() {
-        ConfigDir::Dir(dir)
-    } else {
-        ConfigDir::Relative
-    }
-}
-
 /// Claude Code's files for a spawn with resolved rows `rows`, as
-/// [`resolve_claude_paths`] finds them in the child's environment: its
-/// `CLAUDE_CONFIG_DIR` by [`config_dir`], and every other variable the
-/// spawn's row when there is one, else the daemon's own.
+/// [`resolve_claude_paths`] finds them in the child's environment
+/// ([`home::child_env`]).
 fn trust_paths(rows: &ResolvedRows) -> Result<ClaudePaths, AgentError> {
-    let dir = match config_dir(rows.get(CONFIG_DIR_VAR), std::env::var_os(CONFIG_DIR_VAR)) {
-        ConfigDir::Dir(dir) => Some(dir.into_os_string()),
-        ConfigDir::Relative => {
-            return Err(AgentError::new(
-                "CLAUDE_CONFIG_DIR is relative; Claude Code's folder trust was not recorded",
-            ));
-        }
-        ConfigDir::Default => None,
-    };
-    let env = |name: &str| {
-        if name == CONFIG_DIR_VAR {
-            return dir.clone();
-        }
-        rows.get(name)
-            .map(OsString::from)
-            .or_else(|| std::env::var_os(name))
-    };
-    let os_home = || UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
-    resolve_claude_paths(env, os_home, file_has_content)
+    let env = child_env(rows).map_err(|Relative| {
+        AgentError::new(
+            "CLAUDE_CONFIG_DIR is relative; Claude Code's folder trust was not recorded",
+        )
+    })?;
+    resolve_claude_paths(env, home::os_home, probe_disk, name_listed)
         .ok_or_else(|| AgentError::new("Claude Code's home folder could not be found"))
 }
 
@@ -243,42 +196,6 @@ mod tests {
             PathBuf::from(r"X:\dev\yaat-server")
         } else {
             PathBuf::from("X:/dev/yaat-server")
-        }
-    }
-
-    /// An absolute folder on this platform.
-    fn absolute(name: &str) -> PathBuf {
-        let root = if cfg!(windows) { r"X:\" } else { "/" };
-        Path::new(root).join(name)
-    }
-
-    #[test]
-    fn config_dir_follows_the_childs_rule() {
-        let row = absolute("row");
-        let process = absolute("process");
-        let row_str = row.to_string_lossy().into_owned();
-        let cases: [(Option<&str>, Option<OsString>, ConfigDir); 6] = [
-            (
-                Some(&row_str),
-                Some(process.clone().into()),
-                ConfigDir::Dir(row.clone()),
-            ),
-            (Some(""), Some(process.clone().into()), ConfigDir::Default),
-            (
-                None,
-                Some(process.clone().into()),
-                ConfigDir::Dir(process.clone()),
-            ),
-            (None, None, ConfigDir::Default),
-            (Some("relative"), None, ConfigDir::Relative),
-            (None, Some(OsString::from("relative")), ConfigDir::Relative),
-        ];
-        for (row, process, expected) in cases {
-            assert_eq!(
-                config_dir(row, process.clone()),
-                expected,
-                "{row:?} {process:?}"
-            );
         }
     }
 

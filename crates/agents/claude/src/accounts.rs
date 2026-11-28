@@ -40,7 +40,7 @@ use claude_accounts::{
     StoreErrorKind, StrategyName, SwitchAccount, SwitchError, SwitchErrorKind, SwitchOutcome,
     SwitchPrecondition, TOKEN_URL, TransportError, USAGE_BETA_HEADER, USAGE_TIMEOUT, USAGE_URL,
     UsageEntry, UsageTable, UsageTransport, UsageWindow, capture_live_login,
-    delete_live_keychain_item, file_has_content, poll_with_refresh, probe_outgoing,
+    delete_live_keychain_item, name_listed, poll_with_refresh, probe_disk, probe_outgoing,
     resolve_claude_paths,
 };
 use directories::UserDirs;
@@ -249,10 +249,15 @@ impl ClaudeAccounts {
     /// process's environment with the config's `agent_home`, when set, as
     /// `CLAUDE_CONFIG_DIR`: its home is that folder, else `<user home>/.claude`,
     /// the user home being `USERPROFILE` on Windows when it is set, else the
-    /// OS's; its global config is `<home>/.config.json` when that is not
-    /// empty, else `.claude.json` in that folder, else in the user home
-    /// (`.claude-custom-oauth.json` under `CLAUDE_CODE_CUSTOM_OAUTH_URL`, which
-    /// the service refuses, [`store_unmirrored`]). Its
+    /// OS's; its global config is `<home>/.config.json` or `.claude.json` in
+    /// that folder, else in the user home (`.claude-custom-oauth.json` under
+    /// `CLAUDE_CODE_CUSTOM_OAUTH_URL`, which the service refuses,
+    /// [`store_unmirrored`]), by Claude Code's rule ([`resolve_claude_paths`]):
+    /// `.config.json` is a candidate when it is a non-empty or writable file;
+    /// a candidate wins when `.claude.json` cannot be stat'ed, an empty one
+    /// loses to an existing `.claude.json`, and a non-empty one wins when
+    /// `.claude.json` is not a file or is empty, and otherwise unless its
+    /// folder's listing lacks its exact name. Its
     /// live login is where Claude Code keeps it on this platform
     /// ([`with_live_store`]), except under the config's `agent_home`, a
     /// test's own home, where it stays in the live credential file, so no
@@ -282,7 +287,8 @@ impl ClaudeAccounts {
             _ => std::env::var_os(name),
         };
         let os_home = || UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
-        let paths = resolve_claude_paths(env, os_home, file_has_content).ok_or_else(missing)?;
+        let paths =
+            resolve_claude_paths(env, os_home, probe_disk, name_listed).ok_or_else(missing)?;
         if self.cfg.agent_home.is_some() {
             return Ok(paths);
         }

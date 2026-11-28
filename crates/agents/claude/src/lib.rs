@@ -12,6 +12,7 @@ mod activity;
 mod catalog;
 mod chat_entries;
 mod dialogs;
+mod home;
 mod hooks;
 mod import;
 pub mod options;

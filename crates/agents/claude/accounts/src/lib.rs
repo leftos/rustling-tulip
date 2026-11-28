@@ -79,7 +79,8 @@ pub use locks::{
     DirLock, DirLockGuard, FileLock, FileLockGuard, LockError, LockTiming, TOUCH_INTERVAL,
 };
 pub use paths::{
-    AccountsRoot, ClaudePaths, Email, LiveStore, file_has_content, resolve_claude_paths,
+    AccountsRoot, ClaudePaths, Email, FileFacts, LiveStore, name_listed, probe_disk,
+    resolve_claude_paths, resolve_config_home,
 };
 pub use poll::{
     BalanceReadError, CLAIM_TTL_S, Claims, DeferReason, FetchError, FetchMode, FetchResult,
