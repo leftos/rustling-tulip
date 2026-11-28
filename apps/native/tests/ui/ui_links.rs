@@ -1591,6 +1591,137 @@ fn a_path_with_spaces_underlines_and_opens_whole(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_name_with_spaces_underlines_and_opens_whole(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(
+        dir.path(),
+        "Videos/SFO LCL Fam Video Draft 1 (levelled).mp4",
+    );
+    let shown = file.to_string_lossy().into_owned();
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.pty(
+        "s1",
+        format!("I've made a levelled copy: {shown}. The speech no longer gets quieter.")
+            .as_bytes(),
+    );
+    let (row, col) = find_on_grid(&mut h, "Draft");
+    let on = h.cell_center("p1", col, row);
+    h.hover(on, ctrl());
+    h.cx.run_until_parked(); // the existence check
+    assert_eq!(
+        h.hovered_link("p1"),
+        Some(shown),
+        "the whole file name is underlined"
+    );
+    h.pick_link(on);
+    assert_eq!(h.opened(), [Opened::DefaultApp(file)]);
+}
+
+/// Drag-selects exactly `needle` where it first shows in pane `p1`.
+fn select_on_grid(h: &mut Harness<'_>, needle: &str) {
+    let (row, col) = find_on_grid(h, needle);
+    let last = col + needle.chars().count() - 1;
+    let from = h.cell_center("p1", col, row);
+    let to = h.cell_center("p1", last, row);
+    h.drag(
+        point(from.x - px(2.0), from.y),
+        point(to.x + px(2.0), to.y),
+        [Modifiers::none(); 2],
+    );
+}
+
+#[gpui::test]
+fn ctrl_click_inside_a_selection_opens_the_selected_path(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "Videos/My Draft 1 (levelled).mp4");
+    let shown = file.to_string_lossy().into_owned();
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.pty("s1", format!("copy: {shown}. done").as_bytes());
+    select_on_grid(&mut h, &shown);
+    assert_eq!(
+        h.clipboard().as_deref(),
+        Some(shown.as_str()),
+        "the path is selected"
+    );
+
+    let (row, col) = find_on_grid(&mut h, "Draft");
+    let on = h.cell_center("p1", col, row);
+    h.pick_link(on);
+    assert_eq!(h.opened(), [Opened::DefaultApp(file)]);
+}
+
+#[gpui::test]
+fn ctrl_click_outside_a_selection_opens_the_link_under_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "Videos/My Draft 1 (levelled).mp4");
+    let second = write_file(dir.path(), "src/bar.rs");
+    let shown = file.to_string_lossy().into_owned();
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.pty("s1", format!("copy: {shown}. done src/bar.rs").as_bytes());
+    select_on_grid(&mut h, &shown);
+
+    let (row, col) = find_on_grid(&mut h, "bar.rs");
+    let on = h.cell_center("p1", col, row);
+    h.pick_link(on);
+    assert_eq!(h.opened(), [Opened::DefaultApp(second)]);
+}
+
+#[gpui::test]
+fn a_hover_on_the_prose_still_widens_the_file_name_later(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(
+        dir.path(),
+        "Videos/SFO LCL Fam Video Draft 1 (levelled).mp4",
+    );
+    let shown = file.to_string_lossy().into_owned();
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.pty(
+        "s1",
+        format!("I've made a levelled copy: {shown}. The speech no longer gets quieter.")
+            .as_bytes(),
+    );
+    let (row, col) = find_on_grid(&mut h, "speech");
+    let on_prose = h.cell_center("p1", col, row);
+    h.hover(on_prose, ctrl());
+    h.cx.run_until_parked(); // the existence check
+    assert_eq!(h.hovered_link("p1"), None, "the prose is not underlined");
+
+    let (row, col) = find_on_grid(&mut h, "Draft");
+    let on = h.cell_center("p1", col, row);
+    h.hover(on, ctrl());
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.hovered_link("p1"),
+        Some(shown),
+        "the file name found by the first check is underlined whole"
+    );
+    h.pick_link(on);
+    assert_eq!(h.opened(), [Opened::DefaultApp(file)]);
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_selection_inside_a_link_opens_the_link(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "src/a.rs");
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.pty("s1", b"see src/a.rs:12 now");
+    select_on_grid(&mut h, "a.rs");
+    assert_eq!(h.clipboard().as_deref(), Some("a.rs"), "a.rs is selected");
+
+    let (row, col) = find_on_grid(&mut h, "a.rs");
+    let on = h.cell_center("p1", col + 1, row);
+    h.pick_link(on);
+    assert_eq!(
+        h.opened(),
+        [Opened::VsCode {
+            path: file,
+            line: 12,
+            column: 1,
+        }]
+    );
+}
+
+#[gpui::test]
 fn prose_after_a_path_stays_split_when_no_spaced_file_exists(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let first = write_file(dir.path(), "foo.txt");

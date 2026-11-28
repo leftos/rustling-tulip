@@ -13,8 +13,13 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A Claude Code older than 2.1.152 no longer stops each new session at a Settings Warning before its first prompt.
 - On the iPhone, a file shared from iCloud Drive or another Files provider arrives instead of being dropped.
 
+### Added
+
+- Ctrl+click inside a selection in a terminal opens the selected text as a file path, for a path the app cannot find on its own.
+
 ### Fixed
 
+- Ctrl+click opens a terminal path whose file name holds spaces, such as `Draft 1 (levelled).mp4`, instead of stopping at the first space.
 - On the iPhone, changing how long Finished alerts wait no longer shows notifications as off when the phone briefly cannot read its keys.
 - On the phone, a tapped folder on a host too old to send folders, or a path whose host disconnects, now says why.
 - An agent installed as a .cmd in a folder whose path holds a space, such as Program Files, starts in a workspace again.

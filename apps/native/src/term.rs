@@ -11,7 +11,7 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Grid, Row, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, TermMode};
@@ -969,6 +969,31 @@ impl Terminal {
 
     pub fn has_selection(&self) -> bool {
         self.term.selection.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// Whether a non-empty selection takes grid cell (`line`, `col`); a
+    /// block selection counts its rectangle.
+    pub fn selection_covers(&self, line: i32, col: usize) -> bool {
+        self.selection_range()
+            .is_some_and(|range| range.contains(Point::new(Line(line), Column(col))))
+    }
+
+    /// The first and last cell of a non-empty selection, as (line, column).
+    pub fn selection_bounds(&self) -> Option<((i32, usize), (i32, usize))> {
+        let range = self.selection_range()?;
+        Some((
+            (range.start.line.0, range.start.column.0),
+            (range.end.line.0, range.end.column.0),
+        ))
+    }
+
+    /// The cells a non-empty selection takes.
+    fn selection_range(&self) -> Option<SelectionRange> {
+        self.term
+            .selection
+            .as_ref()
+            .filter(|selection| !selection.is_empty())?
+            .to_range(&self.term)
     }
 
     /// The selected text, or `None` when nothing is selected. A selection
@@ -1932,6 +1957,24 @@ mod tests {
         assert_eq!(theme.selection_fg, theme.fg);
         assert_eq!(texts[0], (0, "abcd      ", theme.fg));
         assert_eq!(term.selection_text().as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn selection_covers_only_selected_cells() {
+        let mut term = fed(b"abcdef");
+        assert!(!term.selection_covers(0, 1), "no selection covers nothing");
+        term.start_selection(
+            SelectionType::Simple,
+            Point::new(Line(0), Column(1)),
+            Side::Left,
+        );
+        term.update_selection(Point::new(Line(0), Column(3)), Side::Right);
+        assert!(term.selection_covers(0, 1));
+        assert!(term.selection_covers(0, 3));
+        assert!(!term.selection_covers(0, 0));
+        assert!(!term.selection_covers(0, 4));
+        assert!(!term.selection_covers(1, 1));
+        assert_eq!(term.selection_bounds(), Some(((0, 1), (0, 3))));
     }
 
     #[test]

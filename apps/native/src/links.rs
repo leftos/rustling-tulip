@@ -88,7 +88,7 @@ pub struct TerminalLink {
     /// the path stitched across a [`Stitch::Candidate`] break (on each half's
     /// link), then the whole quoted run a quote before the path
     /// opens, then an absolute path run on over the space-separated words
-    /// after it, each ending on a word that holds a `\` or `/`. Text alone
+    /// after it, one reading ending on each of those words. Text alone
     /// cannot tell `C:\Program Files\x` from prose, so one is taken only once
     /// a caller finds it exists; until then the link is the path as the
     /// space or the row break split it.
@@ -1455,7 +1455,8 @@ fn quoted_text(chars: &[char], start: usize) -> Option<String> {
 
 /// The spaced readings of the path at characters `start..end` of `chars`,
 /// longest first: the path run on over each of the next [`SPACED_WORDS`]
-/// words, each a single space after the last, that holds a `\` or `/`. A
+/// words, each a single space after the last; a reading may end on any of
+/// them, and the caller's disk check is what tells a real path from prose. A
 /// double space, a word that starts no word, and any of ``<>"'`|`` end the run;
 /// a word is cut at the stop character it holds.
 fn spaced_readings(chars: &[char], start: usize, end: usize) -> Vec<String> {
@@ -1476,17 +1477,17 @@ fn spaced_readings(chars: &[char], start: usize, end: usize) -> Vec<String> {
         if word_end == word_start {
             break;
         }
-        let word = chars.get(word_start..word_end).unwrap_or_default();
-        if word.iter().any(|c| matches!(c, '\\' | '/')) {
-            let text: String = chars
-                .get(start..word_end)
-                .unwrap_or_default()
-                .iter()
-                .collect();
-            let reading = trim_link_candidate(&text);
-            if chars_len(&reading) > end - start && !readings.contains(&reading) {
-                readings.push(reading);
-            }
+        let text: String = chars
+            .get(start..word_end)
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        let reading = trim_reading(&text);
+        if chars_len(&reading) > end - start
+            && !reading.ends_with(char::is_whitespace)
+            && !readings.contains(&reading)
+        {
+            readings.push(reading);
         }
         if chars.get(word_end).is_some_and(|c| ends_spaced_reading(*c)) {
             break;
@@ -1495,6 +1496,101 @@ fn spaced_readings(chars: &[char], start: usize, end: usize) -> Vec<String> {
     }
     readings.reverse();
     readings
+}
+
+/// The selection's `text` read as one path, its grid cells from `start` to
+/// `end` (line, column; `end` inclusive): a Ctrl+click inside a selection
+/// opens what detection could not find. `None` for text over more than one
+/// line, a URL, or nothing left once quotes and trailing punctuation go.
+#[must_use]
+pub fn selection_link(text: &str, start: (i32, usize), end: (i32, usize)) -> Option<TerminalLink> {
+    let text = selection_path_text(text)?;
+    let position = split_path_position(&trim_reading(&text));
+    let path = trim_reading(&position.path);
+    if path.is_empty() {
+        return None;
+    }
+    let candidate = TerminalLinkCandidate {
+        path: path.clone(),
+        line: position.line,
+        column: position.column,
+        suffix: None,
+    };
+    Some(TerminalLink {
+        kind: LinkKind::Path,
+        end_index: chars_len(&text),
+        text,
+        target: path,
+        line: position.line,
+        column: position.column,
+        candidates: vec![candidate],
+        start_index: 0,
+        start_row: start.0,
+        start_column: start.1,
+        end_row: end.0,
+        end_column: end.1 + 1,
+        segments: selection_segments(start, end),
+        spaced: Vec::new(),
+        hyperlink: false,
+    })
+}
+
+/// Whether a selection from `start` to `end` (inclusive) takes a cell
+/// outside `link`, a detected path that is no hyperlink; `false` for any
+/// other link, which a selection inside or around it never replaces.
+#[must_use]
+pub fn selection_reaches_beyond(
+    link: &TerminalLink,
+    start: (i32, usize),
+    end: (i32, usize),
+) -> bool {
+    if link.kind != LinkKind::Path || link.hyperlink {
+        return false;
+    }
+    start < (link.start_row, link.start_column) || end >= (link.end_row, link.end_column)
+}
+
+/// A selection's text with its surrounding whitespace and one pair of
+/// matching quotes gone; `None` when it is blank, spans lines or is a URL.
+fn selection_path_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
+        return None;
+    }
+    let unquoted = strip_matching_quotes(trimmed).trim();
+    let lower = unquoted.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return None;
+    }
+    Some(unquoted.to_owned())
+}
+
+/// `text` without the quote (`'`, `"` or a backtick) it starts with and the
+/// same quote it ends on; `text` itself when no such pair surrounds it.
+fn strip_matching_quotes(text: &str) -> &str {
+    let Some(quote) = text
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '\'' | '"' | '`'))
+    else {
+        return text;
+    };
+    text.get(1..)
+        .and_then(|rest| rest.strip_suffix(quote))
+        .unwrap_or(text)
+}
+
+/// One segment per grid line from `start` to `end`: the first from the
+/// start column, the last to just past the end column, the rows between
+/// whole (their width is not known here).
+fn selection_segments(start: (i32, usize), end: (i32, usize)) -> Vec<LinkSegment> {
+    (start.0..=end.0)
+        .map(|row| LinkSegment {
+            row,
+            start_column: if row == start.0 { start.1 } else { 0 },
+            end_column: if row == end.0 { end.1 + 1 } else { usize::MAX },
+        })
+        .collect()
 }
 
 /// Gives each relative path, and each bare name, that follows an absolute
@@ -1687,12 +1783,14 @@ fn build_candidates(
 }
 
 /// `reading` cut at its first `?` or `#` that no `\` follows, and the text cut off (`/` may follow it, as in `#/route`); `None` when
-/// there is none or the cut would end on a separator.
+/// there is none, the cut would end on a separator, or either side of it
+/// holds the space prose has.
 fn without_suffix(reading: &str) -> Option<(&str, &str)> {
     let tail_start = reading.rfind('\\').map_or(0, |slash| slash + 1);
     let mark = tail_start + reading[tail_start..].find(['?', '#'])?;
     let (path, suffix) = reading.split_at(mark);
-    (!path.is_empty() && !path.ends_with(['/', '\\'])).then_some((path, suffix))
+    let prose = suffix.contains(char::is_whitespace) || path.ends_with(char::is_whitespace);
+    (!path.is_empty() && !path.ends_with(['/', '\\']) && !prose).then_some((path, suffix))
 }
 
 /// The readings a click on a link with `spaced` readings may open, each with
@@ -1924,6 +2022,38 @@ fn trim_link_candidate(value: &str) -> String {
         break;
     }
     next.to_owned()
+}
+
+/// A spaced or selected reading with the punctuation a sentence ends on
+/// stripped off it, as [`trim_link_candidate`] strips it, except that a
+/// closing `)` or `]` that closes an opener of its kind in the kept text
+/// stays: `C:\Program Files (x86)`.
+fn trim_reading(text: &str) -> String {
+    let mut kept = text;
+    while let Some(last) = kept.chars().next_back() {
+        let strip = match last {
+            ')' | ']' => !closes_an_opener(kept),
+            ',' | '.' | ';' | '!' | '?' | '}' => true,
+            ':' => !is_bare_drive(kept),
+            _ => false,
+        };
+        if !strip {
+            break;
+        }
+        kept = &kept[..kept.len() - last.len_utf8()];
+    }
+    kept.to_owned()
+}
+
+/// Whether the `)` or `]` `text` ends on closes an opener of its kind:
+/// `text` holds at least as many openers of it as closers.
+fn closes_an_opener(text: &str) -> bool {
+    let Some(close) = text.chars().next_back() else {
+        return false;
+    };
+    let open = if close == ')' { '(' } else { '[' };
+    let count = |wanted: char| text.chars().filter(|c| *c == wanted).count();
+    count(open) >= count(close)
 }
 
 /// `X:` — a drive a link may name on its own, whose colon is not a separator.
@@ -2450,14 +2580,58 @@ mod tests {
     }
 
     #[test]
+    fn a_fragment_before_prose_is_never_cut_with_the_prose() {
+        let links = detect_links(r"See C:\dev\x\docs\testing.md#live-e2e for the steps");
+        let cuts: Vec<String> = spaced_candidates(&links[0].spaced)
+            .into_iter()
+            .filter_map(|(_, candidate)| candidate.suffix)
+            .collect();
+        assert!(
+            cuts.iter()
+                .all(|suffix| !suffix.contains(char::is_whitespace)),
+            "{cuts:?}"
+        );
+        assert_eq!(
+            links[0].candidates,
+            [
+                candidate(r"C:\dev\x\docs\testing.md#live-e2e", None, None),
+                cut(r"C:\dev\x\docs\testing.md", "#live-e2e"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reading_never_ends_in_a_space() {
+        for text in [r"C:\x\a.txt ?", r"C:\x\a.txt , and"] {
+            let links = detect_links(text);
+            assert!(
+                spaced(&links[0])
+                    .iter()
+                    .all(|reading| !reading.ends_with(char::is_whitespace)),
+                "{text}: {:?}",
+                spaced(&links[0])
+            );
+        }
+        let links = detect_links(r"C:\x\notes.md #install");
+        assert!(
+            spaced_candidates(&links[0].spaced)
+                .iter()
+                .all(|(_, candidate)| candidate.path != r"C:\x\notes.md "),
+            "{:?}",
+            spaced_candidates(&links[0].spaced)
+        );
+    }
+
+    #[test]
     fn a_spaced_path_with_a_fragment_opens_the_page() {
         let links = detect_links(r"open X:\my docs\index.html#q1 now");
         assert_eq!(links[0].target, r"X:\my", "{links:?}");
         assert_eq!(
             spaced_candidates(&links[0].spaced),
             [
-                (0, candidate(r"X:\my docs\index.html#q1", None, None)),
-                (0, cut(r"X:\my docs\index.html", "#q1")),
+                (0, candidate(r"X:\my docs\index.html#q1 now", None, None)),
+                (1, candidate(r"X:\my docs\index.html#q1", None, None)),
+                (1, cut(r"X:\my docs\index.html", "#q1")),
             ],
             "a spaced reading's cut is offered after every uncut reading"
         );
@@ -2910,18 +3084,20 @@ mod tests {
     }
 
     #[test]
-    fn spaced_readings_end_on_a_path_token() {
+    fn spaced_readings_end_on_each_word() {
         let links = detect_links(r"at C:\Program Files\Microsoft Visual Studio\msvs.exe now");
 
         assert_eq!(links[0].target, r"C:\Program", "the link stays split");
         assert_eq!(
             spaced(&links[0]),
             [
+                r"C:\Program Files\Microsoft Visual Studio\msvs.exe now",
                 r"C:\Program Files\Microsoft Visual Studio\msvs.exe",
+                r"C:\Program Files\Microsoft Visual",
                 r"C:\Program Files\Microsoft",
             ]
         );
-        let whole = &links[0].spaced[0];
+        let whole = &links[0].spaced[1];
         assert_eq!(
             whole.target,
             r"C:\Program Files\Microsoft Visual Studio\msvs.exe"
@@ -2939,19 +3115,246 @@ mod tests {
         assert_eq!(spaced(&links[0]), [r"C:\a b\c"], "a pipe ends it");
 
         let links = detect_links(r#"C:\a b"c\d.txt"#);
-        assert!(spaced(&links[0]).is_empty(), "a quote ends it");
+        assert_eq!(spaced(&links[0]), [r"C:\a b"], "a quote ends it");
 
         let links = detect_links(r"C:\a b<c\d.txt");
-        assert!(spaced(&links[0]).is_empty(), "an angle bracket ends it");
+        assert_eq!(spaced(&links[0]), [r"C:\a b"], "an angle bracket ends it");
 
         let links = detect_links(r"C:\a 1 2 3 4 5 6 7 8\x.txt");
-        assert_eq!(spaced(&links[0]), [r"C:\a 1 2 3 4 5 6 7 8\x.txt"]);
+        assert_eq!(
+            spaced(&links[0]),
+            [
+                r"C:\a 1 2 3 4 5 6 7 8\x.txt",
+                r"C:\a 1 2 3 4 5 6 7",
+                r"C:\a 1 2 3 4 5 6",
+                r"C:\a 1 2 3 4 5",
+                r"C:\a 1 2 3 4",
+                r"C:\a 1 2 3",
+                r"C:\a 1 2",
+                r"C:\a 1",
+            ]
+        );
 
         let links = detect_links(r"C:\a 1 2 3 4 5 6 7 8 9\x.txt");
-        assert!(spaced(&links[0]).is_empty(), "no more than 8 words");
+        assert_eq!(
+            spaced(&links[0]),
+            [
+                r"C:\a 1 2 3 4 5 6 7 8",
+                r"C:\a 1 2 3 4 5 6 7",
+                r"C:\a 1 2 3 4 5 6",
+                r"C:\a 1 2 3 4 5",
+                r"C:\a 1 2 3 4",
+                r"C:\a 1 2 3",
+                r"C:\a 1 2",
+                r"C:\a 1",
+            ],
+            "no more than 8 words"
+        );
 
         let links = detect_links("see src/a.rs and b/c.rs");
         assert!(spaced(&links[0]).is_empty(), "a relative path has none");
+    }
+
+    #[test]
+    fn spaced_reading_ends_on_a_file_name_with_spaces() {
+        let links = detect_links(concat!(
+            r"I've made a levelled copy: C:\Users\lefto\Videos\SFO LCL Fam Video Draft 1 (levelled).mp4.",
+            " The speech no longer gets quieter as the video goes on.",
+        ));
+
+        assert_eq!(links[0].target, r"C:\Users\lefto\Videos\SFO");
+        assert_eq!(
+            spaced(&links[0]),
+            [
+                r"C:\Users\lefto\Videos\SFO LCL Fam Video Draft 1 (levelled).mp4. The speech",
+                r"C:\Users\lefto\Videos\SFO LCL Fam Video Draft 1 (levelled).mp4. The",
+                r"C:\Users\lefto\Videos\SFO LCL Fam Video Draft 1 (levelled).mp4",
+                r"C:\Users\lefto\Videos\SFO LCL Fam Video Draft 1",
+                r"C:\Users\lefto\Videos\SFO LCL Fam Video Draft",
+                r"C:\Users\lefto\Videos\SFO LCL Fam Video",
+                r"C:\Users\lefto\Videos\SFO LCL Fam",
+                r"C:\Users\lefto\Videos\SFO LCL",
+            ]
+        );
+    }
+
+    const OWNER_FILE: &str = r"C:\Users\lefto\Videos\SFO LCL Fam Video Draft 1 (levelled).mp4";
+
+    #[test]
+    fn a_selected_path_is_one_link() {
+        let link = super::selection_link(OWNER_FILE, (0, 0), (0, 63));
+        assert_eq!(
+            link.map(|link| (link.kind, link.target, link.hyperlink)),
+            Some((LinkKind::Path, OWNER_FILE.to_owned(), false))
+        );
+    }
+
+    #[test]
+    fn a_selected_path_drops_trailing_punctuation_and_spaces() {
+        let text = format!("  {OWNER_FILE}. ");
+        let link = super::selection_link(&text, (0, 0), (0, 67));
+        assert_eq!(link.map(|link| link.target), Some(OWNER_FILE.to_owned()));
+    }
+
+    #[test]
+    fn a_selected_path_drops_its_quotes() {
+        let link = super::selection_link(r#""C:\a b\c.txt""#, (0, 0), (0, 13));
+        assert_eq!(
+            link.map(|link| link.target),
+            Some(r"C:\a b\c.txt".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_selected_path_keeps_its_line_and_column() {
+        let link = super::selection_link("`src/a b.rs:12:3`", (0, 0), (0, 16));
+        assert_eq!(
+            link.map(|link| (link.target, link.line, link.column)),
+            Some(("src/a b.rs".to_owned(), Some(12), Some(3)))
+        );
+    }
+
+    #[test]
+    fn a_selected_path_trims_before_its_line_and_column() {
+        let at = |text: &str| {
+            super::selection_link(text, (0, 0), (0, 10))
+                .map(|link| (link.target, link.line, link.column))
+        };
+        assert_eq!(
+            at("src/a.rs:12."),
+            Some(("src/a.rs".to_owned(), Some(12), None))
+        );
+        assert_eq!(
+            at("src/a.rs:12)"),
+            Some(("src/a.rs".to_owned(), Some(12), None))
+        );
+        assert_eq!(
+            at("src/a.rs:12:3:"),
+            Some(("src/a.rs".to_owned(), Some(12), Some(3)))
+        );
+        assert_eq!(
+            at(r"C:\Program Files (x86)"),
+            Some((r"C:\Program Files (x86)".to_owned(), None, None))
+        );
+    }
+
+    /// A link of `kind` taking cells `start` up to `end`, exclusive, on one
+    /// or more rows.
+    fn spanning(
+        kind: LinkKind,
+        start: (i32, usize),
+        end: (i32, usize),
+        hyperlink: bool,
+    ) -> Option<TerminalLink> {
+        let mut link = super::selection_link("x", start, (end.0, end.1 - 1))?;
+        link.kind = kind;
+        link.hyperlink = hyperlink;
+        Some(link)
+    }
+
+    fn reaches(link: Option<TerminalLink>, start: (i32, usize), end: (i32, usize)) -> Option<bool> {
+        link.map(|link| super::selection_reaches_beyond(&link, start, end))
+    }
+
+    #[test]
+    fn a_selection_inside_a_path_does_not_reach_beyond_it() {
+        let path = || spanning(LinkKind::Path, (0, 4), (0, 20), false);
+        assert_eq!(reaches(path(), (0, 6), (0, 10)), Some(false));
+    }
+
+    #[test]
+    fn a_selection_of_a_whole_path_does_not_reach_beyond_it() {
+        let path = || spanning(LinkKind::Path, (0, 4), (0, 20), false);
+        assert_eq!(reaches(path(), (0, 4), (0, 19)), Some(false));
+    }
+
+    #[test]
+    fn a_selection_starting_before_a_path_reaches_beyond_it() {
+        let path = || spanning(LinkKind::Path, (0, 4), (0, 20), false);
+        assert_eq!(reaches(path(), (0, 2), (0, 10)), Some(true));
+    }
+
+    #[test]
+    fn a_selection_ending_after_a_path_reaches_beyond_it() {
+        let path = || spanning(LinkKind::Path, (0, 4), (0, 20), false);
+        assert_eq!(reaches(path(), (0, 6), (0, 25)), Some(true));
+    }
+
+    #[test]
+    fn a_selection_ending_on_a_later_row_reaches_beyond_a_path() {
+        let path = || spanning(LinkKind::Path, (0, 4), (0, 20), false);
+        assert_eq!(reaches(path(), (0, 4), (1, 3)), Some(true));
+    }
+
+    #[test]
+    fn a_selection_never_reaches_beyond_a_url() {
+        let url = spanning(LinkKind::Url, (0, 4), (0, 20), false);
+        assert_eq!(reaches(url, (0, 2), (0, 30)), Some(false));
+    }
+
+    #[test]
+    fn a_selection_never_reaches_beyond_an_issue() {
+        let issue = spanning(LinkKind::Issue, (0, 4), (0, 20), false);
+        assert_eq!(reaches(issue, (0, 2), (0, 30)), Some(false));
+    }
+
+    #[test]
+    fn a_selection_never_reaches_beyond_a_hyperlink() {
+        let hyperlink = spanning(LinkKind::Path, (0, 4), (0, 20), true);
+        assert_eq!(reaches(hyperlink, (0, 2), (0, 30)), Some(false));
+    }
+
+    #[test]
+    fn a_reading_keeps_a_balanced_closing_bracket() {
+        let links = detect_links(r"found MSBuild under C:\Program Files (x86) now");
+        assert_eq!(
+            spaced(&links[0]),
+            [
+                r"C:\Program Files (x86) now",
+                r"C:\Program Files (x86)",
+                r"C:\Program Files",
+            ]
+        );
+        let links = detect_links(r"(see C:\x\a b.txt)");
+        assert!(
+            spaced(&links[0])
+                .iter()
+                .all(|reading| !reading.ends_with(')')),
+            "{:?}",
+            spaced(&links[0])
+        );
+    }
+
+    #[test]
+    fn a_selection_over_two_lines_is_no_link() {
+        assert_eq!(super::selection_link("a\nb", (0, 0), (1, 0)), None);
+    }
+
+    #[test]
+    fn a_blank_selection_is_no_link() {
+        assert_eq!(super::selection_link("   ", (0, 0), (0, 2)), None);
+    }
+
+    #[test]
+    fn a_selected_url_is_no_link() {
+        assert_eq!(
+            super::selection_link("https://example.com/a b", (0, 0), (0, 22)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_selected_path_takes_the_selection_bounds() {
+        let link = super::selection_link(r"C:\a b\c.txt", (2, 4), (3, 7));
+        assert_eq!(
+            link.map(|link| (
+                link.start_row,
+                link.start_column,
+                link.end_row,
+                link.end_column
+            )),
+            Some((2, 4, 3, 8))
+        );
     }
 
     #[test]

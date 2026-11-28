@@ -33,7 +33,10 @@ use crate::fonts::{self, FontSettings};
 use crate::hosts::HostSender;
 use crate::linear_card::Card;
 use crate::linear_card_view::{self, CardActions};
-use crate::links::{IssueContext, LinkKind, LinkSegment, TerminalLink, issue_identifier};
+use crate::links::{
+    IssueContext, LinkKind, LinkSegment, TerminalLink, issue_identifier, selection_link,
+    selection_reaches_beyond,
+};
 use crate::mouse::{self, CellSize, ClickThrough, CopyOnSelect, Gesture, Tracker, ViewportCell};
 use crate::net::NetCommand;
 use crate::open::{self, LinkAction};
@@ -364,10 +367,10 @@ impl CachedLinks {
 
     /// Puts `widened`, a spaced reading found to exist, in place of the link
     /// starting at `origin` and every link it overlaps. Dropped, returning
-    /// `false`, when the content or the hovered line changed since the check
-    /// was sent (`key`), the link is gone, the cell hovered now (`hovered`,
-    /// in grid coordinates) is not on the widened link, or the widened link
-    /// would take a hyperlink's cell.
+    /// `false`, when the answer is stale ([`Self::answers`]), the link
+    /// under the cell hovered now (`hovered`, in grid coordinates) would be
+    /// replaced without the cell being on the widened link, or the widened
+    /// link would take a hyperlink's cell.
     fn widen(
         &mut self,
         key: (u64, i32),
@@ -375,15 +378,35 @@ impl CachedLinks {
         hovered: Option<(i32, usize)>,
         widened: TerminalLink,
     ) -> bool {
-        let still_hovered = hovered.is_some_and(|(line, col)| widened.covers(line, col));
-        let present = self
-            .links
-            .iter()
-            .any(|link| link.segments.first() == Some(&origin));
-        if self.key != key || !present || !still_hovered {
+        if !self.answers(key, origin) || !self.leaves_hover(hovered, &widened) {
             return false;
         }
         self.replace_with(widened)
+    }
+
+    /// Whether a check sent under `key` for the link starting at `origin`
+    /// is answered by this cache: the content and the hovered line are the
+    /// same, and the link is still here.
+    fn answers(&self, key: (u64, i32), origin: LinkSegment) -> bool {
+        self.key == key
+            && self
+                .links
+                .iter()
+                .any(|link| link.segments.first() == Some(&origin))
+    }
+
+    /// Whether putting `widened` in place keeps what the cell at `hovered`
+    /// shows: the cell is on `widened`, or the link under it, if any, is not
+    /// one `widened` replaces.
+    fn leaves_hover(&self, hovered: Option<(i32, usize)>, widened: &TerminalLink) -> bool {
+        let Some((line, col)) = hovered else {
+            return true;
+        };
+        widened.covers(line, col)
+            || !self
+                .links
+                .iter()
+                .any(|link| link.covers(line, col) && shares_a_cell(link, widened))
     }
 
     /// Puts `reading` in place of every link it shares a cell with, unless
@@ -2133,14 +2156,16 @@ impl TerminalPane {
             return;
         }
         // Ctrl+click on a URL or a path opens it, and Ctrl+Shift+click on a path
-        // opens the link menu, ahead of a selection or a mouse
+        // opens the link menu; inside a selection the selected text is the
+        // path. Both go ahead of a selection or a mouse
         // report; its release then finds no gesture to end. Only the first
         // press of a multi-click acts; the later ones do nothing.
         if event.button == MouseButton::Left
             && event.modifiers.secondary(cx)
-            && let Some(link) = self
-                .cell_within(event.position)
-                .and_then(|cell| self.link_at(cell.row, cell.col))
+            && let Some(link) = self.cell_within(event.position).and_then(|cell| {
+                self.selection_link_at(cell.row, cell.col)
+                    .or_else(|| self.link_at(cell.row, cell.col))
+            })
         {
             if event.click_count == 1 {
                 cx.emit(self.link_click(link, event));
@@ -2685,8 +2710,10 @@ impl TerminalPane {
     }
 
     /// A spaced reading of the link starting at `origin` exists: the link is
-    /// read at that length from now on, unless the content, the hovered line
-    /// or the hovered link changed since the check was sent under `key`.
+    /// read at that length from now on, unless the content or the hovered
+    /// line changed since the check was sent under `key`. While the link
+    /// under the pointer would change without the pointer being on the
+    /// reading, the hover stays and only the confirmed reading is kept.
     pub(crate) fn widen_link(
         &mut self,
         key: (u64, i32),
@@ -2695,13 +2722,15 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         let hovered = self.links.cell.map(|(row, col)| self.grid_point(row, col));
-        let confirmed = self.links.cache.borrow_mut().as_mut().and_then(|cached| {
-            let confirmed = cached.confirmed(&widened);
-            cached
-                .widen(key, origin, hovered, widened)
-                .then_some(confirmed)
+        // Whether the reading exists is a fact about the disk, not the
+        // pointer: it is kept for later hovers even when the hover now stays.
+        let answer = self.links.cache.borrow_mut().as_mut().map(|cached| {
+            let confirmed = cached
+                .confirmed(&widened)
+                .filter(|_| cached.answers(key, origin));
+            (confirmed, cached.widen(key, origin, hovered, widened))
         });
-        let Some(confirmed) = confirmed else {
+        let Some((confirmed, widened)) = answer else {
             return;
         };
         if let Some(confirmed) = confirmed {
@@ -2712,7 +2741,9 @@ impl TerminalPane {
             }
             kept.push(confirmed);
         }
-        cx.notify();
+        if widened {
+            cx.notify();
+        }
     }
 
     /// The grid line and column of viewport cell (`row`, `col`).
@@ -2754,6 +2785,23 @@ impl TerminalPane {
     pub fn hovered_link(&self) -> Option<TerminalLink> {
         let (row, col) = self.links.cell.filter(|_| self.links.active)?;
         self.link_at(row, col)
+    }
+
+    /// The selection read as a path, when viewport cell (`row`, `col`) is
+    /// inside it and no detected link holds the whole selection.
+    fn selection_link_at(&self, row: usize, col: usize) -> Option<TerminalLink> {
+        let (line, grid_col) = self.grid_point(row, col);
+        if !self.term.selection_covers(line, grid_col) {
+            return None;
+        }
+        let (start, end) = self.term.selection_bounds()?;
+        let inside_a_link = self
+            .link_at(row, col)
+            .is_some_and(|link| !selection_reaches_beyond(&link, start, end));
+        if inside_a_link {
+            return None;
+        }
+        selection_link(&self.term.selection_text()?, start, end)
     }
 
     /// The link whose own characters take viewport cell (`row`, `col`). The
@@ -3954,14 +4002,16 @@ mod tests {
         };
         assert_eq!(cached.spaced_to_check(0, 5), Vec::new(), "sent once");
         let readings: Vec<&str> = check.spaced.iter().map(|r| r.text.as_str()).collect();
-        assert_eq!(readings, [r"C:\A B\x.txt and D:\q.txt", r"C:\A B\x.txt"]);
-        let widened = check.spaced[1].clone();
-
-        let on_other_link = Some((0, 18));
-        assert!(
-            !cached.widen(check.key, check.origin, on_other_link, widened.clone()),
-            "the hover moved to another link"
+        assert_eq!(
+            readings,
+            [
+                r"C:\A B\x.txt and D:\q.txt",
+                r"C:\A B\x.txt and",
+                r"C:\A B\x.txt"
+            ]
         );
+        let widened = check.spaced[2].clone();
+
         assert!(
             !cached.widen((2, 0), check.origin, Some((0, 5)), widened.clone()),
             "the content changed"
@@ -3970,14 +4020,19 @@ mod tests {
             !cached.widen((1, 1), check.origin, Some((0, 5)), widened.clone()),
             "another line is hovered"
         );
-        assert!(
-            !cached.widen(check.key, check.origin, None, widened.clone()),
-            "nothing is hovered"
-        );
         assert_eq!(texts(&cached), before, "a stale answer changes nothing");
 
-        assert!(cached.widen(check.key, check.origin, Some((0, 5)), widened));
-        assert_eq!(texts(&cached), [r"D:\q.txt", r"C:\A B\x.txt"]);
+        // The hover on another link, or on none, is left as it is: the
+        // widened link takes none of its cells.
+        for hovered in [Some((0, 5)), Some((0, 18)), None] {
+            let links = crate::links::detect_links(r"C:\A B\x.txt and D:\q.txt");
+            let mut fresh = CachedLinks::new((1, 0), links);
+            assert!(
+                fresh.widen(check.key, check.origin, hovered, widened.clone()),
+                "{hovered:?}"
+            );
+            assert_eq!(texts(&fresh), [r"D:\q.txt", r"C:\A B\x.txt"]);
+        }
     }
 
     #[test]
