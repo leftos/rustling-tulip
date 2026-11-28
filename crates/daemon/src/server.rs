@@ -517,18 +517,23 @@ pub(crate) async fn bind_loopback() -> anyhow::Result<tokio::net::TcpListener> {
 }
 
 /// The Dashboard over `sessions`, its day ledger in the config dir, nesting
-/// the runs of `runs`.
+/// the runs of `runs` and drawing the gate holds `gate_history` reads.
 fn dashboard_service(
     sessions: &Arc<SessionRegistry>,
     dirs: &Dirs,
     runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
+    gate_history: Option<crate::gate_state::HistorySource>,
 ) -> crate::dashboard::Dashboard {
-    crate::dashboard::Dashboard::new(
+    let dashboard = crate::dashboard::Dashboard::new(
         Arc::clone(sessions),
         dirs.activity_dir(),
         crate::paths::day_ledger_file(dirs),
         runs,
-    )
+    );
+    match gate_history {
+        Some(history) => dashboard.with_gate_history(history),
+        None => dashboard,
+    }
 }
 
 /// The approved tailnet devices stored under `dirs`.
@@ -643,10 +648,13 @@ pub async fn run(
     // task. Same liveness predicate as the idle-exit watcher below.
     let (keep_awake_tx, keep_awake_status_rx) = start_keep_awake(&state, &sessions, &state_events);
 
+    let gate_hub = crate::gate_state::LIVE_READER
+        .map(|_| crate::gate_state::GateHub::live(crate::paths::resolve_gates_root()));
     let dashboard = dashboard_service(
         &sessions,
         &dirs,
         dispatch_runs.as_ref().map(|hub| Arc::clone(&hub.runs)),
+        gate_hub.as_ref().map(crate::gate_state::GateHub::history),
     );
     let summarizer = start_summarizer(&state, &dirs, &client_count, &state_events);
     outlets.chat.set_summarizer(Arc::clone(&summarizer));
@@ -707,8 +715,7 @@ pub async fn run(
         integrity,
         peer_integrity: Arc::new(crate::integrity::SystemPeerIntegrity),
         accounts: accounts::start_service(&login_hub),
-        gate_state: crate::gate_state::LIVE_READER
-            .map(|_| crate::gate_state::GateHub::live(crate::paths::resolve_gates_root())),
+        gate_state: gate_hub,
         dispatch_runs,
         subagent_tails,
         perf: crate::perf::Perf::new(crate::perf::os::machine_source()),

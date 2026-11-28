@@ -588,6 +588,25 @@ mod tests {
         (hub, scratch, script, runs)
     }
 
+    /// [`scripted_hub`] whose Dashboard draws the gate holds `history` reads.
+    fn scripted_hub_with_gate_history(
+        tag: &str,
+        history: crate::gate_state::HistorySource,
+    ) -> (Hub, ScratchDir, Script) {
+        let (mut hub, scratch) = test_hub(tag);
+        let script = Script::default();
+        hub.dashboard = Dashboard::with_reader_factory(
+            Arc::clone(&hub.sessions),
+            hub.dirs.activity_dir(),
+            crate::paths::day_ledger_file(&hub.dirs),
+            script.factory(),
+            None,
+        )
+        .with_pr_program(crate::dashboard::pr::NO_PROGRAM)
+        .with_gate_history(history);
+        (hub, scratch, script)
+    }
+
     /// A path that is not a repository: the session's detail carries no
     /// work for it.
     const NOT_A_REPO: &str = "C:/work/repo";
@@ -849,6 +868,42 @@ mod tests {
                 .any(|segment| segment.key.starts_with("dispatch-r2")),
             "{segments:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_gate_hold_in_a_session_worktree_reaches_its_track() {
+        let now = Utc::now();
+        let started = now - Duration::from_secs(600);
+        let run = crate::dashboard::tracks::test_run(
+            protocol::GateRunState::Ok,
+            Some("C:/work/s1"),
+            Some(started),
+        );
+        let history: crate::gate_state::HistorySource = Arc::new(move |_repos| {
+            Some(crate::gate_state::HistoryLists {
+                runs: vec![run.clone()],
+                open: Vec::new(),
+                summary: Vec::new(),
+            })
+        });
+        let (hub, _scratch, script) = scripted_hub_with_gate_history("dash-tracks-hold", history);
+        add_session(&hub, &script, "s1", "conv1", 1, "C:/work/s1");
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        let messages = tracks_messages(&mut c1);
+        let segments = &messages[0].1;
+        let hold = segments
+            .iter()
+            .find(|segment| segment.kind == SegmentKind::Hold)
+            .expect("the session's gate hold");
+        assert_eq!(hold.key, activity_log::session_key("s1"));
+        assert_eq!(hold.repo, "repo");
+        assert_eq!(hold.label, "cargo nextest run");
+        assert_eq!(hold.activity, None);
+        assert_eq!(hold.from, started);
+        assert_eq!(hold.to, Some(started + chrono::Duration::seconds(120)));
     }
 
     #[tokio::test]

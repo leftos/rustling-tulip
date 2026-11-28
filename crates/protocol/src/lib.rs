@@ -1881,7 +1881,8 @@ pub enum PullRequestChecks {
 pub struct ActivitySegment {
     /// The repo or workspace name: the lane key.
     pub repo: String,
-    /// `session-<id>`, `dispatch-<run id>` or a gate hold's key.
+    /// `session-<id>` (a session's stretches and its gate holds) or
+    /// `dispatch-<run id>`.
     pub key: String,
     pub kind: SegmentKind,
     pub label: String,

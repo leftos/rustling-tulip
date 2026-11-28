@@ -1,16 +1,21 @@
 //! The Dashboard's two-hour activity track: each listed session's status log
 //! as stretches of `working`, `asking` and `idle`, plus the stretches no
 //! daemon recorded. A stretch never covers time no daemon was running, and it
-//! resumes after such a gap when the log shows the same status again.
+//! resumes after such a gap when the log shows the same status again. A gate
+//! run that held a slot inside a session's worktree is a hold on that
+//! session's track.
 //!
 //! Only the reads under the activity folder touch the disk; everything else
-//! is a function of the log lines and `now`, so tests drive it with fixed
-//! times.
+//! is a function of the log lines, the gate's runs and `now`, so tests drive
+//! it with fixed times.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use protocol::{ActivitySegment, SegmentActivity, SegmentKind, SessionStatus};
+use protocol::{
+    ActivitySegment, GateHistoryRun, GateRunState, SegmentActivity, SegmentKind, SessionStatus,
+};
 
 use crate::activity_log;
 
@@ -29,6 +34,17 @@ pub(crate) struct Tracked {
     pub(crate) repo: String,
     /// Its display label.
     pub(crate) label: String,
+}
+
+/// A listed session a gate run can be a hold of: the key its track draws
+/// under, the lane it draws in and its members' worktree folders.
+pub(crate) struct HoldOwner {
+    /// The session's track key.
+    pub(crate) key: String,
+    /// The lane its track draws in: its workspace's name, else its repo's.
+    pub(crate) repo: String,
+    /// Its members' worktree folders.
+    pub(crate) folders: Vec<PathBuf>,
 }
 
 /// The start of the window `now` closes: every stretch or gap beginning
@@ -52,10 +68,220 @@ pub(crate) fn build(dir: &Path, tracked: &[Tracked], now: DateTime<Utc>) -> Vec<
         segments.extend(stretches(track, &lines, &gaps, window_start));
         segments.extend(gap_segments(track, &gaps, window_start));
     }
+    sort_segments(&mut segments);
+    segments
+}
+
+/// `segments` with `holds` joined in, in [`build`]'s lane, key and start
+/// order.
+#[must_use]
+pub(crate) fn with_holds(
+    mut segments: Vec<ActivitySegment>,
+    holds: Vec<ActivitySegment>,
+) -> Vec<ActivitySegment> {
+    segments.extend(holds);
+    sort_segments(&mut segments);
+    segments
+}
+
+/// Sort `segments` by lane, key and start, the order a track draws in.
+fn sort_segments(segments: &mut [ActivitySegment]) {
     segments.sort_by(|a, b| {
         (a.repo.as_str(), a.key.as_str(), a.from).cmp(&(b.repo.as_str(), b.key.as_str(), b.from))
     });
+}
+
+/// One hold per gate run that held a slot inside one of `sessions`' worktree
+/// folders over the window ending at `now`, keyed to the session that ran it
+/// so the client draws it on that session's track. A run listed twice draws
+/// one hold.
+#[must_use]
+pub(crate) fn holds(
+    runs: &[GateHistoryRun],
+    sessions: &[HoldOwner],
+    now: DateTime<Utc>,
+) -> Vec<ActivitySegment> {
+    let start = window_start(now);
+    let mut seen: Vec<RunKey> = Vec::new();
+    let mut segments = Vec::new();
+    for run in runs {
+        let key = run_key(run);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        segments.extend(hold_of(run, sessions, start));
+    }
     segments
+}
+
+/// The hold `run` draws over the window starting at `start`, `None` for a run
+/// that held no slot, has no end yet recorded where one is due, or ran
+/// outside every session's worktree.
+fn hold_of(
+    run: &GateHistoryRun,
+    sessions: &[HoldOwner],
+    start: DateTime<Utc>,
+) -> Option<ActivitySegment> {
+    if run.kind == "none" {
+        return None;
+    }
+    let from = run.started?;
+    let to = match run.state {
+        GateRunState::Running => None,
+        GateRunState::Ok | GateRunState::Failed => Some(held_end(run, from)?),
+        GateRunState::Abandoned
+        | GateRunState::Unrecorded
+        | GateRunState::Parent
+        | GateRunState::Covered
+        | GateRunState::Unknown => return None,
+    };
+    if to.is_some_and(|to| to <= start) {
+        return None;
+    }
+    let owner = owner_of(run.cwd.as_deref()?, sessions)?;
+    Some(ActivitySegment {
+        repo: owner.repo.clone(),
+        key: owner.key.clone(),
+        kind: SegmentKind::Hold,
+        label: run.command.clone(),
+        activity: None,
+        from: from.max(start),
+        to,
+    })
+}
+
+/// When `run` stopped holding its slot: its `started` plus its held seconds,
+/// `None` when the journal recorded no length.
+fn held_end(run: &GateHistoryRun, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let held = std::time::Duration::try_from_secs_f64(run.held_seconds?).ok()?;
+    from.checked_add_signed(chrono::Duration::from_std(held).ok()?)
+}
+
+/// The session whose worktree folder holds `cwd`: the one with the longest
+/// such folder, the first in listing order on a tie.
+fn owner_of<'a>(cwd: &str, sessions: &'a [HoldOwner]) -> Option<&'a HoldOwner> {
+    let key = crate::paths::normalize_path_key(cwd);
+    let mut best: Option<(&HoldOwner, usize)> = None;
+    for session in sessions {
+        for folder in &session.folders {
+            let folder = crate::paths::normalize_path_key(&folder.to_string_lossy());
+            if !holds_folder(&key, &folder) || best.is_some_and(|(_, len)| len >= folder.len()) {
+                continue;
+            }
+            best = Some((session, folder.len()));
+        }
+    }
+    best.map(|(session, _)| session)
+}
+
+/// Whether the normalized path `key` is `folder` itself or lies under it.
+fn holds_folder(key: &str, folder: &str) -> bool {
+    key.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The key one gate run is known by: its gate's process id and start.
+pub(crate) type RunKey = (u32, Option<DateTime<Utc>>);
+
+/// The gate runs a Dashboard has seen, by [`RunKey`]: the history lists hold
+/// only the newest few runs on the machine, so a run is kept here for as long
+/// as its hold can still fall in the window.
+pub(crate) type SeenRuns = HashMap<RunKey, GateHistoryRun>;
+
+/// `seen` after one pass's read lists: every listed run replaces its cached
+/// copy by key, a cached run still running that no list carries any more is
+/// forgotten (its end is unknown), and a cached hold that ended at or before
+/// `window_start` is dropped.
+pub(crate) fn merge_seen(
+    seen: &mut SeenRuns,
+    runs: &[GateHistoryRun],
+    open: &[GateHistoryRun],
+    window_start: DateTime<Utc>,
+) {
+    let mut listed: Vec<RunKey> = Vec::new();
+    for run in runs.iter().chain(open) {
+        let key = run_key(run);
+        if !listed.contains(&key) {
+            listed.push(key);
+        }
+        if seen
+            .get(&key)
+            .is_some_and(|cached| keeps_running(cached, run))
+        {
+            continue;
+        }
+        seen.insert(key, run.clone());
+    }
+    seen.retain(|key, run| {
+        if run.state == GateRunState::Running {
+            return listed.contains(key);
+        }
+        run_end(run).is_none_or(|end| end > window_start)
+    });
+}
+
+/// Whether `cached` stays as it is against `incoming`: an ended copy replaces
+/// a running one, and a running copy never overwrites an ended one.
+fn keeps_running(cached: &GateHistoryRun, incoming: &GateHistoryRun) -> bool {
+    cached.state != GateRunState::Running && incoming.state == GateRunState::Running
+}
+
+/// The key of `run`.
+fn run_key(run: &GateHistoryRun) -> RunKey {
+    (run.pid, run.process_start)
+}
+
+/// The end of `run`'s hold, when its state and recorded length give one.
+fn run_end(run: &GateHistoryRun) -> Option<DateTime<Utc>> {
+    let from = run.started?;
+    match run.state {
+        GateRunState::Ok | GateRunState::Failed => held_end(run, from),
+        GateRunState::Abandoned
+        | GateRunState::Running
+        | GateRunState::Unrecorded
+        | GateRunState::Parent
+        | GateRunState::Covered
+        | GateRunState::Unknown => None,
+    }
+}
+
+/// A gate run as the journal carries it: `state`, run in `cwd`, started at
+/// `started`, having held its slot for two minutes, and holding nothing else.
+#[cfg(test)]
+pub(crate) fn test_run(
+    state: GateRunState,
+    cwd: Option<&str>,
+    started: Option<DateTime<Utc>>,
+) -> GateHistoryRun {
+    GateHistoryRun {
+        command: "cargo nextest run".to_owned(),
+        cwd: cwd.map(str::to_owned),
+        repo: None,
+        kind: "heavy".to_owned(),
+        slot: Some(0),
+        remote: false,
+        host: None,
+        fallback: None,
+        reason: None,
+        pid: 42,
+        process_start: None,
+        parent_pid: None,
+        state,
+        running: matches!(state, GateRunState::Running),
+        queued: None,
+        started,
+        waited_seconds: None,
+        held_seconds: Some(120.0),
+        status: None,
+        verdict: None,
+        wall_seconds: None,
+        adjusted_seconds: None,
+        abandoned: Vec::new(),
+        remote_take: None,
+        cold: None,
+        critical_pid: None,
+    }
 }
 
 /// Whether two passes draw the same track: a `from` at or before its pass's
@@ -476,5 +702,269 @@ mod tests {
 
         assert!(segments.is_empty(), "{segments:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A listed session the hold tests join runs to: `id`'s track in lane
+    /// "repo", its members' worktrees at `folders`.
+    fn owner(id: &str, folders: &[&str]) -> HoldOwner {
+        HoldOwner {
+            key: activity_log::session_key(id),
+            repo: "repo".to_owned(),
+            folders: folders.iter().map(PathBuf::from).collect(),
+        }
+    }
+
+    /// `path` as another writer of the same path may spell it: on Windows
+    /// with backslashes and another case, elsewhere as given.
+    fn respelled(path: &str) -> String {
+        if cfg!(windows) {
+            path.replace('/', "\\").to_uppercase()
+        } else {
+            path.to_owned()
+        }
+    }
+
+    #[test]
+    fn a_held_run_inside_a_session_folder_is_a_hold() {
+        let now = at(0);
+        let started = now - minutes(10);
+        let run = test_run(GateRunState::Ok, Some("C:/work/s1"), Some(started));
+
+        let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].key, activity_log::session_key("s1"));
+        assert_eq!(segments[0].repo, "repo");
+        assert_eq!(segments[0].kind, SegmentKind::Hold);
+        assert_eq!(segments[0].label, "cargo nextest run");
+        assert_eq!(segments[0].activity, None);
+        assert_eq!(segments[0].from, started);
+        assert_eq!(segments[0].to, Some(started + Duration::seconds(120)));
+    }
+
+    #[test]
+    fn a_run_in_a_subfolder_of_the_session_folder_is_a_hold() {
+        let now = at(0);
+        let cwd = format!("{}/crates/x", respelled("C:/work/s1"));
+        let run = test_run(GateRunState::Ok, Some(&cwd), Some(now - minutes(10)));
+
+        let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].key, activity_log::session_key("s1"));
+    }
+
+    #[test]
+    fn a_running_run_is_an_open_hold() {
+        let now = at(0);
+        let started = now - minutes(10);
+        let run = test_run(GateRunState::Running, Some("C:/work/s1"), Some(started));
+
+        let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].from, started);
+        assert_eq!(segments[0].to, None);
+    }
+
+    #[test]
+    fn abandoned_parent_covered_and_unrecorded_runs_draw_no_hold() {
+        let now = at(0);
+        let started = Some(now - minutes(10));
+        let mut runs = vec![
+            test_run(GateRunState::Abandoned, Some("C:/work/s1"), started),
+            test_run(GateRunState::Parent, Some("C:/work/s1"), started),
+            test_run(GateRunState::Covered, Some("C:/work/s1"), started),
+            test_run(GateRunState::Unrecorded, Some("C:/work/s1"), started),
+        ];
+        for (index, run) in runs.iter_mut().enumerate() {
+            run.pid = u32::try_from(index + 1).expect("a run index fits a pid");
+        }
+
+        let segments = holds(&runs, &[owner("s1", &["C:/work/s1"])], now);
+
+        assert!(segments.is_empty(), "{segments:?}");
+    }
+
+    #[test]
+    fn an_ok_run_with_no_recorded_hold_length_draws_no_hold() {
+        let now = at(0);
+        let mut run = test_run(
+            GateRunState::Ok,
+            Some("C:/work/s1"),
+            Some(now - minutes(10)),
+        );
+        run.held_seconds = None;
+
+        let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert!(segments.is_empty(), "{segments:?}");
+    }
+
+    #[test]
+    fn a_run_that_ended_before_the_window_draws_no_hold() {
+        let now = at(0);
+        let run = test_run(GateRunState::Ok, Some("C:/work/s1"), Some(now - hours(4)));
+
+        let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert!(segments.is_empty(), "{segments:?}");
+    }
+
+    #[test]
+    fn a_run_started_before_the_window_begins_at_it() {
+        let now = at(0);
+        let started = now - activity_log::WINDOW - minutes(10);
+        let mut run = test_run(GateRunState::Ok, Some("C:/work/s1"), Some(started));
+        run.held_seconds = Some(1200.0);
+
+        let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].from, window_start(now));
+        assert_eq!(segments[0].to, Some(started + Duration::seconds(1200)));
+    }
+
+    #[test]
+    fn a_run_outside_every_session_folder_draws_no_hold() {
+        let now = at(0);
+        let started = Some(now - minutes(10));
+        let mut elsewhere = test_run(GateRunState::Ok, Some("C:/work/other"), started);
+        elsewhere.pid = 1;
+        let mut no_cwd = test_run(GateRunState::Ok, None, started);
+        no_cwd.pid = 2;
+        let mut no_start = test_run(GateRunState::Ok, Some("C:/work/s1"), None);
+        no_start.pid = 3;
+
+        let segments = holds(
+            &[elsewhere, no_cwd, no_start],
+            &[owner("s1", &["C:/work/s1"])],
+            now,
+        );
+
+        assert!(segments.is_empty(), "{segments:?}");
+    }
+
+    #[test]
+    fn the_session_with_the_deepest_folder_owns_the_run() {
+        let now = at(0);
+        let run = test_run(
+            GateRunState::Ok,
+            Some("C:/work/s1/crates/x"),
+            Some(now - minutes(10)),
+        );
+        let sessions = [
+            owner("s1", &["C:/work/s1"]),
+            owner("s2", &["C:/work/s1/crates"]),
+        ];
+
+        let segments = holds(&[run], &sessions, now);
+
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].key, activity_log::session_key("s2"));
+    }
+
+    #[test]
+    fn a_folder_prefix_without_a_separator_owns_nothing() {
+        let now = at(0);
+        let run = test_run(GateRunState::Ok, Some("X:/dev/ab"), Some(now - minutes(10)));
+
+        let segments = holds(&[run], &[owner("s1", &["X:/dev/a"])], now);
+
+        assert!(segments.is_empty(), "{segments:?}");
+    }
+
+    #[test]
+    fn a_run_listed_twice_draws_one_hold() {
+        let now = at(0);
+        let run = test_run(
+            GateRunState::Ok,
+            Some("C:/work/s1"),
+            Some(now - minutes(10)),
+        );
+
+        let segments = holds(&[run.clone(), run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert_eq!(segments.len(), 1, "{segments:?}");
+    }
+
+    #[test]
+    fn a_run_that_took_no_slot_draws_no_hold() {
+        let now = at(0);
+        let mut run = test_run(
+            GateRunState::Ok,
+            Some("C:/work/s1"),
+            Some(now - minutes(10)),
+        );
+        run.kind = "none".to_owned();
+
+        let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
+
+        assert!(segments.is_empty(), "{segments:?}");
+    }
+
+    /// The holds the runs cached in `seen` draw.
+    fn cached_holds(seen: &SeenRuns, now: DateTime<Utc>) -> Vec<ActivitySegment> {
+        let runs: Vec<GateHistoryRun> = seen.values().cloned().collect();
+        holds(&runs, &[owner("s1", &["C:/work/s1"])], now)
+    }
+
+    #[test]
+    fn a_hold_seen_earlier_stays_after_it_leaves_the_capped_list() {
+        let now = at(0);
+        let run = test_run(
+            GateRunState::Ok,
+            Some("C:/work/s1"),
+            Some(now - minutes(10)),
+        );
+        let mut seen = SeenRuns::new();
+        merge_seen(&mut seen, &[run], &[], window_start(now));
+
+        merge_seen(&mut seen, &[], &[], window_start(now));
+
+        assert_eq!(cached_holds(&seen, now).len(), 1, "{seen:?}");
+    }
+
+    #[test]
+    fn a_running_hold_that_drops_out_of_open_is_forgotten() {
+        let now = at(0);
+        let run = test_run(
+            GateRunState::Running,
+            Some("C:/work/s1"),
+            Some(now - minutes(10)),
+        );
+        let mut seen = SeenRuns::new();
+        merge_seen(&mut seen, &[], &[run], window_start(now));
+
+        merge_seen(&mut seen, &[], &[], window_start(now));
+
+        assert!(cached_holds(&seen, now).is_empty(), "{seen:?}");
+    }
+
+    #[test]
+    fn an_ended_copy_replaces_the_running_one() {
+        let now = at(0);
+        let started = now - minutes(10);
+        let running = test_run(GateRunState::Running, Some("C:/work/s1"), Some(started));
+        let ended = test_run(GateRunState::Ok, Some("C:/work/s1"), Some(started));
+        let mut seen = SeenRuns::new();
+        merge_seen(&mut seen, &[], &[running], window_start(now));
+
+        merge_seen(&mut seen, &[ended], &[], window_start(now));
+
+        let segments = cached_holds(&seen, now);
+        assert_eq!(segments.len(), 1, "{seen:?}");
+        assert_eq!(segments[0].to, Some(started + Duration::seconds(120)));
+    }
+
+    #[test]
+    fn a_cached_hold_that_ended_before_the_window_is_dropped() {
+        let now = at(0);
+        let run = test_run(GateRunState::Ok, Some("C:/work/s1"), Some(now - hours(4)));
+        let mut seen = SeenRuns::new();
+
+        merge_seen(&mut seen, &[run], &[], window_start(now));
+
+        assert!(seen.is_empty(), "{seen:?}");
     }
 }
