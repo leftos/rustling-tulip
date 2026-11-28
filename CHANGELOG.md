@@ -12,6 +12,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- A question waiting for an answer no longer stops showing as Needs you when a subagent or another session sends its agent a message.
 - An update now always brings the daemon back, even if the app crashes as it restarts, and never opens a second copy of the app.
 - An update that finds another copy of the app still running now stops before touching anything, instead of after stopping the daemon.
 - An agent typed into a shell no longer reads as exited after /resume or /branch, and the shell keeps following it across /clear.

@@ -140,6 +140,53 @@ fn a_typed_eventual_prompt_is_not_delivered() {
     }
 }
 
+/// A subagent's `SendMessage` to its parent, as Claude Code queues it
+/// (origin kind `peer`) and hands the parent's hooks as its prompt.
+const AGENT_MESSAGE: &str = "<agent-message from=\"a0000000000000001\">\n\
+RT-1 step 3: options (A) or (B). Which? I am doing steps 1 and 2 meanwhile.\n\
+</agent-message>";
+
+/// Another session's message over the cross-session channel (origin kind `peer`).
+const CROSS_SESSION_MESSAGE: &str = "<cross-session-message from=\"uds:example\" \
+from-name=\"example-1a\" from-mode=\"default\">\n\
+Hi from example-1a. Could you reply with the paths of your notes?\n\
+</cross-session-message>";
+
+#[test]
+fn a_delivered_peer_message_spares_the_waiting_prompt() {
+    for prompt in [
+        AGENT_MESSAGE,
+        CROSS_SESSION_MESSAGE,
+        &format!(" \n{AGENT_MESSAGE}"),
+    ] {
+        let report = map(&prompt_submit(prompt)).expect("a UserPromptSubmit maps");
+        assert!(
+            report.delivered,
+            "a delivered peer message {prompt:?} reads as the owner's own prompt, \
+             so it ends the question nobody answered: {report:?}"
+        );
+        assert!(report.spares_pending(), "the waiting prompt is not spared");
+    }
+}
+
+#[test]
+fn a_typed_prompt_that_names_a_peer_message_is_not_delivered() {
+    for typed in [
+        "<agent-messages>",
+        "<agent-message",
+        "<agent-message>hi",
+        "<cross-session-messages from=\"x\">",
+        "what does <agent-message from=\"a1\"> mean here?",
+        "<pasted_content id=\"1\">some paste</pasted_content>",
+    ] {
+        let report = map(&prompt_submit(typed)).expect("a UserPromptSubmit maps");
+        assert!(
+            !report.delivered,
+            "the owner's prompt {typed:?} reads as delivered"
+        );
+    }
+}
+
 /// The other side of the rule, which a fix must keep: what the owner types
 /// still ends a wait (`a_typed_prompt_still_ends_a_waiting_question` in the
 /// daemon's `hook_status`).

@@ -42,6 +42,13 @@ const DELIVERED_EVENT_PREFIX: &str = "<event ";
 /// the agent's CLI accepts as well.
 const DELIVERED_BARE_EVENT_PREFIXES: [&str; 2] = ["<event>", "<event/>"];
 
+/// The openings of a prompt the agent delivers as another session's message:
+/// a subagent's `SendMessage` to its parent, or another session's message over
+/// the cross-session channel. The trailing space keeps a prompt starting
+/// "<agent-messages" or "<cross-session-messages" the owner's own; both
+/// envelopes always carry `from=`.
+const DELIVERED_PEER_MESSAGE_PREFIXES: [&str; 2] = ["<agent-message ", "<cross-session-message "];
+
 /// The longest kind a field-declared poll event names.
 const MAX_POLL_EVENT_KIND: usize = 64;
 
@@ -259,11 +266,11 @@ pub fn map(body: &Value) -> Option<HookReport> {
     Some(report(signal, &details(body), delivers_result(body)))
 }
 
-/// Whether the payload delivers the agent's own background result as a
-/// prompt: a `UserPromptSubmit` naming a non-empty string `source`, which a
-/// prompt the owner types does not carry, or one whose `prompt` is a
-/// delivered envelope (see [`delivered_envelope`]), which the agent's CLI
-/// sends in its place on a payload with no `source` at all.
+/// Whether the payload delivers the agent's own background result or another
+/// session's message as a prompt: a `UserPromptSubmit` naming a non-empty
+/// string `source`, which a prompt the owner types does not carry, or one
+/// whose `prompt` is a delivered envelope (see [`delivered_envelope`]), which
+/// the agent's CLI sends in its place on a payload with no `source` at all.
 fn delivers_result(body: &Value) -> bool {
     if body.get("hook_event_name").and_then(Value::as_str) != Some("UserPromptSubmit") {
         return false;
@@ -281,13 +288,16 @@ fn delivers_result(body: &Value) -> bool {
 
 /// Whether a prompt's text is an envelope the agent delivers rather than
 /// input the owner typed: a finished task's notice, a poll event's element
-/// (with or without attributes) or a field-declared poll event, after any
-/// leading whitespace.
+/// (with or without attributes), a field-declared poll event, or another
+/// session's message, after any leading whitespace.
 fn delivered_envelope(prompt: &str) -> bool {
     let prompt = prompt.trim_start();
     prompt.starts_with(DELIVERED_TASK_NOTIFICATION_PREFIX)
         || prompt.starts_with(DELIVERED_EVENT_PREFIX)
         || DELIVERED_BARE_EVENT_PREFIXES
+            .iter()
+            .any(|prefix| prompt.starts_with(prefix))
+        || DELIVERED_PEER_MESSAGE_PREFIXES
             .iter()
             .any(|prefix| prompt.starts_with(prefix))
         || field_declared_poll_event(prompt)
