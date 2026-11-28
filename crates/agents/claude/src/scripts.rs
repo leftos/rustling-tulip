@@ -404,8 +404,10 @@ fn inner_text(rest: &str, close: &str) -> String {
 }
 
 /// The mark a running script's screen row opens with: lambda, then an
-/// ellipsis where a done or failed row shows its state.
-const RUNNING_MARK: &str = "\u{3bb} \u{2026} ";
+/// ellipsis where a done or failed row shows its state. The description
+/// follows its trailing space, and is on the rows below when the mark ends
+/// the row instead.
+const RUNNING_MARK: &str = "\u{3bb} \u{2026}";
 /// What a row opens with when it cannot continue a running row's wrapped
 /// text: another script's row, the spinner, a chip row, a box, an answer, a
 /// rule or the prompt.
@@ -413,8 +415,9 @@ const STOP_MARKS: [&str; 14] = [
     "\u{3bb}", "\u{273b}", "\u{2736}", "\u{2733}", "\u{2722}", "\u{273d}", "\u{b7}", "*", "[",
     "\u{256d}", "\u{2502}", "\u{25cf}", "\u{2500}", "\u{276f}",
 ];
-/// The most rows one running row's text wraps over.
-const MAX_RUNNING_ROWS: usize = 3;
+/// The most rows one running script's block takes: its opening row, up to
+/// four description rows and its eval row.
+const MAX_RUNNING_ROWS: usize = 6;
 /// The prefix of a running card's id, before its eval number.
 const LIVE_PREFIX: &str = "live-script:";
 /// The eval number that ends a running row's text.
@@ -426,7 +429,7 @@ pub(crate) fn running_scripts(rows: &[String]) -> Vec<ChatEntry> {
     let mut seen = HashSet::new();
     let mut cards = Vec::new();
     for (at, row) in rows.iter().enumerate() {
-        let Some(rest) = row.strip_prefix(RUNNING_MARK) else {
+        let Some(rest) = opening_text(row) else {
             continue;
         };
         let after = rows.get(at + 1..).unwrap_or_default();
@@ -439,24 +442,49 @@ pub(crate) fn running_scripts(rows: &[String]) -> Vec<ChatEntry> {
     cards
 }
 
-/// The description and eval number of a running row whose text after its
-/// mark is `first`, joined with the rows `after` it while the text has no
-/// number at its end; `None` when a stop row, an empty row or the row limit
-/// comes first.
+/// The description text `row` opens a running script's block with, empty when
+/// the whole description sits on the rows below it; `None` when `row` opens no
+/// block, as a done or a failed row does not.
+fn opening_text(row: &str) -> Option<&str> {
+    let rest = row.strip_prefix(RUNNING_MARK)?;
+    if rest.is_empty() || rest.starts_with(' ') {
+        Some(rest.trim_start())
+    } else {
+        None
+    }
+}
+
+/// The description and eval number of the running script whose opening row's
+/// text after its mark is `first`, joined with the rows `after` it to the end
+/// of its block: an empty row, a stop row or the row limit. The number that
+/// ends the joined text is the eval, and the text before it the description;
+/// `None` when none ends it, or when a stop row cut short a block whose whole
+/// description sat on the rows below its bare mark.
 fn running_text(first: &str, after: &[String]) -> Option<(String, u32)> {
+    let (text, stopped) = joined_block(first, after);
+    if stopped && first.is_empty() {
+        return None;
+    }
+    eval_end(&text)
+}
+
+/// The text of a block whose opening row's text after its mark is `first`,
+/// joined with the trimmed rows `after` it until an empty row, a stop row or
+/// the row limit, and whether a stop row ended it.
+fn joined_block(first: &str, after: &[String]) -> (String, bool) {
     let mut text = first.trim().to_owned();
-    let mut next = after.iter().take(MAX_RUNNING_ROWS - 1);
-    loop {
-        if let Some(found) = eval_end(&text) {
-            return Some(found);
+    for row in after.iter().take(MAX_RUNNING_ROWS - 1) {
+        let row = row.trim();
+        if row.is_empty() {
+            return (text, false);
         }
-        let row = next.next()?;
-        if row.trim().is_empty() || STOP_MARKS.iter().any(|mark| row.starts_with(mark)) {
-            return None;
+        if STOP_MARKS.iter().any(|mark| row.starts_with(mark)) {
+            return (text, true);
         }
         text.push(' ');
-        text.push_str(row.trim());
+        text.push_str(row);
     }
+    (text, false)
 }
 
 /// `text` split at the ` #N` that ends it: the trimmed text before it and N.
@@ -737,6 +765,119 @@ mod tests {
                 "Rebuild the native client and run the full suite".to_owned(),
                 6301
             )]
+        );
+    }
+
+    const ENDS_IN_ISSUE_REF: &str =
+        include_str!("../tests/fixtures/screens/c2.1.332-script-running-ends-in-issue-ref-w80.txt");
+    const WRAPS_AFTER_ISSUE_REF: &str = include_str!(
+        "../tests/fixtures/screens/c2.1.332-script-running-wraps-after-issue-ref-w80.txt"
+    );
+    const LONG_DESCRIPTION: &str = include_str!(
+        "../tests/fixtures/screens/c2.1.332-script-running-wrapped-after-issue-ref-w80.txt"
+    );
+    const DONE_WRAPPED: &str = include_str!(
+        "../tests/fixtures/screens/c2.1.332-script-done-wraps-after-issue-ref-w80.txt"
+    );
+    const FAILED_THROW: &str =
+        include_str!("../tests/fixtures/screens/c2.1.332-script-failed-throw-w120.txt");
+
+    #[test]
+    fn a_description_ending_in_an_issue_number_takes_the_wrapped_eval_number() {
+        assert_eq!(
+            running(&rows(ENDS_IN_ISSUE_REF)),
+            [(
+                "Look into the regression that the nightly smoke run reported in issue #412"
+                    .to_owned(),
+                5
+            )]
+        );
+    }
+
+    #[test]
+    fn a_description_moved_onto_its_own_rows_is_joined_up_to_its_eval_row() {
+        assert_eq!(
+            running(&rows(WRAPS_AFTER_ISSUE_REF)),
+            [(
+                "Look into the regression that the nightly smoke test run reported in issue #412 \
+                 and fix it"
+                    .to_owned(),
+                6
+            )]
+        );
+        assert_eq!(
+            running(&rows(LONG_DESCRIPTION)),
+            [(
+                "Look into the regression that the nightly smoke run reported in issue #412 and fix \
+                 it before the next release"
+                    .to_owned(),
+                4
+            )]
+        );
+    }
+
+    #[test]
+    fn a_running_row_wrapped_right_after_an_issue_number_takes_the_last_number() {
+        assert_eq!(
+            running(&rows(
+                "\u{3bb} \u{2026} Look into regression from issue #412\nand fix it #6240\n\u{273b} Working\u{2026}"
+            )),
+            [(
+                "Look into regression from issue #412 and fix it".to_owned(),
+                6240
+            )]
+        );
+    }
+
+    #[test]
+    fn a_wrapped_done_row_and_a_failed_row_are_no_card() {
+        for screen in [DONE_WRAPPED, FAILED_THROW] {
+            assert_eq!(running(&rows(screen)), NONE);
+        }
+    }
+
+    #[test]
+    fn vanilla_screens_draw_no_live_script_card() {
+        for screen in [
+            include_str!("../tests/fixtures/screens/claude--v2.1.332-script-running-w120.txt"),
+            include_str!(
+                "../tests/fixtures/screens/claude--v2.1.332-script-running-timer-w120.txt"
+            ),
+            include_str!("../tests/fixtures/screens/claude--v2.1.332-script-done-shell-w120.txt"),
+            include_str!("../tests/fixtures/screens/claude--v2.1.332-script-failed-throw-w120.txt"),
+        ] {
+            assert_eq!(running(&rows(screen)), NONE);
+        }
+    }
+
+    #[test]
+    fn a_block_without_an_eval_number_is_no_card() {
+        assert_eq!(
+            running(&rows("\u{3bb} \u{2026} something\nmore text\n\n")),
+            NONE
+        );
+    }
+
+    #[test]
+    fn a_block_cut_short_by_a_stop_row_before_its_eval_is_no_card() {
+        assert_eq!(
+            running(&rows(
+                "\u{3bb} \u{2026}\n\
+                 Look into the regression that the nightly smoke test run reported in issue #412\n\
+                 \u{b7} fix it\n\
+                 #6\n\n"
+            )),
+            NONE
+        );
+    }
+
+    #[test]
+    fn a_block_past_the_row_limit_before_its_eval_is_no_card() {
+        assert_eq!(
+            running(&rows(
+                "\u{3bb} \u{2026}\naaaa\nbbbb issue #412\ncccc\ndddd\neeee\n#9"
+            )),
+            NONE
         );
     }
 

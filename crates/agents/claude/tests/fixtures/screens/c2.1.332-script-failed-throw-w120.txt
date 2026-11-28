@@ -1,0 +1,40 @@
+  Call the REPL tool exactly once. Its description must be exactly: Wait out the capture probe sleep. Its code must be
+  exactly: await $`sleep 40`; 'slept'. After the REPL call returns, call no other tool and end your turn with the
+  single word: waiting
+
+λ ✓ Wait out the capture probe sleep #1 · 40s
+
+$ ✓ ● Bash(sleep 40)
+  ⎿  (No output)
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│  waiting                                                                                                             │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+──── Cogitated for 43s ────────────────────────────────────────────────────────────────────────────────────────────────…
+
+
+  Call the REPL tool exactly once. Its description must be exactly: Fail the capture probe on purpose. Its code must
+  be exactly: await $`sleep 20`; throw new Error('capture probe failure'). After the REPL call returns, call no other
+  tool and end your turn with the single word: waiting
+
+λ ✕ Fail the capture probe on purpose #2 · 20s
+    Error: capture probe failure
+
+$ ✓ ● Bash(sleep 20)
+  ⎿  (No output)
+[• 1 REPL failed ✕]
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│  waiting                                                                                                             │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+──── Worked for 23s ───────────────────────────────────────────────────────────────────────────────────────────────────…
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 3 agents
+

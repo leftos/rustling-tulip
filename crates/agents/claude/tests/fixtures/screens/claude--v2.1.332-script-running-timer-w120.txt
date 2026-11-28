@@ -1,0 +1,40 @@
+  3. "Past its timeout the command moves to the background (one that starts with sleep is stopped instead): the await
+     resolves without throwing, with exitCode null and running naming the task and the file its output streams to, and
+     the script goes on."
+  4. "A long command that a script awaits runs until it ends or reaches its timeout (10 minutes if you gave it none),
+     when it moves to the background (see $)."
+  5. "To keep a dev server or a watcher running, await it with a short timeout: const server = await $npm run
+     dev.timeout(3000) moves it to the background after 3 s, where the user can see and stop it, and
+     server.running.outputPath names the file with its output."
+  6. "abort() stops one and kills its shell commands, except a command that has moved to the background." (from the
+     running() declaration)
+  7. "The user can change the permission mode at any time."
+  8. "In a mode that asks for permission, every REPL call instead waits for its script and returns its output."
+  9. "The script is stopped 600000 ms after it starts, not counting time spent waiting at permission prompts."
+
+  Two non-sentence fragments also match, so I'm listing them for completeness: the running() type declaration has state:
+  'waiting' | 'running' | 'detached' | 'late';, and the ShellOutput comment reads /** null while it runs on in the
+  background (running) */.
+
+✻ Cogitated for 9s · done 7:05 AM
+
+❯ Call the REPL tool exactly once. Its description must be exactly: Wait out the capture probe sleep. Its code must be
+  exactly: await $sleep 40; 'slept'. After the REPL call returns, call no other tool and end your turn with the single
+  word: waiting
+
+  Ran 1 shell command
+
+● waiting
+
+✻ Cooked for 41s · done 7:06 AM
+
+❯ Call the REPL tool exactly once. Its description must be exactly: Wait on a timer with no tool call. Its code must be
+  exactly: await sleep(40000); 'timer done'. After the REPL call returns, call no other tool and end your turn with
+  the single word: waiting
+
+✻ Forming… (Wait on a timer with no tool call · 12s · ↓ 92 tokens)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · 1 background task · esc to interrupt · ← 3 agents · ↓ to manage

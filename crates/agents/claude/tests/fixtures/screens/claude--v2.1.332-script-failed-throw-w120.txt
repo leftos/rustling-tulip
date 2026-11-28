@@ -1,0 +1,40 @@
+  Two non-sentence fragments also match, so I'm listing them for completeness: the running() type declaration has state:
+  'waiting' | 'running' | 'detached' | 'late';, and the ShellOutput comment reads /** null while it runs on in the
+  background (running) */.
+
+✻ Cogitated for 9s · done 7:05 AM
+
+❯ Call the REPL tool exactly once. Its description must be exactly: Wait out the capture probe sleep. Its code must be
+  exactly: await $sleep 40; 'slept'. After the REPL call returns, call no other tool and end your turn with the single
+  word: waiting
+
+  Ran 1 shell command
+
+● waiting
+
+✻ Cooked for 41s · done 7:06 AM
+
+❯ Call the REPL tool exactly once. Its description must be exactly: Wait on a timer with no tool call. Its code must be
+  exactly: await sleep(40000); 'timer done'. After the REPL call returns, call no other tool and end your turn with
+  the single word: waiting
+  ⎿  Timed out after 30s, not counting time spent in tool calls
+
+● waiting
+
+✻ Brewed for 32s · done 7:07 AM
+
+❯ Call the REPL tool exactly once. Its description must be exactly: Fail the capture probe on purpose. Its code must be
+  exactly: await $sleep 20; throw new Error('capture probe failure'). After the REPL call returns, call no other tool
+  and end your turn with the single word: waiting
+
+  Ran 1 shell command
+  ⎿  Error: capture probe failure
+
+● waiting
+
+✻ Worked for 21s · done 7:08 AM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 3 agents

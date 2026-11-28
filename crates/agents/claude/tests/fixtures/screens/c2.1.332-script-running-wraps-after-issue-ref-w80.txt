@@ -1,0 +1,40 @@
+
+  Call the REPL tool exactly once. Its description must be exactly: Look into
+  the regression that the nightly smoke run reported in issue #412. Its code
+  must be exactly: await $`sleep 40`; 'slept'. After the REPL call returns,
+  call no other tool and end your turn with the single word: waiting
+
+λ ✓ Look into the regression that the nightly smoke run reported in issue #412
+#5 · 40s
+
+$ ✓ ● Bash(sleep 40)
+  ⎿  (No output)
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  waiting                                                                     │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+──── Brewed for 41s ───────────────────────────────────────────────────────────…
+
+
+  Call the REPL tool exactly once. Its description must be exactly: Look into
+  the regression that the nightly smoke test run reported in issue #412 and
+  fix it. Its code must be exactly: await $`sleep 40`; 'slept'. After the REPL
+  call returns, call no other tool and end your turn with the single word:
+  waiting
+
+λ …
+Look into the regression that the nightly smoke test run reported in issue #412
+and fix it
+#6
+
+✽ Whisking… · tool use (Look into the regression that the nightly smoke… · 12s
+ · ↓ 132 tokens)
+  ⎿  Tip: Send a message mid-task to steer Claude
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · 1 background task · esc to interrupt · ← 3 agent…
+

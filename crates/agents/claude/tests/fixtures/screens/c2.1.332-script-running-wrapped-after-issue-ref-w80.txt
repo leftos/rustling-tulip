@@ -1,0 +1,40 @@
+──── Worked for 23s ───────────────────────────────────────────────────────────…
+
+
+  Call the REPL tool exactly once. Its description must be exactly: Wait on a
+  timer with no tool call. Its code must be exactly: await sleep(40000);
+  'timer done'. After the REPL call returns, call no other tool and end your
+  turn with the single word: waiting
+
+λ ✕ Wait on a timer with no tool call #3 · 30s
+    Timed out after 30s, not counting time spent in tool calls
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  waiting                                                                     │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+──── Churned for 32s ──────────────────────────────────────────────────────────…
+
+
+  Call the REPL tool exactly once. Its description must be exactly: Look into
+  the regression that the nightly smoke run reported in issue #412 and fix it
+  before the next release. Its code must be exactly: await $`sleep 40`;
+  'slept'. After the REPL call returns, call no other tool and end your turn
+  with the single word: waiting
+
+λ …
+Look into the regression that the nightly smoke run reported in issue #412 and
+fix it before the next release
+#4
+
+· Shenaniganing… · tool use (Look into the regression that the nightly smoke… ·
+12s · ↓ 112 tokens)
+  ⎿  Tip: Try the fullscreen renderer for flicker-free output and mouse support
+     · /tui fullscreen
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · 1 background task · esc to interrupt · ← 3 agent…
+
