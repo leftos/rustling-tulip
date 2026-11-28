@@ -396,7 +396,7 @@ pub(crate) fn branch_label(session: &SessionSnapshot) -> String {
 }
 
 /// One row the session's agent tree adds below it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NestedRow {
     /// The node's key, stable across updates.
     pub key: String,
@@ -419,6 +419,9 @@ pub struct NestedRow {
     pub age: String,
     /// True for a node that finished: its row draws dimmed.
     pub dimmed: bool,
+    /// A dispatch run's own Last 2 h track; `None` for every other node and
+    /// while no record is held.
+    pub track: Option<Track>,
 }
 
 /// The glyph a nested row's node shows for where it is in its run: a
@@ -962,6 +965,7 @@ fn push_nested(nodes: &[AgentNode], depth: usize, now: DateTime<Utc>, rows: &mut
                 .and_then(|reason| stuck_flags(&[reason]).into_iter().next()),
             age: format_age(node.started_at, now),
             dimmed: node.state == AgentState::Finished,
+            track: None,
         });
         push_nested(&node.children, depth + 1, now, rows);
     }

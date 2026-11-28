@@ -159,22 +159,27 @@ pub(crate) struct HeldTracks {
 }
 
 impl HeldTracks {
-    /// `session_id`'s track as of `render_now`: the daemon sends only when a
+    /// `key`'s track as of `render_now`: the daemon sends only when a
     /// stretch opens or closes, so the window ends at the later of the
     /// message's `now` and the render's.
+    pub(crate) fn track_for_key(
+        &self,
+        key: &str,
+        render_now: DateTime<Utc>,
+        unseen: bool,
+    ) -> Option<Track> {
+        let window = TrackWindow::new(self.now.max(render_now), self.hours);
+        session_track(&self.segments, key, window, unseen)
+    }
+
+    /// `session_id`'s track as of `render_now`.
     pub(crate) fn track_for(
         &self,
         session_id: &str,
         render_now: DateTime<Utc>,
         unseen: bool,
     ) -> Option<Track> {
-        let window = TrackWindow::new(self.now.max(render_now), self.hours);
-        session_track(
-            &self.segments,
-            &format!("session-{session_id}"),
-            window,
-            unseen,
-        )
+        self.track_for_key(&format!("session-{session_id}"), render_now, unseen)
     }
 }
 
@@ -203,6 +208,18 @@ impl HostTracks {
         self.hosts
             .iter()
             .find_map(|(_, held)| held.track_for(session_id, render_now, unseen))
+    }
+
+    /// `run_id`'s dispatch track from whichever host sent one; run ids are
+    /// unique across hosts as session ids are.
+    pub(crate) fn dispatch_track_for(
+        &self,
+        run_id: &str,
+        render_now: DateTime<Utc>,
+    ) -> Option<Track> {
+        self.hosts.iter().find_map(|(_, held)| {
+            held.track_for_key(&format!("dispatch-{run_id}"), render_now, false)
+        })
     }
 
     /// Forgets `host`'s tracks: its fresh watch is sent them again.

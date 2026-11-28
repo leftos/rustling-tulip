@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, Keystroke, PathBuilder, Pixels,
     SharedString, StyledText, Window, canvas, div, point, prelude::*, px, relative,
@@ -22,6 +22,7 @@ use protocol::{SessionMode, SessionStatus, TabContent};
 use crate::activity_track::{BarRun, HoldTick, RunKind, Track};
 use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
 use crate::dashboard::{self, DashboardRow, GroupKind, HeaderCounts};
+use crate::dashboard_facts::HostTracks;
 use crate::dashboard_rows::{
     AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LOADING, DRAWER_PROMPT,
     DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, GO_TO_PANE, HeaderFigures, NOTHING_YET, NestedRow,
@@ -112,10 +113,12 @@ impl RootView {
                             now,
                             input.unseen,
                         );
-                        RowCells {
+                        let mut cells = RowCells {
                             track,
                             ..row_cells(&input, kind, now)
-                        }
+                        };
+                        dispatch_tracks(&self.dashboard_tracks, &mut cells.nested, now);
+                        cells
                     })
                     .collect();
                 (kind.heading(), rows)
@@ -1177,9 +1180,16 @@ fn track_cell(offset: i8, cells: &RowCells, t: &UiTheme) -> Div {
         .gap(px(3.0))
         .driver_id(move || selector)
         .when_some(cells.track.as_ref(), |cell, track| {
-            cell.child(track_bar(id, track, t))
-                .child(track_caption(offset, id, &track.short, t))
+            cell.children(track_contents(offset, id, track, t))
         })
+}
+
+/// The bar over its short caption, the content of a Last 2 h cell.
+fn track_contents(offset: i8, id: &str, track: &Track, t: &UiTheme) -> [AnyElement; 2] {
+    [
+        track_bar(id, track, t).into_any_element(),
+        track_caption(offset, id, &track.short, t).into_any_element(),
+    ]
 }
 
 fn track_caption(offset: i8, id: &str, short: &str, t: &UiTheme) -> Div {
@@ -1283,6 +1293,41 @@ fn numbers(offset: i8, first: &str, second: &str, t: &UiTheme) -> Div {
         )
 }
 
+/// Fills each nested dispatch row's own track from the held segments; a
+/// subagent, shell or gate node carries none.
+fn dispatch_tracks(tracks: &HostTracks, nested: &mut [NestedRow], now: DateTime<Utc>) {
+    for row in nested {
+        row.track = row
+            .key
+            .strip_prefix("dispatch:")
+            .and_then(|run_id| tracks.dispatch_track_for(run_id, now));
+    }
+}
+
+/// A nested row's stuck cell spans every column from Context to the track,
+/// less the track when the row draws its own.
+fn nested_stuck_w(columns: Columns, own_track: bool) -> f32 {
+    let track = if columns.track { GAP + TRACK_W } else { 0.0 };
+    let others = CONTEXT_W
+        + if columns.agents { AGENTS_W + GAP } else { 0.0 }
+        + if columns.activity {
+            GAP + ACTIVITY_W
+        } else {
+            0.0
+        };
+    others + if own_track { 0.0 } else { track }
+}
+
+/// A nested dispatch row's Last 2 h cell, tagged
+/// `dashboard-sub-<session>-<key>-track`: the bar alone, centred in the row,
+/// which is too short for its caption.
+fn nested_track_cell(name: &str, track: &Track, t: &UiTheme) -> Div {
+    let selector = format!("{name}-track");
+    fixed(TRACK_W)
+        .driver_id(move || selector)
+        .child(track_bar(name, track, t))
+}
+
 /// A node of a Working row's agent tree: its name across the Session and
 /// Linear columns, its task across Now and Summary, its stuck flag, and its
 /// age under Run. With `issue`, the name leads with its Linear identifier
@@ -1303,14 +1348,8 @@ fn nested_row(
     let target = issue.map(|issue| issue_target(format!("{name}-issue"), issue, cx));
     let text = issue.map_or(nested.name.as_str(), |issue| issue.rest.as_str());
     let name_w = SESSION_W + if columns.linear { GAP + LINEAR_W } else { 0.0 };
-    let stuck_w = CONTEXT_W
-        + if columns.agents { AGENTS_W + GAP } else { 0.0 }
-        + if columns.activity {
-            GAP + ACTIVITY_W
-        } else {
-            0.0
-        }
-        + if columns.track { GAP + TRACK_W } else { 0.0 };
+    let drawn_track = nested.track.as_ref().filter(|_| columns.track);
+    let stuck_w = nested_stuck_w(columns, drawn_track.is_some());
     let indent = 12.0 + if nested.depth > 0 { 18.0 } else { 0.0 };
     let task = line_text(&format!("{name}-task"), &nested.task).text_color(gpui::rgb(t.text_2));
     let task = if nested.mono {
@@ -1370,6 +1409,9 @@ fn nested_row(
                 cell.child(stuck_flag(offset, shift, &format!("{name}-flag"), flag, t))
             }),
         )
+        .when_some(drawn_track, |row, track| {
+            row.child(nested_track_cell(&name, track, t))
+        })
         .child(
             fixed(RUN_W)
                 .flex()

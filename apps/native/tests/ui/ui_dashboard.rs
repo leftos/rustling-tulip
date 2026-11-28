@@ -1769,6 +1769,92 @@ fn scripted_segments_draw_in_the_last_2h_column(cx: &mut TestAppContext) {
     assert!(caption.top() >= cell.top() + px(8.0), "the bar is on top");
 }
 
+/// A dispatch run node beside a subagent.
+fn dispatch_tree() -> serde_json::Value {
+    json!([
+        {
+            "key": "dispatch:r1", "kind": "dispatch", "name": "RT-1 fix the parser",
+            "state": "running", "started_at": minutes_ago(30),
+        },
+        { "key": "subagent:1", "kind": "subagent", "name": "look at it", "state": "running", "started_at": minutes_ago(3) },
+    ])
+}
+
+/// A wire segment of dispatch run `id`'s track.
+fn dispatch_stretch(
+    id: &str,
+    activity: SegmentActivity,
+    from: DateTime<Utc>,
+    to: Option<DateTime<Utc>>,
+) -> ActivitySegment {
+    ActivitySegment {
+        repo: "r1".to_owned(),
+        key: format!("dispatch-{id}"),
+        kind: SegmentKind::Dispatch,
+        label: id.to_owned(),
+        activity: Some(activity),
+        from,
+        to,
+    }
+}
+
+#[gpui::test]
+fn a_dispatch_runs_row_draws_its_own_track(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(facts_message(vec![
+        facts("w1").agents(dispatch_tree()).build(),
+    ]));
+    send_tracks(
+        &mut h,
+        vec![
+            dispatch_stretch(
+                "r1",
+                SegmentActivity::Working,
+                minutes_ago(30),
+                Some(minutes_ago(10)),
+            ),
+            dispatch_stretch("r1", SegmentActivity::Idle, minutes_ago(10), None),
+        ],
+    );
+
+    let nested = cells(&mut h, "w1").nested;
+    let dispatch_row = nested
+        .iter()
+        .find(|row| row.key == "dispatch:r1")
+        .expect("the dispatch node is listed");
+    let kinds: Vec<RunKind> = dispatch_row
+        .track
+        .as_ref()
+        .expect("the dispatch row carries its own track")
+        .runs
+        .iter()
+        .map(|run| run.kind)
+        .collect();
+    assert_eq!(kinds, [RunKind::Working, RunKind::Idle]);
+    let subagent = nested
+        .iter()
+        .find(|row| row.key == "subagent:1")
+        .expect("the subagent is listed");
+    assert!(subagent.track.is_none(), "a subagent row carries no track");
+    assert!(drawn(&mut h, "dashboard-sub-w1-dispatch:r1-track"));
+    assert!(!drawn(&mut h, "dashboard-sub-w1-subagent:1-track"));
+    let row = h.bounds("dashboard-sub-w1-dispatch:r1");
+    let cell = h.bounds("dashboard-sub-w1-dispatch:r1-track");
+    assert!(
+        cell.top() >= row.top() && cell.bottom() <= row.bottom(),
+        "the track cell sits inside its nested row"
+    );
+    assert!(
+        !drawn(
+            &mut h,
+            "dashboard-track-caption-dashboard-sub-w1-dispatch:r1"
+        ),
+        "a nested row draws the bar alone"
+    );
+}
+
 #[gpui::test]
 fn an_unseen_turns_idle_stretch_draws_finished(cx: &mut TestAppContext) {
     let dir = TestDir::new();

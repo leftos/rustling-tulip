@@ -162,13 +162,23 @@ fn hhmm(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%H:%M").to_string()
 }
 
+/// The stretches of activity a bar draws: a session's and a dispatch run's,
+/// not a hold or a gap.
+fn stretches<'a>(segments: &[&'a ActivitySegment]) -> Vec<&'a ActivitySegment> {
+    segments
+        .iter()
+        .copied()
+        .filter(|segment| matches!(segment.kind, SegmentKind::Session | SegmentKind::Dispatch))
+        .collect()
+}
+
 /// The stretches of `activity` in the window, overlaps merged, earliest first.
 fn stretch_union(
     segments: &[&ActivitySegment],
     window: TrackWindow,
     activity: SegmentActivity,
 ) -> Vec<Span> {
-    let mut spans: Vec<Span> = of_kind(segments, SegmentKind::Session)
+    let mut spans: Vec<Span> = stretches(segments)
         .into_iter()
         .filter(|stretch| stretch.activity == Some(activity))
         .filter_map(|stretch| window.clip(stretch))
@@ -197,7 +207,7 @@ fn stretch_span(
 /// The bar's runs, left to right. A segment this build cannot name draws
 /// nothing, so its stretch of the bar stays empty.
 fn bar_runs(segments: &[&ActivitySegment], window: TrackWindow, unseen: bool) -> Vec<BarRun> {
-    let last = of_kind(segments, SegmentKind::Session)
+    let last = stretches(segments)
         .into_iter()
         .max_by_key(|stretch| stretch.from);
     let mut runs: Vec<BarRun> = segments
@@ -219,12 +229,20 @@ fn bar_runs(segments: &[&ActivitySegment], window: TrackWindow, unseen: bool) ->
 }
 
 fn run_kind(segment: &ActivitySegment, finished: bool) -> Option<RunKind> {
-    match (segment.kind, segment.activity) {
-        (SegmentKind::Gap, _) => Some(RunKind::Gap),
-        (SegmentKind::Session, Some(SegmentActivity::Working)) => Some(RunKind::Working),
-        (SegmentKind::Session, Some(SegmentActivity::Asking)) => Some(RunKind::Asking),
-        (SegmentKind::Session, Some(SegmentActivity::Idle)) if finished => Some(RunKind::Finished),
-        (SegmentKind::Session, Some(SegmentActivity::Idle)) => Some(RunKind::Idle),
+    match segment.kind {
+        SegmentKind::Gap => Some(RunKind::Gap),
+        SegmentKind::Session | SegmentKind::Dispatch => stretch_kind(segment.activity, finished),
+        SegmentKind::Hold | SegmentKind::Unknown => None,
+    }
+}
+
+/// The run a stretch of activity draws, a dispatch run's as a session's.
+fn stretch_kind(activity: Option<SegmentActivity>, finished: bool) -> Option<RunKind> {
+    match activity {
+        Some(SegmentActivity::Working) => Some(RunKind::Working),
+        Some(SegmentActivity::Asking) => Some(RunKind::Asking),
+        Some(SegmentActivity::Idle) if finished => Some(RunKind::Finished),
+        Some(SegmentActivity::Idle) => Some(RunKind::Idle),
         _ => None,
     }
 }
@@ -460,6 +478,38 @@ mod tests {
         assert_eq!(drawn.long, "idle for 2h");
         assert_eq!(drawn.short, "idle");
         assert_eq!(drawn.runs[0].kind, RunKind::Idle);
+    }
+
+    fn dispatch(activity: SegmentActivity, from: i64, to: Option<i64>) -> ActivitySegment {
+        ActivitySegment {
+            repo: "r1".to_owned(),
+            key: "dispatch-r1".to_owned(),
+            kind: SegmentKind::Dispatch,
+            label: "r1".to_owned(),
+            activity: Some(activity),
+            from: ago(from),
+            to: to.map(ago),
+        }
+    }
+
+    #[test]
+    fn a_dispatch_runs_stretches_draw_as_a_sessions_do() {
+        let window = TrackWindow::new(now(), 2);
+        let segments = [
+            dispatch(SegmentActivity::Working, 100, Some(60)),
+            dispatch(SegmentActivity::Idle, 60, None),
+        ];
+        let drawn =
+            session_track(&segments, "dispatch-r1", window, false).expect("the key is listed");
+        let kinds: Vec<RunKind> = drawn.runs.iter().map(|run| run.kind).collect();
+        assert_eq!(kinds, [RunKind::Working, RunKind::Idle]);
+
+        let as_a_session = track(&[
+            work(100, Some(60)),
+            stretch(SegmentActivity::Idle, 60, None),
+        ]);
+        assert_eq!(drawn.short, as_a_session.short, "the busy caption");
+        assert_eq!(drawn.long, as_a_session.long);
     }
 
     #[test]
