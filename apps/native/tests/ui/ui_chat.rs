@@ -2006,20 +2006,23 @@ fn side_question(id: &str, body: &str) -> ChatPrompt {
 fn a_btw_card_shows_its_answer(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = loaded(cx, &dir);
-    let btw = || ComposerState::Overlay {
-        name: "btw".to_owned(),
-    };
     show_screen(
         &mut h,
-        btw(),
+        // An unanswered side question's overlay is `btw_pending`.
+        ComposerState::Overlay {
+            name: "btw_pending".to_owned(),
+        },
         Some(side_question("b1", "what is 2+2? one word")),
     );
     assert!(painted(&mut h, "chat-card-body"), "the question");
     let question = h.bounds("chat-card-body").size.height;
     show_screen(
         &mut h,
-        btw(),
-        // The daemon keeps a side question's id as its answer arrives.
+        // The daemon keeps a side question's id as its answer arrives, and
+        // renames the overlay `btw` now that it holds the answer.
+        ComposerState::Overlay {
+            name: "btw".to_owned(),
+        },
         Some(side_question("b1", "what is 2+2? one word\n\nFour")),
     );
     assert_eq!(card(&mut h).map(|(id, _)| id).as_deref(), Some("b1"));
