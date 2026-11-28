@@ -437,6 +437,10 @@ enum Request {
     Recheck,
     /// The device token and keys, then `RegisterPush`.
     Register,
+    /// The device token and keys, then `RegisterPush`, after a setting the
+    /// registration carries changed. A platform failure here asks the daemon
+    /// for its status again rather than saying the switch could not turn on.
+    Reregister,
     /// `UnregisterPush`.
     Unregister,
 }
@@ -520,7 +524,10 @@ impl PushState {
     /// and keys read for it may be sent.
     #[must_use]
     pub fn token_ready(&self, request_id: &str) -> bool {
-        matches!(&self.pending, Some((id, Request::Register)) if id == request_id)
+        matches!(
+            &self.pending,
+            Some((id, Request::Register | Request::Reregister)) if id == request_id
+        )
     }
 
     /// The host's connection opened: ask the daemon for this phone's push
@@ -579,7 +586,10 @@ impl PushState {
         }
         let kind = self.pending.take().map(|(_, kind)| kind);
         self.status = Status::Failed(message.to_owned());
-        if !matches!(kind, Some(Request::Register | Request::Unregister)) {
+        if !matches!(
+            kind,
+            Some(Request::Register | Request::Reregister | Request::Unregister)
+        ) {
             return Some(Vec::new());
         }
         self.refusal = Some(message.to_owned());
@@ -639,15 +649,24 @@ impl PushState {
     }
 
     /// The platform gave no device token or keys for registration
-    /// `request_id`: when it is the one out, nothing is out and the switch
-    /// says it could not turn on. Whether it was.
-    pub fn failed(&mut self, request_id: &str) -> bool {
+    /// `request_id`: when it is the one out, nothing is out. A first
+    /// registration says it could not turn on; a re-register leaves the
+    /// switch as it was, since the daemon still holds the earlier
+    /// registration, and asks for the daemon's status again, the effects it
+    /// makes returned. `None` when `request_id` was not the registration
+    /// out.
+    pub fn failed(&mut self, request_id: &str) -> Option<Vec<Effect>> {
         if !self.token_ready(request_id) {
-            return false;
+            return None;
         }
-        self.pending = None;
-        self.status = Status::Failed(NOT_REGISTERED.to_owned());
-        true
+        let kind = self.pending.take().map(|(_, kind)| kind);
+        if !matches!(kind, Some(Request::Reregister)) {
+            self.status = Status::Failed(NOT_REGISTERED.to_owned());
+            return Some(Vec::new());
+        }
+        self.status = Status::On;
+        let request_id = self.issue(Request::Recheck);
+        Some(vec![Effect::SendGetStatus { request_id }])
     }
 
     /// The switch turned off: unregister, the switch off at once. Work
@@ -670,7 +689,7 @@ impl PushState {
             return None;
         }
         self.status = Status::Registering;
-        Some(self.issue(Request::Register))
+        Some(self.issue(Request::Reregister))
     }
 
     /// A registration out.
@@ -827,11 +846,18 @@ impl PushHosts {
     }
 
     /// The platform gave no token or keys for `host`'s registration
-    /// `request_id`: [`PushState::failed`]. Whether the switch changed.
+    /// `request_id`: [`PushState::failed`], the effects it makes queued
+    /// exactly as a refusal's are. Whether it was the registration out.
     pub fn failed(&mut self, host: &HostKey, request_id: &str) -> bool {
-        self.hosts
-            .get_mut(host)
-            .is_some_and(|state| state.failed(request_id))
+        let Some(state) = self.hosts.get_mut(host) else {
+            return false;
+        };
+        let Some(effects) = state.failed(request_id) else {
+            return false;
+        };
+        self.outbox
+            .extend(effects.into_iter().map(|effect| (host.clone(), effect)));
+        true
     }
 
     /// A daemon refusal from `host` carrying `request_id`: when it answers
@@ -1164,9 +1190,90 @@ mod tests {
     fn a_platform_failure_says_it_could_not_turn_on() {
         let mut state = PushState::default();
         let id = register_id(&state.switch_on(Authorization::Granted));
-        assert!(state.failed(&id));
+        assert_eq!(state.failed(&id), Some(Vec::new()));
         assert_eq!(state.status, Status::Failed(NOT_REGISTERED.to_owned()));
         assert_eq!(state.pending(), None);
+    }
+
+    #[test]
+    fn a_first_register_whose_keys_fail_still_says_it_could_not_turn_on() {
+        let mut hosts = PushHosts::default();
+        let asked = host_status_id(&hosts.hosts_open(&[(host(), 1)]));
+        assert!(hosts.on_message(&host(), &push_status(None, &asked)));
+        hosts.step(&host(), |state, _| state.switch_on(Authorization::Granted));
+        let effects = hosts.take_effects();
+        let [(_, Effect::Register { request_id })] = effects.as_slice() else {
+            panic!("one register: {effects:?}");
+        };
+        assert!(hosts.failed(&host(), request_id));
+        assert_eq!(
+            hosts.take_effects(),
+            Vec::new(),
+            "a first failure asks the daemon nothing"
+        );
+
+        let state = hosts.state(&host()).expect("the host has a switch");
+        assert_eq!(state.status, Status::Failed(NOT_REGISTERED.to_owned()));
+        assert_eq!(state.pending(), None);
+        let view = switch_view(Some(state));
+        assert!(!view.on, "the switch does not stay on: {view:?}");
+        assert_eq!(view.hint.as_deref(), Some(NOT_REGISTERED));
+    }
+
+    #[test]
+    fn a_reregister_whose_keys_fail_sends_a_recheck_and_stays_on() {
+        let mut hosts = PushHosts::default();
+        hosts.set_current(MINE);
+        let asked = host_status_id(&hosts.hosts_open(&[(host(), 1)]));
+        assert!(hosts.on_message(&host(), &push_status(Some(MINE), &asked)));
+        assert_eq!(hosts.take_effects(), Vec::new());
+
+        let reregistered = hosts.reregister_on();
+        let [(key, request_id)] = reregistered.as_slice() else {
+            panic!("one re-register: {reregistered:?}");
+        };
+        assert_eq!(*key, host());
+        assert!(hosts.failed(&host(), request_id));
+
+        let effects = hosts.take_effects();
+        let recheck = host_status_id(&effects);
+        assert_ne!(recheck, *request_id, "the re-check has a fresh request id");
+        let state = hosts.state(&host()).expect("the host has a switch");
+        assert_eq!(state.status, Status::On, "the switch stays on");
+        assert_eq!(state.pending(), Some(recheck.as_str()));
+        let view = switch_view(Some(state));
+        assert!(view.on, "the switch still shows on: {view:?}");
+        assert!(view.busy, "the re-check dims it");
+        assert_eq!(view.hint, None, "no failure line shows");
+    }
+
+    #[test]
+    fn a_recheck_after_a_failed_reregister_settles_on_the_daemons_answer() {
+        let mut hosts = PushHosts::default();
+        hosts.set_current(MINE);
+        let asked = host_status_id(&hosts.hosts_open(&[(host(), 1)]));
+        assert!(hosts.on_message(&host(), &push_status(Some(MINE), &asked)));
+        assert_eq!(hosts.take_effects(), Vec::new());
+
+        let reregistered = hosts.reregister_on();
+        let [(_, request_id)] = reregistered.as_slice() else {
+            panic!("one re-register: {reregistered:?}");
+        };
+        assert!(hosts.failed(&host(), request_id));
+        let recheck = host_status_id(&hosts.take_effects());
+
+        assert!(
+            hosts.on_message(&host(), &push_status(Some(MINE), &recheck)),
+            "the daemon's answer settles the re-check"
+        );
+        let state = hosts.state(&host()).expect("the host has a switch");
+        assert_eq!(
+            state.status,
+            Status::On,
+            "the daemon still holds this phone's token"
+        );
+        assert!(!state.busy());
+        assert_eq!(state.hint(), None);
     }
 
     #[test]
@@ -1265,8 +1372,9 @@ mod tests {
         let mut state = PushState::default();
         let first = register_id(&state.switch_on(Authorization::Granted));
         let reopened = status_id(&state.on_open());
-        assert!(
-            !state.failed(&first),
+        assert_eq!(
+            state.failed(&first),
+            None,
             "the failure answers a superseded request"
         );
         assert_eq!(state.pending(), Some(reopened.as_str()));

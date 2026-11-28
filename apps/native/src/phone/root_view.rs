@@ -1676,11 +1676,15 @@ impl PhoneRoot {
             }),
             Err(err) => {
                 tracing::warn!(error = %err, ?host, "phone: push registration failed");
-                self.root.update(cx, |root, cx| {
-                    if root.push_hosts_mut().failed(host, &request_id) {
-                        cx.notify();
+                let effects = self.root.update(cx, |root, cx| {
+                    let push = root.push_hosts_mut();
+                    if !push.failed(host, &request_id) {
+                        return Vec::new();
                     }
+                    cx.notify();
+                    push.take_effects()
                 });
+                self.run_effects(effects, cx);
             }
         }
     }
