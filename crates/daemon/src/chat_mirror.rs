@@ -361,10 +361,10 @@ impl ChatMirror {
     /// back to before `message` was sent: once the transcript records the
     /// rewind, the chat drops the turns after that one. Nothing when the
     /// session has no mirror.
-    pub fn note_restore(&self, session_id: &str, message: &str) {
+    pub(crate) fn note_restore(&self, session_id: &str, message: &str, age: Option<RestoreAge>) {
         let mut sessions = lock(&self.inner.sessions);
         if let Some(mirror) = sessions.get_mut(session_id) {
-            mirror.pending_rewind.note(message.to_owned());
+            mirror.pending_rewind.note(message.to_owned(), age);
         }
     }
 
@@ -418,6 +418,15 @@ impl ChatMirror {
             .values()
             .filter(|mirror| mirror.tail.is_some())
             .count()
+    }
+
+    /// The Restore pending on `session_id`'s mirror: its message and the
+    /// age its choice screen showed.
+    #[cfg(test)]
+    pub fn pending_restore(&self, session_id: &str) -> Option<(String, Option<Duration>)> {
+        let sessions = lock(&self.inner.sessions);
+        let pending = &sessions.get(session_id)?.pending_rewind;
+        Some((pending.message.clone()?, pending.age.map(|age| age.age)))
     }
 
     /// How many sessions are mirrored.
@@ -1233,13 +1242,32 @@ impl Loader {
     }
 }
 
+/// How much later than its age row's span a copy may have been sent and
+/// still lie inside it: the row is read a moment after the screen drew it.
+const AGE_SLACK: Duration = Duration::from_secs(2);
+
+/// How long before `at` the message a Restore goes back to was sent, as the
+/// choice screen's age row read it: the row rounds down to its unit, so the
+/// message was sent between `age` and `age + unit` before `at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreAge {
+    /// The time the row names.
+    pub(crate) age: Duration,
+    /// The width of the row's unit: a second, a minute, an hour or a day.
+    pub(crate) unit: Duration,
+    /// When the row was read.
+    pub(crate) at: DateTime<Utc>,
+}
+
 /// A Restore the chat answered and the transcript has not confirmed yet: the
-/// message the restore goes back to before, and whether a user prompt arrived
-/// since it was set.
+/// message the restore goes back to before, its age when the choice screen
+/// showed one, and whether a user prompt arrived since it was set.
 #[derive(Default)]
 struct PendingRewind {
     /// The message text the restore's choice screen named.
     message: Option<String>,
+    /// The message's age the choice screen showed, and when it was noted.
+    age: Option<RestoreAge>,
     /// Whether a user prompt arrived since: the restore's own turn is the
     /// first, and a second one means the turn between them passed without
     /// the rewind's record, so the restore never happened.
@@ -1247,16 +1275,19 @@ struct PendingRewind {
 }
 
 impl PendingRewind {
-    /// Record that a Restore the chat answered goes back to before `message`.
-    fn note(&mut self, message: String) {
+    /// Record that a Restore the chat answered goes back to before `message`,
+    /// sent `age` ago when the choice screen showed it.
+    fn note(&mut self, message: String, age: Option<RestoreAge>) {
         self.message = Some(message);
+        self.age = age;
         self.prompted = false;
     }
 
-    /// The pending message, cleared.
-    fn take(&mut self) -> Option<String> {
+    /// The pending message and its age, cleared.
+    fn take(&mut self) -> Option<(String, Option<RestoreAge>)> {
         self.prompted = false;
-        self.message.take()
+        let age = self.age.take();
+        Some((self.message.take()?, age))
     }
 
     /// A user prompt arrived: the first since the pending was set is the
@@ -1278,6 +1309,7 @@ impl PendingRewind {
     /// Forget the pending restore.
     fn clear(&mut self) {
         self.message = None;
+        self.age = None;
         self.prompted = false;
     }
 }
@@ -1460,10 +1492,10 @@ impl SessionMirror {
             );
             return true;
         }
-        let Some(message) = self.pending_rewind.take() else {
+        let Some((message, age)) = self.pending_rewind.take() else {
             return false;
         };
-        if !self.chat.rewind(&message) {
+        if !self.chat.rewind(&message, age) {
             return false;
         }
         debug!(
@@ -2124,6 +2156,9 @@ struct ChatState {
     /// The ids of the entries that began a turn: each prompt line's first
     /// entry, a user message or a row such as a `!` command's.
     turn_starts: HashSet<String>,
+    /// The ids of the turn starts written since the transcript's last rewind
+    /// record, oldest first: the next one drops what each of them forks off.
+    marker_starts: Vec<String>,
     /// How many transcript lines this read has applied: the place of the
     /// newest one in file order.
     lines_read: usize,
@@ -2289,12 +2324,12 @@ impl ChatState {
     /// pruned, and the chat is stale, so its loaders are sent it whole.
     /// Whether anything went; a chat with no turn start, or a message no turn
     /// before the newest one began with, changes nothing.
-    fn rewind(&mut self, message: &str) -> bool {
+    fn rewind(&mut self, message: &str, age: Option<RestoreAge>) -> bool {
         let Some(keep) = self.newest_turn() else {
             debug!(message, "chat mirror: the chat began no turn to keep");
             return false;
         };
-        let Some(target) = self.last_turn_of(message, keep) else {
+        let Some(target) = self.last_turn_of(message, keep, age) else {
             debug!(
                 message,
                 "chat mirror: no turn before the newest one names the message"
@@ -2308,27 +2343,36 @@ impl ChatState {
         true
     }
 
-    /// The transcript's record says the conversation was rewound, and the
-    /// newest turn's record follows an earlier record, the fork: every entry a
-    /// record after the fork and before the newest turn wrote goes, as
-    /// [`ChatState::rewind`] drops them. Entries with no place stay. Whether
-    /// anything went; a newest turn with no parent, a parent this read has not
-    /// seen, or nothing between the two changes nothing.
+    /// The transcript's record says the conversation was rewound: each turn
+    /// written since the last such record whose record follows an earlier
+    /// record, the fork, drops every entry a record after the fork and before
+    /// that turn wrote, as [`ChatState::rewind`] drops them. The spans are all
+    /// found before anything goes, so a later prompt continuing from the
+    /// re-sent turn still lets the re-sent turn's fork apply. Entries with no
+    /// place stay. Whether anything went; turns with no parent, a parent this
+    /// read has not seen, or nothing between change nothing.
     fn rewind_at_fork(&mut self) -> bool {
-        let Some((fork, newest)) = self.fork_span() else {
+        let starts = std::mem::take(&mut self.marker_starts);
+        let spans: Vec<(usize, usize)> =
+            starts.iter().filter_map(|id| self.fork_span(id)).collect();
+        if spans.is_empty() {
             return false;
-        };
+        }
         let before = self.entries.len();
         let produced = &self.produced;
         self.entries.retain(|entry| {
             !entry_id(entry)
                 .and_then(|id| produced.get(id))
-                .is_some_and(|producer| fork < producer.at && producer.at < newest)
+                .is_some_and(|producer| {
+                    spans
+                        .iter()
+                        .any(|&(fork, start)| fork < producer.at && producer.at < start)
+                })
         });
         if self.entries.len() == before {
             debug!(
-                fork,
-                newest, "chat mirror: nothing lies between the fork and the newest turn"
+                ?spans,
+                "chat mirror: nothing lies between a fork and the turn that follows it"
             );
             return false;
         }
@@ -2338,11 +2382,10 @@ impl ChatState {
         true
     }
 
-    /// The places in file order of the fork the newest turn's record follows
-    /// and of that record, when both are known.
-    fn fork_span(&self) -> Option<(usize, usize)> {
-        let keep = self.newest_turn()?;
-        let producer = self.produced.get(entry_id(&self.entries[keep])?)?;
+    /// The places in file order of the fork the record that wrote turn start
+    /// `id` follows and of that record, when both are known.
+    fn fork_span(&self, id: &str) -> Option<(usize, usize)> {
+        let producer = self.produced.get(id)?;
         let fork = *self.record_at.get(producer.parent.as_deref()?)?;
         Some((fork, producer.at))
     }
@@ -2356,18 +2399,20 @@ impl ChatState {
             .find(|&at| entry_id(&self.entries[at]).is_some_and(|id| self.turn_starts.contains(id)))
     }
 
-    /// The place of the last entry before `keep` that began a turn the
-    /// restored `message` names: the same words, or — when the choice screen
-    /// cut the message with `…` — the same opening, with whitespace counted as
-    /// one space either way.
-    fn last_turn_of(&self, message: &str, keep: usize) -> Option<usize> {
+    /// The place of the entry before `keep` that began a turn the restored
+    /// `message` names: the same words, or — when the choice screen cut the
+    /// message with `…` — the same opening, with whitespace counted as one
+    /// space either way. Among several such turns, the one whose time lies
+    /// closest to the restore's `age`; the newest with no age, on a tie, or
+    /// when a turn has no time.
+    fn last_turn_of(&self, message: &str, keep: usize, age: Option<RestoreAge>) -> Option<usize> {
         let target = message.trim();
         let cut = target.strip_suffix('…');
-        self.entries[..keep]
+        let copies: Vec<usize> = self.entries[..keep]
             .iter()
             .enumerate()
             .rev()
-            .find_map(|(at, entry)| {
+            .filter_map(|(at, entry)| {
                 let id = entry_id(entry)?;
                 let ChatEntry::User { text, .. } = entry else {
                     return None;
@@ -2375,6 +2420,45 @@ impl ChatState {
                 (self.turn_starts.contains(id) && user_turn_matches(text, target, cut))
                     .then_some(at)
             })
+            .collect();
+        let newest = *copies.first()?;
+        if copies.len() == 1 {
+            return Some(newest);
+        }
+        let closest = age.and_then(|age| self.closest_to(&copies, age));
+        if closest.is_none() {
+            debug!(
+                message,
+                "chat mirror: the restore's age names no one copy; the newest goes"
+            );
+        }
+        Some(closest.unwrap_or(newest))
+    }
+
+    /// The one place among `copies` whose turn was sent nearest the span
+    /// the restore's age row names, from `age` to `age + unit` (with
+    /// [`AGE_SLACK`]) before the row was read; `None` on a tie or when a copy
+    /// has no time.
+    fn closest_to(&self, copies: &[usize], age: RestoreAge) -> Option<usize> {
+        let low = i64::try_from(age.age.as_millis()).ok()?;
+        let high = low.checked_add(i64::try_from((age.unit + AGE_SLACK).as_millis()).ok()?)?;
+        let mut gaps = Vec::with_capacity(copies.len());
+        for &at in copies {
+            let sent = (*self.times.get(entry_id(&self.entries[at])?)?)?;
+            let elapsed = age.at.signed_duration_since(sent).num_milliseconds();
+            let gap = if elapsed < low {
+                low.abs_diff(elapsed)
+            } else if elapsed >= high {
+                elapsed.abs_diff(high)
+            } else {
+                0
+            };
+            gaps.push((gap, at));
+        }
+        let best = gaps.iter().map(|&(gap, _)| gap).min()?;
+        let mut winners = gaps.iter().filter(|&&(gap, _)| gap == best);
+        let (_, first) = winners.next()?;
+        winners.next().is_none().then_some(*first)
     }
 
     /// Rebuild `index` from the entries left, and keep only what still names
@@ -2497,6 +2581,7 @@ impl ChatState {
             if starts_turn {
                 starts_turn = false;
                 self.turn_starts.insert(id.clone());
+                self.marker_starts.push(id.clone());
             }
             let had_result = self.has_result(&id);
             let replaces = self.upsert(id, &entry, facts.timestamp, &mut change.removed);
@@ -4302,7 +4387,7 @@ mod tests {
     #[test]
     fn a_rewind_drops_the_turns_after_the_restored_message() {
         let mut chat = three_turns();
-        assert!(chat.rewind("b"));
+        assert!(chat.rewind("b", None));
         assert_eq!(ids(&chat.entries), ["u-1", "m-1", "u-4"]);
         assert_eq!(chat.index.len(), 3, "the index follows the entries");
         assert!(
@@ -4320,8 +4405,83 @@ mod tests {
         apply(&mut chat, &prompt("u-2", 2, Some("P2"), "b"));
         apply(&mut chat, &prompt("u-3", 3, Some("P3"), "b"));
         apply(&mut chat, &prompt("u-4", 4, Some("P4"), "new"));
-        assert!(chat.rewind("b"));
+        assert!(chat.rewind("b", None));
         assert_eq!(ids(&chat.entries), ["u-1", "u-2", "u-4"]);
+    }
+
+    /// A chat of the turn `a`, two turns `continue` at seconds 10 and 100,
+    /// and the new turn `new` at second 200.
+    fn two_continues() -> ChatState {
+        repeated(10, 100, 200)
+    }
+
+    /// A chat of the turn `a`, two turns `continue` at seconds `older` and
+    /// `newer`, and the new turn `new` at second `new`.
+    fn repeated(older: usize, newer: usize, new: usize) -> ChatState {
+        let mut chat = ChatState::starting_with(None, false);
+        for line in [
+            prompt("u-1", 1, Some("P1"), "a"),
+            answer("m-1", 2, "one"),
+            prompt("u-2", older, Some("P2"), "continue"),
+            answer("m-2", older + 1, "two"),
+            prompt("u-3", newer, Some("P3"), "continue"),
+            answer("m-3", newer + 1, "three"),
+            prompt("u-4", new, Some("P4"), "new"),
+        ] {
+            apply(&mut chat, &line);
+        }
+        chat
+    }
+
+    /// The age `secs`, in a row whose unit is `unit` seconds, read at second
+    /// `at` of the test's day.
+    fn aged(secs: u64, unit: u64, at: usize) -> RestoreAge {
+        RestoreAge {
+            age: Duration::from_secs(secs),
+            unit: Duration::from_secs(unit),
+            at: stamp(at).parse().expect("a stamp parses"),
+        }
+    }
+
+    #[test]
+    fn a_restore_to_the_older_copy_of_a_repeated_prompt_drops_from_the_older_copy() {
+        let mut chat = two_continues();
+        // Noted at second 205: the older copy is 195 s old, the newer 105 s.
+        assert!(chat.rewind("continue", Some(aged(190, 1, 205))));
+        assert_eq!(ids(&chat.entries), ["u-1", "m-1", "u-4"]);
+    }
+
+    #[test]
+    fn an_hour_age_row_picks_the_older_copy_it_rounds_down_to() {
+        // Read at second 7000: the copies are 6600 s and 3000 s old, and the
+        // screen shows the older as "(1h ago)".
+        let mut chat = repeated(400, 4000, 6990);
+        assert!(chat.rewind("continue", Some(aged(3_600, 3_600, 7000))));
+        assert_eq!(ids(&chat.entries), ["u-1", "m-1", "u-4"]);
+    }
+
+    #[test]
+    fn a_minute_age_row_picks_the_older_copy_it_rounds_down_to() {
+        // Read at second 300: the copies are 172 s and 102 s old, and the
+        // screen shows the older as "(2m ago)".
+        let mut chat = repeated(128, 198, 290);
+        assert!(chat.rewind("continue", Some(aged(120, 60, 300))));
+        assert_eq!(ids(&chat.entries), ["u-1", "m-1", "u-4"]);
+    }
+
+    #[test]
+    fn a_restore_with_no_age_keeps_the_newest_copy() {
+        let mut chat = two_continues();
+        assert!(chat.rewind("continue", None));
+        assert_eq!(ids(&chat.entries), ["u-1", "m-1", "u-2", "m-2", "u-4"]);
+    }
+
+    #[test]
+    fn a_restore_whose_ages_tie_keeps_the_newest_copy() {
+        // Both copies were sent in the same second, so both are 195 s old.
+        let mut chat = repeated(10, 10, 200);
+        assert!(chat.rewind("continue", Some(aged(180, 60, 205))));
+        assert_eq!(ids(&chat.entries), ["u-1", "m-1", "u-2", "m-2", "u-4"]);
     }
 
     #[test]
@@ -4332,7 +4492,10 @@ mod tests {
         apply(&mut chat, &prompt("u-2", 3, Some("P2"), "b"));
         apply(&mut chat, &answer("m-2", 4, "two"));
         apply(&mut chat, &prompt("u-3", 5, Some("P3"), "b"));
-        assert!(chat.rewind("b"), "the re-sent message names the old turn");
+        assert!(
+            chat.rewind("b", None),
+            "the re-sent message names the old turn"
+        );
         assert_eq!(ids(&chat.entries), ["u-1", "m-1", "u-3"]);
     }
 
@@ -4360,7 +4523,7 @@ mod tests {
     #[test]
     fn a_rewind_matches_a_message_the_screen_cut_short() {
         let mut chat = long_prompt_chat();
-        assert!(chat.rewind("Plan the release notes for v2 and…"));
+        assert!(chat.rewind("Plan the release notes for v2 and…", None));
         assert_eq!(ids(&chat.entries), ["u-3"], "the new turn alone stays");
     }
 
@@ -4368,7 +4531,7 @@ mod tests {
     fn a_rewind_matches_across_whitespace_runs() {
         let mut chat = long_prompt_chat();
         assert!(
-            chat.rewind("Plan  the release notes  for v2 and…"),
+            chat.rewind("Plan  the release notes  for v2 and…", None),
             "the screen's spaces need not be the turn's"
         );
         assert_eq!(ids(&chat.entries), ["u-3"]);
@@ -4384,7 +4547,7 @@ mod tests {
         apply(&mut chat, &answer("m-1", 2, "one"));
         apply(&mut chat, &prompt("u-2", 3, Some("P2"), "new"));
         assert!(
-            chat.rewind("Plan the release notes for v2"),
+            chat.rewind("Plan the release notes for v2", None),
             "a pasted message's words are the same however it wraps"
         );
         assert_eq!(ids(&chat.entries), ["u-2"]);
@@ -4393,7 +4556,7 @@ mod tests {
     #[test]
     fn a_rewind_with_no_cut_matches_the_whole_message_only() {
         let mut chat = long_prompt_chat();
-        assert!(!chat.rewind("Plan the release"));
+        assert!(!chat.rewind("Plan the release", None));
         assert_eq!(
             ids(&chat.entries),
             ["u-1", "m-1", "u-2", "m-2", "u-3"],
@@ -4404,7 +4567,7 @@ mod tests {
     #[test]
     fn a_rewind_of_a_message_no_turn_began_with_changes_nothing() {
         let mut chat = three_turns();
-        assert!(!chat.rewind("nowhere"));
+        assert!(!chat.rewind("nowhere", None));
         assert_eq!(
             ids(&chat.entries),
             ["u-1", "m-1", "u-2", "m-2", "u-3", "m-3", "u-4"]
@@ -4534,7 +4697,7 @@ mod tests {
         async fn a_rewind_with_an_unseen_parent_falls_back_to_the_pending_restore() {
             let (mut mirror, _sent) = loaded_mirror();
             tail_all(&mut mirror, &three_linked_turns());
-            mirror.pending_rewind.note("b".to_owned());
+            mirror.pending_rewind.note("b".to_owned(), None);
             tail(&mut mirror, &user("u4", 7, Some("never-read"), "new"));
             tail(&mut mirror, &rewound());
             assert_eq!(
@@ -4549,7 +4712,7 @@ mod tests {
         async fn a_live_rewind_with_uuids_drops_by_the_fork_and_clears_the_pending_restore() {
             let (mut mirror, mut sent) = loaded_mirror();
             tail_all(&mut mirror, &three_linked_turns());
-            mirror.pending_rewind.note("b".to_owned());
+            mirror.pending_rewind.note("b".to_owned(), None);
             tail(&mut mirror, &user("u2b", 7, Some("a1"), "b"));
             tail(&mut mirror, &rewound());
             assert_eq!(
@@ -4561,6 +4724,60 @@ mod tests {
                 mirror.pending_rewind.message.is_none(),
                 "the fork applied the pending restore"
             );
+        }
+
+        #[tokio::test]
+        async fn a_marker_after_a_later_prompt_still_applies_the_rewinds_fork() {
+            let (mut mirror, _sent) = loaded_mirror();
+            tail_all(&mut mirror, &three_linked_turns());
+            for line in [
+                user("u2b", 7, Some("a1"), "b"),
+                reply("a2b", 8, "u2b", "two again"),
+                user("u4", 9, Some("a2b"), "d"),
+                rewound(),
+            ] {
+                tail(&mut mirror, &line);
+            }
+            assert_eq!(
+                ids(&mirror.chat.entries),
+                ["u1", "a1", "u2b", "a2b", "u4"],
+                "the re-sent turn's fork drops the turns it replaced"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_marker_after_two_later_prompts_applies_the_fork() {
+            let (mut mirror, _sent) = loaded_mirror();
+            tail_all(&mut mirror, &three_linked_turns());
+            for line in [
+                user("u2b", 7, Some("a1"), "b"),
+                reply("a2b", 8, "u2b", "two again"),
+                user("u4", 9, Some("a2b"), "d"),
+                reply("a4", 10, "u4", "four"),
+                user("u5", 11, Some("a4"), "e"),
+                rewound(),
+            ] {
+                tail(&mut mirror, &line);
+            }
+            assert_eq!(
+                ids(&mirror.chat.entries),
+                ["u1", "a1", "u2b", "a2b", "u4", "a4", "u5"]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_later_turn_that_does_not_fork_drops_nothing_by_fork() {
+            let (mut mirror, _sent) = loaded_mirror();
+            tail_all(&mut mirror, &three_linked_turns());
+            mirror.pending_rewind.note("b".to_owned(), None);
+            tail(&mut mirror, &user("u4", 7, Some("a3"), "b"));
+            tail(&mut mirror, &rewound());
+            assert_eq!(
+                ids(&mirror.chat.entries),
+                ["u1", "a1", "u4"],
+                "no turn forks, so the pending restore's message names the turn"
+            );
+            assert!(mirror.pending_rewind.message.is_none());
         }
 
         #[tokio::test]
@@ -4653,7 +4870,7 @@ mod tests {
         ] {
             tail(&mut mirror, &line);
         }
-        mirror.pending_rewind.note("b".to_owned());
+        mirror.pending_rewind.note("b".to_owned(), None);
         // The transcript writes the new turn's user record, its attachments,
         // and then the rewind's record.
         tail(&mut mirror, &prompt("u-4", 7, Some("P4"), "new"));
@@ -4694,7 +4911,7 @@ mod tests {
         ] {
             tail(&mut mirror, &line);
         }
-        mirror.pending_rewind.note("b".to_owned());
+        mirror.pending_rewind.note("b".to_owned(), None);
         tail(&mut mirror, &prompt("u-4", 7, Some("P4"), "new"));
         tail(&mut mirror, &quiet_attachment());
         tail(&mut mirror, &rewound());
@@ -4722,7 +4939,7 @@ mod tests {
     async fn a_second_prompt_with_no_restores_record_drops_the_pending_restore() {
         let (mut mirror, mut sent) = loaded_mirror();
         tail(&mut mirror, &prompt("u-1", 1, Some("P1"), "a"));
-        mirror.pending_rewind.note("a".to_owned());
+        mirror.pending_rewind.note("a".to_owned(), None);
         tail(&mut mirror, &prompt("u-2", 2, Some("P2"), "new"));
         assert!(
             mirror.pending_rewind.message.is_some(),

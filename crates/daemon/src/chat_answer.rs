@@ -23,6 +23,7 @@ use protocol::{
 use tokio::time::{Instant, timeout};
 use tracing::debug;
 
+use crate::chat_mirror::RestoreAge;
 use crate::inject::{
     NO_RESPONSE, OWNER_TYPED, SEND_LANE_WAIT, TypeRefusal, TypeTarget, check_typed_text,
     return_to_main, screen_reader, take_lane, type_message_under,
@@ -234,11 +235,9 @@ async fn run(
         },
         cleared: false,
         progress: &mut *progress,
+        restore,
     };
     answerer.type_recipe(&recipe, reading.chat).await?;
-    if let Some(message) = restore {
-        target.mirror.note_restore(&target.session_id, &message);
-    }
     if let Some(text) = deny_text {
         type_message_under(target, &turn, &mut reader, text, &mut progress.pasted).await?;
         // The next writer starts from the frame the Enter brought.
@@ -389,11 +388,19 @@ fn recipe_refusal(refusal: AnswerRefusal) -> TypeRefusal {
 /// The heading a Rewind choice screen's body starts with.
 const RESTORE_HEADING: &str = "Restore to the point before you sent this message:";
 
+/// The message a Restore takes the conversation back to before, and how long
+/// ago it was sent when the screen shows its age row.
+#[derive(Debug, PartialEq, Eq)]
+struct Restore {
+    message: String,
+    age: Option<RestoreAge>,
+}
+
 /// The message a Restore takes the conversation back to before, when `kind`
 /// answers Rewind's choice screen with one: the screen's first paragraph
-/// names the message after its heading. "Restore code" restores the code and
+/// names the message after its heading, and the second opens with its age. "Restore code" restores the code and
 /// no conversation, and a Summarize, Never mind or close restores nothing.
-fn restore_message(prompt: &ChatPrompt, kind: &ChatAnswerKind) -> Option<String> {
+fn restore_message(prompt: &ChatPrompt, kind: &ChatAnswerKind) -> Option<Restore> {
     let ChatAnswerKind::Option { number } = kind else {
         return None;
     };
@@ -412,11 +419,41 @@ fn restore_message(prompt: &ChatPrompt, kind: &ChatAnswerKind) -> Option<String>
     if heading.trim() != RESTORE_HEADING {
         return None;
     }
-    let message = quoted.split("\n\n").next().unwrap_or(quoted);
+    let mut paragraphs = quoted.split("\n\n");
+    let message = paragraphs.next().unwrap_or(quoted);
+    // Read now, while the screen shows the row.
+    let read_at = Utc::now();
+    let age = paragraphs
+        .next()
+        .and_then(|rest| rest.lines().next())
+        .and_then(restore_age)
+        .map(|(age, unit)| RestoreAge {
+            age,
+            unit,
+            at: read_at,
+        });
     // A wrapped message is joined with single spaces, as the transcript's
     // turn text reads.
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!message.is_empty()).then_some(message)
+    (!message.is_empty()).then_some(Restore { message, age })
+}
+
+/// The time a Rewind choice screen's age row, `(52s ago)`, names in whole
+/// seconds, minutes, hours or days, and the width of its unit: the row rounds
+/// down to that unit.
+fn restore_age(row: &str) -> Option<(Duration, Duration)> {
+    let count = row.trim().strip_prefix('(')?.strip_suffix(" ago)")?;
+    let unit = count.chars().last()?;
+    let n: u64 = count[..count.len() - unit.len_utf8()].parse().ok()?;
+    let seconds = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        _ => return None,
+    };
+    let age = n.checked_mul(seconds).map(Duration::from_secs)?;
+    Some((age, Duration::from_secs(seconds)))
 }
 
 /// The chat screen `reading` shows, when the plugin could read one: `None`
@@ -525,6 +562,8 @@ struct Answerer<'a> {
     /// Whether the prompt has been seen gone and the clear run.
     cleared: bool,
     progress: &'a mut Progress,
+    /// The Restore the answer picks, noted once its last key is typed.
+    restore: Option<Restore>,
 }
 
 impl Answerer<'_> {
@@ -552,9 +591,23 @@ impl Answerer<'_> {
             for key in &step.keys {
                 self.turn.press(&self.target.pty, key.to_bytes());
             }
+            if last {
+                self.note_restore();
+            }
             before = Some(self.settle_on(step, before.as_ref(), also).await?);
         }
         Ok(())
+    }
+
+    /// The last step's keys are typed: note the Restore they pick, once,
+    /// whatever the screen shows next, since a screen that repaints late may
+    /// still have taken it.
+    fn note_restore(&mut self) {
+        if let Some(restore) = self.restore.take() {
+            self.target
+                .mirror
+                .note_restore(&self.target.session_id, &restore.message, restore.age);
+        }
     }
 
     /// Wait up to [`KEY_WAIT`] for a readable settled reading that holds
@@ -647,6 +700,7 @@ mod tests {
     use super::{restore_message, same_prompt};
     use crate::screen::dialogs::recipe_for;
     use protocol::{ChatAnswerKind, ChatOption, ChatPrompt, ChatPromptKind};
+    use std::time::Duration;
 
     /// The body of the 2.1.330 capture's choice screen for a message with
     /// code changes: its heading and the quoted message, then the lines that
@@ -753,7 +807,9 @@ mod tests {
         let prompt = rewind_prompt(CODE_BODY, &CODE_LABELS);
         for number in [1, 2] {
             assert_eq!(
-                restore_message(&prompt, &option(number)).as_deref(),
+                restore_message(&prompt, &option(number))
+                    .map(|restore| restore.message)
+                    .as_deref(),
                 Some("WRITEFILE please create cats.md"),
                 "option {number}"
             );
@@ -779,9 +835,39 @@ mod tests {
                     (1m ago)";
         let prompt = rewind_prompt(body, &CODE_LABELS);
         assert_eq!(
-            restore_message(&prompt, &option(2)).as_deref(),
+            restore_message(&prompt, &option(2))
+                .map(|restore| restore.message)
+                .as_deref(),
             Some("WRITEFILE please create cats.md")
         );
+    }
+
+    #[test]
+    fn restore_message_returns_the_age_row() {
+        let age = |body: &str| {
+            restore_message(&rewind_prompt(body, &CODE_LABELS), &option(2))
+                .expect("the restore names a message")
+                .age
+                .map(|age| (age.age, age.unit))
+        };
+        let secs = Duration::from_secs;
+        assert_eq!(age(CODE_BODY), Some((secs(52), secs(1))));
+        let heading =
+            "Restore to the point before you sent this message:\nWRITEFILE please create cats.md";
+        assert_eq!(
+            age(&format!("{heading}\n\n(2m ago)")),
+            Some((secs(120), secs(60)))
+        );
+        assert_eq!(
+            age(&format!("{heading}\n\n(3h ago)")),
+            Some((secs(10_800), secs(3_600)))
+        );
+        assert_eq!(
+            age(&format!("{heading}\n\n(1d ago)")),
+            Some((Duration::from_hours(24), Duration::from_hours(24)))
+        );
+        assert_eq!(age(heading), None, "no age row");
+        assert_eq!(age(&format!("{heading}\n\n(soon ago)")), None, "no count");
     }
 
     #[test]

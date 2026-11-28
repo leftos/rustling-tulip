@@ -5443,6 +5443,51 @@ mod tests {
                 assert!(a.term.typed_now().is_empty(), "no second group");
             }
 
+            const REWIND_CONFIRM: &str =
+                include_str!("../screen/fixtures/claude--v2330-rewind-confirm-code.txt");
+            const REWIND_CONFIRM_DOWN: &str =
+                include_str!("../screen/fixtures/claude--v2330-rewind-confirm-code-down.txt");
+
+            #[tokio::test]
+            async fn a_restore_whose_screen_repaints_late_is_still_noted() {
+                let mut a = answer_on("answer-restore-late", REWIND_CONFIRM, option(2)).await;
+                a.typed(DOWN, "the cursor moves to Restore conversation")
+                    .await;
+                a.term.show(REWIND_CONFIRM_DOWN).await;
+                a.typed(ENTER, "Enter picks it").await;
+                // The screen repaints only after the answer stopped waiting.
+                assert_eq!(
+                    a.refusal().await,
+                    refused(CHAT_REFUSED, "the terminal did not take the answer")
+                );
+                let (message, age) =
+                    a.fx.hub
+                        .chat_mirror
+                        .pending_restore("s1")
+                        .expect("the restore is noted once its Enter is sent");
+                assert_eq!(message, "WRITEFILE please create cats.md");
+                assert!(age.is_some(), "the choice screen's age row is kept");
+            }
+
+            #[tokio::test]
+            async fn a_refused_restore_is_not_noted() {
+                let mut a = answer_on("answer-restore-owner", REWIND_CONFIRM, option(2)).await;
+                a.typed(DOWN, "the cursor moves to Restore conversation")
+                    .await;
+                a.term.pty.typing().owner_typed();
+                a.term.show(REWIND_CONFIRM_DOWN).await;
+                assert_eq!(
+                    a.refusal().await,
+                    refused(CHAT_REFUSED, "someone typed in the terminal")
+                );
+                assert!(a.term.typed_now().is_empty(), "no Enter");
+                assert_eq!(
+                    a.fx.hub.chat_mirror.pending_restore("s1"),
+                    None,
+                    "a restore whose Enter was never sent is not noted"
+                );
+            }
+
             /// A question prompt the record waits on, with one question.
             fn question_prompt(header: &str) -> PendingInput {
                 PendingInput::Question {

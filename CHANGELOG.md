@@ -9,6 +9,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - On the iPhone, changing how long Finished alerts wait no longer shows notifications as off when the phone briefly cannot read its keys.
 - On the phone, a tapped folder on a host too old to send folders, or a tapped path whose host disconnects, now says why on the session page.
 - An agent installed as a .cmd in a folder whose path holds a space, such as Program Files, starts in a workspace again.
+- In Chat, a Rewind restore drops the right turns when the screen repaints late, when later prompts land before it, and when the same prompt was sent twice.
 - On the phone, a share interrupted while it was being written no longer leaves a file behind in the app's storage for good.
 - In Chat, a running script's live card appears when its description wraps, and keeps an issue number that ends its description.
 - On the phone, a tap right after a short sideways flick of the Needs you tray reaches its card instead of being swallowed.
