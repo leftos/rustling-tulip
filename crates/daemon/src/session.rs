@@ -366,6 +366,12 @@ pub struct SessionRecord {
     /// classifier owns its status again. Runtime-only: neither mirrored into the sidecar
     /// nor sent on the wire.
     pub hook_driven: bool,
+    /// Set when the pinned conversation's own `SessionEnd` with reason clear
+    /// or resume applies; the next applied user-source `SessionStart` may
+    /// then name a new conversation, and clears it. Runtime-only, like
+    /// [`Self::hook_driven`]: neither mirrored into the sidecar nor sent on
+    /// the wire.
+    pub pin_handoff: bool,
     /// True while the session's last entry into `Working` was the screen's
     /// promotion from `Idle` with no background work pending, and no
     /// main-agent prompt, tool call or turn end has been applied since: a
@@ -2289,6 +2295,7 @@ impl SessionRegistry {
             pending_owner: crate::session::PromptOwner::Main,
             pending_raise: None,
             hook_driven: false,
+            pin_handoff: false,
             turn_unconfirmed: false,
             background: false,
             turn_end: None,
@@ -2389,6 +2396,7 @@ impl SessionRegistry {
             pending_owner: crate::session::PromptOwner::Main,
             pending_raise: None,
             hook_driven: false,
+            pin_handoff: false,
             turn_unconfirmed: false,
             background: false,
             turn_end: None,
@@ -2466,6 +2474,7 @@ impl SessionRegistry {
             pending_owner: crate::session::PromptOwner::Main,
             pending_raise: None,
             hook_driven: false,
+            pin_handoff: false,
             turn_unconfirmed: false,
             background: false,
             turn_end: None,
@@ -2572,6 +2581,7 @@ mod tests {
             pending_owner: crate::session::PromptOwner::Main,
             pending_raise: None,
             hook_driven: false,
+            pin_handoff: false,
             turn_unconfirmed: false,
             background: false,
             turn_end: None,

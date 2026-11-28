@@ -292,6 +292,7 @@ mod tests {
             pending_owner: crate::session::PromptOwner::Main,
             pending_raise: None,
             hook_driven: false,
+            pin_handoff: false,
             turn_unconfirmed: false,
             background: false,
             turn_end: None,

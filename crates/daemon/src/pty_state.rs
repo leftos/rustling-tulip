@@ -3011,6 +3011,7 @@ mod hysteresis_tests {
             pending_owner: crate::session::PromptOwner::Main,
             pending_raise: None,
             hook_driven: false,
+            pin_handoff: false,
             turn_unconfirmed: false,
             background: false,
             turn_end: None,
@@ -7531,6 +7532,48 @@ mod hysteresis_tests {
         assert!(
             h.background(),
             "a footer-less frame cleared the hook's flag"
+        );
+    }
+
+    /// A session idle with work still running: a background subagent's
+    /// prompt must not drop the flag, since the screen's `Idle` that ends the
+    /// wait keeps it and the session would otherwise be reported finished
+    /// while its work runs on.
+    #[tokio::test(start_paused = true)]
+    async fn a_background_flag_survives_a_subagent_prompt_after_idle() {
+        let h = start_record(
+            "subagent-bg-after-idle",
+            false,
+            hook_record(SessionStatus::Working),
+        );
+        pass_hold().await;
+        h.hook(2, &main_stop(true));
+        h.chunk(idle_frame(&[]));
+        advance(ms(2500)).await;
+        assert_eq!(
+            h.status(),
+            SessionStatus::Idle,
+            "the held Stop's Idle did not land"
+        );
+        assert!(h.background(), "the held Stop's flag did not land");
+        h.hook(3, &subagent_permission_request());
+        assert_eq!(
+            h.status(),
+            SessionStatus::AwaitingInput,
+            "the subagent's prompt raised no wait"
+        );
+        assert!(h.background(), "the subagent's prompt dropped the flag");
+        assert!(has_pending(&h), "the prompt is not up");
+        h.chunk(idle_frame(&[]));
+        advance(DIALOG_DRAW_DEADLINE + Duration::from_secs(2)).await;
+        assert_eq!(
+            h.status(),
+            SessionStatus::Idle,
+            "the idle box past the deadline did not end the prompt"
+        );
+        assert!(
+            h.background(),
+            "the screen's Idle dropped the flag the subagent's prompt kept"
         );
     }
 

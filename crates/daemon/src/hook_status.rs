@@ -104,9 +104,10 @@ enum UserRule {
 /// same live and on replay: an injected event maps; a user-layer event
 /// pinned to another conversation ([`is_another_conversation`]) is dropped;
 /// a user-layer `SessionStart` that would apply on an unpromoted plain shell
-/// promotes it first; anything else maps.
+/// promotes it first; anything else maps. An event that will apply also
+/// notes what it does to the pin's hand-off ([`note_pin_handoff`]).
 fn user_rule(
-    record: &SessionRecord,
+    record: &mut SessionRecord,
     source: HookSource,
     event_time: Option<u128>,
     body: &serde_json::Value,
@@ -114,13 +115,15 @@ fn user_rule(
     if source == HookSource::Injected {
         return UserRule::Map;
     }
-    if is_another_conversation(record, body) {
+    let details = agent_api::hook_vocabulary::details(body);
+    if is_another_conversation(record, &details) {
         return UserRule::Drop;
     }
-    if event_name(body) == "SessionStart"
-        && is_unpromoted_shell(record)
-        && would_apply(record, event_time)
-    {
+    let applies = would_apply(record, event_time);
+    if applies {
+        note_pin_handoff(record, &details);
+    }
+    if details.event == "SessionStart" && is_unpromoted_shell(record) && applies {
         return UserRule::Promote;
     }
     UserRule::Map
@@ -130,7 +133,7 @@ fn user_rule(
 /// `record`, for tests that drive the rule without a hub.
 #[cfg(test)]
 pub(crate) fn user_rule_drops(
-    record: &SessionRecord,
+    record: &mut SessionRecord,
     event_time: Option<u128>,
     body: &serde_json::Value,
 ) -> bool {
@@ -149,15 +152,59 @@ fn event_name(body: &serde_json::Value) -> &str {
 /// different conversation came from an agent the shell's agent ran (every
 /// descendant of the PTY inherits its session variables), and must neither
 /// take the session over nor end its run. An event naming no conversation is
-/// not judged.
+/// not judged, and neither is the `SessionStart` that spends a hand-off
+/// ([`note_pin_handoff`]): the pinned conversation's own end armed it, so the
+/// start that follows may name the conversation the run went on in.
 ///
 /// The plugin seam reports a conversation id only for a `SessionStart`, so
 /// the id is read with the hook vocabulary's own payload reader.
-fn is_another_conversation(record: &SessionRecord, body: &serde_json::Value) -> bool {
-    let Some(id) = agent_api::hook_vocabulary::details(body).session_id else {
+fn is_another_conversation(
+    record: &SessionRecord,
+    details: &agent_api::hook_vocabulary::HookDetails,
+) -> bool {
+    if record.pin_handoff && starts_the_next_conversation(details) {
+        return false;
+    }
+    let Some(id) = details.session_id.as_deref() else {
         return false;
     };
-    record.hook_driven && record.conversation_id.as_deref() != Some(id.as_str())
+    record.hook_driven && record.conversation_id.as_deref() != Some(id)
+}
+
+/// Whether `details` is a `SessionStart` a `/clear`, a `/resume` or a
+/// `/branch` began: the sources `clear`, `resume` and `fork`. A nested
+/// agent's own such start carries the same source, so it is the hand-off
+/// ([`note_pin_handoff`]), not the source, that holds it to the pinned
+/// conversation's end.
+fn starts_the_next_conversation(details: &agent_api::hook_vocabulary::HookDetails) -> bool {
+    details.event == "SessionStart"
+        && matches!(details.source.as_deref(), Some("clear" | "resume" | "fork"))
+}
+
+/// Note what an event that will apply does to the pin's hand-off: the pinned
+/// conversation's own `SessionEnd` for a `/clear` or `/resume` arms it, and
+/// the next applied user-source `SessionStart` spends it, whatever source
+/// that start carries.
+fn note_pin_handoff(record: &mut SessionRecord, details: &agent_api::hook_vocabulary::HookDetails) {
+    if ends_the_pinned_conversation(record, details) {
+        record.pin_handoff = true;
+    } else if details.event == "SessionStart" {
+        record.pin_handoff = false;
+    }
+}
+
+/// Whether `details` is the pinned conversation's own end for a `/clear` or
+/// `/resume`: the run goes on in a new conversation, whose start the hand-off
+/// then admits.
+fn ends_the_pinned_conversation(
+    record: &SessionRecord,
+    details: &agent_api::hook_vocabulary::HookDetails,
+) -> bool {
+    let pinned = record.hook_driven && record.conversation_id.is_some();
+    pinned
+        && details.event == "SessionEnd"
+        && matches!(details.reason.as_deref(), Some("clear" | "resume"))
+        && details.session_id.as_deref() == record.conversation_id.as_deref()
 }
 
 /// Whether an event at `event_time` would be applied to `record` rather than
@@ -350,12 +397,10 @@ pub fn deliver(
     headers: HookHeaders,
     body: &serde_json::Value,
 ) {
-    let rule = user_rule(
-        &crate::sync::lock(record),
-        headers.source,
-        headers.time,
-        body,
-    );
+    let rule = {
+        let mut guard = crate::sync::lock(record);
+        user_rule(&mut guard, headers.source, headers.time, body)
+    };
     match rule {
         UserRule::Drop => {
             debug!(
@@ -586,8 +631,8 @@ fn apply_report(record: &mut SessionRecord, report: &HookReport, event_time: u12
     // `AwaitingInput` ends here, since the agent that asked has ended and no
     // other event would demote it.
     // An agent typed into its shell at spawn ends the same way, and its end
-    // is announced once per run. A `/clear` ends only the conversation: the
-    // agent runs on and starts the next one at once.
+    // is announced once per run. A `/clear` or a `/resume` ends only the
+    // conversation: the agent runs on and starts the next one at once.
     let mut agent_exited = false;
     let mut turn_alert = None;
     if report.agent_ended && record.shell_hosted() {
@@ -632,7 +677,7 @@ fn apply_report(record: &mut SessionRecord, report: &HookReport, event_time: u12
             .filter(|status| {
                 !(report.subagent && matches!(status, SessionStatus::Working | SessionStatus::Idle))
             })
-            .is_some_and(|status| crate::pty_state::apply_status(record, status))
+            .is_some_and(|status| apply_reported_status(record, status, report.subagent))
     };
     apply_pending(record, report, event_time, from);
     Applied {
@@ -643,6 +688,28 @@ fn apply_report(record: &mut SessionRecord, report: &HookReport, event_time: u12
         turn_report: turn_report(record, report),
         turn_alert,
     }
+}
+
+/// Apply a hook's reported status to `record`, keeping the background flag a
+/// subagent's prompt must not drop: a session idle with work still running
+/// stays flagged while the prompt waits, so the screen's `Idle` that ends the
+/// wait keeps it (`spared_background` in `pty_state`), as a spared main
+/// `Stop`'s is kept. Any other write clears the flag, as every status change
+/// does.
+fn apply_reported_status(
+    record: &mut SessionRecord,
+    status: SessionStatus,
+    subagent: bool,
+) -> bool {
+    let keep = subagent
+        && status == SessionStatus::AwaitingInput
+        && record.status == SessionStatus::Idle
+        && record.background;
+    let entered = crate::pty_state::apply_status(record, status);
+    if keep && entered {
+        record.background = true;
+    }
+    entered
 }
 
 /// Write what `report` says about the pending prompt. Whose prompt it is goes
@@ -2329,6 +2396,14 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_session_end_keeps_the_background() {
+        let mut record = background_idle_agent_in_shell_record();
+        let resume = json!({"hook_event_name": "SessionEnd", "reason": "resume"});
+        apply_body(&mut record, 2, &resume);
+        assert!(record.background, "the agent runs on after a /resume");
+    }
+
+    #[test]
     fn session_end_clears_an_agent_in_shell_records_title() {
         let mut record = agent_in_shell_record();
         record.terminal_title = Some("✳ Claude Code".to_owned());
@@ -2404,6 +2479,29 @@ mod tests {
             &mut record,
             3,
             &json!({"hook_event_name": "SessionStart", "source": "clear"}),
+        );
+        assert!(
+            apply_body(&mut record, 4, &session_end()).agent_exited,
+            "the run's real end is announced"
+        );
+    }
+
+    /// `/resume` swaps the conversation under the same run: the agent is
+    /// still running.
+    #[test]
+    fn a_resume_session_end_is_not_an_agent_exit() {
+        let mut record = agent_in_shell_record();
+        let resume = json!({"hook_event_name": "SessionEnd", "reason": "resume"});
+        assert!(
+            !apply_body(&mut record, 2, &resume).agent_exited,
+            "a resumed conversation announces no exit"
+        );
+        assert!(record.hook_driven, "the agent's hooks still drive it");
+        assert_eq!(record.program_name.as_deref(), Some("claude"));
+        apply_body(
+            &mut record,
+            3,
+            &json!({"hook_event_name": "SessionStart", "source": "resume"}),
         );
         assert!(
             apply_body(&mut record, 4, &session_end()).agent_exited,

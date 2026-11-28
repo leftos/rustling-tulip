@@ -113,6 +113,9 @@ pub struct HookDetails {
     pub event: String,
     /// Claude's conversation id for the session.
     pub session_id: Option<String>,
+    /// A `SessionStart`'s source: `startup`, `resume`, `clear`, `fork` or
+    /// `compact`. `/branch` starts its new conversation with `fork`.
+    pub source: Option<String>,
     /// The assistant message a `Stop` ended the turn with.
     pub last_assistant_message: Option<String>,
     /// The CLI's own permission mode at the time of the event.
@@ -123,7 +126,8 @@ pub struct HookDetails {
     /// Why a `StopFailure` failed: the payload's `reason`, else its `message`.
     pub failure_detail: Option<String>,
     /// The payload's `reason`: why a `SessionEnd` ended (`clear` for a
-    /// `/clear`, which keeps the agent running).
+    /// `/clear` and `resume` for a `/resume` or `/branch`, both of which keep
+    /// the agent running).
     pub reason: Option<String>,
     /// Whether a subagent's tool call fired the event: its input carries a
     /// non-empty `agent_id`. (`agent_type` alone also marks a main agent run
@@ -155,6 +159,7 @@ pub fn details(body: &Value) -> HookDetails {
     HookDetails {
         event: text("hook_event_name").unwrap_or_default(),
         session_id: text("session_id"),
+        source: text("source"),
         last_assistant_message: text("last_assistant_message"),
         permission_mode: text("permission_mode"),
         tool_name: text("tool_name"),
@@ -380,7 +385,8 @@ fn report(signal: Signal, details: &HookDetails, delivered: bool) -> HookReport 
             .filter(|_| matches!(event, "PostToolUse" | "PostToolUseFailure"))
             .map(|name| truncate(name, DETAIL_MAX_CHARS)),
         permission_mismatch: None,
-        agent_ended: event == "SessionEnd" && details.reason.as_deref() != Some("clear"),
+        agent_ended: event == "SessionEnd"
+            && !matches!(details.reason.as_deref(), Some("clear" | "resume")),
         agent_started: event == "SessionStart",
         // A `SubagentStop` is a subagent's event even when its payload names
         // no agent.
@@ -871,6 +877,11 @@ mod tests {
         assert!(!logout.agent_started);
         let clear = mapped(json!({"hook_event_name": "SessionEnd", "reason": "clear"}));
         assert!(!clear.agent_ended, "a /clear ends only the conversation");
+        let resume = mapped(json!({"hook_event_name": "SessionEnd", "reason": "resume"}));
+        assert!(
+            !resume.agent_ended,
+            "a /resume ends only the conversation the agent left"
+        );
         let idle =
             mapped(json!({"hook_event_name": "Notification", "notification_type": "idle_prompt"}));
         assert!(idle.weak_idle, "an idle prompt is a weak idle");
@@ -1430,6 +1441,7 @@ mod tests {
         let body = json!({
             "hook_event_name": "StopFailure",
             "session_id": "0b6f4c7e-1111-4222-8333-944455556666",
+            "source": "resume",
             "last_assistant_message": "Done.",
             "permission_mode": "plan",
             "reason": "overloaded",
@@ -1441,6 +1453,7 @@ mod tests {
             HookDetails {
                 event: "StopFailure".to_owned(),
                 session_id: Some("0b6f4c7e-1111-4222-8333-944455556666".to_owned()),
+                source: Some("resume".to_owned()),
                 last_assistant_message: Some("Done.".to_owned()),
                 permission_mode: Some("plan".to_owned()),
                 tool_name: None,
@@ -1469,6 +1482,7 @@ mod tests {
             HookDetails {
                 event: "Stop".to_owned(),
                 session_id: None,
+                source: None,
                 last_assistant_message: None,
                 permission_mode: None,
                 tool_name: None,

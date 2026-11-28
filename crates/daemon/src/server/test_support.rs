@@ -513,6 +513,7 @@ pub(crate) fn idle_record(id: &str) -> SessionRecord {
         pending_owner: crate::session::PromptOwner::Main,
         pending_raise: None,
         hook_driven: false,
+        pin_handoff: false,
         turn_unconfirmed: false,
         background: false,
         turn_end: None,

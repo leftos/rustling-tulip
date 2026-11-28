@@ -1253,9 +1253,14 @@ mod tests {
 
     /// A user-layer `SessionStart` for conversation `id`.
     fn user_start(id: &str) -> String {
+        user_start_from(id, "startup")
+    }
+
+    /// A user-layer `SessionStart` for conversation `id`, started from `source`.
+    fn user_start_from(id: &str, source: &str) -> String {
         serde_json::json!({
             "hook_event_name": "SessionStart",
-            "source": "startup",
+            "source": source,
             "session_id": id,
         })
         .to_string()
@@ -1263,9 +1268,23 @@ mod tests {
 
     /// A user-layer `SessionEnd` for conversation `id`.
     fn user_end(id: &str) -> String {
+        user_end_of(id, "prompt_input_exit")
+    }
+
+    /// A user-layer `SessionEnd` for conversation `id`, ended for `reason`.
+    fn user_end_of(id: &str, reason: &str) -> String {
         serde_json::json!({
             "hook_event_name": "SessionEnd",
-            "reason": "prompt_input_exit",
+            "reason": reason,
+            "session_id": id,
+        })
+        .to_string()
+    }
+
+    /// A user-layer `UserPromptSubmit` from conversation `id`.
+    fn user_prompt_of(id: &str) -> String {
+        serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
             "session_id": id,
         })
         .to_string()
@@ -1300,6 +1319,139 @@ mod tests {
         send_user(&hub, "300", &user_start("conv-b")).await;
         assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some("conv-b"));
         assert!(hook_driven_of(&hub, "s1"), "the new run drives the shell");
+    }
+
+    /// A `/clear` ends one conversation and starts the next under the same
+    /// run, so the start that follows it moves the pin instead of being
+    /// dropped as another conversation's.
+    #[tokio::test]
+    async fn a_clear_session_start_moves_the_pin_to_its_new_conversation() {
+        let (hub, _scratch) = test_hub("hook-user-clear-repin");
+        hub.sessions.insert(unpromoted_shell("s1"));
+        send_user(&hub, "100", &user_start("conv-a")).await;
+        send_user(&hub, "200", &user_end_of("conv-a", "clear")).await;
+        assert!(hook_driven_of(&hub, "s1"), "a /clear keeps the run");
+        send_user(&hub, "300", &user_start_from("conv-b", "clear")).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some("conv-b"));
+        assert!(
+            hook_driven_of(&hub, "s1"),
+            "the cleared run drives the shell"
+        );
+        send_user(&hub, "400", &user_prompt_of("conv-b")).await;
+        assert_eq!(
+            snapshot_of(&hub, "s1").status,
+            SessionStatus::Working,
+            "an event of the new conversation still applies"
+        );
+    }
+
+    /// A `/resume` swaps the conversation under the same run: its start moves
+    /// the pin too.
+    #[tokio::test]
+    async fn a_resume_session_start_moves_the_pin_to_its_new_conversation() {
+        let (hub, _scratch) = test_hub("hook-user-resume-repin");
+        hub.sessions.insert(unpromoted_shell("s1"));
+        send_user(&hub, "100", &user_start("conv-a")).await;
+        send_user(&hub, "200", &user_end_of("conv-a", "resume")).await;
+        assert!(hook_driven_of(&hub, "s1"), "a /resume keeps the run");
+        send_user(&hub, "300", &user_start_from("conv-b", "resume")).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some("conv-b"));
+        assert!(
+            hook_driven_of(&hub, "s1"),
+            "the resumed run drives the shell"
+        );
+        send_user(&hub, "400", &user_prompt_of("conv-b")).await;
+        assert_eq!(
+            snapshot_of(&hub, "s1").status,
+            SessionStatus::Working,
+            "an event of the new conversation still applies"
+        );
+    }
+
+    /// A nested `claude --resume` launch starts with source `resume` too, and
+    /// posts user-source events with the shell's own session variables: with
+    /// no end of the pinned conversation before it, its start is dropped.
+    #[tokio::test]
+    async fn a_nested_resume_launch_does_not_take_the_pin() {
+        let (hub, _scratch) = test_hub("hook-user-nested-resume");
+        hub.sessions.insert(unpromoted_shell("s1"));
+        send_user(&hub, "100", &user_start("conv-a")).await;
+        send_user(&hub, "200", &user_start_from("x", "resume")).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some("conv-a"));
+        assert!(
+            hook_driven_of(&hub, "s1"),
+            "the pinned run drives the shell"
+        );
+        send_user(&hub, "300", &user_prompt_of("conv-a")).await;
+        assert_eq!(
+            snapshot_of(&hub, "s1").status,
+            SessionStatus::Working,
+            "an event of the pinned conversation still applies"
+        );
+    }
+
+    /// `/branch` starts its new conversation with source `fork` after the
+    /// pinned conversation's `resume` end: its start takes the pin.
+    #[tokio::test]
+    async fn a_branch_moves_the_pin_to_its_fork() {
+        let (hub, _scratch) = test_hub("hook-user-branch-fork");
+        hub.sessions.insert(unpromoted_shell("s1"));
+        send_user(&hub, "100", &user_start("conv-a")).await;
+        send_user(&hub, "200", &user_end_of("conv-a", "resume")).await;
+        assert!(hook_driven_of(&hub, "s1"), "a /branch keeps the run");
+        send_user(&hub, "300", &user_start_from("b", "fork")).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some("b"));
+        assert!(hook_driven_of(&hub, "s1"), "the branch drives the shell");
+        send_user(&hub, "400", &user_prompt_of("b")).await;
+        assert_eq!(
+            snapshot_of(&hub, "s1").status,
+            SessionStatus::Working,
+            "an event of the branch applies"
+        );
+    }
+
+    /// The hand-off one start spends is gone for the next: a start with no
+    /// end of the pinned conversation before it is dropped.
+    #[tokio::test]
+    async fn a_handoff_is_spent_by_the_next_start() {
+        let (hub, _scratch) = test_hub("hook-user-handoff-spent");
+        hub.sessions.insert(unpromoted_shell("s1"));
+        send_user(&hub, "100", &user_start("conv-a")).await;
+        send_user(&hub, "200", &user_end_of("conv-a", "clear")).await;
+        send_user(&hub, "300", &user_start_from("n", "clear")).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some("n"));
+        send_user(&hub, "400", &user_start_from("x", "resume")).await;
+        assert_eq!(
+            conversation_id_of(&hub, "s1").as_deref(),
+            Some("n"),
+            "a second start with no end before it is dropped"
+        );
+        send_user(&hub, "500", &user_prompt_of("n")).await;
+        assert_eq!(
+            snapshot_of(&hub, "s1").status,
+            SessionStatus::Working,
+            "an event of the pinned conversation applies"
+        );
+    }
+
+    /// A nested run's own end names another conversation, so it arms no
+    /// hand-off for its start.
+    #[tokio::test]
+    async fn a_nested_runs_session_end_does_not_arm_the_handoff() {
+        let (hub, _scratch) = test_hub("hook-user-nested-end-no-handoff");
+        hub.sessions.insert(unpromoted_shell("s1"));
+        send_user(&hub, "100", &user_start("conv-a")).await;
+        send_user(&hub, "200", &user_end_of("x", "resume")).await;
+        send_user(&hub, "300", &user_start_from("x", "resume")).await;
+        assert_eq!(
+            conversation_id_of(&hub, "s1").as_deref(),
+            Some("conv-a"),
+            "a nested run's end arms nothing"
+        );
+        assert!(
+            hook_driven_of(&hub, "s1"),
+            "the pinned run drives the shell"
+        );
     }
 
     #[tokio::test]
@@ -1455,6 +1607,17 @@ mod tests {
                 "the held end is not announced"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_held_branch_start_after_the_pinned_end_moves_the_pin() {
+        let (hub, _scratch) = test_hub("hook-held-user-branch-pin");
+        send_user(&hub, "100", &user_start("conv-a")).await;
+        send_user(&hub, "200", &user_end_of("conv-a", "resume")).await;
+        send_user(&hub, "300", &user_start_from("b", "fork")).await;
+        insert_held(&hub, unpromoted_shell("s1"));
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some("b"));
+        assert!(hook_driven_of(&hub, "s1"), "the branch drives the shell");
     }
 
     #[tokio::test]
