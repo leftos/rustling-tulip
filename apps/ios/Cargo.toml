@@ -19,7 +19,7 @@ workspace = true
 [dependencies]
 rustling-tulip-native = { path = "../native" }
 
-gpui = { git = "https://github.com/leftos/zed", rev = "eb44e196488fb689487756bed11a811280c4a66d" }
+gpui = { git = "https://github.com/leftos/zed", rev = "aba22b1bc870a8b410bdd7c2881a44b757df6329" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-gpui_ios = { git = "https://github.com/leftos/zed", rev = "eb44e196488fb689487756bed11a811280c4a66d" }
+gpui_ios = { git = "https://github.com/leftos/zed", rev = "aba22b1bc870a8b410bdd7c2881a44b757df6329" }
