@@ -27,8 +27,8 @@ pub const HASH_MISMATCH: &str = "the download's SHA-256 does not match its relea
 /// covering a long gap between updates reaches every release.
 const FEED_PATH: &str = "/repos/leftos/rustling-tulip/releases?per_page=100";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// A bound on one whole request, the installer's download included.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+/// A bound on how long the feed or a download may go without receiving a byte.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// A bound on the changelog's one feed request, which a reader waits on in
 /// the What's new window.
 const CHANGELOG_TIMEOUT: Duration = Duration::from_secs(30);
@@ -531,10 +531,21 @@ async fn check_then_download(
 }
 
 fn http_client(current: &semver::Version) -> anyhow::Result<reqwest::Client> {
-    http_client_within(current, REQUEST_TIMEOUT)
+    stalling_client(current, STALL_TIMEOUT)
 }
 
-/// The update HTTP client, each whole request bounded by `timeout`.
+/// The update HTTP client: connecting is bounded, and so is each wait for the
+/// next bytes, but not the whole transfer.
+fn stalling_client(current: &semver::Version, stall: Duration) -> anyhow::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(format!("rustling-tulip/{current}"))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(stall)
+        .build()
+        .context("building the update HTTP client")
+}
+
+/// The changelog HTTP client, each whole request bounded by `timeout`.
 fn http_client_within(
     current: &semver::Version,
     timeout: Duration,
@@ -935,9 +946,10 @@ impl Drop for OwnedMutex {
 )]
 mod tests {
     use super::{
-        Breaks, BreaksOffer, FEED_PATH, HASH_MISMATCH, LastResult, Platform, Ready, asset_name,
-        breaks_of, breaks_since, check_and_download, fetch_changelog, parse_changelog,
-        parse_releases_for, parse_sha256, read_last_result, take_last_result,
+        Breaks, BreaksOffer, FEED_PATH, HASH_MISMATCH, LastResult, Offer, Platform, Ready,
+        asset_name, breaks_of, breaks_since, check_and_download, download, fetch_changelog,
+        parse_changelog, parse_releases_for, parse_sha256, read_last_result, stalling_client,
+        take_last_result,
     };
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
@@ -1230,7 +1242,45 @@ mod tests {
 
     type Routes = Vec<(String, Vec<u8>)>;
 
+    /// How long [`Pace::Pieces`] waits between two pieces.
+    const PIECE_GAP: Duration = Duration::from_millis(25);
+
+    /// How a route writes its body.
+    #[derive(Clone, Copy)]
+    enum Pace {
+        /// All of it at once, then the connection closes.
+        Whole,
+        /// The body in this many pieces, [`PIECE_GAP`] apart.
+        Pieces(usize),
+        /// The first half of it, then silence until the client hangs up.
+        Stall,
+    }
+
+    /// One route's body and the pace it is written at.
+    struct Paced {
+        bytes: Vec<u8>,
+        pace: Pace,
+    }
+
     fn serve(routes: impl FnOnce(&str) -> Routes) -> FeedServer {
+        serve_paced(|base| {
+            routes(base)
+                .into_iter()
+                .map(|(path, bytes)| {
+                    (
+                        path,
+                        Paced {
+                            bytes,
+                            pace: Pace::Whole,
+                        },
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// [`serve`] for routes that write their bodies at their own pace.
+    fn serve_paced(routes: impl FnOnce(&str) -> Vec<(String, Paced)>) -> FeedServer {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the feed server");
         listener
             .set_nonblocking(true)
@@ -1256,7 +1306,7 @@ mod tests {
 
     async fn answer(
         mut stream: tokio::net::TcpStream,
-        routes: &Routes,
+        routes: &[(String, Paced)],
         seen: &mpsc::Sender<(String, String)>,
     ) {
         let mut head = Vec::new();
@@ -1273,21 +1323,54 @@ mod tests {
             .nth(1)
             .unwrap_or_default()
             .to_owned();
-        let body = routes
+        let route = routes
             .iter()
             .find(|(route, _)| route.to_lowercase() == path);
         let _ = seen.send((path, head.clone()));
-        let (status, body) = match body {
-            Some((_, body)) => ("200 OK", body.as_slice()),
-            None => ("404 Not Found", b"not found".as_slice()),
-        };
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        let _ = stream.write_all(response.as_bytes()).await;
-        let _ = stream.write_all(body).await;
+        if let Some((_, paced)) = route {
+            write_paced(&mut stream, paced).await;
+        } else {
+            let body = b"not found";
+            write_head(&mut stream, "404 Not Found", body.len()).await;
+            let _ = stream.write_all(body).await;
+            let _ = stream.shutdown().await;
+        }
+    }
+
+    /// Writes `paced`'s head and body at its pace, then closes the stream.
+    async fn write_paced(stream: &mut tokio::net::TcpStream, paced: &Paced) {
+        write_head(stream, "200 OK", paced.bytes.len()).await;
+        match paced.pace {
+            Pace::Whole => {
+                let _ = stream.write_all(&paced.bytes).await;
+            }
+            Pace::Pieces(pieces) => {
+                let piece = paced.bytes.len().div_ceil(pieces).max(1);
+                for chunk in paced.bytes.chunks(piece) {
+                    let _ = stream.write_all(chunk).await;
+                    tokio::time::sleep(PIECE_GAP).await;
+                }
+            }
+            Pace::Stall => {
+                let half = paced.bytes.len() / 2;
+                let _ = stream.write_all(&paced.bytes[..half]).await;
+                let mut discard = [0_u8; 1024];
+                loop {
+                    match stream.read(&mut discard).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+        }
         let _ = stream.shutdown().await;
+    }
+
+    /// Writes `status`'s head with a `length`-byte body following it.
+    async fn write_head(stream: &mut tokio::net::TcpStream, status: &str, length: usize) {
+        let response =
+            format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(response.as_bytes()).await;
     }
 
     fn hex_of(bytes: &[u8]) -> String {
@@ -1327,6 +1410,59 @@ mod tests {
                 ),
                 (format!("/dl/{name}"), installer.to_vec()),
             ]
+        }
+    }
+
+    /// The installer a paced download serves: 120 KiB, so a slow route can
+    /// write it in 120 pieces of 1 KiB.
+    const PACED_INSTALLER_LEN: usize = 120 * 1024;
+
+    /// One release serving an installer of [`PACED_INSTALLER_LEN`] bytes at
+    /// `pace`, and the `.sha256` of all of it, served whole.
+    fn paced_routes(pace: Pace) -> impl FnOnce(&str) -> Vec<(String, Paced)> {
+        move |base| {
+            let tag = "v0.6.0";
+            let name = current_asset(tag);
+            let installer = vec![b'x'; PACED_INSTALLER_LEN];
+            let feed_body = feed(vec![with_body(
+                release(tag, &[format!("{name}.sha256"), name.clone()], base),
+                RELEASE_NOTES,
+            )]);
+            vec![
+                (
+                    FEED_PATH.to_owned(),
+                    Paced {
+                        bytes: feed_body.into_bytes(),
+                        pace: Pace::Whole,
+                    },
+                ),
+                (
+                    format!("/dl/{name}.sha256"),
+                    Paced {
+                        bytes: format!("{}  {name}\n", hex_of(&installer)).into_bytes(),
+                        pace: Pace::Whole,
+                    },
+                ),
+                (
+                    format!("/dl/{name}"),
+                    Paced {
+                        bytes: installer,
+                        pace,
+                    },
+                ),
+            ]
+        }
+    }
+
+    /// The offer [`paced_routes`] serves at `base`.
+    fn paced_offer(base: &str) -> Offer {
+        let installer_name = name();
+        Offer {
+            version: v("0.6.0"),
+            installer_url: format!("{base}/dl/{installer_name}"),
+            sha256_url: format!("{base}/dl/{installer_name}.sha256"),
+            installer_name,
+            notes: String::new(),
         }
     }
 
@@ -1450,6 +1586,60 @@ mod tests {
             "{feed_head}"
         );
         drop(ready);
+        remove(&root);
+    }
+
+    /// The stall bound the paced download tests give their client: a piece of
+    /// the slow route arrives 80 times faster than this.
+    const TEST_STALL: Duration = Duration::from_secs(2);
+
+    #[tokio::test]
+    async fn a_slow_download_that_keeps_sending_finishes() {
+        let server = serve_paced(paced_routes(Pace::Pieces(120)));
+        let root = scratch("slow");
+        let client = stalling_client(&v("0.5.0"), TEST_STALL).expect("the update client");
+        let offer = paced_offer(&server.base);
+
+        let ready = tokio::time::timeout(HANG_GUARD, download(&client, &offer, &root))
+            .await
+            .expect("hung: the download never returned")
+            .expect("a download that keeps sending finishes");
+
+        assert_eq!(ready.version, v("0.6.0"));
+        assert_eq!(
+            std::fs::read(&ready.path).expect("read the installer"),
+            vec![b'x'; PACED_INSTALLER_LEN]
+        );
+        assert_eq!(
+            ready.path.file_name().and_then(|n| n.to_str()),
+            Some(name().as_str())
+        );
+        drop(ready);
+        remove(&root);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_download_fails_and_deletes_its_folder() {
+        let server = serve_paced(paced_routes(Pace::Stall));
+        let root = scratch("stalled");
+        let client = stalling_client(&v("0.5.0"), TEST_STALL).expect("the update client");
+        let offer = paced_offer(&server.base);
+
+        let err = tokio::time::timeout(HANG_GUARD, download(&client, &offer, &root))
+            .await
+            .expect("hung: the download never returned")
+            .expect_err("a download that stops sending is refused");
+
+        assert!(err.to_string().contains("downloading"), "{err}");
+        let timed_out = err
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
+            .any(reqwest::Error::is_timeout);
+        assert!(timed_out, "not a stall timeout: {err:#}");
+        let left: Vec<_> = std::fs::read_dir(&root)
+            .expect("the updates root exists")
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
         remove(&root);
     }
 

@@ -35,6 +35,7 @@ Velopack was considered and not used. It would replace the NSIS installer and ad
    The footer's version label has a right-click `Check for updates` row that runs the same check, likewise ignoring the toggle; only this manual check reports its outcome (a toast when up to date or when it fails), while automatic checks and the Settings button stay silent.
 4. **Download and verify.**
    - The download goes to a fresh folder `%LOCALAPPDATA%\leftos\rustling-tulip\data\updates\<version>-<random>\` (`RUSTLING_TULIP_UPDATES_DIR` overrides the `updates` root; a non-empty value is used as given, an empty one counts as unset), which holds only the installer (on macOS, only the zip).
+   - The download has no limit as a whole: connecting is bounded at 30 s and each wait for more bytes at 60 s (`STALL_TIMEOUT` in `crates/update-core`), so a slow link finishes and a stalled one fails.
    - The client parses the `.sha256` asset as `<64 hex>  <file name>` and refuses it unless the name matches.
    - It hashes the download while holding the file open with no write or delete sharing, and keeps that handle open until the installer process has started, so the verified file is the file that runs.
    - On a hash mismatch it deletes the folder, logs `update: the download's SHA-256 does not match its release; discarded`, and retries at the next check.
