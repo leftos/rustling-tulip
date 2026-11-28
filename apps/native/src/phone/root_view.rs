@@ -2312,13 +2312,7 @@ impl PhoneRoot {
             return;
         };
         let cap = u64::try_from(UPLOAD_MAX_BYTES).unwrap_or(u64::MAX);
-        let read = std::fs::symlink_metadata(path).and_then(|meta| {
-            if meta.len() > cap {
-                Ok(None)
-            } else {
-                std::fs::read(path).map(Some)
-            }
-        });
+        let read = inbox::read_payload(path, cap);
         self.root.update(cx, |root, cx| match read {
             Ok(Some(bytes)) if inbox::is_image(&name) => {
                 root.on_chat_paste_image(session_id, &name, &bytes, cx);

@@ -6,6 +6,8 @@
 //! `{id}.json` says what they are ([`Manifest`]). The app reads only
 //! `*.json` files, so an item whose manifest has not landed is not seen; a
 //! file item whose payload is missing waits, and is stale once a day old.
+//! A `{id}.json.tmp` left by an extension killed between its write and its
+//! rename is swept once it is a day old, like a payload nothing names.
 //!
 //! The extension is another process, so nothing a manifest says is trusted
 //! as a path: every file name in it is one plain name inside the inbox
@@ -181,8 +183,9 @@ pub struct Scan {
     pub stale: Vec<PathBuf>,
     /// The manifests that could not be read or are not valid.
     pub bad: Vec<PathBuf>,
-    /// The payloads `{id}.bin` with no `{id}.json` beside them, last
-    /// modified a day or more ago.
+    /// The files nothing names any more: the payloads `{id}.bin` with no
+    /// `{id}.json` beside them, and the `{id}.json.tmp` manifests an
+    /// extension left behind, each last modified a day or more ago.
     pub orphans: Vec<PathBuf>,
 }
 
@@ -197,8 +200,9 @@ enum Found {
 }
 
 /// Reads the inbox at `dir` at `now`: each regular `*.json` file in it is
-/// a manifest, every other file (a `.tmp` one included) is passed over. A
-/// missing folder is an empty inbox.
+/// a manifest, and every other file is passed over. The files nothing names
+/// any more — an orphaned payload, a `*.json.tmp` left a day or more ago —
+/// go in [`Scan::orphans`]. A missing folder is an empty inbox.
 #[must_use]
 pub fn scan(dir: &Path, now: SystemTime) -> Scan {
     let mut scan = Scan::default();
@@ -234,7 +238,7 @@ pub fn scan(dir: &Path, now: SystemTime) -> Scan {
     });
     scan.orphans = paths
         .into_iter()
-        .filter(|path| is_orphan(path, now))
+        .filter(|path| is_orphan(path, now) || is_stale_tmp(path, now))
         .collect();
     scan
 }
@@ -247,6 +251,22 @@ fn is_orphan(path: &Path, now: SystemTime) -> bool {
     {
         return false;
     }
+    is_stale_file(path, now)
+}
+
+/// Whether `path` is a manifest the share extension left half-written,
+/// `*.json.tmp`, last modified at least [`STALE_MS`] before `now`. A real
+/// file is required, so a link, folder or FIFO of that name is left alone.
+fn is_stale_tmp(path: &Path, now: SystemTime) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".json.tmp"))
+        && is_stale_file(path, now)
+}
+
+/// Whether `path` is a regular file — not reached through a link — last
+/// modified at least [`STALE_MS`] before `now`.
+fn is_stale_file(path: &Path, now: SystemTime) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -413,7 +433,7 @@ fn read_item(dir: &Path, path: &Path) -> Found {
 /// The bytes of the manifest at `path`, opened once: the open file must be
 /// a regular file, and at most [`MANIFEST_MAX_BYTES`] are read.
 fn read_manifest(path: &Path) -> Result<Vec<u8>, String> {
-    let file = open_manifest(path)?;
+    let file = open_no_follow(path).map_err(|err| err.to_string())?;
     let meta = file.metadata().map_err(|err| err.to_string())?;
     if !meta.is_file() {
         return Err("the manifest is not a regular file".to_owned());
@@ -428,25 +448,50 @@ fn read_manifest(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The manifest at `path`, opened for reading. On macOS and iOS the open
-/// refuses a link (`O_NOFOLLOW`) and never waits on a FIFO (`O_NONBLOCK`), so
-/// a path swapped for either after the scan's check is refused rather than
-/// followed or blocked on.
+/// The payload at `path`, read through one open: the opened file must be a
+/// regular file, and at most `cap` bytes are returned, `None` beyond that.
+///
+/// # Errors
+///
+/// Fails when the open does, and when what it opened is not a regular file.
+pub(crate) fn read_payload(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = open_no_follow(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the payload is not a regular file",
+        ));
+    }
+    if meta.len() > cap {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > cap) {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+/// The file at `path`, opened for reading. On macOS and iOS the open refuses
+/// a link (`O_NOFOLLOW`) and never waits on a FIFO (`O_NONBLOCK`), so a path
+/// swapped for either after the scan's check is refused rather than followed
+/// or blocked on.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn open_manifest(path: &Path) -> Result<std::fs::File, String> {
+fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|err| err.to_string())
 }
 
-/// The manifest at `path`, opened for reading.
+/// The file at `path`, opened for reading.
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-fn open_manifest(path: &Path) -> Result<std::fs::File, String> {
-    std::fs::File::open(path).map_err(|err| err.to_string())
+fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// Removes `item` from the inbox: its payload first, its manifest last, so
@@ -633,6 +678,24 @@ mod tests {
         }
         std::fs::write(dir.join(format!("{id}.json")), file_json(id, created))
             .expect("write the manifest");
+    }
+
+    /// A day, the stale age [`STALE_MS`].
+    fn a_day() -> Duration {
+        Duration::from_millis(u64::try_from(STALE_MS).expect("a day fits"))
+    }
+
+    /// Writes `bytes` to `name` in `dir`, stamping its modification time
+    /// `modified`.
+    fn write_stamped(dir: &Path, name: &str, bytes: &[u8], modified: SystemTime) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write the file");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(modified))
+            .expect("stamp the file");
+        path
     }
 
     #[test]
@@ -1093,6 +1156,195 @@ mod tests {
             .map(|item| item.manifest.id.as_str())
             .collect();
         assert_eq!(ids, ["named"], "a payload with its manifest is an item");
+    }
+
+    #[test]
+    fn scan_lists_a_json_tmp_left_a_day_ago() {
+        let dir = TestDir::new("stale-tmp");
+        let now = at_ms(NOW_MS);
+        let path = write_stamped(
+            &dir.0,
+            "a.json.tmp",
+            file_json("a", 1).as_bytes(),
+            now.checked_sub(a_day()).expect("a time after the epoch"),
+        );
+
+        let scan = scan(&dir.0, now);
+
+        assert_eq!(
+            scan.orphans,
+            [path],
+            "a manifest left half-written a day ago is swept"
+        );
+        assert!(scan.ready.is_empty(), "{:?}", scan.ready);
+        assert!(scan.bad.is_empty(), "{:?}", scan.bad);
+    }
+
+    #[test]
+    fn scan_keeps_a_json_tmp_younger_than_a_day() {
+        let dir = TestDir::new("young-tmp");
+        let now = at_ms(NOW_MS);
+        write_stamped(
+            &dir.0,
+            "a.json.tmp",
+            file_json("a", 1).as_bytes(),
+            now.checked_sub(a_day().saturating_sub(Duration::from_secs(1)))
+                .expect("a time after the epoch"),
+        );
+
+        let scan = scan(&dir.0, now);
+
+        assert!(scan.orphans.is_empty(), "{:?}", scan.orphans);
+    }
+
+    #[test]
+    fn scan_lists_an_old_json_tmp_beside_its_manifest() {
+        let dir = TestDir::new("stale-tmp-manifest");
+        let now = at_ms(NOW_MS);
+        write_file_item(&dir.0, "a", NOW_MS, true);
+        let tmp = write_stamped(
+            &dir.0,
+            "a.json.tmp",
+            file_json("a", 1).as_bytes(),
+            now.checked_sub(a_day() * 2)
+                .expect("a time after the epoch"),
+        );
+
+        let scan = scan(&dir.0, now);
+
+        assert_eq!(
+            scan.orphans,
+            [tmp],
+            "a left-behind manifest is swept beside the one that landed"
+        );
+        let ids: Vec<&str> = scan
+            .ready
+            .iter()
+            .map(|item| item.manifest.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a"], "the landed manifest is still an item");
+    }
+
+    #[test]
+    fn scan_keeps_a_json_tmp_from_the_future() {
+        let dir = TestDir::new("future-tmp");
+        let now = at_ms(NOW_MS);
+        write_stamped(
+            &dir.0,
+            "a.json.tmp",
+            file_json("a", 1).as_bytes(),
+            now.checked_add(a_day()).expect("a time in range"),
+        );
+
+        let scan = scan(&dir.0, now);
+
+        assert!(scan.orphans.is_empty(), "{:?}", scan.orphans);
+    }
+
+    /// A link named like a half-written manifest is left alone: only a real
+    /// file is swept.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn scan_leaves_a_json_tmp_symlink_alone() {
+        let dir = TestDir::new("linked-tmp");
+        let now = at_ms(NOW_MS);
+        let target = write_stamped(
+            &dir.0,
+            "target.txt",
+            b"bytes",
+            now.checked_sub(a_day() * 2)
+                .expect("a time after the epoch"),
+        );
+        std::os::unix::fs::symlink(&target, dir.0.join("a.json.tmp")).expect("link the manifest");
+
+        let scan = scan(&dir.0, now);
+
+        assert!(scan.orphans.is_empty(), "{:?}", scan.orphans);
+    }
+
+    #[test]
+    fn read_payload_reads_a_regular_file() {
+        let dir = TestDir::new("payload-read");
+        let path = dir.0.join("a1.bin");
+        std::fs::write(&path, b"bytes").expect("write the payload");
+
+        assert_eq!(
+            read_payload(&path, MANIFEST_MAX_BYTES).expect("a regular payload reads"),
+            Some(b"bytes".to_vec())
+        );
+    }
+
+    #[test]
+    fn read_payload_is_none_over_the_cap() {
+        let dir = TestDir::new("payload-over");
+        let path = dir.0.join("a1.bin");
+        std::fs::write(&path, b"12345").expect("write the payload");
+
+        assert_eq!(
+            read_payload(&path, 4).expect("the open succeeds"),
+            None,
+            "a byte over the cap is none"
+        );
+    }
+
+    #[test]
+    fn read_payload_reads_exactly_the_cap() {
+        let dir = TestDir::new("payload-at-cap");
+        let path = dir.0.join("a1.bin");
+        std::fs::write(&path, b"1234").expect("write the payload");
+
+        assert_eq!(
+            read_payload(&path, 4).expect("exactly the cap reads"),
+            Some(b"1234".to_vec())
+        );
+    }
+
+    #[test]
+    fn read_payload_refuses_a_directory() {
+        let dir = TestDir::new("payload-dir");
+        let path = dir.0.join("a1.bin");
+        std::fs::create_dir_all(&path).expect("make a folder at the payload path");
+
+        assert!(
+            read_payload(&path, MANIFEST_MAX_BYTES).is_err(),
+            "a directory is not a payload"
+        );
+    }
+
+    /// A payload swapped for a link to a real file is refused, so a path
+    /// outside the inbox folder is never read.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn read_payload_refuses_a_symlink() {
+        let dir = TestDir::new("linked-payload");
+        let real = dir.0.join("real.bin");
+        std::fs::write(&real, b"bytes").expect("write the payload");
+        let link = dir.0.join("a1.bin");
+        std::os::unix::fs::symlink(&real, &link).expect("link the payload");
+
+        assert!(
+            read_payload(&link, MANIFEST_MAX_BYTES).is_err(),
+            "a payload reached through a link is refused"
+        );
+    }
+
+    /// A payload swapped for a FIFO is refused, and the open does not wait
+    /// for a writer that would never come.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn read_payload_refuses_a_fifo_without_blocking() {
+        let dir = TestDir::new("fifo-payload");
+        let path = dir.0.join("a1.bin");
+        let name = std::ffi::CString::new(path.to_str().expect("a UTF-8 path")).expect("no NUL");
+        // SAFETY: mkfifo(3) only reads its NUL-terminated path and its mode,
+        // and holds no state.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+
+        assert!(
+            read_payload(&path, MANIFEST_MAX_BYTES).is_err(),
+            "a FIFO payload is refused without blocking"
+        );
     }
 
     #[test]
