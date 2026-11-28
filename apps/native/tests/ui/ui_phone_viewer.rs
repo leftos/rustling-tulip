@@ -942,6 +942,21 @@ fn double_tap(h: &mut Harness<'_>, at: Point<Pixels>) {
     h.cx.run_until_parked();
 }
 
+/// A one-finger drag from `from` by `(dx, dy)` pixels, as the platform
+/// reports a touch: the finger going down, its move, then the lift.
+fn drag(h: &mut Harness<'_>, from: Point<Pixels>, by: (f32, f32)) {
+    let to = point(from.x + px(by.0), from.y + px(by.1));
+    h.touch(TouchPhase::Started, from);
+    h.touch(TouchPhase::Moved, to);
+    h.touch(TouchPhase::Ended, to);
+}
+
+/// A finger down and straight up at `at`, as the platform reports a tap.
+fn tap(h: &mut Harness<'_>, at: Point<Pixels>) {
+    h.touch(TouchPhase::Started, at);
+    h.touch(TouchPhase::Ended, at);
+}
+
 /// Whether `a` is `b` at twice its width, to within a pixel.
 fn twice_the_width(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
     ((a.size.width - b.size.width * 2.0) / px(1.0)).abs() <= 1.0
@@ -999,6 +1014,70 @@ fn a_drag_pans_a_zoomed_image(cx: &mut TestAppContext) {
     assert!(
         (moved - 50.0).abs() <= 1.0 || (moved - edge).abs() <= 1.0,
         "the image moves 50 px right or to its edge: {panned:?} from {zoomed:?} of {area:?}"
+    );
+}
+
+#[gpui::test]
+fn a_diagonal_drag_pans_a_zoomed_image_on_both_axes(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let copies = dir.path().join("copies");
+    let mut h = open_phone(cx, &dir, &copies);
+    save_bytes(&mut h, &copies, "shot.png", TWO_BY_TWO_PNG);
+    assert!(drawn(&mut h, "phone-viewer-image"), "the image shows");
+    let area = h.bounds("phone-viewer-image");
+
+    pinch_zoom(&mut h, area.center());
+    pinch_zoom(&mut h, area.center());
+    let zoomed = h.bounds("phone-viewer-image-zoom");
+    assert!(
+        zoomed.size.width > area.size.width && zoomed.size.height > area.size.height,
+        "at four times the fit both sides overflow the area: {zoomed:?} over {area:?}"
+    );
+
+    drag(&mut h, area.center(), (40.0, 30.0));
+
+    let panned = h.bounds("phone-viewer-image-zoom");
+    let moved_x = (panned.origin.x - zoomed.origin.x) / px(1.0);
+    let moved_y = (panned.origin.y - zoomed.origin.y) / px(1.0);
+    assert!(
+        (moved_x - 40.0).abs() <= 1.0,
+        "the image moves 40 px right: {panned:?} from {zoomed:?}"
+    );
+    assert!(
+        (moved_y - 30.0).abs() <= 1.0,
+        "the image moves 30 px down: {panned:?} from {zoomed:?}"
+    );
+    assert_eq!(
+        h.bounds("phone-viewer-image"),
+        area,
+        "the area keeps its bounds"
+    );
+}
+
+#[gpui::test]
+fn a_double_tap_on_a_zoomed_image_returns_to_fit(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let copies = dir.path().join("copies");
+    let mut h = open_phone(cx, &dir, &copies);
+    save_bytes(&mut h, &copies, "shot.png", TWO_BY_TWO_PNG);
+    assert!(drawn(&mut h, "phone-viewer-image"), "the image shows");
+    let area = h.bounds("phone-viewer-image");
+    let at_fit = h.bounds("phone-viewer-image-zoom");
+
+    pinch_zoom(&mut h, area.center());
+    let zoomed = h.bounds("phone-viewer-image-zoom");
+    assert!(
+        twice_the_width(zoomed, at_fit),
+        "the pinch zooms to twice the fit: {zoomed:?} over {at_fit:?}"
+    );
+
+    tap(&mut h, area.center());
+    tap(&mut h, area.center());
+
+    assert_eq!(
+        h.bounds("phone-viewer-image-zoom"),
+        at_fit,
+        "two taps return the image to the fit size"
     );
 }
 

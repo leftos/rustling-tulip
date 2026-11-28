@@ -7,17 +7,19 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent,
-    ObjectFit, PinchEvent, Pixels, Point, RetainAllImageCache, Rgba, ScrollDelta, ScrollEvent,
-    Window, canvas, div, prelude::*, px,
+    App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, GestureTuning, MouseButton,
+    MouseDownEvent, ObjectFit, PinchEvent, Pixels, Point, RetainAllImageCache, Rgba, ScrollDelta,
+    ScrollEvent, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 
 use super::PhoneRoot;
 use super::home_view::{STATUS_TEXT_SIZE, TOUCH_TARGET};
 use super::hosts_view::phone_button;
 use super::image_zoom::ImageZoom;
+use super::long_press::touch_drag_area;
 use super::settings_view::{BACK_LABEL, header_frame};
 use super::share::SHARE_LABEL;
 use crate::PhoneFetched;
@@ -61,6 +63,12 @@ pub(super) struct PhoneViewer {
     /// The image area's bounds in the last frame it drew, which the zoom's
     /// gestures measure against; empty until it first draws.
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The finger's last position in the drag that pans the zoomed image,
+    /// while a finger is down on it.
+    pub(super) drag_at: Option<Point<Pixels>>,
+    /// The last single press on the image area, with when it came: two
+    /// presses close enough in time and place count as a double tap.
+    pub(super) last_tap: Option<(Instant, Point<Pixels>)>,
 }
 
 impl PhoneRoot {
@@ -98,6 +106,8 @@ impl PhoneRoot {
             images,
             zoom,
             bounds: Rc::new(Cell::new(Bounds::default())),
+            drag_at: None,
+            last_tap: None,
         });
     }
 
@@ -205,11 +215,12 @@ impl PhoneRoot {
 
     /// The viewer page's body for an image: the copy drawn scaled to fit the
     /// area and keeping its aspect, or the card when the copy cannot be
-    /// decoded. A pinch zooms it about the fingers, a drag pans it while
-    /// zoomed, and a double tap switches it between the fit size and twice
-    /// it; the area the picture is drawn in never moves. A copy whose file
-    /// names no pixel size draws as before the zoom existed: across the area
-    /// with its card centred, and neither gesture does anything.
+    /// decoded. A pinch zooms it about the fingers, a drag pans it on both
+    /// axes while zoomed, and a double tap switches it between the fit size
+    /// and twice it; the area the picture is drawn in never moves. A copy
+    /// whose file names no pixel size draws as before the zoom existed:
+    /// across the area with its card centred, and neither gesture does
+    /// anything.
     fn viewer_image(viewer: &PhoneViewer, look: CardLook, cx: &mut Context<Self>) -> Div {
         let Some(zoom) = viewer.zoom else {
             return div()
@@ -224,6 +235,9 @@ impl PhoneRoot {
         shown.clamp(area);
         let (width, height) = shown.box_size(area);
         let (offset_x, offset_y) = shown.offset();
+        let drag = shown
+            .is_zoomed()
+            .then(|| image_drag_area(cx.entity().downgrade()));
         div()
             .driver_id(|| "phone-viewer-image".to_owned())
             .relative()
@@ -239,9 +253,7 @@ impl PhoneRoot {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    if event.click_count == 2 {
-                        this.zoom_image_double_tap(event.position, cx);
-                    }
+                    this.zoom_image_press(event, cx);
                 }),
             )
             .child(
@@ -255,6 +267,7 @@ impl PhoneRoot {
                     .child(image_element(viewer, look)),
             )
             .child(area_canvas(viewer.bounds.clone(), cx.entity()))
+            .children(drag)
     }
 
     /// The viewer page's body for a file the text view cannot show: the card
@@ -367,6 +380,66 @@ impl PhoneRoot {
         cx.notify();
     }
 
+    /// A left press on the image area, as the drag area replays a tap: two
+    /// presses close enough in time and place count as one double tap, which
+    /// switches the zoom; any other press is remembered for the next.
+    fn zoom_image_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        // A press the recogniser counts past two (a tap after taps the drag
+        // area replayed) is counted by the viewer's own rule as a single one.
+        match event.click_count {
+            1 | 3.. => {
+                let last = self.viewer.as_ref().and_then(|viewer| viewer.last_tap);
+                if is_second_tap(last, now, event.position, &GestureTuning::default()) {
+                    if let Some(viewer) = self.viewer.as_mut() {
+                        viewer.last_tap = None;
+                    }
+                    self.zoom_image_double_tap(event.position, cx);
+                } else if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.last_tap = Some((now, event.position));
+                }
+            }
+            2 => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.last_tap = None;
+                }
+                self.zoom_image_double_tap(event.position, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// A finger going down on the zoomed image: remembers where it holds.
+    fn zoom_image_drag_start(&mut self, at: Point<Pixels>) {
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.drag_at = Some(at);
+        }
+    }
+
+    /// The finger's move on the zoomed image: pans the picture by how far it
+    /// moved since its last position, on both axes. A move with no finger
+    /// down only records where it is.
+    fn zoom_image_drag_move(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let last = viewer.drag_at.replace(at);
+        let area = area_of(viewer.bounds.get());
+        if let Some(last) = last
+            && let Some(zoom) = viewer.zoom.as_mut()
+        {
+            zoom.pan(in_pixels(at.x - last.x), in_pixels(at.y - last.y), area);
+        }
+        cx.notify();
+    }
+
+    /// The finger's lift or cancel on the zoomed image: forgets where it was.
+    fn zoom_image_drag_end(&mut self) {
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.drag_at = None;
+        }
+    }
+
     /// Draws the open image again after its area drew at new bounds: the
     /// picture follows the area's size, and its zoom is kept inside it.
     fn redraw_image(&mut self, cx: &mut Context<Self>) {
@@ -463,6 +536,52 @@ fn in_area(bounds: Bounds<Pixels>, position: Point<Pixels>) -> (f32, f32) {
     )
 }
 
+/// The drag area over the image while it is zoomed: a one-finger drag pans
+/// the picture on both axes, and each tap it replays reaches the image area
+/// as a single press, so the viewer counts two of them as a double tap.
+fn image_drag_area(phone: WeakEntity<PhoneRoot>) -> impl IntoElement {
+    let (start, moved, end) = (phone.clone(), phone.clone(), phone);
+    // Each update fails only when the app's root is gone.
+    touch_drag_area(
+        "phone-viewer-image-drag",
+        move |at, _, cx| {
+            start
+                .update(cx, |this, _| this.zoom_image_drag_start(at))
+                .ok();
+        },
+        move |at, _, cx| {
+            moved
+                .update(cx, |this, cx| this.zoom_image_drag_move(at, cx))
+                .ok();
+        },
+        move |_, cx| {
+            end.update(cx, |this, _| this.zoom_image_drag_end()).ok();
+        },
+    )
+}
+
+/// Whether `at`, pressed at `now`, is the second tap of a double tap after
+/// `last`: within the tuning's multi-tap interval and its slop of the last.
+fn is_second_tap(
+    last: Option<(Instant, Point<Pixels>)>,
+    now: Instant,
+    at: Point<Pixels>,
+    tuning: &GestureTuning,
+) -> bool {
+    let Some((then, from)) = last else {
+        return false;
+    };
+    now.saturating_duration_since(then) <= tuning.multi_tap_interval
+        && tap_distance(from, at) <= tuning.multi_tap_slop
+}
+
+/// The distance between `a` and `b`, in pixels.
+fn tap_distance(a: Point<Pixels>, b: Point<Pixels>) -> Pixels {
+    let dx = in_pixels(a.x - b.x);
+    let dy = in_pixels(a.y - b.y);
+    px((dx * dx + dy * dy).sqrt())
+}
+
 /// The copy's element, or the card when it cannot be decoded.
 fn image_element(viewer: &PhoneViewer, look: CardLook) -> impl IntoElement {
     let name = viewer.name.clone();
@@ -519,4 +638,81 @@ fn area_canvas(bounds: Rc<Cell<Bounds<Pixels>>>, phone: Entity<PhoneRoot>) -> im
     .top_0()
     .left_0()
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::point;
+
+    use super::*;
+
+    /// The tuning the image area counts its taps with.
+    fn tuning() -> GestureTuning {
+        GestureTuning::default()
+    }
+
+    /// The point `x` pixels across and `y` down.
+    fn at(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x), px(y))
+    }
+
+    #[test]
+    fn no_earlier_tap_is_no_second_tap() {
+        assert!(!is_second_tap(
+            None,
+            Instant::now(),
+            at(10.0, 10.0),
+            &tuning()
+        ));
+    }
+
+    #[test]
+    fn a_tap_100_ms_and_5_px_after_the_last_is_a_second_tap() {
+        let last = Instant::now();
+        let now = last + Duration::from_millis(100);
+        assert!(is_second_tap(
+            Some((last, at(10.0, 10.0))),
+            now,
+            at(15.0, 10.0),
+            &tuning()
+        ));
+    }
+
+    #[test]
+    fn a_tap_500_ms_after_the_last_is_not_a_second_tap() {
+        let last = Instant::now();
+        let now = last + Duration::from_millis(500);
+        assert!(!is_second_tap(
+            Some((last, at(10.0, 10.0))),
+            now,
+            at(10.0, 10.0),
+            &tuning()
+        ));
+    }
+
+    #[test]
+    fn a_tap_20_px_from_the_last_is_not_a_second_tap() {
+        let last = Instant::now();
+        let now = last + Duration::from_millis(100);
+        assert!(!is_second_tap(
+            Some((last, at(0.0, 0.0))),
+            now,
+            at(20.0, 0.0),
+            &tuning()
+        ));
+    }
+
+    #[test]
+    fn a_tap_exactly_400_ms_and_16_px_after_the_last_is_a_second_tap() {
+        let last = Instant::now();
+        let now = last + Duration::from_millis(400);
+        assert!(is_second_tap(
+            Some((last, at(0.0, 0.0))),
+            now,
+            at(0.0, 16.0),
+            &tuning()
+        ));
+    }
 }

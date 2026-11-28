@@ -70,6 +70,12 @@ impl ImageZoom {
         }
     }
 
+    /// Whether the picture is drawn larger than its fit size.
+    #[must_use]
+    pub fn is_zoomed(self) -> bool {
+        self.scale > 1.0
+    }
+
     /// Keeps each offset within the picture's own edges for `area`: a side
     /// longer than the area's stops at the area's edges, and a shorter side
     /// stays centred.
@@ -153,6 +159,16 @@ mod tests {
         let zoom = ImageZoom::new(AREA);
         assert_eq!(zoom.box_size(AREA), AREA);
         assert_eq!(zoom.offset(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_fit_zoom_is_not_zoomed() {
+        let mut zoom = ImageZoom::new(AREA);
+        assert!(!zoom.is_zoomed(), "a fresh zoom is the fit size");
+        zoom.pinch(1.0, (200.0, 400.0), AREA);
+        assert!(zoom.is_zoomed(), "a pinch past the fit zooms in");
+        zoom.double_tap((200.0, 400.0), AREA);
+        assert!(!zoom.is_zoomed(), "the double tap returns to the fit size");
     }
 
     #[test]
