@@ -68,4 +68,6 @@ crates/gpui_ios/src/ios/application.rs
 window.rs
 # The phone's index of its fetched copies, in its Documents folder
 fetched.json
+# The phone's most recently used sessions, in its UI folder
+recent-sessions.json
 b.rs
