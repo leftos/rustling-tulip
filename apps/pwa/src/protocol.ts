@@ -63,6 +63,13 @@ export const FEATURE_DETAILED_LOGGING = "detailed_logging";
 export const FEATURE_FOLDER_FETCH = "folder_fetch";
 
 /**
+ * `Welcome.features` entry: the daemon answers [`ClientMessage::StatPaths`]
+ * with one [`DaemonMessage::PathStats`]. A client sends it only when the
+ * connected daemon lists it.
+ */
+export const FEATURE_STAT_BATCH = "stat_batch";
+
+/**
  * `Welcome.features` entry: the daemon lists the folders a session's link
  * paths may lie in ([`ClientMessage::ListSessionFolders`]) and serves
  * `FetchFile`, `FetchFolder` and `StatPath` from every git worktree of a
@@ -2593,6 +2600,37 @@ export type PathKind =
   /** Something inside the root that is neither a file nor a folder. */
   | "other";
 
+/** One path a [`ClientMessage::StatPaths`] asks about. */
+export type StatTarget =
+  /**
+   * `path` in a registered repo or one of its worktrees, resolved exactly
+   * as [`ClientMessage::StatPath`] resolves it.
+   */
+  | { type: "repo"; repo_id: string; worktree_path?: string | null; path: string }
+  /**
+   * `path`, an absolute path on the host, resolved exactly as
+   * [`ClientMessage::StatHostPath`] resolves it. Sent only to a daemon
+   * listing [`FEATURE_HOST_PATHS`].
+   */
+  | { type: "host"; path: string };
+
+/**
+ * What one target of a [`ClientMessage::StatPaths`] names, as
+ * [`DaemonMessage::PathStats`] reports it: the fields mean what
+ * [`DaemonMessage::PathStat`]'s do.
+ */
+export interface PathStatEntry {
+  kind: PathKind;
+  /** Its size in bytes for a file, 0 for anything else. */
+  size: number;
+  /**
+   * When it last changed, in milliseconds since the Unix epoch (UTC),
+   * when the host can say; absent from a host that cannot, and from a
+   * missing or refused path.
+   */
+  modified?: number | null;
+}
+
 /**
  * The OS a host runs, as [`DaemonMessage::HostInfo`] reports it: it sets
  * how the host's paths are spelled.
@@ -4473,6 +4511,20 @@ export type ClientMessage =
    */
   | { type: "stat_host_path"; id: string; path: string }
   /**
+   * Say what each of `targets` names, in order, in one answer: the
+   * daemon answers with one [`DaemonMessage::PathStats`] holding an entry
+   * per target, in the request's order. Each target is answered as its
+   * one-path message ([`ClientMessage::StatPath`],
+   * [`ClientMessage::StatHostPath`]) would be, and a target of a type the
+   * daemon does not know answers [`PathKind::Missing`]. A request of more
+   * than [`MAX_STAT_TARGETS`] targets answers every entry
+   * [`PathKind::Missing`]. Sent only to a daemon listing
+   * [`FEATURE_STAT_BATCH`].
+   *
+   * `id`: Client-assigned request id, echoed on the answer.
+   */
+  | { type: "stat_paths"; id: string; targets: StatTarget[] }
+  /**
    * Ask the host for its OS, its user's home folder and its roots: the
    * daemon answers with [`DaemonMessage::HostInfo`]. Sent only to a
    * daemon listing [`FEATURE_HOST_BROWSE`].
@@ -6172,6 +6224,11 @@ export type DaemonMessage =
    * missing or refused path.
    */
   | { type: "path_stat"; id: string; kind: PathKind; size: number; modified?: number | null }
+  /**
+   * The answer to [`ClientMessage::StatPaths`]: one entry per target, in
+   * the request's order.
+   */
+  | { type: "path_stats"; id: string; stats: PathStatEntry[] }
   /**
    * The answer to [`ClientMessage::GetHostInfo`]: the host's OS, its
    * user's home folder (none when the host cannot say) and its roots

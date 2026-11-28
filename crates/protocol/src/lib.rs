@@ -61,6 +61,15 @@ pub const FEATURE_DETAILED_LOGGING: &str = "detailed_logging";
 /// when the connected daemon lists it.
 pub const FEATURE_FOLDER_FETCH: &str = "folder_fetch";
 
+/// `Welcome.features` entry: the daemon answers [`ClientMessage::StatPaths`]
+/// with one [`DaemonMessage::PathStats`]. A client sends it only when the
+/// connected daemon lists it.
+pub const FEATURE_STAT_BATCH: &str = "stat_batch";
+
+/// The most targets one [`ClientMessage::StatPaths`] is answered for: a
+/// request naming more answers every entry [`PathKind::Missing`].
+pub const MAX_STAT_TARGETS: usize = 64;
+
 /// `Welcome.features` entry: the daemon lists the folders a session's link
 /// paths may lie in ([`ClientMessage::ListSessionFolders`]) and serves
 /// `FetchFile`, `FetchFolder` and `StatPath` from every git worktree of a
@@ -3384,6 +3393,42 @@ pub enum PathKind {
     Unknown,
 }
 
+/// One path a [`ClientMessage::StatPaths`] asks about.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StatTarget {
+    /// `path` in a registered repo or one of its worktrees, resolved exactly
+    /// as [`ClientMessage::StatPath`] resolves it.
+    Repo {
+        repo_id: String,
+        #[serde(default)]
+        worktree_path: Option<String>,
+        path: String,
+    },
+    /// `path`, an absolute path on the host, resolved exactly as
+    /// [`ClientMessage::StatHostPath`] resolves it. Sent only to a daemon
+    /// listing [`FEATURE_HOST_PATHS`].
+    Host { path: String },
+    /// A target this build does not know; answered [`PathKind::Missing`].
+    #[serde(other)]
+    Unknown,
+}
+
+/// What one target of a [`ClientMessage::StatPaths`] names, as
+/// [`DaemonMessage::PathStats`] reports it: the fields mean what
+/// [`DaemonMessage::PathStat`]'s do.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathStatEntry {
+    pub kind: PathKind,
+    /// Its size in bytes for a file, 0 for anything else.
+    pub size: u64,
+    /// When it last changed, in milliseconds since the Unix epoch (UTC),
+    /// when the host can say; absent from a host that cannot, and from a
+    /// missing or refused path.
+    #[serde(default)]
+    pub modified: Option<i64>,
+}
+
 /// The OS a host runs, as [`DaemonMessage::HostInfo`] reports it: it sets
 /// how the host's paths are spelled.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -5669,6 +5714,20 @@ pub enum ClientMessage {
         id: String,
         path: String,
     },
+    /// Say what each of `targets` names, in order, in one answer: the
+    /// daemon answers with one [`DaemonMessage::PathStats`] holding an entry
+    /// per target, in the request's order. Each target is answered as its
+    /// one-path message ([`ClientMessage::StatPath`],
+    /// [`ClientMessage::StatHostPath`]) would be, and a target of a type the
+    /// daemon does not know answers [`PathKind::Missing`]. A request of more
+    /// than [`MAX_STAT_TARGETS`] targets answers every entry
+    /// [`PathKind::Missing`]. Sent only to a daemon listing
+    /// [`FEATURE_STAT_BATCH`].
+    StatPaths {
+        /// Client-assigned request id, echoed on the answer.
+        id: String,
+        targets: Vec<StatTarget>,
+    },
     /// Ask the host for its OS, its user's home folder and its roots: the
     /// daemon answers with [`DaemonMessage::HostInfo`]. Sent only to a
     /// daemon listing [`FEATURE_HOST_BROWSE`].
@@ -7730,6 +7789,12 @@ pub enum DaemonMessage {
         /// missing or refused path.
         #[serde(default)]
         modified: Option<i64>,
+    },
+    /// The answer to [`ClientMessage::StatPaths`]: one entry per target, in
+    /// the request's order.
+    PathStats {
+        id: String,
+        stats: Vec<PathStatEntry>,
     },
     /// The answer to [`ClientMessage::GetHostInfo`]: the host's OS, its
     /// user's home folder (none when the host cannot say) and its roots
@@ -18290,6 +18355,102 @@ mod tests {
             );
         }
         assert_eq!(FEATURE_HOST_PATHS, "host_paths");
+    }
+
+    #[test]
+    fn stat_paths_and_path_stats_round_trip() {
+        let targets = vec![
+            StatTarget::Repo {
+                repo_id: "r1".to_string(),
+                worktree_path: Some("C:/wt/x".to_string()),
+                path: "docs/My".to_string(),
+            },
+            StatTarget::Host {
+                path: "D:/clips/My Draft 1.mp4".to_string(),
+            },
+        ];
+        let msg = ClientMessage::StatPaths {
+            id: "s1".to_string(),
+            targets: targets.clone(),
+        };
+        let json = serde_json::to_string(&msg).expect("serialize");
+        assert!(json.contains(r#""type":"stat_paths""#), "{json}");
+        assert!(json.contains(r#""type":"repo""#), "{json}");
+        assert!(json.contains(r#""type":"host""#), "{json}");
+        match serde_json::from_str::<ClientMessage>(&json).expect("deserialize") {
+            ClientMessage::StatPaths { id, targets: back } => {
+                assert_eq!(id, "s1");
+                assert_eq!(back, targets);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let stats = vec![
+            PathStatEntry {
+                kind: PathKind::Missing,
+                size: 0,
+                modified: None,
+            },
+            PathStatEntry {
+                kind: PathKind::File,
+                size: 7,
+                modified: Some(1_700_000_000_123),
+            },
+        ];
+        let answer = DaemonMessage::PathStats {
+            id: "s1".to_string(),
+            stats: stats.clone(),
+        };
+        let json = serde_json::to_string(&answer).expect("serialize");
+        assert!(json.contains(r#""type":"path_stats""#), "{json}");
+        match serde_json::from_str::<DaemonMessage>(&json).expect("deserialize") {
+            DaemonMessage::PathStats { id, stats: back } => {
+                assert_eq!(id, "s1");
+                assert_eq!(back, stats);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+        let bare = r#"{"type":"path_stats","id":"s2","stats":[{"kind":"dir","size":0}]}"#;
+        match serde_json::from_str::<DaemonMessage>(bare).expect("deserialize") {
+            DaemonMessage::PathStats { stats, .. } => assert_eq!(
+                stats,
+                [PathStatEntry {
+                    kind: PathKind::Dir,
+                    size: 0,
+                    modified: None,
+                }]
+            ),
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stat_target_of_an_unknown_type_decodes_as_unknown() {
+        let json = r#"{"type":"stat_paths","id":"s1","targets":[
+            {"type":"repo","repo_id":"r1","path":"src"},
+            {"type":"bucket","name":"b"},
+            {"type":"host","path":"/etc/hosts"}
+        ]}"#;
+        match serde_json::from_str::<ClientMessage>(json).expect("deserialize") {
+            ClientMessage::StatPaths { id, targets } => {
+                assert_eq!(id, "s1");
+                assert_eq!(
+                    targets,
+                    [
+                        StatTarget::Repo {
+                            repo_id: "r1".to_string(),
+                            worktree_path: None,
+                            path: "src".to_string(),
+                        },
+                        StatTarget::Unknown,
+                        StatTarget::Host {
+                            path: "/etc/hosts".to_string(),
+                        },
+                    ]
+                );
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
     }
 
     #[test]

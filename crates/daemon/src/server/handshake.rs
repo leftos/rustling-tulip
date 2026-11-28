@@ -283,6 +283,7 @@ const DAEMON_FEATURES: &[&str] = &[
     FEATURE_SCREEN_DUMP,
     protocol::FEATURE_FILE_TAIL,
     protocol::FEATURE_FOLDER_FETCH,
+    protocol::FEATURE_STAT_BATCH,
     protocol::FEATURE_HOST_PATHS,
     protocol::FEATURE_HOST_BROWSE,
     protocol::FEATURE_SESSION_FOLDERS,

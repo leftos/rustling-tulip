@@ -365,6 +365,40 @@ pub fn folder_message(id: String, request: &FetchRequest) -> ClientMessage {
     }
 }
 
+/// The one message asking the host what each of `readings` names, in
+/// order, as the stat `id`: a host path's reading as a host target, any
+/// other as a repo target.
+#[must_use]
+pub fn stat_batch_message(id: String, readings: &[FetchRequest]) -> ClientMessage {
+    ClientMessage::StatPaths {
+        id,
+        targets: readings.iter().map(stat_target).collect(),
+    }
+}
+
+/// Whether a link's `len` readings are asked of the host in one batch
+/// stat: only when it answers batches (`host_batches`) and the readings fit
+/// in one ([`protocol::MAX_STAT_TARGETS`]), since a longer batch answers
+/// every reading missing; otherwise they are asked one at a time.
+#[must_use]
+pub fn sends_batch(len: usize, host_batches: bool) -> bool {
+    host_batches && len <= protocol::MAX_STAT_TARGETS
+}
+
+/// What `request`'s path is, as one target of a batch stat.
+fn stat_target(request: &FetchRequest) -> protocol::StatTarget {
+    if request.host_path {
+        return protocol::StatTarget::Host {
+            path: request.rel_path.clone(),
+        };
+    }
+    protocol::StatTarget::Repo {
+        repo_id: request.repo_id.clone(),
+        worktree_path: request.worktree_path.clone(),
+        path: request.rel_path.clone(),
+    }
+}
+
 /// The message asking the host what `request`'s path names, as the stat
 /// `id`.
 #[must_use]
@@ -1446,6 +1480,17 @@ impl FetchRegistry {
         Some(next)
     }
 
+    /// The host found the stat `id`'s reading `at`, every one before it
+    /// missing: makes it the reading asked about and returns it, or `None`,
+    /// leaving the stat as it was, when `id` is no stat or has no reading
+    /// `at`.
+    pub fn jump_stat(&mut self, id: &str, at: usize) -> Option<FetchRequest> {
+        let stat = self.stats.get_mut(id)?;
+        let reading = stat.readings.get(at)?.clone();
+        stat.at = at;
+        Some(reading)
+    }
+
     /// Ends the stat `id`, returning it.
     pub fn take_stat(&mut self, id: &str) -> Option<PendingStat> {
         self.stats.remove(id)
@@ -2439,6 +2484,45 @@ mod tests {
             Err(AlreadyFetching),
             "the same file is still refused"
         );
+    }
+
+    #[test]
+    fn readings_go_in_one_batch_only_when_they_fit_and_the_host_batches() {
+        use super::sends_batch;
+        let max = protocol::MAX_STAT_TARGETS;
+        assert_eq!(max, 64);
+        assert!(sends_batch(1, true));
+        assert!(sends_batch(max, true), "a full batch is sent");
+        assert!(
+            !sends_batch(max + 1, true),
+            "one more is asked one at a time"
+        );
+        for len in [1, max, max + 1] {
+            assert!(!sends_batch(len, false), "{len} readings, no stat_batch");
+        }
+    }
+
+    #[test]
+    fn a_pending_stat_jumps_to_the_reading_found() {
+        let mut registry = FetchRegistry::new("t");
+        let readings = vec![
+            reading("docs/My"),
+            reading("docs/My Notes.txt"),
+            reading(""),
+        ];
+        let (id, _) = registry
+            .begin_stat(HostKey::Local, readings.clone())
+            .expect("a reading to stat");
+        assert_eq!(registry.jump_stat("stat-t-99", 1), None, "no such stat");
+        assert_eq!(registry.jump_stat(&id, 3), None, "no reading there");
+        let stat = registry.get_stat(&id).expect("still pending");
+        assert_eq!(stat.reading(), &readings[0], "a failed jump moves nothing");
+
+        assert_eq!(registry.jump_stat(&id, 1), Some(readings[1].clone()));
+        let stat = registry.get_stat(&id).expect("still pending");
+        assert_eq!(stat.reading(), &readings[1]);
+        assert_eq!(stat.rest().iter().collect::<Vec<_>>(), [&readings[2]]);
+        assert_eq!(stat.readings(), readings.as_slice(), "the list is kept");
     }
 
     #[test]

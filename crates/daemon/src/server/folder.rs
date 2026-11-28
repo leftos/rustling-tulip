@@ -50,8 +50,8 @@ use crate::{git, history};
 use anyhow::Context as _;
 use futures::future::join_all;
 use protocol::{
-    ClientMessage, DaemonMessage, DirEntry, HostOsKind, PathKind, RepoEntry, SessionFolder,
-    SessionMember,
+    ClientMessage, DaemonMessage, DirEntry, HostOsKind, MAX_STAT_TARGETS, PathKind, PathStatEntry,
+    RepoEntry, SessionFolder, SessionMember, StatTarget,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -270,6 +270,9 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
             let FetchWork { hub, gate, device } = fetch_work(hub, ctx);
             let answer = answer_stat_resolved(hub, gate, id.clone(), request);
             spawn_stat(ctx, id, device, answer);
+        }
+        ClientMessage::StatPaths { id, targets } => {
+            spawn_stats(fetch_work(hub, ctx), ctx, id, targets);
         }
         msg @ (ClientMessage::FetchHostFile { .. }
         | ClientMessage::FetchHostFolder { .. }
@@ -664,6 +667,72 @@ fn spawn_stat(
             modified: stat.modified,
         });
     });
+}
+
+/// Answer the batch stat `id` of `targets` from a task of its own: each
+/// target in order ([`answer_stats`]), then one `PathStats`.
+fn spawn_stats(work: FetchWork, ctx: &ConnCtx<'_>, id: String, targets: Vec<StatTarget>) {
+    let out_tx = ctx.out_tx.clone();
+    tokio::spawn(async move {
+        let stats = answer_stats(work, &id, targets).await;
+        // A closed outbox is a connection already ending.
+        let _ = out_tx.send(DaemonMessage::PathStats { id, stats });
+    });
+}
+
+/// What each of `targets` names, in order, for the batch stat `id`, each
+/// answered as its one-path stat is and each resolved path logged for the
+/// connection's device. More than [`MAX_STAT_TARGETS`] targets answer
+/// every one missing, none statted.
+async fn answer_stats(work: FetchWork, id: &str, targets: Vec<StatTarget>) -> Vec<PathStatEntry> {
+    let FetchWork { hub, gate, device } = work;
+    if targets.len() > MAX_STAT_TARGETS {
+        warn!(
+            %id,
+            count = targets.len(),
+            "folder: a StatPaths named more than {MAX_STAT_TARGETS} targets; answering every one missing"
+        );
+        return targets
+            .iter()
+            .map(|_| stat_entry(folder_pack::PathStat::MISSING))
+            .collect();
+    }
+    let mut stats = Vec::with_capacity(targets.len());
+    for target in targets {
+        let (stat, resolved) = answer_target(hub.clone(), Arc::clone(&gate), id, target).await;
+        if let (Some(device), Some(path)) = (device.as_deref(), resolved) {
+            audit_read("stat", device, id, &path);
+        }
+        stats.push(stat_entry(stat));
+    }
+    stats
+}
+
+/// The answer to one target of the batch stat `id`: a repo path's as
+/// `StatPath`'s, a host path's as `StatHostPath`'s, and a target this build
+/// does not know is missing.
+async fn answer_target(hub: Hub, gate: Arc<Semaphore>, id: &str, target: StatTarget) -> Stated {
+    match target {
+        StatTarget::Repo {
+            repo_id,
+            worktree_path,
+            path,
+        } => {
+            let request = Request::new(repo_id, worktree_path, path);
+            answer_stat_resolved(hub, gate, id.to_owned(), request).await
+        }
+        StatTarget::Host { path } => answer_host_stat(gate, id.to_owned(), path).await,
+        StatTarget::Unknown => (folder_pack::PathStat::MISSING, None),
+    }
+}
+
+/// `stat` as one entry of a `PathStats`.
+fn stat_entry(stat: folder_pack::PathStat) -> PathStatEntry {
+    PathStatEntry {
+        kind: stat.kind,
+        size: stat.size,
+        modified: stat.modified,
+    }
 }
 
 /// The device a connection's served reads are logged for: a tailnet
@@ -2069,6 +2138,77 @@ mod tests {
         let seen = until_end(&mut client, "h").await;
         assert_folder_done(&seen);
         assert_eq!(started_files(&seen), 1, "only notes.txt: {seen:?}");
+    }
+
+    fn repo_target(path: &str) -> StatTarget {
+        StatTarget::Repo {
+            repo_id: "r1".to_owned(),
+            worktree_path: None,
+            path: path.to_owned(),
+        }
+    }
+
+    /// The entries of the one `PathStats` answering `id`, checked to come
+    /// with no `PathStat`.
+    async fn answered_stats(client: &mut MemClient, id: &str) -> Vec<(PathKind, u64)> {
+        let seen = read_until(
+            client,
+            |msg| matches!(msg, DaemonMessage::PathStats { id: got, .. } if got == id),
+        )
+        .await;
+        assert!(
+            !seen
+                .iter()
+                .any(|msg| matches!(msg, DaemonMessage::PathStat { .. })),
+            "{seen:?}"
+        );
+        match seen.last() {
+            Some(DaemonMessage::PathStats { stats, .. }) => {
+                stats.iter().map(|stat| (stat.kind, stat.size)).collect()
+            }
+            other => unreachable!("read until a PathStats, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_stat_paths_names_a_file_a_folder_and_missing_paths_in_order() {
+        let (hub, scratch, _repo) = repo_hub("stat-batch");
+        let outside = outside_folder(&scratch);
+        let (mut client, _session, _) = local_session(&hub).await;
+        client.send(&ClientMessage::StatPaths {
+            id: "b1".to_owned(),
+            targets: vec![
+                repo_target("a.txt"),
+                repo_target("sub"),
+                repo_target("nope"),
+                StatTarget::Host {
+                    path: outside.join("nope").to_string_lossy().into_owned(),
+                },
+            ],
+        });
+        assert_eq!(
+            answered_stats(&mut client, "b1").await,
+            [
+                (PathKind::File, 3),
+                (PathKind::Dir, 0),
+                (PathKind::Missing, 0),
+                (PathKind::Missing, 0),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stat_paths_of_too_many_targets_answers_every_one_missing() {
+        let (hub, _scratch, _repo) = repo_hub("stat-batch-cap");
+        let (mut client, _session, _) = local_session(&hub).await;
+        client.send(&ClientMessage::StatPaths {
+            id: "b1".to_owned(),
+            targets: vec![repo_target("a.txt"); MAX_STAT_TARGETS + 1],
+        });
+        assert_eq!(
+            answered_stats(&mut client, "b1").await,
+            vec![(PathKind::Missing, 0); MAX_STAT_TARGETS + 1]
+        );
     }
 
     #[tokio::test]

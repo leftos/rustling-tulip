@@ -1123,6 +1123,7 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
         m @ (ClientMessage::FetchFile { .. }
         | ClientMessage::FetchFolder { .. }
         | ClientMessage::StatPath { .. }
+        | ClientMessage::StatPaths { .. }
         | ClientMessage::FetchHostFile { .. }
         | ClientMessage::FetchHostFolder { .. }
         | ClientMessage::StatHostPath { .. }

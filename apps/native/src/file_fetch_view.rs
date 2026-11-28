@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures::channel::mpsc::unbounded;
 use gpui::{Context, Window};
-use protocol::{ClientMessage, DaemonMessage, PathKind, SessionFolder};
+use protocol::{ClientMessage, DaemonMessage, PathKind, PathStatEntry, SessionFolder};
 
 use crate::RootView;
 use crate::fetch_link;
@@ -493,23 +493,16 @@ impl RootView {
             // The toast shows at once, keyed by the stat: the file fetch
             // updates it in place, and a folder's toast or a warning
             // replaces it.
-            let title = format!(
-                "Fetching {} from {}",
-                file_fetch::fetch_name(&first),
-                self.host_label_of(host)
-            );
-            self.push_fetch_toast(
-                ToastSpec {
-                    kind: ToastKind::Info,
-                    title,
-                    detail: None,
-                    key: Some(id.clone()),
-                    sticky: false,
-                    actions: Vec::new(),
-                },
-                cx,
-            );
-            self.send_stat(host, id, &first);
+            self.push_stat_toast(&id, host, &first, cx);
+            let len = self
+                .fetches
+                .get_stat(&id)
+                .map_or(0, |stat| stat.readings().len());
+            if file_fetch::sends_batch(len, self.host_batches_stats(host)) {
+                self.send_stats(host, id);
+            } else {
+                self.send_stat(host, id, &first);
+            }
             return;
         }
         let Some(root) = readings.first().map(|r| r.repo_name.clone()) else {
@@ -670,6 +663,12 @@ impl RootView {
             .is_some_and(|conn| conn.supports(protocol::FEATURE_FOLDER_FETCH))
     }
 
+    /// Whether `host`'s daemon answers every reading of a link in one stat.
+    fn host_batches_stats(&self, host: &HostKey) -> bool {
+        self.conn_of(host)
+            .is_some_and(|conn| conn.supports(protocol::FEATURE_STAT_BATCH))
+    }
+
     /// Says that `host` is too old to send the folder `name`: on the phone,
     /// on the page of the session `tap` was tapped in.
     fn push_too_old(
@@ -758,6 +757,44 @@ impl RootView {
         true
     }
 
+    /// Shows the stat `id`'s toast, keyed by it, naming `reading` on `host`,
+    /// the reading the host is asked about or was found: a toast already
+    /// keyed by `id` is retitled in place.
+    fn push_stat_toast(
+        &mut self,
+        id: &str,
+        host: &HostKey,
+        reading: &FetchRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let title = format!(
+            "Fetching {} from {}",
+            file_fetch::fetch_name(reading),
+            self.host_label_of(host)
+        );
+        self.push_fetch_toast(
+            ToastSpec {
+                kind: ToastKind::Info,
+                title,
+                detail: None,
+                key: Some(id.to_owned()),
+                sticky: false,
+                actions: Vec::new(),
+            },
+            cx,
+        );
+    }
+
+    /// Asks `host` what every reading of the stat `id` names, in one
+    /// message.
+    fn send_stats(&self, host: &HostKey, id: String) {
+        let Some(stat) = self.fetches.get_stat(&id) else {
+            return;
+        };
+        tracing::info!(%id, readings = stat.readings().len(), "asking the host what each reading of a link names");
+        self.send_to(host, file_fetch::stat_batch_message(id, stat.readings()));
+    }
+
     /// Asks `host` what `reading` names, for the stat `id`.
     fn send_stat(&self, host: &HostKey, id: String, reading: &FetchRequest) {
         tracing::info!(%id, rel = %reading.rel_path, host_path = reading.host_path, "asking the host what a link names");
@@ -777,16 +814,56 @@ impl RootView {
         match kind {
             PathKind::Dir => self.on_stat_dir(id, &host, cx),
             PathKind::Missing => self.on_stat_missing(id, &host, cx),
-            PathKind::File | PathKind::Other | PathKind::Unknown => {
-                let Some(stat) = self.fetches.take_stat(id) else {
-                    return true;
-                };
-                let mut readings = vec![stat.reading().clone()];
-                readings.extend(stat.rest().iter().cloned());
-                self.start_files_or_warn(readings, id, stat.tap(), cx);
-            }
+            PathKind::File | PathKind::Other | PathKind::Unknown => self.on_stat_file(id, cx),
         }
         true
+    }
+
+    /// The host answered every reading of the stat `id` at once, in order:
+    /// the first one found is fetched as [`Self::on_path_stat`] fetches it,
+    /// its toast retitled to it when a reading before it missed; with none
+    /// found (a short answer's missing tail read as missing), it ends as
+    /// [`Self::on_stat_missing`] does with no reading left. Returns whether
+    /// `id` was a stat.
+    fn on_path_stats(&mut self, id: &str, stats: &[PathStatEntry], cx: &mut Context<Self>) -> bool {
+        let Some(stat) = self.fetches.get_stat(id) else {
+            return false;
+        };
+        let host = stat.host().clone();
+        let found = stats
+            .iter()
+            .take(stat.readings().len())
+            .enumerate()
+            .find(|(_, entry)| entry.kind != PathKind::Missing)
+            .map(|(at, entry)| (at, entry.kind));
+        let Some((at, kind)) = found else {
+            self.on_no_reading_found(id, &host, cx);
+            return true;
+        };
+        let Some(reading) = self.fetches.jump_stat(id, at) else {
+            return true;
+        };
+        if at > 0 {
+            self.push_stat_toast(id, &host, &reading, cx);
+        }
+        if kind == PathKind::Dir {
+            self.on_stat_dir(id, &host, cx);
+        } else {
+            self.on_stat_file(id, cx);
+        }
+        true
+    }
+
+    /// The host said the stat `id`'s reading names a file, or something
+    /// else that is not a folder: it is fetched as a file, the readings
+    /// after it tried in turn.
+    fn on_stat_file(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(stat) = self.fetches.take_stat(id) else {
+            return;
+        };
+        let mut readings = vec![stat.reading().clone()];
+        readings.extend(stat.rest().iter().cloned());
+        self.start_files_or_warn(readings, id, stat.tap(), cx);
     }
 
     /// The host said the stat `id`'s reading on `host` is a folder: the
@@ -811,9 +888,16 @@ impl RootView {
     /// not on the host, and the desktop fetches the readings as files.
     fn on_stat_missing(&mut self, id: &str, host: &HostKey, cx: &mut Context<Self>) {
         if let Some(next) = self.fetches.next_stat(id) {
+            self.push_stat_toast(id, host, &next, cx);
             self.send_stat(host, id.to_owned(), &next);
             return;
         }
+        self.on_no_reading_found(id, host, cx);
+    }
+
+    /// No reading of the stat `id` is on `host`: the phone says the path is
+    /// not on the host, and the desktop fetches the readings as files.
+    fn on_no_reading_found(&mut self, id: &str, host: &HostKey, cx: &mut Context<Self>) {
         let Some(stat) = self.fetches.take_stat(id) else {
             return;
         };
@@ -1604,6 +1688,7 @@ impl RootView {
                 }
                 return self.on_path_stat(id, *kind, cx);
             }
+            DaemonMessage::PathStats { id, stats } => return self.on_path_stats(id, stats, cx),
             DaemonMessage::SessionFolders { id, folders, error } => {
                 return self.on_session_folders(id, folders, error.as_deref(), cx);
             }

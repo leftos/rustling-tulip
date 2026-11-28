@@ -149,6 +149,7 @@ fn fetch_messages(h: &mut Harness<'_>) -> Vec<ClientMessage> {
             matches!(
                 msg,
                 ClientMessage::StatPath { .. }
+                    | ClientMessage::StatPaths { .. }
                     | ClientMessage::FetchFolder { .. }
                     | ClientMessage::FetchFile { .. }
                     | ClientMessage::CancelFetch { .. }
@@ -217,6 +218,58 @@ fn one_file_fetch(h: &mut Harness<'_>, path: &str) -> String {
     assert_eq!(worktree_path.as_deref(), Some(WORKTREE));
     assert_eq!(asked, path);
     id.clone()
+}
+
+/// [`linked_with`] a session on [`WORKTREE`], on a host that sends folders
+/// and answers every reading of a link in one stat.
+fn linked_batch<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> (Harness<'a>, PathBuf) {
+    linked_with(
+        cx,
+        dir,
+        session("s1").worktree("r1").build(),
+        &[protocol::FEATURE_FOLDER_FETCH, protocol::FEATURE_STAT_BATCH],
+    )
+}
+
+/// The link whose first reading, `docs/My`, is the path as written before
+/// its spaces, followed by its longer spaced readings.
+const SPACED_LINK: &str = r"see C:\wt\x\docs\My Notes.txt now";
+
+/// The readings [`SPACED_LINK`] is stat'd by, in order.
+const SPACED_READINGS: [&str; 3] = ["docs/My", "docs/My Notes.txt now", "docs/My Notes.txt"];
+
+/// The one `StatPaths` sent since the last look, checked to ask about
+/// `paths` in [`WORKTREE`], in order; returns its id.
+fn one_batch_stat(h: &mut Harness<'_>, paths: &[&str]) -> String {
+    let sent = fetch_messages(h);
+    let [ClientMessage::StatPaths { id, targets }] = sent.as_slice() else {
+        panic!("one StatPaths is sent, got {sent:?}");
+    };
+    let expected: Vec<protocol::StatTarget> = paths
+        .iter()
+        .map(|path| protocol::StatTarget::Repo {
+            repo_id: "r1".to_owned(),
+            worktree_path: Some(WORKTREE.to_owned()),
+            path: (*path).to_owned(),
+        })
+        .collect();
+    assert_eq!(targets, &expected);
+    id.clone()
+}
+
+/// The host answers the batch stat `id` with `kinds`, in order.
+fn stats(h: &mut Harness<'_>, id: &str, kinds: &[PathKind]) {
+    h.host(&saved_remote()).send(DaemonMessage::PathStats {
+        id: id.to_owned(),
+        stats: kinds
+            .iter()
+            .map(|kind| protocol::PathStatEntry {
+                kind: *kind,
+                size: 0,
+                modified: None,
+            })
+            .collect(),
+    });
 }
 
 /// The host answers the stat `id` with `kind`.
@@ -457,6 +510,101 @@ fn a_missing_stat_tries_the_next_reading(cx: &mut TestAppContext) {
     );
     stat(&mut h, &second, PathKind::Dir);
     one_folder_fetch(&mut h, "docs/api");
+}
+
+#[gpui::test]
+fn a_missed_reading_retitles_the_fetch_toast(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = linked(cx, &dir);
+
+    click_link(&mut h, r"see C:\wt\x\docs\My Notes.txt now", 4);
+    let id = one_stat(&mut h, "docs/My");
+    assert_eq!(
+        toasts(&mut h),
+        [(format!("Fetching My from {HOST}"), None)],
+        "the early toast names the first reading"
+    );
+    stat(&mut h, &id, PathKind::Missing);
+    let next = one_stat(&mut h, "docs/My Notes.txt now");
+    assert_eq!(next, id, "the next reading is asked under the same stat");
+
+    assert_eq!(
+        toasts(&mut h),
+        [(format!("Fetching My Notes.txt now from {HOST}"), None)],
+        "the toast names the reading now asked about, in place"
+    );
+    assert_eq!(
+        toast_keyed(&mut h, &id),
+        toast_titled(&mut h, &format!("Fetching My Notes.txt now from {HOST}")),
+        "the retitled toast is the one keyed by the stat"
+    );
+}
+
+#[gpui::test]
+fn a_batch_stat_asks_every_reading_in_one_message(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = linked_batch(cx, &dir);
+
+    click_link(&mut h, SPACED_LINK, 4);
+    one_batch_stat(&mut h, &SPACED_READINGS);
+
+    assert_eq!(
+        toasts(&mut h),
+        [(format!("Fetching My from {HOST}"), None)],
+        "the early toast names the first reading"
+    );
+}
+
+#[gpui::test]
+fn a_batch_answer_fetches_the_first_reading_found_and_retitles(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = linked_batch(cx, &dir);
+    let title = format!("Fetching My Notes.txt now from {HOST}");
+
+    click_link(&mut h, SPACED_LINK, 4);
+    let id = one_batch_stat(&mut h, &SPACED_READINGS);
+    let early = toast_keyed(&mut h, &id).expect("the early toast shows");
+    stats(&mut h, &id, &[PathKind::Missing, PathKind::File]);
+    one_file_fetch(&mut h, "docs/My Notes.txt now");
+
+    assert_eq!(toasts(&mut h), [(title.clone(), None)]);
+    assert_eq!(
+        toast_titled(&mut h, &title),
+        Some(early),
+        "the early toast is retitled in place"
+    );
+}
+
+#[gpui::test]
+fn a_batch_answer_with_a_folder_fetches_the_folder(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = linked_batch(cx, &dir);
+
+    click_link(&mut h, SPACED_LINK, 4);
+    let id = one_batch_stat(&mut h, &SPACED_READINGS);
+    stats(
+        &mut h,
+        &id,
+        &[PathKind::Dir, PathKind::File, PathKind::Missing],
+    );
+    one_folder_fetch(&mut h, "docs/My");
+}
+
+#[gpui::test]
+fn a_batch_answer_with_nothing_found_fetches_as_files(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = linked_batch(cx, &dir);
+
+    click_link(&mut h, SPACED_LINK, 4);
+    let id = one_batch_stat(&mut h, &SPACED_READINGS);
+    stats(&mut h, &id, &[PathKind::Missing; 3]);
+    let first = one_file_fetch(&mut h, "docs/My");
+
+    assert_eq!(
+        toast_keyed(&mut h, &first).or_else(|| toast_keyed(&mut h, &id)),
+        toast_titled(&mut h, &format!("Fetching My from {HOST}")),
+        "the file fetch of the first reading takes the toast"
+    );
 }
 
 #[gpui::test]
