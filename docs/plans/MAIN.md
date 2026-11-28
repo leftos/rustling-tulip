@@ -468,7 +468,7 @@
 - [ ] RT-109 PW.10: Phone chat above the status line over the chat mirror
 - [ ] RT-112 PW.13: Accounts screen on the phone
 - [ ] RT-363 iPhone PWA MVP: install, pair, Home, session screen, push and badge
-  - [/] RT-369 PW.8: Install guide and hand checklist on the iPhone · release vNext
+  - [/] RT-369 PW.8: Install guide and hand checklist on the iPhone · release vNext+1
 - [ ] RT-881 Compare ghostty-web with xterm.js for the phone's full terminal
 - [ ] RT-1268 Bring the phone's chat to the desktop's: Compact fold, Summary, stacked cards
 - [ ] RT-1379 Check the phone's Home row fits 'Working in the background' at 375 px
@@ -659,6 +659,7 @@
 - [ ] RT-2147 Name the size ruling docs/plans/mobile-app.md's Size step points at
 - [ ] RT-2247 Fix open issues' links to design files that are not in the repo
 - [ ] RT-2264 Document the phone share inbox folder in on-disk.md
+- [ ] RT-2274 Define the gpui re-pin's desktop pass in docs/testing.md
 
 ## Backlog
 
@@ -777,15 +778,15 @@
 - [ ] RT-2168 Read session status while Claude Code's file panel is open
 - [ ] RT-2169 Keep quoted heads-up text from reading as a heads-up overlay
 - [ ] RT-2192 Open a tapped .html page on the phone
-- [ ] RT-2196 Spare Claude Code older than 2.1.152 the Settings Warning about MessageDisplay · release vNext
-- [ ] RT-2205 Phone viewer: pan a zoomed image diagonally, not along one axis · release vNext
-- [ ] RT-2206 gpui fork: count an iOS pinch's first step once · release vNext
 - [ ] RT-2263 Show a live script card under bare Claude Code from the spinner's description
 - [ ] RT-2266 Draw the viewer ⋯ menu in a popped-out viewer and close it from every menu opener
 - [ ] RT-2267 Check the summarizer's arguments against the cmd shim refusals
 - [ ] RT-2268 Run the push switch's queued effects on the desktop client
 - [ ] RT-2269 Recheck when a reconnect's grace re-register cannot read its keys
 - [ ] RT-2270 Check a typed launch command's extra arguments against the cmd refusals
+- [ ] RT-2271 Spare an older Claude CLI the MessageDisplay warning from the user settings hooks
+- [ ] RT-2272 Probe the Claude version a shell-typed launch command really runs
+- [ ] RT-2273 Gate StopFailure and Elicitation hooks for a Claude CLI older than 2.1.78
 
 ## Design files
 
@@ -803,7 +804,7 @@
 - [gate-log-tail.md](gate-log-tail.md) — RT-1119, RT-1120, RT-1121, RT-1122, RT-1123
 - [headless-drive.md](headless-drive.md) — RT-324
 - [hook-status.md](hook-status.md) — RT-277
-- [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-363, RT-369, RT-881, RT-1735, RT-2147, Phone app
+- [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-363, RT-369, RT-881, RT-1735, RT-2147, RT-2274, Phone app
 - [needs-you.md](needs-you.md) — RT-277, RT-423
 - [off-orca.md](off-orca.md) — RT-85, RT-87, RT-88, RT-90, RT-91, RT-92, RT-93, RT-97, RT-98, RT-100, RT-102, RT-113, RT-114, RT-119, RT-120, RT-121, RT-122, RT-123, RT-124, RT-1111
 - [open-unbound.md](open-unbound.md) — RT-1357, RT-1358, RT-1359, RT-1639
