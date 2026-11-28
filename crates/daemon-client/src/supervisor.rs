@@ -1945,6 +1945,25 @@ async fn wait_for_handshake(
     .await
 }
 
+/// Wait up to `timeout` for the `daemon.json` in `config_dir` to name a
+/// daemon that proves it holds the file's token and speaks a protocol this
+/// build supports; `true` when one answered in time, `false` when none did
+/// or its handshake was refused. For a process that started a daemon it does
+/// not supervise, so the client it starts next finds that daemon proven and
+/// reuses it.
+pub async fn wait_for_daemon_handshake(config_dir: &Path, timeout: Duration) -> bool {
+    wait_for_handshake_among(
+        std::slice::from_ref(&config_dir.to_path_buf()),
+        protocol::SUPPORTED_PROTOCOL_VERSIONS,
+        timeout,
+        PROOF_TIMEOUT,
+        crate::read_handshake_file,
+        None,
+    )
+    .await
+    .is_ok()
+}
+
 /// The error a daemon that failed to start left in its start-failure file
 /// `path`, when the file is there and holds more than whitespace.
 async fn start_failure_error(path: &Path) -> Option<anyhow::Error> {
@@ -2965,6 +2984,27 @@ mod tests {
             .expect("the wait accepts the proven file");
         assert_eq!(found.port, daemon.port);
         assert_eq!(found.auth_token, "good-token");
+    }
+
+    #[test]
+    fn the_public_handshake_wait_says_whether_a_daemon_answered() {
+        let scratch = ScratchDir::new("public-handshake-wait");
+        assert!(
+            !block_on(super::wait_for_daemon_handshake(
+                &scratch.0,
+                Duration::from_millis(300)
+            )),
+            "no daemon.json: nothing answered"
+        );
+        let daemon = FakeListener::proving("good-token");
+        write_daemon_json(
+            &scratch.0,
+            &handshake_naming(4343, daemon.port, "good-token", SUPPORTED),
+        );
+        assert!(
+            block_on(super::wait_for_daemon_handshake(&scratch.0, HANG_GUARD)),
+            "the proven daemon answered"
+        );
     }
 
     /// A daemon that failed before it could write `daemon.json` reports the

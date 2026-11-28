@@ -3,14 +3,21 @@
 //! The installer extracts everything it ships into `<install>\.staging` and
 //! runs the staged daemon as `rustling-tulipd apply-update --from <staging>
 //! --to <install> [--old-version <v>] [--update] [--relaunch] [--restart-daemon]`. This takes the
-//! update lock, waits for the client to exit, stops the running daemon before
-//! anything is written, refuses while anything still runs from the install
-//! folder, swaps each file in through `<name>.new` and `<name>.old` and each
-//! folder [`STAGED_DIRS`] names whole by rename (the client last, every swap
-//! rolled back on a failure), records the outcome in `last-result.json` (and,
-//! under `--restart-daemon`, in `host-update-result.json` for the daemon too)
-//! and, when asked, starts the client again, or the installed daemon when no
-//! client was started.
+//! update lock, waits for the client to exit, refuses before stopping anything
+//! while any exe but the daemon's still runs from the install folder, stops the
+//! running daemon before anything is written, waits for bridges to leave,
+//! refuses while anything still runs from the install folder, swaps each file
+//! in through `<name>.new` and `<name>.old` and each folder [`STAGED_DIRS`]
+//! names whole by rename (the client last, every swap rolled back on a
+//! failure), and records the outcome in `last-result.json` (and, under
+//! `--restart-daemon`, in `host-update-result.json` for the daemon too). A
+//! wait that gives up says which process stayed.
+//!
+//! Once it tried the stop, it starts the installed daemon when the stop stopped
+//! one, when the stop failed, or under `--restart-daemon`, and waits for its
+//! handshake, so a client started next reuses that daemon instead of starting
+//! its own. Then it starts the client when asked and none runs from the
+//! install folder.
 //!
 //! When `--to` is an `.app` bundle the bundle replaces those files: the
 //! installed app is renamed to `<name>.app.old`, the staged app is renamed into
@@ -26,7 +33,7 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The client's file name in the install folder; it is swapped in last and is
 /// what `--relaunch` starts.
@@ -52,10 +59,6 @@ const STAGED_DIRS: [&str; 1] = ["pwa"];
 /// The probe file an update creates in a bundle's parent folder to prove it can
 /// put a bundle there.
 const UPDATE_PROBE: &str = ".rustling-tulip-update-probe";
-
-/// The named mutex every updater and installer holds while it runs.
-#[cfg(windows)]
-pub const UPDATE_MUTEX: &str = r"Local\rustling-tulip-update";
 
 /// This build's version, the one an update installs.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -118,8 +121,9 @@ pub struct Request {
     pub old_version: Option<String>,
     /// Start the client once the run ends, whatever its outcome.
     pub relaunch: bool,
-    /// Start the installed daemon once the run ends, unless a relaunched client
-    /// starts it.
+    /// Start the installed daemon once the run tried the stop, even when the
+    /// stop found none running, and start the client when one ran from the
+    /// install folder at the start.
     pub restart_daemon: bool,
 }
 
@@ -184,10 +188,23 @@ pub trait ProcessList {
     fn running(&self) -> Vec<RunningExe>;
 }
 
-/// Stops the running daemon. `Ok` when it stopped or none was running; `Err`
-/// with the reason otherwise.
+/// What a daemon stop found: a running daemon it stopped, or none running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonStopped {
+    /// A running daemon was stopped.
+    Stopped,
+    /// No daemon was running.
+    NoneRunning,
+}
+
+/// Stops the running daemon, and waits for a started one to answer.
 pub trait DaemonStop {
-    fn stop(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + '_>>;
+    /// What the stop found, or `Err` with the reason it failed.
+    fn stop(&self) -> Pin<Box<dyn Future<Output = Result<DaemonStopped, String>> + '_>>;
+
+    /// Wait for a daemon to publish a handshake that proves itself; `true`
+    /// when one answered in time.
+    fn ready(&self) -> Pin<Box<dyn Future<Output = bool> + '_>>;
 }
 
 /// Starts a program detached from this process.
@@ -241,9 +258,11 @@ pub struct Hooks<'a> {
 /// folder, `4` another update holds the lock, `5` a file or a staged folder
 /// could not be swapped (every swap was rolled back). When `to` is an `.app`
 /// bundle, the whole bundle is swapped by rename instead of each entry, and
-/// the old app is put back when that fails. Afterwards it starts the client
-/// again when `--relaunch` asks or `--restart-daemon` saw one running at the
-/// start, and otherwise starts the installed daemon under `--restart-daemon`.
+/// the old app is put back when that fails. Afterwards, once it tried the
+/// stop, it starts the installed daemon when the stop stopped one, when the
+/// stop failed, or under `--restart-daemon`, and waits for its handshake; then
+/// it starts the client when `--relaunch` asks or `--restart-daemon` saw one
+/// running at the start, unless a client runs from the install folder.
 pub async fn run(
     request: &Request,
     result_file: &Path,
@@ -261,12 +280,19 @@ pub async fn run(
             return LOCKED_CODE;
         }
     };
-    let client_was_running = running_from(&exe_folder(&request.to), hooks.processes)
-        .iter()
-        .any(|process| is_client(process.exe.file_name()));
-    let outcome = apply(request, hooks, out).await;
+    let client_was_running = client_running(&exe_folder(&request.to), hooks.processes);
+    let (outcome, stop) = apply(request, hooks, out).await;
     say(out, &outcome.message);
-    if let Err(err) = write_result(result_file, request, &outcome) {
+    record(request, result_file, &outcome, out);
+    restart(request, client_was_running, stop, hooks, out).await;
+    drop(hold);
+    outcome.code
+}
+
+/// Write `outcome` to `result_file` and, under `--restart-daemon`, to
+/// [`HOST_RESULT_FILE`] beside it; a write that fails is only said.
+fn record(request: &Request, result_file: &Path, outcome: &Outcome, out: &mut impl Write) {
+    if let Err(err) = write_result(result_file, request, outcome) {
         say(
             out,
             &format!("could not write {}: {err:#}", result_file.display()),
@@ -276,16 +302,13 @@ pub async fn run(
     // which the host's app, taking its own file at launch, cannot take.
     if request.restart_daemon {
         let host_result = result_file.with_file_name(HOST_RESULT_FILE);
-        if let Err(err) = write_result(&host_result, request, &outcome) {
+        if let Err(err) = write_result(&host_result, request, outcome) {
             say(
                 out,
                 &format!("could not write {}: {err:#}", host_result.display()),
             );
         }
     }
-    restart(request, client_was_running, hooks.launcher, out);
-    drop(hold);
-    outcome.code
 }
 
 /// Parse the arguments after `apply-update`, resolve the config and updates
@@ -306,7 +329,7 @@ pub async fn run_from_args(args: impl IntoIterator<Item = OsString>, out: &mut i
     };
     #[cfg(windows)]
     let lock = NamedMutex {
-        name: UPDATE_MUTEX.to_string(),
+        name: update_core::UPDATE_MUTEX.to_string(),
     };
     #[cfg(not(windows))]
     let lock = NoLock;
@@ -345,31 +368,55 @@ fn say(out: &mut impl Write, message: &str) {
     let _ = writeln!(out, "apply-update: {message}");
 }
 
-async fn apply(request: &Request, hooks: &Hooks<'_>, out: &mut impl Write) -> Outcome {
+/// What the run's daemon stop did, which decides whether a daemon is started
+/// once the run ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopState {
+    NotAttempted,
+    Stopped,
+    NoneRunning,
+    Failed,
+}
+
+async fn apply(request: &Request, hooks: &Hooks<'_>, out: &mut impl Write) -> (Outcome, StopState) {
     let bundle = is_bundle(&request.to);
     if bundle && let Err(message) = check_replaceable(&request.to) {
-        return Outcome::failed(SWAP_FAILED_CODE, message);
+        return (
+            Outcome::failed(SWAP_FAILED_CODE, message),
+            StopState::NotAttempted,
+        );
     }
     let installed = exe_folder(&request.to);
-    wait_for_clients(&installed, hooks).await;
-    if let Err(reason) = hooks.daemon.stop().await {
-        return Outcome::failed(
-            STOP_FAILED_CODE,
-            format!("could not stop the daemon: {reason}; nothing was changed"),
-        );
+    wait_for_clients(&installed, hooks, out).await;
+    // A client redials and a tracer outlives the daemon, so neither leaves
+    // because of the stop: refuse before stopping anything.
+    if let Some(busy) = running_from(&installed, hooks.processes)
+        .iter()
+        .find(|process| !is_daemon(process.exe.file_name()))
+    {
+        return (in_use(busy), StopState::NotAttempted);
     }
-    wait_for_bridges(&installed, hooks).await;
+    let stop = match hooks.daemon.stop().await {
+        Ok(DaemonStopped::Stopped) => StopState::Stopped,
+        Ok(DaemonStopped::NoneRunning) => StopState::NoneRunning,
+        Err(reason) => {
+            let message = format!("could not stop the daemon: {reason}; nothing was changed");
+            return (
+                Outcome::failed(STOP_FAILED_CODE, message),
+                StopState::Failed,
+            );
+        }
+    };
+    wait_for_bridges(&installed, hooks, out).await;
     if let Some(busy) = running_from(&installed, hooks.processes).first() {
-        let name = busy.exe.file_name().unwrap_or(busy.exe.as_os_str());
-        return Outcome::failed(
-            IN_USE_CODE,
-            format!(
-                "{} is still running from the install folder (pid {}); nothing was changed",
-                name.display(),
-                busy.pid
-            ),
-        );
+        return (in_use(busy), stop);
     }
+    (swap(request, bundle, out), stop)
+}
+
+/// Swap the staged release in: the whole bundle when `bundle`, else each
+/// entry.
+fn swap(request: &Request, bundle: bool, out: &mut impl Write) -> Outcome {
     if bundle {
         return match swap_bundle(&request.from, &request.to) {
             Ok(()) => {
@@ -388,6 +435,23 @@ async fn apply(request: &Request, hooks: &Hooks<'_>, out: &mut impl Write) -> Ou
     }
 }
 
+/// The refusal for `busy`, which still runs from the install folder.
+fn in_use(busy: &RunningExe) -> Outcome {
+    Outcome::failed(
+        IN_USE_CODE,
+        format!(
+            "{} is still running from the install folder (pid {}); nothing was changed",
+            exe_name(busy).display(),
+            busy.pid
+        ),
+    )
+}
+
+/// The file name of `process`'s exe, or its whole path when it has none.
+fn exe_name(process: &RunningExe) -> &OsStr {
+    process.exe.file_name().unwrap_or(process.exe.as_os_str())
+}
+
 /// The outcome of an update now in place.
 fn updated() -> Outcome {
     Outcome {
@@ -397,31 +461,69 @@ fn updated() -> Outcome {
     }
 }
 
-/// Wait until no client runs from `to`, or until the hooks' client wait ends.
-async fn wait_for_clients(to: &Path, hooks: &Hooks<'_>) {
-    let deadline = Instant::now() + hooks.client_wait;
-    while running_from(to, hooks.processes)
-        .iter()
-        .any(|process| is_client(process.exe.file_name()))
-        && Instant::now() < deadline
-    {
-        tokio::time::sleep(CLIENT_POLL).await;
+/// Wait until no client runs from `to`, or until the hooks' client wait ends,
+/// saying which clients stayed.
+async fn wait_for_clients(to: &Path, hooks: &Hooks<'_>, out: &mut impl Write) {
+    let stayed = wait_while(to, hooks.processes, hooks.client_wait, is_client).await;
+    for process in &stayed {
+        say(
+            out,
+            &format!(
+                "{} (pid {}) is still running from the install folder after {} s",
+                exe_name(process).display(),
+                process.pid,
+                hooks.client_wait.as_secs()
+            ),
+        );
     }
 }
 
 /// Wait until no daemon exe runs directly from `to` (a bridge, which leaves
-/// once the daemon closed its socket), or until [`BRIDGE_WAIT`] ends. The
-/// deadline is tokio's clock, which a paused test runtime moves with the
-/// polls the wait sleeps on.
-async fn wait_for_bridges(to: &Path, hooks: &Hooks<'_>) {
-    let deadline = tokio::time::Instant::now() + BRIDGE_WAIT;
-    while running_from(to, hooks.processes)
-        .iter()
-        .any(|process| is_daemon(process.exe.file_name()))
-        && tokio::time::Instant::now() < deadline
-    {
+/// once the daemon closed its socket), or until [`BRIDGE_WAIT`] ends, saying
+/// which stayed.
+async fn wait_for_bridges(to: &Path, hooks: &Hooks<'_>, out: &mut impl Write) {
+    let stayed = wait_while(to, hooks.processes, BRIDGE_WAIT, is_daemon).await;
+    for process in &stayed {
+        say(
+            out,
+            &format!(
+                "{} (pid {}) is still running from the install folder {} s after the daemon stopped",
+                exe_name(process).display(),
+                process.pid,
+                BRIDGE_WAIT.as_secs()
+            ),
+        );
+    }
+}
+
+/// Look at the processes running from `to` every [`CLIENT_POLL`] until none
+/// whose exe name `matches` runs or `wait` has passed, and return those still
+/// running then. The deadline is tokio's clock, which a paused test runtime
+/// moves with the polls the wait sleeps on.
+async fn wait_while(
+    to: &Path,
+    processes: &dyn ProcessList,
+    wait: Duration,
+    matches: fn(Option<&OsStr>) -> bool,
+) -> Vec<RunningExe> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let found: Vec<RunningExe> = running_from(to, processes)
+            .into_iter()
+            .filter(|process| matches(process.exe.file_name()))
+            .collect();
+        if found.is_empty() || tokio::time::Instant::now() >= deadline {
+            return found;
+        }
         tokio::time::sleep(CLIENT_POLL).await;
     }
+}
+
+/// Whether a client runs directly from `folder`.
+fn client_running(folder: &Path, processes: &dyn ProcessList) -> bool {
+    running_from(folder, processes)
+        .iter()
+        .any(|process| is_client(process.exe.file_name()))
 }
 
 /// The processes, this one aside, whose exe lies directly in `folder`.
@@ -822,37 +924,55 @@ fn write_result(path: &Path, request: &Request, outcome: &Outcome) -> anyhow::Re
     crate::atomic_file::write_atomic(path, &serde_json::to_vec(&record)?)
 }
 
-/// Start the client again when the run asks for one, and the installed daemon
-/// when it asks for that and no client took the start.
-fn restart(
+/// Once the run tried the stop, start the installed daemon when the stop
+/// stopped one, when it failed, or under `--restart-daemon`, and wait for its
+/// handshake; then start the client when the run asks for one and none runs
+/// from the install folder.
+async fn restart(
     request: &Request,
     client_was_running: bool,
-    launcher: &dyn Launcher,
+    stop: StopState,
+    hooks: &Hooks<'_>,
     out: &mut impl Write,
 ) {
-    let wanted = request.relaunch || (request.restart_daemon && client_was_running);
-    if wanted && relaunch(request, launcher, out) {
-        return;
+    let start = match stop {
+        StopState::NotAttempted => false,
+        StopState::NoneRunning => request.restart_daemon,
+        StopState::Stopped | StopState::Failed => true,
+    };
+    // A client reuses a daemon only once its handshake proves it, and until
+    // then would kill it to start its own, so the client waits for it.
+    if start && start_daemon(request, hooks.launcher, out) && !hooks.daemon.ready().await {
+        say(
+            out,
+            &format!(
+                "the installed daemon did not answer within {} s; starting the app anyway",
+                daemon_client::SPAWN_WAIT_TIMEOUT.as_secs()
+            ),
+        );
     }
-    if request.restart_daemon {
-        start_daemon(request, launcher, out);
+    let wanted = request.relaunch || (request.restart_daemon && client_was_running);
+    if wanted && !client_running(&exe_folder(&request.to), hooks.processes) {
+        relaunch(request, hooks.launcher, out);
     }
 }
 
-/// Start the installed daemon detached from this process.
-fn start_daemon(request: &Request, launcher: &dyn Launcher, out: &mut impl Write) {
+/// Start the installed daemon detached from this process; `true` when it
+/// started.
+fn start_daemon(request: &Request, launcher: &dyn Launcher, out: &mut impl Write) -> bool {
     let daemon = daemon_path(&request.to);
     if let Err(err) = launcher.launch(&daemon, &[OsString::from("--detach")]) {
         say(
             out,
             &format!("could not start {}: {err:#}", daemon.display()),
         );
+        return false;
     }
+    true
 }
 
-/// Start the installed client once, telling it which version it replaced;
-/// `true` when it started.
-fn relaunch(request: &Request, launcher: &dyn Launcher, out: &mut impl Write) -> bool {
+/// Start the installed client once, telling it which version it replaced.
+fn relaunch(request: &Request, launcher: &dyn Launcher, out: &mut impl Write) {
     let client = client_path(&request.to);
     let args: Vec<OsString> = request
         .old_version
@@ -864,9 +984,7 @@ fn relaunch(request: &Request, launcher: &dyn Launcher, out: &mut impl Write) ->
             out,
             &format!("could not start {}: {err:#}", client.display()),
         );
-        return false;
     }
-    true
 }
 
 /// This machine's processes, read through sysinfo.
@@ -896,11 +1014,12 @@ impl ProcessList for SystemProcesses {
 struct ConfigDirDaemon(PathBuf);
 
 impl DaemonStop for ConfigDirDaemon {
-    fn stop(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + '_>> {
+    fn stop(&self) -> Pin<Box<dyn Future<Output = Result<DaemonStopped, String>> + '_>> {
         Box::pin(async move {
             use daemon_client::Shutdown;
             match tokio::time::timeout(STOP_TIMEOUT, daemon_client::shutdown_in(&self.0)).await {
-                Ok(Ok(Shutdown::Stopped | Shutdown::NoDaemon | Shutdown::Stale)) => Ok(()),
+                Ok(Ok(Shutdown::Stopped)) => Ok(DaemonStopped::Stopped),
+                Ok(Ok(Shutdown::NoDaemon | Shutdown::Stale)) => Ok(DaemonStopped::NoneRunning),
                 Ok(Ok(Shutdown::NotProven(_))) => {
                     Err("its listener did not prove it holds its token".to_string())
                 }
@@ -911,6 +1030,13 @@ impl DaemonStop for ConfigDirDaemon {
                 )),
             }
         })
+    }
+
+    fn ready(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
+        Box::pin(daemon_client::wait_for_daemon_handshake(
+            &self.0,
+            daemon_client::SPAWN_WAIT_TIMEOUT,
+        ))
     }
 }
 
@@ -1045,35 +1171,110 @@ mod tests {
     }
 
     struct Daemon {
-        result: Result<(), String>,
+        result: Result<DaemonStopped, String>,
         stops: Cell<usize>,
         /// Whether a stop was asked for, which the leaving bridge reads.
         stopped: Cell<bool>,
+        /// Whether a started daemon answers the handshake wait.
+        answers: bool,
+        readies: Cell<usize>,
+        /// What the run asked of this daemon and of [`LoggedLaunches`], in order.
+        events: RefCell<Vec<String>>,
     }
 
     impl Daemon {
-        fn stopping() -> Self {
+        fn with(result: Result<DaemonStopped, String>) -> Self {
             Self {
-                result: Ok(()),
+                result,
                 stops: Cell::new(0),
                 stopped: Cell::new(false),
+                answers: true,
+                readies: Cell::new(0),
+                events: RefCell::new(Vec::new()),
             }
         }
 
+        fn stopping() -> Self {
+            Self::with(Ok(DaemonStopped::Stopped))
+        }
+
+        fn none_running() -> Self {
+            Self::with(Ok(DaemonStopped::NoneRunning))
+        }
+
         fn failing(reason: &str) -> Self {
+            Self::with(Err(reason.to_string()))
+        }
+
+        /// A daemon that stops, and whose started copy never answers.
+        fn silent() -> Self {
             Self {
-                result: Err(reason.to_string()),
-                stops: Cell::new(0),
-                stopped: Cell::new(false),
+                answers: false,
+                ..Self::stopping()
             }
         }
     }
 
     impl DaemonStop for Daemon {
-        fn stop(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + '_>> {
+        fn stop(&self) -> Pin<Box<dyn Future<Output = Result<DaemonStopped, String>> + '_>> {
             self.stops.set(self.stops.get() + 1);
             self.stopped.set(true);
+            self.events.borrow_mut().push("stop".to_string());
             Box::pin(std::future::ready(self.result.clone()))
+        }
+
+        fn ready(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
+            self.readies.set(self.readies.get() + 1);
+            self.events.borrow_mut().push("ready asked".to_string());
+            Box::pin(async move {
+                // Not answered at once, so a launch made without awaiting the
+                // wait would land between the two events.
+                tokio::task::yield_now().await;
+                self.events.borrow_mut().push("ready answered".to_string());
+                self.answers
+            })
+        }
+    }
+
+    /// A process listed for the first `listed` looks and gone afterwards.
+    struct GoneAfter {
+        exe: PathBuf,
+        listed: usize,
+        looks: Cell<usize>,
+    }
+
+    impl ProcessList for GoneAfter {
+        fn running(&self) -> Vec<RunningExe> {
+            let look = self.looks.get() + 1;
+            self.looks.set(look);
+            if look <= self.listed {
+                return vec![RunningExe {
+                    pid: 4242,
+                    exe: self.exe.clone(),
+                }];
+            }
+            Vec::new()
+        }
+    }
+
+    /// A process that appears once the daemon was asked to stop; `looks`
+    /// counts the looks after the stop.
+    struct AppearsOnStop<'a> {
+        daemon: &'a Daemon,
+        exe: PathBuf,
+        looks: Cell<usize>,
+    }
+
+    impl ProcessList for AppearsOnStop<'_> {
+        fn running(&self) -> Vec<RunningExe> {
+            if !self.daemon.stopped.get() {
+                return Vec::new();
+            }
+            self.looks.set(self.looks.get() + 1);
+            vec![RunningExe {
+                pid: 4242,
+                exe: self.exe.clone(),
+            }]
         }
     }
 
@@ -1113,8 +1314,7 @@ mod tests {
         }
     }
 
-    /// Records every launch and fails the client's, so a daemon start after a
-    /// failed relaunch can be told from one that was never asked for.
+    /// Records every launch and fails the client's.
     #[derive(Default)]
     struct FailingClientLaunches(RefCell<Vec<(PathBuf, Vec<OsString>)>>);
 
@@ -1126,6 +1326,18 @@ mod tests {
             if program.file_name() == Some(OsStr::new(CLIENT_EXE)) {
                 anyhow::bail!("the client would not start");
             }
+            Ok(())
+        }
+    }
+
+    /// Records each launch's file name in the daemon's event log, so a launch
+    /// is ordered against the handshake wait.
+    struct LoggedLaunches<'a>(&'a Daemon);
+
+    impl Launcher for LoggedLaunches<'_> {
+        fn launch(&self, program: &Path, _args: &[OsString]) -> anyhow::Result<()> {
+            let name = program.file_name().unwrap_or_default().to_string_lossy();
+            self.0.events.borrow_mut().push(format!("launch {name}"));
             Ok(())
         }
     }
@@ -1251,8 +1463,29 @@ mod tests {
             daemon,
             launcher: launches,
             lock,
-            client_wait: Duration::ZERO,
+            client_wait: CLIENT_WAIT,
         }
+    }
+
+    /// The daemon's start from the exe folder `folder`.
+    fn daemon_start(folder: &Path) -> (PathBuf, Vec<OsString>) {
+        (folder.join(DAEMON_EXE), vec![OsString::from("--detach")])
+    }
+
+    /// The client's relaunch from the exe folder `folder`.
+    fn client_start(folder: &Path) -> (PathBuf, Vec<OsString>) {
+        let args = ["--updated-from", "0.1.0"].map(OsString::from).to_vec();
+        (folder.join(CLIENT_EXE), args)
+    }
+
+    /// The line the client wait gives up with for a client of pid 4242.
+    fn client_gave_up() -> String {
+        format!("{CLIENT_EXE} (pid 4242) is still running from the install folder after 30 s")
+    }
+
+    /// The in-use refusal for `exe` of pid 4242.
+    fn still_running(exe: &str) -> String {
+        format!("{exe} is still running from the install folder (pid 4242); nothing was changed")
     }
 
     async fn apply(
@@ -1404,7 +1637,11 @@ mod tests {
         assert_eq!(fixture.leftovers(".old"), Vec::<String>::new());
         assert!(!fixture.from.exists(), "the staging folder is removed");
         assert_eq!(daemon.stops.get(), 1);
-        assert!(launches.0.borrow().is_empty(), "no relaunch was asked for");
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to)],
+            "the stopped daemon is started again and no client"
+        );
         let order = swap_order(
             [CLIENT_EXE, TRACER, DAEMON, "zz.txt"]
                 .map(OsString::from)
@@ -1421,13 +1658,14 @@ mod tests {
     async fn a_failed_daemon_stop_changes_nothing() {
         let fixture = Fixture::new("apply-update-stop");
         let daemon = Daemon::failing("connection refused");
+        let launches = Launches::default();
 
         let (code, out) = apply(
             &fixture,
             &fixture.request(false),
             &Processes(Vec::new()),
             &daemon,
-            &Launches::default(),
+            &launches,
         )
         .await;
 
@@ -1436,11 +1674,17 @@ mod tests {
         assert_eq!(out, format!("apply-update: {message}\n"));
         fixture.assert_unchanged();
         assert_eq!(fixture.result_json()["message"], message);
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to)],
+            "a daemon is started in case the failed stop left none"
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_bridge_that_never_leaves_still_changes_nothing() {
         let fixture = Fixture::new("apply-update-bridge");
+        let launches = Launches::default();
 
         let start = tokio::time::Instant::now();
         let (code, out) = apply(
@@ -1448,7 +1692,7 @@ mod tests {
             &fixture.request(false),
             &bridge_in(&fixture.to),
             &Daemon::stopping(),
-            &Launches::default(),
+            &launches,
         )
         .await;
 
@@ -1457,12 +1701,21 @@ mod tests {
             start.elapsed() >= BRIDGE_WAIT,
             "the wait gave the bridge its whole window"
         );
-        let message = format!(
-            "{DAEMON} is still running from the install folder (pid 4242); nothing was changed"
+        let gave_up = format!(
+            "{DAEMON} (pid 4242) is still running from the install folder 30 s after the daemon stopped"
         );
-        assert_eq!(out, format!("apply-update: {message}\n"));
+        let message = still_running(DAEMON);
+        assert_eq!(
+            out,
+            format!("apply-update: {gave_up}\napply-update: {message}\n")
+        );
         fixture.assert_unchanged();
         assert_eq!(fixture.result_json()["message"], message.as_str());
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to)],
+            "the stopped daemon, still the old build, is started again"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1506,16 +1759,19 @@ mod tests {
         std::fs::create_dir_all(&blocker).expect("create the blocking folder");
         std::fs::write(blocker.join("keep"), "keep").expect("fill the blocking folder");
 
+        let launches = Launches::default();
+
         let (code, out) = apply(
             &fixture,
             &fixture.request(false),
             &Processes(Vec::new()),
             &Daemon::stopping(),
-            &Launches::default(),
+            &launches,
         )
         .await;
 
         assert_eq!(code, 5, "{out}");
+        assert_eq!(*launches.0.borrow(), vec![daemon_start(&fixture.to)]);
         assert!(
             out.starts_with(&format!("apply-update: could not replace {CLIENT_EXE}: ")),
             "{out}"
@@ -1794,17 +2050,22 @@ mod tests {
         // The staged bundle is gone by the time the swap tries to move it in, as
         // when another process removed it after the command line was checked.
         std::fs::remove_dir_all(&bundle.from).expect("remove the staged app");
+        let launches = Launches::default();
 
         let (code, out) = apply_to(
             &bundle.result,
             &bundle.request(false),
             &Processes(Vec::new()),
             &Daemon::stopping(),
-            &Launches::default(),
+            &launches,
         )
         .await;
 
         assert_eq!(code, 5, "{out}");
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&bundle_executables(&bundle.to))]
+        );
         assert!(
             out.starts_with(&format!(
                 "apply-update: could not replace {}: ",
@@ -1858,28 +2119,36 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_client_running_inside_the_bundle_blocks_the_swap() {
         let bundle = Bundle::new("apply-update-bundle-in-use");
         let running = Processes(vec![RunningExe {
             pid: 4242,
             exe: bundle_executables(&bundle.to).join(CLIENT_EXE),
         }]);
+        let daemon = Daemon::stopping();
+        let launches = Launches::default();
 
         let (code, out) = apply_to(
             &bundle.result,
             &bundle.request(false),
             &running,
-            &Daemon::stopping(),
-            &Launches::default(),
+            &daemon,
+            &launches,
         )
         .await;
 
         assert_eq!(code, 3, "{out}");
-        let message = format!(
-            "{CLIENT_EXE} is still running from the install folder (pid 4242); nothing was changed"
+        let message = still_running(CLIENT_EXE);
+        assert_eq!(
+            out,
+            format!(
+                "apply-update: {}\napply-update: {message}\n",
+                client_gave_up()
+            )
         );
-        assert_eq!(out, format!("apply-update: {message}\n"));
+        assert_eq!(daemon.stops.get(), 0, "the daemon was left running");
+        assert!(launches.0.borrow().is_empty(), "{:?}", launches.0.borrow());
         assert_eq!(
             bundle_client(&bundle.to).as_deref(),
             Some("old"),
@@ -1907,32 +2176,42 @@ mod tests {
         .await;
 
         assert_eq!(code, 0, "{out}");
-        let client = bundle_executables(&bundle.to).join(CLIENT_EXE);
-        let args = ["--updated-from", "0.1.0"].map(OsString::from).to_vec();
-        assert_eq!(*launches.0.borrow(), vec![(client, args)]);
+        let executables = bundle_executables(&bundle.to);
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&executables), client_start(&executables)]
+        );
     }
 
-    #[tokio::test]
-    async fn restart_daemon_relaunches_a_client_running_inside_a_bundle() {
+    #[tokio::test(start_paused = true)]
+    async fn restart_daemon_leaves_a_client_still_running_inside_a_bundle() {
         let bundle = Bundle::new("apply-update-bundle-restart-daemon");
+        let daemon = Daemon::stopping();
         let launches = Launches::default();
-        let client = bundle_executables(&bundle.to).join(CLIENT_EXE);
 
         let (code, out) = apply_to(
             &bundle.result,
             &bundle.request_with(false, true),
             &Processes(vec![RunningExe {
-                pid: std::process::id().wrapping_add(1),
-                exe: client.clone(),
+                pid: 4242,
+                exe: bundle_executables(&bundle.to).join(CLIENT_EXE),
             }]),
-            &Daemon::stopping(),
+            &daemon,
             &launches,
         )
         .await;
 
         assert_eq!(code, 3, "{out}");
-        let args = ["--updated-from", "0.1.0"].map(OsString::from).to_vec();
-        assert_eq!(*launches.0.borrow(), vec![(client, args)]);
+        let message = still_running(CLIENT_EXE);
+        assert_eq!(
+            out,
+            format!(
+                "apply-update: {}\napply-update: {message}\n",
+                client_gave_up()
+            )
+        );
+        assert_eq!(daemon.stops.get(), 0, "the daemon was left running");
+        assert!(launches.0.borrow().is_empty(), "{:?}", launches.0.borrow());
     }
 
     #[test]
@@ -2058,8 +2337,6 @@ mod tests {
 
     #[tokio::test]
     async fn relaunch_starts_the_client_once_on_success_and_on_failure() {
-        let expected_args = ["--updated-from", "0.1.0"].map(OsString::from).to_vec();
-
         let fixture = Fixture::new("apply-update-relaunch-ok");
         let launches = Launches::default();
         let (code, _) = apply(
@@ -2073,77 +2350,78 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(
             *launches.0.borrow(),
-            vec![(fixture.to.join(CLIENT_EXE), expected_args.clone())]
+            vec![daemon_start(&fixture.to), client_start(&fixture.to)]
         );
 
         let fixture = Fixture::new("apply-update-relaunch-failed");
+        let daemon = Daemon::stopping();
         let launches = Launches::default();
-        let (code, _) = apply(
+        let (code, out) = apply(
             &fixture,
             &fixture.request(true),
             &Processes(vec![RunningExe {
                 pid: 4242,
                 exe: fixture.to.join(TRACER),
             }]),
-            &Daemon::stopping(),
+            &daemon,
             &launches,
         )
         .await;
         assert_eq!(code, 3);
-        assert_eq!(
-            *launches.0.borrow(),
-            vec![(fixture.to.join(CLIENT_EXE), expected_args)]
-        );
+        assert_eq!(out, format!("apply-update: {}\n", still_running(TRACER)));
+        assert_eq!(daemon.stops.get(), 0, "the daemon was left running");
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
     }
 
     #[tokio::test]
     async fn restart_daemon_starts_the_daemon_when_no_client_ran() {
         let fixture = Fixture::new("apply-update-restart-daemon");
+        let daemon = Daemon::stopping();
         let launches = Launches::default();
         let (code, out) = apply(
             &fixture,
             &fixture.request_with(false, true),
             &Processes(Vec::new()),
-            &Daemon::stopping(),
+            &daemon,
             &launches,
         )
         .await;
         assert_eq!(code, 0, "{out}");
-        assert_eq!(
-            *launches.0.borrow(),
-            vec![(
-                fixture.to.join(DAEMON_EXE),
-                vec![OsString::from("--detach")]
-            )]
-        );
+        assert_eq!(*launches.0.borrow(), vec![daemon_start(&fixture.to)]);
+        assert_eq!(daemon.readies.get(), 1, "the started daemon was waited for");
     }
 
-    #[tokio::test]
-    async fn restart_daemon_relaunches_a_client_that_was_running() {
-        let expected_args = ["--updated-from", "0.1.0"].map(OsString::from).to_vec();
+    #[tokio::test(start_paused = true)]
+    async fn restart_daemon_leaves_a_client_that_is_still_running() {
         let fixture = Fixture::new("apply-update-restart-daemon-client");
+        let daemon = Daemon::stopping();
         let launches = Launches::default();
         let (code, out) = apply(
             &fixture,
             &fixture.request_with(false, true),
             &Processes(vec![RunningExe {
-                pid: std::process::id().wrapping_add(1),
+                pid: 4242,
                 exe: fixture.to.join(CLIENT_EXE),
             }]),
-            &Daemon::stopping(),
+            &daemon,
             &launches,
         )
         .await;
         assert_eq!(code, 3, "{out}");
+        let message = still_running(CLIENT_EXE);
         assert_eq!(
-            *launches.0.borrow(),
-            vec![(fixture.to.join(CLIENT_EXE), expected_args)]
+            out,
+            format!(
+                "apply-update: {}\napply-update: {message}\n",
+                client_gave_up()
+            )
         );
+        assert_eq!(daemon.stops.get(), 0, "the daemon was left running");
+        assert!(launches.0.borrow().is_empty(), "{:?}", launches.0.borrow());
     }
 
     #[tokio::test]
-    async fn restart_daemon_starts_the_daemon_when_the_client_launch_fails() {
-        let expected_args = ["--updated-from", "0.1.0"].map(OsString::from).to_vec();
+    async fn restart_daemon_starts_the_daemon_before_a_client_launch_that_fails() {
         let fixture = Fixture::new("apply-update-restart-daemon-failed-client");
         let launches = FailingClientLaunches::default();
         let (code, out) = apply(
@@ -2157,12 +2435,133 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         assert_eq!(
             *launches.0.borrow(),
+            vec![daemon_start(&fixture.to), client_start(&fixture.to)]
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_daemon_starts_the_daemon_before_a_client_seen_at_the_start() {
+        let fixture = Fixture::new("apply-update-restart-daemon-client-gone");
+        let processes = GoneAfter {
+            exe: fixture.to.join(CLIENT_EXE),
+            listed: 1,
+            looks: Cell::new(0),
+        };
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request_with(false, true),
+            &processes,
+            &Daemon::stopping(),
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to), client_start(&fixture.to)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_appears_after_the_stop_fails_without_a_second_wait() {
+        let fixture = Fixture::new("apply-update-client-after-stop");
+        let daemon = Daemon::stopping();
+        let processes = AppearsOnStop {
+            daemon: &daemon,
+            exe: fixture.to.join(CLIENT_EXE),
+            looks: Cell::new(0),
+        };
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(true),
+            &processes,
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 3, "{out}");
+        assert_eq!(
+            out,
+            format!("apply-update: {}\n", still_running(CLIENT_EXE))
+        );
+        // The bridge wait's one look, the in-use look and the relaunch's look:
+        // nothing waited for the client.
+        assert_eq!(processes.looks.get(), 3);
+        fixture.assert_unchanged();
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to)],
+            "the old daemon is started again and no second client"
+        );
+    }
+
+    #[tokio::test]
+    async fn success_with_no_daemon_running_starts_none() {
+        let fixture = Fixture::new("apply-update-no-daemon");
+        let daemon = Daemon::none_running();
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(true),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+        assert_eq!(daemon.readies.get(), 0, "no daemon was waited for");
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_still_lets_the_client_start() {
+        let fixture = Fixture::new("apply-update-silent-daemon");
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(true),
+            &Processes(Vec::new()),
+            &Daemon::silent(),
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out,
+            format!(
+                "apply-update: updated to {VERSION}\n\
+                 apply-update: the installed daemon did not answer within 30 s; starting the app anyway\n"
+            )
+        );
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to), client_start(&fixture.to)]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_client_starts_only_after_the_started_daemon_answers() {
+        let fixture = Fixture::new("apply-update-start-order");
+        let daemon = Daemon::stopping();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(true),
+            &Processes(Vec::new()),
+            &daemon,
+            &LoggedLaunches(&daemon),
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            *daemon.events.borrow(),
             vec![
-                (fixture.to.join(CLIENT_EXE), expected_args),
-                (
-                    fixture.to.join(DAEMON_EXE),
-                    vec![OsString::from("--detach")]
-                ),
+                "stop".to_string(),
+                format!("launch {DAEMON_EXE}"),
+                "ready asked".to_string(),
+                "ready answered".to_string(),
+                format!("launch {CLIENT_EXE}"),
             ]
         );
     }

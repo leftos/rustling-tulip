@@ -33,7 +33,7 @@ pub use proof::{Proof, ProvenConnectError, connect_proven};
 pub use supervisor::{
     DaemonIsElevated, DaemonIsNewer, DaemonIsOrdinary, ELEVATED_DAEMON_REFUSAL,
     OrdinaryDaemonIncompatible, PROOF_TIMEOUT, SPAWN_WAIT_TIMEOUT, ensure_running,
-    ensure_running_for_bridge,
+    ensure_running_for_bridge, wait_for_daemon_handshake,
 };
 
 use anyhow::{Context as _, anyhow, bail};
