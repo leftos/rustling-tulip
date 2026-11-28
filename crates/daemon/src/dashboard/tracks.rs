@@ -158,21 +158,34 @@ fn held_end(run: &GateHistoryRun, from: DateTime<Utc>) -> Option<DateTime<Utc>> 
     from.checked_add_signed(chrono::Duration::from_std(held).ok()?)
 }
 
-/// The session whose worktree folder holds `cwd`: the one with the longest
+/// A listed session's worktree folders, which a gate entry's working folder is
+/// matched against.
+pub(crate) trait Folders {
+    /// Its members' worktree folders.
+    fn folders(&self) -> &[PathBuf];
+}
+
+impl Folders for HoldOwner {
+    fn folders(&self) -> &[PathBuf] {
+        &self.folders
+    }
+}
+
+/// The owner whose worktree folder holds `cwd`: the one with the longest
 /// such folder, the first in listing order on a tie.
-fn owner_of<'a>(cwd: &str, sessions: &'a [HoldOwner]) -> Option<&'a HoldOwner> {
+pub(crate) fn owner_of<'a, T: Folders>(cwd: &str, owners: &'a [T]) -> Option<&'a T> {
     let key = crate::paths::normalize_path_key(cwd);
-    let mut best: Option<(&HoldOwner, usize)> = None;
-    for session in sessions {
-        for folder in &session.folders {
+    let mut best: Option<(&T, usize)> = None;
+    for owner in owners {
+        for folder in owner.folders() {
             let folder = crate::paths::normalize_path_key(&folder.to_string_lossy());
             if !holds_folder(&key, &folder) || best.is_some_and(|(_, len)| len >= folder.len()) {
                 continue;
             }
-            best = Some((session, folder.len()));
+            best = Some((owner, folder.len()));
         }
     }
-    best.map(|(session, _)| session)
+    best.map(|(owner, _)| owner)
 }
 
 /// Whether the normalized path `key` is `folder` itself or lies under it.

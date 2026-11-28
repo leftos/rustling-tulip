@@ -9,6 +9,7 @@
 //! send. With no watcher the task parks and reads nothing. A new watcher's
 //! first message holds every listed session's facts.
 
+pub(crate) mod gates;
 pub(crate) mod ledger;
 pub(crate) mod linear;
 pub(crate) mod now;
@@ -37,6 +38,7 @@ use crate::activity_log;
 use crate::session::{SessionRecord, SessionRegistry};
 use crate::sync::lock;
 
+use self::gates::Placed;
 use self::linear::issue_from_branch;
 use self::now::{NowInput, now_line, one_line, running_text, subagent_name};
 
@@ -53,6 +55,10 @@ const CONTEXT_HIGH_PERCENT: u8 = 80;
 /// agent has none or the transcript cannot be located.
 pub(crate) type ReaderFactory =
     Arc<dyn Fn(&AgentId, &ActivitySource) -> Option<Box<dyn ActivityReader>> + Send + Sync>;
+
+/// How the Dashboard reads the gate's live state: the claims and tickets it
+/// draws under the sessions that run them, `None` when the gate holds any.
+pub(crate) type GateStateSource = Arc<dyn Fn() -> Option<protocol::GateState> + Send + Sync>;
 
 /// The Dashboard's facts service, shared by the hub, every connection and
 /// the tick task.
@@ -82,6 +88,9 @@ struct Inner {
     /// The gate's run history, whose holds land on the sessions that ran
     /// them; `None` when the daemon reads no gate state.
     gate_history: Option<crate::gate_state::HistorySource>,
+    /// The gate's live state, whose claims and queued tickets nest under the
+    /// sessions that run them; `None` when the daemon reads no gate state.
+    gate_state: Option<GateStateSource>,
     /// The gate runs earlier passes read: the history lists carry only the
     /// newest runs on the machine, so a hold is kept here until it leaves the
     /// window. Locked only inside a pass's blocking task.
@@ -213,6 +222,7 @@ impl Dashboard {
                 pr: pr::PrCache::default(),
                 runs,
                 gate_history: None,
+                gate_state: None,
                 gate_runs: Arc::default(),
             }),
         }
@@ -239,6 +249,17 @@ impl Dashboard {
             inner.gate_history = Some(history);
         } else {
             warn!("dashboard: another holder shares the service; holds are not drawn");
+        }
+        self
+    }
+
+    /// The service reading the gate's live state through `read`, whose claims
+    /// and queued tickets it draws under the sessions that run them.
+    pub(crate) fn with_gate_state(mut self, read: GateStateSource) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.gate_state = Some(read);
+        } else {
+            warn!("dashboard: another holder shares the service; gate rows are not drawn");
         }
         self
     }
@@ -398,6 +419,7 @@ impl Dashboard {
     /// nothing, when no connection watches.
     async fn read_pass(&self, now: DateTime<Utc>) -> bool {
         let listed = listed_sessions(&self.inner.sessions, self.inner.runs.as_deref());
+        let placed = self.placed_gates(&listed, now);
         let jobs = {
             let mut state = lock(&self.inner.state);
             if state.watchers.is_empty() {
@@ -423,8 +445,24 @@ impl Dashboard {
         if state.watchers.is_empty() {
             return false;
         }
-        apply_jobs(&mut state, &listed, done, now);
+        apply_jobs(&mut state, &listed, &placed, done, now);
         true
+    }
+
+    /// Every live gate claim and queued ticket placed under the listed session
+    /// that runs it, none when the daemon reads no gate state.
+    fn placed_gates(&self, listed: &[Listed], now: DateTime<Utc>) -> Vec<Placed> {
+        let Some(state) = self.inner.gate_state.as_ref().and_then(|read| read()) else {
+            return Vec::new();
+        };
+        let owners: Vec<gates::Owner> = listed
+            .iter()
+            .map(|session| gates::Owner {
+                id: session.id.clone(),
+                folders: session.folders.clone(),
+            })
+            .collect();
+        gates::nodes(&state, &owners, now)
     }
 
     /// Read each listed session's worktree folders' commits since local
@@ -788,7 +826,13 @@ fn run_jobs(jobs: Vec<Job>, factory: &ReaderFactory, now: DateTime<Utc>) -> Vec<
 
 /// Put a pass's readings into the cache, rebuild each session's facts, and
 /// keep the session's renewed figures in the day ledger.
-fn apply_jobs(state: &mut State, listed: &[Listed], done: Vec<Job>, now: DateTime<Utc>) {
+fn apply_jobs(
+    state: &mut State,
+    listed: &[Listed],
+    placed: &[Placed],
+    done: Vec<Job>,
+    now: DateTime<Utc>,
+) {
     let today = ledger::local_date(now);
     let mut done: HashMap<String, Job> =
         done.into_iter().map(|job| (job.id.clone(), job)).collect();
@@ -816,7 +860,13 @@ fn apply_jobs(state: &mut State, listed: &[Listed], done: Vec<Job>, now: DateTim
             entry.snapshot = job.snapshot;
         }
         note_status(entry, session);
-        entry.facts = build_facts(session, entry.snapshot.as_ref(), entry.turn_started_at, now);
+        entry.facts = build_facts(
+            session,
+            entry.snapshot.as_ref(),
+            entry.turn_started_at,
+            placed,
+            now,
+        );
         // A transcript not read yet says nothing about what the session spent,
         // so its base is set by the first pass that has a reading.
         if entry.snapshot.is_some() {
@@ -876,8 +926,14 @@ fn build_facts(
     session: &Listed,
     snapshot: Option<&ActivitySnapshot>,
     turn_started_at: Option<DateTime<Utc>>,
+    placed: &[Placed],
     now: DateTime<Utc>,
 ) -> SessionFacts {
+    let gates: Vec<AgentNode> = placed
+        .iter()
+        .filter(|placed| placed.session_id == session.id)
+        .map(|placed| placed.node.clone())
+        .collect();
     let input = NowInput {
         status: session.status,
         status_since: session.status_since,
@@ -887,12 +943,13 @@ fn build_facts(
             .runs
             .iter()
             .find(|run| run.status != DispatchRunStatus::Ended),
+        gates: &gates,
     };
     let mut facts = empty_facts(&session.id);
     facts.now = now_line(&input, now);
     facts.issue = issue_from_branch(&session.branch);
     let Some(snapshot) = snapshot else {
-        facts.agents = session.runs.iter().map(run_node).collect();
+        facts.agents = session.runs.iter().map(run_node).chain(gates).collect();
         return facts;
     };
     let tree = TreeContext {
@@ -902,6 +959,7 @@ fn build_facts(
         now,
     };
     facts.agents = agent_tree(snapshot, &session.runs, &tree);
+    facts.agents.extend(gates);
     facts.context_percent = snapshot
         .context
         .as_ref()
@@ -1412,6 +1470,7 @@ mod tests {
         apply_jobs(
             &mut state,
             std::slice::from_ref(&session),
+            &[],
             vec![job(&session, None)],
             at(0),
         );
@@ -1428,6 +1487,7 @@ mod tests {
         apply_jobs(
             &mut state,
             std::slice::from_ref(&session),
+            &[],
             vec![job(&session, Some(reading))],
             at(0),
         );
@@ -1537,6 +1597,7 @@ mod tests {
                 &listed(SessionStatus::Working),
                 Some(snapshot),
                 None,
+                &[],
                 at(10),
             )
             .stuck
@@ -1572,7 +1633,7 @@ mod tests {
             ..ActivitySnapshot::default()
         };
         for status in [SessionStatus::Stopped, SessionStatus::Error] {
-            let facts = build_facts(&listed(status), Some(&snapshot), None, at(10));
+            let facts = build_facts(&listed(status), Some(&snapshot), None, &[], at(10));
             let states: Vec<AgentState> = facts.agents.iter().map(|node| node.state).collect();
             assert_eq!(
                 states,
@@ -1588,7 +1649,13 @@ mod tests {
             assert_eq!(facts.agents[0].children[0].task, "finished");
             assert_eq!(facts.agents[2].task, "finished");
         }
-        let running = build_facts(&listed(SessionStatus::Idle), Some(&snapshot), None, at(10));
+        let running = build_facts(
+            &listed(SessionStatus::Idle),
+            Some(&snapshot),
+            None,
+            &[],
+            at(10),
+        );
         assert_eq!(running.agents[0].state, AgentState::Running);
         assert_eq!(running.agents[2].state, AgentState::Running);
     }
@@ -1610,7 +1677,7 @@ mod tests {
             ..ActivitySnapshot::default()
         };
 
-        let facts = build_facts(&session, Some(&snapshot), None, at(10));
+        let facts = build_facts(&session, Some(&snapshot), None, &[], at(10));
 
         let kinds: Vec<AgentKind> = facts.agents.iter().map(|node| node.kind).collect();
         assert_eq!(
@@ -1634,7 +1701,7 @@ mod tests {
             DispatchRunStatus::Working,
         )];
 
-        let facts = build_facts(&session, None, None, at(10));
+        let facts = build_facts(&session, None, None, &[], at(10));
 
         assert_eq!(facts.agents.len(), 1, "{:?}", facts.agents);
         assert_eq!(facts.agents[0].key, "dispatch:r1");
@@ -1654,7 +1721,7 @@ mod tests {
             ..ActivitySnapshot::default()
         };
 
-        let facts = build_facts(&session, Some(&snapshot), None, at(10));
+        let facts = build_facts(&session, Some(&snapshot), None, &[], at(10));
 
         assert_eq!(facts.agents[0].state, AgentState::Finished, "rule 1");
         assert_eq!(facts.agents[1].kind, AgentKind::Dispatch);
@@ -1669,7 +1736,7 @@ mod tests {
             "Fix the parser",
             DispatchRunStatus::Stopping,
         )];
-        let facts = build_facts(&stopping, None, None, at(10));
+        let facts = build_facts(&stopping, None, None, &[], at(10));
         assert_eq!(facts.agents[0].task, "stopping");
         assert_eq!(facts.agents[0].state, AgentState::Running);
 
@@ -1679,7 +1746,7 @@ mod tests {
             "Fix the parser",
             DispatchRunStatus::Ended,
         )];
-        let ended_facts = build_facts(&ended, None, None, at(10));
+        let ended_facts = build_facts(&ended, None, None, &[], at(10));
         assert_eq!(ended_facts.agents[0].task, "finished");
         assert_eq!(ended_facts.agents[0].state, AgentState::Finished);
     }

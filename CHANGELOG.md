@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Added
 
+- A session's Dashboard row now lists the gate runs it holds or queues for, and a working session waiting on a gate says so.
 - A dispatch run's row on the Dashboard now shows its own two-hour activity bar.
 - The Dashboard's two-hour track now marks when each session's gate runs held a slot.
 - Opening a session's drawer on the Dashboard now lists its subagents, shells and gates under it, whatever the session is doing.

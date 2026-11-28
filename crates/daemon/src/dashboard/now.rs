@@ -10,7 +10,7 @@
 
 use agent_api::{ActivitySnapshot, OpenCall, SubagentNode};
 use chrono::{DateTime, Utc};
-use protocol::{AgentState, NowKind, NowLine, SessionStatus};
+use protocol::{AgentNode, AgentState, NowKind, NowLine, SessionStatus};
 
 /// The most characters a command keeps on a now line or a node's task.
 pub(crate) const COMMAND_CHARS: usize = 80;
@@ -26,6 +26,9 @@ pub(crate) struct NowInput<'a> {
     pub(crate) snapshot: Option<&'a ActivitySnapshot>,
     /// The session's oldest running linked dispatch run, for rule 3.
     pub(crate) running_run: Option<&'a protocol::DispatchRunSnapshot>,
+    /// The session's gate nodes, its oldest claim first and then its queued
+    /// tickets, for rule 2.
+    pub(crate) gates: &'a [AgentNode],
 }
 
 /// The now line for `input` as of `now`.
@@ -55,9 +58,24 @@ fn idle_line(input: &NowInput<'_>) -> NowLine {
     client_worded(input.status_since)
 }
 
-/// A working session: a running subagent, then a running linked dispatch
-/// run, else its oldest open call, else background work, else thinking.
+/// A working session: a gate it holds or queues for, then a running subagent,
+/// then a running linked dispatch run, else its oldest open call, else
+/// background work, else thinking.
 fn working_line(input: &NowInput<'_>, now: DateTime<Utc>) -> NowLine {
+    if let Some(node) = input
+        .gates
+        .iter()
+        .find(|node| node.state == AgentState::Running)
+    {
+        return gate_line(node);
+    }
+    if let Some(node) = input
+        .gates
+        .iter()
+        .find(|node| node.state == AgentState::Queued)
+    {
+        return gate_line(node);
+    }
     if let Some(node) = input
         .snapshot
         .and_then(|snapshot| first_running(&snapshot.subagents))
@@ -85,6 +103,25 @@ fn working_line(input: &NowInput<'_>, now: DateTime<Utc>) -> NowLine {
         return waiting_on_background(task.started.or(input.status_since));
     }
     thinking(input.status_since)
+}
+
+/// Rule 2 for a session held by a gate, or queued for one.
+fn gate_line(node: &AgentNode) -> NowLine {
+    let mut text = node.name.clone();
+    let kind = if node.state == AgentState::Queued {
+        NowKind::QueuedForGate
+    } else {
+        if !node.task.is_empty() {
+            text.push_str(": ");
+            text.push_str(&node.task);
+        }
+        NowKind::InGate
+    };
+    NowLine {
+        kind,
+        text,
+        since: Some(node.started_at),
+    }
 }
 
 /// Rule 3 for a session waiting on its linked dispatch run's result.
@@ -239,8 +276,49 @@ mod tests {
             background,
             snapshot: Some(snapshot),
             running_run: None,
+            gates: &[],
         };
         now_line(&input, at(10))
+    }
+
+    /// [`line_for`] with `gate` the session's one gate node.
+    fn line_with_gate(
+        status: SessionStatus,
+        snapshot: &ActivitySnapshot,
+        gate: &protocol::AgentNode,
+    ) -> protocol::NowLine {
+        let input = NowInput {
+            status,
+            status_since: Some(at(0)),
+            background: false,
+            snapshot: Some(snapshot),
+            running_run: None,
+            gates: std::slice::from_ref(gate),
+        };
+        now_line(&input, at(10))
+    }
+
+    /// A gate node named `name` with `task` as its command, started at
+    /// `started`.
+    fn gate_node(
+        name: &str,
+        task: &str,
+        state: AgentState,
+        started: DateTime<Utc>,
+    ) -> protocol::AgentNode {
+        protocol::AgentNode {
+            key: "gate:42".to_owned(),
+            kind: protocol::AgentKind::Gate,
+            name: name.to_owned(),
+            task: task.to_owned(),
+            activity: Vec::new(),
+            state,
+            started_at: started,
+            stuck: None,
+            model: None,
+            effort: None,
+            children: Vec::new(),
+        }
     }
 
     /// A linked dispatch run titled `title`, started at `started_at`.
@@ -278,6 +356,7 @@ mod tests {
             background,
             snapshot,
             running_run: Some(run),
+            gates: &[],
         };
         now_line(&input, at(10))
     }
@@ -311,6 +390,56 @@ mod tests {
         let snapshot = ActivitySnapshot::default();
         assert_client_worded(&line_for(SessionStatus::Stopped, false, &snapshot));
         assert_client_worded(&line_for(SessionStatus::Error, true, &snapshot));
+    }
+
+    #[test]
+    fn a_working_session_in_a_gate_reads_its_slot_and_command() {
+        let snapshot = ActivitySnapshot {
+            open_calls: vec![call("Bash", Some("ls"), at(1))],
+            ..ActivitySnapshot::default()
+        };
+        let gate = gate_node(
+            "In gate · heavy 1",
+            "cargo test",
+            AgentState::Running,
+            at(3),
+        );
+
+        let line = line_with_gate(SessionStatus::Working, &snapshot, &gate);
+
+        assert_eq!(line.kind, NowKind::InGate);
+        assert_eq!(line.text, "In gate · heavy 1: cargo test");
+        assert_eq!(line.since, Some(at(3)), "the claim's start");
+    }
+
+    #[test]
+    fn a_working_session_queued_for_a_gate_reads_its_place() {
+        let gate = gate_node(
+            "Queued for gate · #2",
+            "cargo test",
+            AgentState::Queued,
+            at(4),
+        );
+
+        let line = line_with_gate(SessionStatus::Working, &ActivitySnapshot::default(), &gate);
+
+        assert_eq!(line.kind, NowKind::QueuedForGate);
+        assert_eq!(line.text, "Queued for gate · #2");
+        assert_eq!(line.since, Some(at(4)), "the ticket's arrival");
+    }
+
+    #[test]
+    fn an_idle_session_with_a_gate_node_leaves_its_line_to_the_client() {
+        let gate = gate_node(
+            "In gate · heavy 1",
+            "cargo test",
+            AgentState::Running,
+            at(3),
+        );
+
+        let line = line_with_gate(SessionStatus::Idle, &ActivitySnapshot::default(), &gate);
+
+        assert_client_worded(&line);
     }
 
     #[test]
@@ -511,6 +640,7 @@ mod tests {
             background: false,
             snapshot: None,
             running_run: None,
+            gates: &[],
         };
         assert_eq!(now_line(&unread, at(10)).kind, NowKind::Thinking);
     }
@@ -554,6 +684,7 @@ mod tests {
             background: false,
             snapshot: Some(&snapshot),
             running_run: None,
+            gates: &[],
         };
         let first = now_line(&input, at(4));
         let later = now_line(&input, at(4) + Duration::seconds(30));

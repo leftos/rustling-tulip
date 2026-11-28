@@ -607,6 +607,58 @@ mod tests {
         (hub, scratch, script)
     }
 
+    /// [`scripted_hub`] whose Dashboard draws the gate rows `read` gives.
+    fn scripted_hub_with_gate_state(
+        tag: &str,
+        read: crate::dashboard::GateStateSource,
+    ) -> (Hub, ScratchDir, Script) {
+        let (mut hub, scratch) = test_hub(tag);
+        let script = Script::default();
+        hub.dashboard = Dashboard::with_reader_factory(
+            Arc::clone(&hub.sessions),
+            hub.dirs.activity_dir(),
+            crate::paths::day_ledger_file(&hub.dirs),
+            script.factory(),
+            None,
+        )
+        .with_pr_program(crate::dashboard::pr::NO_PROGRAM)
+        .with_gate_state(read);
+        (hub, scratch, script)
+    }
+
+    /// A gate state with one heavy slot 1 held by `claim`, and nothing else.
+    fn gate_state_with_claim(claim: protocol::GateClaim) -> protocol::GateState {
+        protocol::GateState {
+            now: Some(Utc::now()),
+            machine: "TESTBOX".to_owned(),
+            processors: 8,
+            critical: None,
+            queue: Vec::new(),
+            pools: vec![protocol::GatePool {
+                kind: protocol::GateSlotKind::Heavy,
+                count: 2,
+                default: 2,
+                set: None,
+                problem: None,
+                slots: vec![protocol::GateSlot {
+                    index: 1,
+                    name: "gate-heavy-1".to_owned(),
+                    state: protocol::GateSlotState::Busy,
+                    claim: Some(claim),
+                    stale: None,
+                    processes: 0,
+                    last_line: None,
+                    critical: false,
+                    extra: None,
+                }],
+                waiting: Vec::new(),
+            }],
+            remote: None,
+            builders: Vec::new(),
+            covered: Vec::new(),
+        }
+    }
+
     /// A path that is not a repository: the session's detail carries no
     /// work for it.
     const NOT_A_REPO: &str = "C:/work/repo";
@@ -904,6 +956,60 @@ mod tests {
         assert_eq!(hold.activity, None);
         assert_eq!(hold.from, started);
         assert_eq!(hold.to, Some(started + chrono::Duration::seconds(120)));
+    }
+
+    #[tokio::test]
+    async fn a_gate_claim_in_a_session_worktree_reaches_its_facts() {
+        let started = Utc::now() - Duration::from_secs(600);
+        let state = gate_state_with_claim(protocol::GateClaim {
+            pid: Some(42),
+            started: Some(started),
+            cwd: Some("C:/work/s1".to_owned()),
+            command: Some("cargo nextest run".to_owned()),
+            ..protocol::GateClaim::default()
+        });
+        let read: crate::dashboard::GateStateSource = Arc::new(move || Some(state.clone()));
+        let (hub, _scratch, script) = scripted_hub_with_gate_state("dash-gate-row", read);
+        add_session(&hub, &script, "s1", "conv1", 1, "C:/work/s1");
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        let messages = facts_messages(&mut c1);
+        let facts = messages[0]
+            .iter()
+            .find(|facts| facts.session_id == "s1")
+            .expect("s1's facts");
+        let gate = facts
+            .agents
+            .iter()
+            .find(|node| node.kind == AgentKind::Gate)
+            .expect("s1's gate row");
+        assert_eq!(gate.key, "gate:42");
+        assert_eq!(gate.name, "In gate · heavy 1");
+        assert_eq!(gate.task, "cargo nextest run");
+        assert_eq!(gate.started_at, started);
+    }
+
+    #[tokio::test]
+    async fn no_gate_state_draws_no_gate_rows() {
+        let read: crate::dashboard::GateStateSource = Arc::new(|| None);
+        let (hub, _scratch, script) = scripted_hub_with_gate_state("dash-gate-none", read);
+        add_session(&hub, &script, "s1", "conv1", 1, "C:/work/s1");
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        let messages = facts_messages(&mut c1);
+        let facts = messages[0]
+            .iter()
+            .find(|facts| facts.session_id == "s1")
+            .expect("s1's facts");
+        assert!(
+            facts.agents.iter().all(|node| node.kind != AgentKind::Gate),
+            "{:?}",
+            facts.agents
+        );
     }
 
     #[tokio::test]

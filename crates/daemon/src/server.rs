@@ -517,12 +517,14 @@ pub(crate) async fn bind_loopback() -> anyhow::Result<tokio::net::TcpListener> {
 }
 
 /// The Dashboard over `sessions`, its day ledger in the config dir, nesting
-/// the runs of `runs` and drawing the gate holds `gate_history` reads.
+/// the runs of `runs`, drawing the gate holds `gate_history` reads and the
+/// gate rows `gate_state` reads.
 fn dashboard_service(
     sessions: &Arc<SessionRegistry>,
     dirs: &Dirs,
     runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
     gate_history: Option<crate::gate_state::HistorySource>,
+    gate_state: Option<crate::dashboard::GateStateSource>,
 ) -> crate::dashboard::Dashboard {
     let dashboard = crate::dashboard::Dashboard::new(
         Arc::clone(sessions),
@@ -530,10 +532,21 @@ fn dashboard_service(
         crate::paths::day_ledger_file(dirs),
         runs,
     );
-    match gate_history {
+    let dashboard = match gate_history {
         Some(history) => dashboard.with_gate_history(history),
         None => dashboard,
+    };
+    match gate_state {
+        Some(read) => dashboard.with_gate_state(read),
+        None => dashboard,
     }
+}
+
+/// The gate's live state as the Dashboard reads it: the hub's current state,
+/// cloned out of the watch so no borrow outlives the read.
+fn gate_state_source(hub: &crate::gate_state::GateHub) -> crate::dashboard::GateStateSource {
+    let hub = hub.clone();
+    Arc::new(move || (*hub.current()).clone())
 }
 
 /// The approved tailnet devices stored under `dirs`.
@@ -655,6 +668,7 @@ pub async fn run(
         &dirs,
         dispatch_runs.as_ref().map(|hub| Arc::clone(&hub.runs)),
         gate_hub.as_ref().map(crate::gate_state::GateHub::history),
+        gate_hub.as_ref().map(gate_state_source),
     );
     let summarizer = start_summarizer(&state, &dirs, &client_count, &state_events);
     outlets.chat.set_summarizer(Arc::clone(&summarizer));
