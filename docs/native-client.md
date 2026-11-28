@@ -546,6 +546,15 @@ Under a non-manual Sort repos the Repos view shows the sorted order, while the s
 
 Inside a group the line follows the displayed order and the drop moves the dragged container next to the target in the manual order (`RootView::sidebar_drop_message`). Under Manual a drag is unchanged, and with the Active filter on it reorders the full manual list, so hidden repos keep their place.
 
+## Dashboard
+
+The tab's opening, views, rows and drawer are under "Tab layouts"; its settings page is Settings › Dashboard, and its toast wording is under "The app's own toasts". What the daemon sends it is in `docs/architecture.md` (the Dashboard rows of the Task index) and `docs/plans/dashboard.md`, whose unbuilt parts (By repo with its repo lanes, gate holds, the By repo/By status toggle) stay designs.
+
+- **Activity tracks**: a By status row draws a thin two-hour bar (`activity_track.rs` the model, `dashboard_view.rs` the drawing) from `DaemonMessage::ActivityTracks`: working, asking, idle and finished runs, and a hatched gap where the daemon kept no record. The daemon builds it from the status-change logs (`activity/` in `docs/on-disk.md`); a dispatch run draws in its linked session's lane and nests under that session's row.
+- **Drawer**: the recent-work block of a drawer also carries the branch's pull request as one line (`PR #118 · checks passed`, or merged, closed), from `RecentWork.pull_request` (`dashboard_rows.rs`).
+- **Summaries**: a row's running summary comes from the session's summary ring (`docs/on-disk.md` `sessions/<id>/summary.json`). While any connection watches a Dashboard the daemon refreshes a `Working` session's line whenever its last assistant text changed, as a provisional line the next one replaces.
+- **Need-you band**: `dashboard_band_view.rs` draws the band of waiting sessions and counts, but nothing in the product mounts it yet; only the specs switch it on.
+
 ## Settings
 
 The Settings modal's tab list reads General, Notifications, Dashboard, Linear, Worktrees, Remote access, Appearance and App title, then a non-selectable `Agents` group row and one tab per agent the daemon lists, in the daemon's order, each labelled with the descriptor's label (selector `settings-tab-{tag}`). The group row is a label only: no page, click, hover or keyboard stop. With no agents listed (disconnected) there is no `Agents` row and no agent tab.
