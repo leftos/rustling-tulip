@@ -5,7 +5,6 @@
 ## Session status and screen reading
 
 - [ ] RT-74 Steadier screen-based status: hysteresis, rule files, agent process detection
-- [ ] RT-2111 Keep a detached script's question waiting when a UserPromptSubmit arrives with no typed prompt
 - [ ] RT-193 Make SpawnArgs' hook settings a constructor argument, not a comment-enforced None
 - [ ] RT-206 Reject a leading hyphen in a hook-reported conversation id
 - [ ] RT-210 Match Claude Code's hook matcher semantics in the fake CLI
@@ -15,22 +14,16 @@
 - [ ] RT-767 Work through the held turn end's leftover cases
 - [ ] RT-866 Log the remaining status writers under status_trace
 - [ ] RT-954 Read a screen's rows once per status check instead of once per reader
-- [ ] RT-2112 Read a /resume or /branch SessionEnd as the agent running on, not exiting
-- [ ] RT-2118 Move a user-hooks shell's conversation pin across /clear and /resume
-- [ ] RT-2142 Keep a /resume's SessionEnd from ending the agent in its shell
 - [ ] RT-2178 Feed the OSC title watcher and the login screen from the lossless output tap
-- [ ] RT-2179 Keep a session's background flag across a subagent prompt that follows its Idle
 - [ ] RT-2232 Recapture cui screen fixtures for every surface since 2.1.307
+- [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
 
 ## Updates and installer
 
-- [ ] RT-457 Close a running native client before the installer replaces it
+- [ ] RT-457 Close a running native client before the installer replaces it · release vNext
 - [ ] RT-585 Look for the installed tracer in the folder the installer uses
-- [ ] RT-592 Stop apply-update failing on a bridge or second client that outlives the daemon stop
-- [ ] RT-593 Time out a stalled update download instead of the whole transfer
 - [ ] RT-594 Make the Check for updates toggle stop in-flight work and schedule a check when turned on
-- [ ] RT-595 Relaunch the client and record the result when an update fails before apply-update writes it
-- [ ] RT-596 Hold the update lock across the installer's staging steps
+- [ ] RT-596 Hold the update lock across the installer's staging steps · release vNext
 - [ ] RT-676 Let a manual install over a running client finish when the close dialog takes over 30 s
 - [ ] RT-718 Let Tab reach Settings' Restart to update button
 - [ ] RT-719 Keep Check now and its status line consistent with a ready update, and keep unconfirmed Settings edits on a restart quit
@@ -38,7 +31,6 @@
 - [ ] RT-1033 macOS updates: unpack the update in the background download step, not on Restart
 - [ ] RT-1034 macOS updates: serialize update starts with a lock the client and apply-update both take
 - [ ] RT-1035 macOS updates: tell a standard user in /Applications what can work, not to move the app
-- [ ] RT-1332 Relaunch the app when an update loses the update lock
 - [ ] RT-1333 Keep a second installer from clearing the first one's staged files
 - [ ] RT-1336 Keep one process list and one update mutex in the daemon
 - [ ] RT-1337 Release a host's update guard when its installer never stops the daemon
@@ -57,9 +49,15 @@
 - [ ] RT-1414 Let the live remote-update refusal specs pass on an elevated run
 - [ ] RT-1416 Check the host-update sandbox switch before the daemon's startup work
 - [ ] RT-1431 Clear a host update in flight when apply-update cannot stop the daemon
-- [ ] RT-1432 Start the new daemon after an update even if the relaunched app crashes
 - [ ] RT-1456 Stop apply-update logging a failed .staging removal on every update
 - [ ] RT-1599 Show one toast when a manual update check meets the end of a remote-update countdown
+- [ ] RT-2285 Keep the installer from deleting .staging after an apply-update that lost the update mutex
+- [ ] RT-2286 Retire a stray old-build daemon after a successful update with no client relaunched
+- [ ] RT-2287 Tell a remote update requester the outcome when apply-update never stopped the daemon
+- [ ] RT-2288 Refuse to start a daemon from the native client while an update runs from .staging
+- [ ] RT-2289 Make the update mutex exclude updaters in other Windows sessions
+- [ ] RT-2292 Accept an older daemon in apply-update's handshake wait, and word its give-up line by what follows
+- [ ] RT-2294 Record and relaunch when the installer aborts before apply-update runs · release vNext
 
 ## Session lifecycle and daemon CLI
 
@@ -468,7 +466,7 @@
 - [ ] RT-109 PW.10: Phone chat above the status line over the chat mirror
 - [ ] RT-112 PW.13: Accounts screen on the phone
 - [ ] RT-363 iPhone PWA MVP: install, pair, Home, session screen, push and badge
-  - [/] RT-369 PW.8: Install guide and hand checklist on the iPhone · release vNext+1
+  - [/] RT-369 PW.8: Install guide and hand checklist on the iPhone
 - [ ] RT-881 Compare ghostty-web with xterm.js for the phone's full terminal
 - [ ] RT-1268 Bring the phone's chat to the desktop's: Compact fold, Summary, stacked cards
 - [ ] RT-1379 Check the phone's Home row fits 'Working in the background' at 375 px
@@ -498,21 +496,18 @@
 - [ ] RT-1969 Show no Linear card on Ctrl for an identifier that moved from under the pointer
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
-- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext+1
-  - [ ] RT-501 Draw the repo lanes, the default view (DB.24)
-  - [ ] RT-502 Switch between By repo and By status, remembered per client (DB.25)
-  - [ ] RT-488 Show gate holds and queue places under the session that runs them (DB.8)
+- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries
+  - [ ] RT-501 Draw the repo lanes, the default view (DB.24) · release vNext
+  - [ ] RT-502 Switch between By repo and By status, remembered per client (DB.25) · release vNext
   - [ ] RT-528 Count a session's recent work from where its branch stood at start, not by commit time
   - [ ] RT-529 Polish the Dashboard rows: the cut Agents summary and the first-frame column flicker
-  - [ ] RT-732 Send gate holds in the Dashboard's activity tracks
-  - [ ] RT-733 Draw a dispatch run's activity track under its Dashboard row
-  - [ ] RT-734 Show the Linear column in the Dashboard drawer
-  - [ ] RT-735 Show each session's Linear issue state and title from the Linear client
-  - [ ] RT-736 Count issues Done and release progress in the Dashboard header
+  - [ ] RT-734 Show the Linear column in the Dashboard drawer · release vNext
+  - [ ] RT-735 Show each session's Linear issue state and title from the Linear client · release vNext
+  - [ ] RT-736 Count issues Done and release progress in the Dashboard header · release vNext
   - [ ] RT-737 Add the accounts card and Questions to the need-you band
   - [ ] RT-738 Add Questions, Next up and the No live agent table to the repo lanes
   - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md
-  - [ ] RT-789 Draw nested agent rows under an open Dashboard drawer
+  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
 - [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired
@@ -547,6 +542,8 @@
 - [ ] RT-1509 Nest a dispatch run under its session by the live-run file's session id (DB.21)
 - [ ] RT-1574 Keep a finished dispatch run's Dashboard node and track while its session's turn lasts
 - [ ] RT-2137 Key the Dashboard's rows and ask answers by host and session
+- [ ] RT-2290 Count an open drawer in the Dashboard's row indices so a queue chip scrolls to its row
+- [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50
 
 ## Repos, workspaces and worktrees
 
@@ -792,7 +789,7 @@
 - [agent-cli.md](agent-cli.md) — RT-53
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
-- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-488, RT-501, RT-502, RT-721, RT-732, RT-733, RT-734, RT-735, RT-736, RT-737, RT-738, RT-739, RT-779, RT-789, RT-1509, RT-1574
+- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-501, RT-502, RT-721, RT-734, RT-735, RT-736, RT-737, RT-738, RT-739, RT-779, RT-1509, RT-1574, RT-2284
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
