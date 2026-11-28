@@ -602,6 +602,24 @@ fn a_link_fetch_tries_the_next_reading_after_a_missing_file(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_remote_file_name_with_spaces_is_fetched_after_its_split_path(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+
+    click_link(&mut h, r"see C:\wt\x\docs\My Notes.txt now", 4);
+    let first = one_fetch(&mut h, "docs/My");
+    h.host(&saved_remote()).send(missing(&first, "docs/My"));
+    let second = one_fetch(&mut h, "docs/My Notes.txt now");
+    h.host(&saved_remote())
+        .send(missing(&second, "docs/My Notes.txt now"));
+    let third = one_fetch(&mut h, "docs/My Notes.txt");
+    stream_on(&mut h, &saved_remote(), &third, b"notes", b"\n");
+
+    let saved = root.join(HOST).join("r1").join("docs").join("My Notes.txt");
+    assert_eq!(h.opened(), [Opened::DefaultApp(saved)]);
+}
+
+#[gpui::test]
 fn a_link_fetch_with_a_line_opens_in_vscode_at_the_line(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, root) = linked(cx, &dir);

@@ -126,17 +126,36 @@ fn viewer_verdict(action: &OpenAction) -> std::io::Result<Verdict> {
 }
 
 /// `link` with the first reading of each of its spaced readings, in their
-/// order, then each one's `?query`/`#fragment` cut, in front of its own
+/// order, then each one's `?query`/`#fragment` cut, around its own
 /// candidates: a remote pane cannot check them before the click, so the
-/// host's probe tries them first.
+/// host's probe tries those [`spaced_goes_first`] picks first and the rest
+/// after the link's own, each group in that same order.
 fn with_spaced_first(link: &TerminalLink) -> TerminalLink {
     let mut link = link.clone();
-    let spaced: Vec<TerminalLinkCandidate> = crate::links::spaced_candidates(&link.spaced)
+    let (first, after): (Vec<_>, Vec<_>) = crate::links::spaced_candidates(&link.spaced)
         .into_iter()
-        .map(|(_, candidate)| candidate)
-        .collect();
-    link.candidates.splice(0..0, spaced);
+        .partition(|(index, _)| {
+            link.spaced
+                .get(*index)
+                .is_some_and(|reading| spaced_goes_first(&reading.target))
+        });
+    let unpaired = |pairs: Vec<(usize, TerminalLinkCandidate)>| {
+        pairs.into_iter().map(|(_, candidate)| candidate)
+    };
+    link.candidates.splice(0..0, unpaired(first));
+    link.candidates.extend(unpaired(after));
     link
+}
+
+/// Whether a spaced reading whose target is `target` goes ahead of the
+/// link's own candidates on a remote pane: it holds no space, or its last
+/// word holds a `\` or `/`. A reading ending on a plain word may be prose,
+/// so the host tries it only after the link as written.
+fn spaced_goes_first(target: &str) -> bool {
+    target
+        .rsplit(' ')
+        .next()
+        .is_none_or(|word| word == target || word.contains(['\\', '/']))
 }
 
 /// The file `action` opens.
@@ -967,5 +986,32 @@ impl RootView {
                 .children(buttons),
         );
         Some(backdrop("run-confirm-dialog", panel, &theme(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spaced_goes_first;
+
+    #[test]
+    fn a_reading_ending_on_a_path_word_goes_first() {
+        assert!(spaced_goes_first(r"C:\Program Files\x.txt"));
+    }
+
+    #[test]
+    fn a_reading_without_a_space_goes_first() {
+        assert!(spaced_goes_first(r"C:\a\b.txt"));
+    }
+
+    #[test]
+    fn a_file_name_with_spaces_goes_after() {
+        assert!(!spaced_goes_first(
+            r"C:\Users\lefto\Videos\SFO LCL Fam Video Draft 1 (levelled).mp4"
+        ));
+    }
+
+    #[test]
+    fn a_reading_ending_on_prose_goes_after() {
+        assert!(!spaced_goes_first("src/main.rs:12:3 here"));
     }
 }
