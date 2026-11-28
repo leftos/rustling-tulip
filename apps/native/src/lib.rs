@@ -28,6 +28,7 @@ mod chat_tail;
 mod chat_view;
 mod cleanup_failed;
 mod cleanup_failed_view;
+pub mod clipboard;
 #[cfg_attr(
     not(any(test, windows)),
     expect(

@@ -2020,6 +2020,106 @@ mod driven {
         assert_out_of_the_way(smoke.hwnd);
     }
 
+    /// The path the link-tip spec's shell makes and prints.
+    const LINK_PATH: &str = "docs/rt-link-tip-smoke-notes.md";
+
+    /// Makes [`LINK_PATH`] under `pane`'s shell folder and prints it on
+    /// enough rows to fill the pane, then waits for the line after them: the
+    /// pane's middle row then holds the path from its first column.
+    fn print_link_rows(driver: &mut Driver, pane: &str) {
+        let file = LINK_PATH.replace('/', "\\");
+        // The caret keeps the typed line from holding the marker it waits for.
+        let line = format!(
+            "mkdir docs 2>nul & type nul > {file} & (for /l %i in (1,1,200) do @echo {LINK_PATH}) & echo rt-link-^done"
+        );
+        driver.ok("type_text", &json!({ "text": line }));
+        driver.wait(
+            &json!({"pane_text": {"pane": pane, "contains": "rt-link-^done"}}),
+            "the typed command in the pane",
+        );
+        driver.ok("key", &json!({"keys": "enter"}));
+        driver.wait(
+            &json!({"pane_text": {"pane": pane, "contains": "rt-link-done"}}),
+            "the line after the printed paths",
+        );
+    }
+
+    /// Waits until `pane`'s link tip is painted (`shown`) or gone, failing
+    /// the spec after [`DRIVER_TIMEOUT`].
+    fn wait_link_tip(driver: &mut Driver, pane: &str, shown: bool, what: &str) {
+        let prefix = format!("pane-link-tip-{pane}=");
+        let deadline = Instant::now() + DRIVER_TIMEOUT;
+        loop {
+            let found = driver.ok("find", &json!({ "prefix": prefix }));
+            if found.as_array().is_some_and(|rows| !rows.is_empty()) == shown {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: the link tip is {} after {DRIVER_TIMEOUT:?}: {found}",
+                if shown { "absent" } else { "still shown" }
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    #[ignore = "smoke: run via .\\rt.ps1 native-smoke"]
+    fn smoke_driver_move_with_ctrl_shows_the_link_tip() {
+        let (smoke, mut driver) = open_driven("smoke-driver-link-tip");
+        let pane = driver.ok("state", &json!({}))["panes"][0]["id"]
+            .as_str()
+            .expect("the shell's pane")
+            .to_owned();
+        driver.ok(
+            "action",
+            &json!({"name": "focus_pane", "args": {"id": pane}}),
+        );
+        let dir = smoke
+            .daemon
+            .dir()
+            .file_name()
+            .expect("the scratch dir's name")
+            .to_string_lossy()
+            .into_owned();
+        driver.wait(
+            &json!({"pane_text": {"pane": pane, "contains": dir}}),
+            "the shell's prompt",
+        );
+        print_link_rows(&mut driver, &pane);
+        let grid = driver.element(&format!("pane-grid-{pane}"))["bounds"].clone();
+        let bound = |key: &str| grid[key].as_f64().expect("a bound");
+        let row = bound("y") + bound("h") / 2.0;
+        // A few cells into the path, and the empty right end of its row.
+        let on = json!({"x": bound("x") + 60.0, "y": row});
+        let away = json!({"x": bound("x") + bound("w") - 30.0, "y": row});
+
+        let held_on = json!({"x": on["x"], "y": row, "modifiers": {"control": true}});
+        let moved = driver.ok("move", &held_on);
+        assert_eq!(moved["dispatched"], json!(true), "{moved}");
+        wait_link_tip(&mut driver, &pane, true, "a move holding Ctrl");
+        driver.ok("release", &json!({}));
+        driver.ok("move", &away);
+        driver.ok("move", &on);
+        wait_link_tip(&mut driver, &pane, false, "a plain move after release");
+
+        assert_eq!(
+            driver.ok("key", &json!({"keys": "ctrl"})),
+            json!({"held": "ctrl"})
+        );
+        driver.ok("move", &away);
+        driver.ok("move", &on);
+        wait_link_tip(
+            &mut driver,
+            &pane,
+            true,
+            "a posted move while key holds Ctrl",
+        );
+        driver.ok("release", &json!({}));
+        wait_link_tip(&mut driver, &pane, false, "release");
+        assert_out_of_the_way(smoke.hwnd);
+    }
+
     #[test]
     #[ignore = "smoke: run via .\\rt.ps1 native-smoke"]
     fn smoke_driver_right_click_opens_a_menu() {

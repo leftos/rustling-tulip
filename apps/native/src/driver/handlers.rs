@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::RootView;
+use crate::clipboard;
 use crate::connection_picker::THIS_PC;
 use crate::driver::pointer;
 use crate::driver::protocol::{
@@ -46,6 +47,41 @@ const PASTE_KEYSTROKE: &str = if cfg!(any(target_os = "macos", target_os = "ios"
 const ACTIONS_HINT: &str = "actions: open_settings, new_shell, open_spawn, toggle_sidebar, \
                             select_tab, focus_pane, show_activity, set_hover, add_repo";
 
+/// The modifier keys the driver holds down now: set by a `move` with
+/// modifiers and by a `key` naming only modifiers, let go by `release` and
+/// by a `click` with modifiers; none until then.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HeldModifiers(pub Modifiers);
+
+impl gpui::Global for HeldModifiers {}
+
+/// Holds `modifiers`: writes them into the UI thread's key state, so posted
+/// input carries them, dispatches the modifier change in-process, and
+/// records them as the ones held.
+///
+/// # Errors
+///
+/// The `refused` reply naming why the key state could not be written.
+fn hold(
+    request: &Request,
+    modifiers: Modifiers,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<(), Reply> {
+    pointer::set_thread_modifiers(modifiers)
+        .map_err(|reason| request.fail(ErrorCode::Refused, reason))?;
+    let capslock = window.capslock();
+    window.dispatch_event(
+        PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+            modifiers,
+            capslock,
+        }),
+        cx,
+    );
+    cx.set_global(HeldModifiers(modifiers));
+    Ok(())
+}
+
 /// Answers `request` against `root` and `window`, the window it draws in.
 pub fn handle(
     request: &Request,
@@ -60,6 +96,10 @@ pub fn handle(
         "key" => key(request, window, cx),
         "type_text" => type_text(request, window, cx),
         "paste" => paste(request, window, cx),
+        "release" => {
+            hold(request, Modifiers::none(), window, cx).map(|()| json!({ "released": true }))
+        }
+        "clipboard" => Ok(json!({ "text": clipboard::read(cx).and_then(|item| item.text()) })),
         "pane_text" => pane_text(request, root.read(cx), cx),
         "panic" => panic_on_request(),
         "action" => action(request, root, window, cx),
@@ -164,9 +204,15 @@ fn bad_params(request: &Request, refused: ParamError) -> Reply {
     )
 }
 
-/// Presses the one keystroke the params name.
+/// Presses the one keystroke the params name; keys naming only modifiers
+/// (`ctrl`, `ctrl-shift`) hold them instead, pressing no key, until
+/// `release`.
 fn key(request: &Request, window: &mut Window, cx: &mut App) -> Result<Value, Reply> {
     let params: KeyParams = request.params()?;
+    if let Some(modifiers) = params.held_modifiers() {
+        hold(request, modifiers, window, cx)?;
+        return Ok(json!({ "held": params.keys }));
+    }
     let stroke = params
         .keystroke()
         .map_err(|refused| bad_params(request, refused))?;
@@ -212,7 +258,8 @@ fn type_text(request: &Request, window: &mut Window, cx: &mut App) -> Result<Val
 
 /// Pastes the params' text into what holds focus, the way a user's paste
 /// shortcut does: the clipboard carries the text while the keystroke is
-/// dispatched, and is put back as it was afterwards.
+/// dispatched, and is put back as it was afterwards. A driven run's
+/// clipboard is in-process, so the desktop's is never touched.
 fn paste(request: &Request, window: &mut Window, cx: &mut App) -> Result<Value, Reply> {
     let params: PasteParams = request.params()?;
     if params.text.is_empty() {
@@ -224,11 +271,11 @@ fn paste(request: &Request, window: &mut Window, cx: &mut App) -> Result<Value, 
             format!("{PASTE_KEYSTROKE} is not a keystroke"),
         )
     })?;
-    let kept = cx.read_from_clipboard();
-    cx.write_to_clipboard(ClipboardItem::new_string(params.text.clone()));
+    let kept = clipboard::read(cx);
+    clipboard::write(cx, ClipboardItem::new_string(params.text.clone()));
     window.dispatch_keystroke(stroke, cx);
     if let Some(kept) = kept {
-        cx.write_to_clipboard(kept);
+        clipboard::write(cx, kept);
     }
     Ok(json!({ "pasted": params.text.chars().count() }))
 }
@@ -317,11 +364,11 @@ pub fn wait_read(
     }
 }
 
-/// What a `move`, `drag` or `wheel` carrying `modifiers` is refused with:
-/// they are posted, and gpui reads modifiers from the keyboard's state,
-/// which a posted message cannot set; only `click` dispatches in-process
-/// and takes them.
-const MODIFIERS_HINT: &str = "only click takes modifiers: move, drag and wheel are posted, and posted input cannot carry them";
+/// What a `drag` or `wheel` carrying `modifiers` is refused with: they are
+/// posted, and gpui reads modifiers from the keyboard's state, which a
+/// posted message cannot set; only `click` and `move` dispatch in-process
+/// and take them.
+const MODIFIERS_HINT: &str = "only click and move take modifiers: drag and wheel are posted, and posted input cannot carry them";
 
 /// The most names a `not_found` hint lists.
 const NEAR_NAMES: usize = 10;
@@ -508,6 +555,11 @@ fn click(request: &Request, window: &mut Window, cx: &mut App) -> Result<Value, 
     let at = resolve(request, &target, window, cx)?;
     if let Some(modifiers) = params.modifiers {
         dispatch_click(at, (button, count), modifiers.to_gpui(), window, cx);
+        // The click let every modifier go: so does the thread's key state,
+        // before the move below is posted.
+        pointer::set_thread_modifiers(Modifiers::none())
+            .map_err(|reason| request.fail(ErrorCode::Refused, reason))?;
+        cx.set_global(HeldModifiers(Modifiers::none()));
         // The Win32 layer keeps its own pointer position, which only a real
         // move updates: post one to the click point so a later posted move
         // is not dropped as a move to where the pointer already is. A window
@@ -527,14 +579,33 @@ fn click(request: &Request, window: &mut Window, cx: &mut App) -> Result<Value, 
     Ok(json!({ "at": point(at) }))
 }
 
-/// Moves the pointer to the params' target.
-fn move_to(request: &Request, window: &Window, cx: &App) -> Result<Value, Reply> {
+/// Moves the pointer to the params' target: posted, or dispatched
+/// in-process when the params hold modifiers, which stay held afterwards.
+fn move_to(request: &Request, window: &mut Window, cx: &mut App) -> Result<Value, Reply> {
     let params: MoveParams = request.params()?;
     let target = params
         .target()
         .map_err(|refused| bad_params(request, refused))?;
-    refuse_modifiers(request)?;
     let at = resolve(request, &target, window, cx)?;
+    if let Some(modifiers) = params.modifiers {
+        let modifiers = modifiers.to_gpui();
+        hold(request, modifiers, window, cx)?;
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: gpui::point(gpui::px(at.0), gpui::px(at.1)),
+                pressed_button: None,
+                modifiers,
+            }),
+            cx,
+        );
+        // As a click with modifiers does: a real move keeps the Win32
+        // layer's pointer position, so a later posted move is not dropped.
+        if let Ok(address) = pointer::window_address(window) {
+            let client = pointer::physical(at, window.scale_factor());
+            post(request, address, &pointer::move_messages(client))?;
+        }
+        return Ok(json!({ "at": point(at), "dispatched": true }));
+    }
     let (address, scale) = posting_window(request, window)?;
     post(
         request,

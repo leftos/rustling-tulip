@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Every method a request may name, sorted.
-pub const METHODS: [&str; 16] = [
+pub const METHODS: [&str; 18] = [
     "action",
     "cancel",
     "click",
+    "clipboard",
     "drag",
     "find",
     "key",
@@ -24,6 +25,7 @@ pub const METHODS: [&str; 16] = [
     "panic",
     "paste",
     "ping",
+    "release",
     "screenshot",
     "state",
     "type_text",
@@ -362,8 +364,10 @@ impl ClickParams {
     }
 }
 
-/// `move`'s params: the target. `modifiers` is read only to refuse the
-/// request.
+/// `move`'s params: the target and the modifier keys it holds. A move with
+/// `modifiers` is dispatched in-process, since posted input cannot carry
+/// them, and leaves them held until `release` or a click with modifiers;
+/// `null` reads as none given.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveParams {
@@ -374,7 +378,7 @@ pub struct MoveParams {
     #[serde(default)]
     pub element: Option<String>,
     #[serde(default)]
-    pub modifiers: Option<Value>,
+    pub modifiers: Option<ClickModifiers>,
 }
 
 impl MoveParams {
@@ -500,6 +504,42 @@ pub struct KeyParams {
 }
 
 impl KeyParams {
+    /// The modifiers `keys` holds when it names only modifiers, one token
+    /// whose every `-`-separated part, in any case, is a modifier's name
+    /// (`ctrl`, `CTRL-Shift`, `secondary`); `None` when any part is a key
+    /// or is empty (`ctrl-a`, `a`, `ctrl-`) or `keys` is not one token.
+    #[must_use]
+    pub fn held_modifiers(&self) -> Option<gpui::Modifiers> {
+        let tokens: Vec<&str> = self.keys.split_whitespace().collect();
+        let [token] = tokens.as_slice() else {
+            return None;
+        };
+        let mut held = gpui::Modifiers::none();
+        // `secondary` is the platform's own: Cmd on macOS, Ctrl elsewhere.
+        let secondary = if cfg!(target_os = "macos") {
+            "platform"
+        } else {
+            "control"
+        };
+        for part in token.split('-') {
+            let part = part.to_ascii_lowercase();
+            let name = if part == "secondary" {
+                secondary
+            } else {
+                part.as_str()
+            };
+            match name {
+                "ctrl" | "control" => held.control = true,
+                "shift" => held.shift = true,
+                "alt" => held.alt = true,
+                "cmd" | "win" | "super" | "platform" => held.platform = true,
+                "fn" | "function" => held.function = true,
+                _ => return None,
+            }
+        }
+        Some(held)
+    }
+
     /// The keystroke `keys` names.
     ///
     /// # Errors
@@ -600,13 +640,46 @@ mod tests {
                 "error": {
                     "code": "unknown_method",
                     "message": "unknown method: nope",
-                    "hint": "methods: action, cancel, click, drag, find, key, move, pane_text, panic, paste, ping, screenshot, state, type_text, wait_for, wheel",
+                    "hint": "methods: action, cancel, click, clipboard, drag, find, key, move, pane_text, panic, paste, ping, release, screenshot, state, type_text, wait_for, wheel",
                 },
             })
         );
         let text = serde_json::to_string(&reply).expect("encodes");
         let back: Reply = serde_json::from_str(&text).expect("decodes");
         assert_eq!(back, reply);
+    }
+
+    #[test]
+    fn held_modifiers_reads_a_keys_made_only_of_modifiers() {
+        let held = |keys: &str| {
+            KeyParams {
+                keys: keys.to_owned(),
+            }
+            .held_modifiers()
+        };
+        let control = gpui::Modifiers {
+            control: true,
+            ..gpui::Modifiers::none()
+        };
+        assert_eq!(held("ctrl"), Some(control));
+        assert_eq!(
+            held("CTRL-Shift"),
+            Some(gpui::Modifiers {
+                shift: true,
+                ..control
+            })
+        );
+        let secondary = if cfg!(target_os = "macos") {
+            gpui::Modifiers {
+                platform: true,
+                ..gpui::Modifiers::none()
+            }
+        } else {
+            control
+        };
+        assert_eq!(held("secondary"), Some(secondary));
+        assert_eq!(held("ctrl-a"), None);
+        assert_eq!(held("a"), None);
     }
 
     #[test]

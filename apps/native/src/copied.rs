@@ -103,7 +103,7 @@ impl RootView {
     /// client makes goes through here: the terminal's selection and the
     /// program's OSC 52 stores alike.
     pub(crate) fn copy_to_clipboard(&mut self, text: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        crate::clipboard::write(cx, ClipboardItem::new_string(text.to_owned()));
         if !text.is_empty() {
             self.copy_chip.show(text.chars().count(), (self.now)());
             self.schedule_chip_expiry(cx);

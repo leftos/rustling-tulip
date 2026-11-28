@@ -791,8 +791,7 @@ impl PhoneRoot {
         let (Some(pane), Some(session_id)) = (pane, session_id) else {
             return;
         };
-        let text = cx
-            .read_from_clipboard()
+        let text = crate::clipboard::read(cx)
             .as_ref()
             .and_then(ClipboardItem::text)
             .filter(|text| !text.is_empty());

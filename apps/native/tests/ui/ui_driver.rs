@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Capslock, Modifiers, ModifiersChangedEvent, PlatformInput, TestAppContext};
 use protocol::ClientMessage;
+use rustling_tulip_native::clipboard;
 use rustling_tulip_native::driver::handlers::{handle, wait_read};
 use rustling_tulip_native::driver::protocol::{ErrorCode, Failure, Outcome, Reply, Request};
 use rustling_tulip_native::driver::wait::parse_predicate;
@@ -117,14 +118,14 @@ fn driver_unknown_method_lists_methods(cx: &mut TestAppContext) {
     assert_eq!(
         failed.hint.as_deref(),
         Some(
-            "methods: action, cancel, click, drag, find, key, move, pane_text, panic, paste, ping, screenshot, \
-             state, type_text, wait_for, wheel"
+            "methods: action, cancel, click, clipboard, drag, find, key, move, pane_text, panic, paste, ping, \
+             release, screenshot, state, type_text, wait_for, wheel"
         )
     );
 }
 
-/// What a move, drag or wheel request with `modifiers` is refused with.
-const MODIFIERS_HINT: &str = "only click takes modifiers: move, drag and wheel are posted, and posted input cannot carry them";
+/// What a drag or wheel request with `modifiers` is refused with.
+const MODIFIERS_HINT: &str = "only click and move take modifiers: drag and wheel are posted, and posted input cannot carry them";
 
 #[gpui::test]
 fn driver_pointer_with_modifiers_is_refused(cx: &mut TestAppContext) {
@@ -133,10 +134,6 @@ fn driver_pointer_with_modifiers_is_refused(cx: &mut TestAppContext) {
     let row = json!({"element": "container-repo:r1"});
 
     for (method, params) in [
-        (
-            "move",
-            json!({"element": "container-repo:r1", "modifiers": {"shift": true}}),
-        ),
         (
             "wheel",
             json!({"element": "container-repo:r1", "notches": 1, "modifiers": {"shift": true}}),
@@ -154,6 +151,16 @@ fn driver_pointer_with_modifiers_is_refused(cx: &mut TestAppContext) {
             "{method} {params}"
         );
     }
+    let moved = result(
+        &mut h,
+        "move",
+        json!({"element": "container-repo:r1", "modifiers": {"shift": true}}),
+    );
+    assert_eq!(
+        moved["dispatched"],
+        json!(true),
+        "move takes modifiers: {moved}"
+    );
 }
 
 /// A shell session whose folder is `dir`, alone in pane `p1`, its scrollback
@@ -245,6 +252,85 @@ fn driver_click_with_an_unknown_modifier_is_bad_params(cx: &mut TestAppContext) 
         let failed = failure(&mut h, "click", params.clone());
         assert_eq!(failed.code, ErrorCode::BadParams, "{params}");
     }
+}
+
+#[gpui::test]
+fn driver_move_with_ctrl_underlines_the_link_under_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _file) = notes_link(cx, &dir);
+
+    let on = h.cell_center("p1", 9, 0);
+    let (x, y) = (f32::from(on.x), f32::from(on.y));
+    let reply = result(
+        &mut h,
+        "move",
+        json!({"x": x, "y": y, "modifiers": {"control": true}}),
+    );
+    assert_eq!(reply["dispatched"], json!(true), "{reply}");
+    assert_eq!(
+        h.hovered_link("p1").as_deref(),
+        Some("docs/notes.md"),
+        "Ctrl+hover underlines the path"
+    );
+}
+
+#[gpui::test]
+fn driver_key_ctrl_holds_control_without_typing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _file) = notes_link(cx, &dir);
+
+    assert_eq!(
+        result(&mut h, "key", json!({"keys": "ctrl"})),
+        json!({"held": "ctrl"})
+    );
+    assert!(
+        h.sent_input("s1").is_empty(),
+        "holding Ctrl types nothing: {:?}",
+        String::from_utf8_lossy(&h.sent_input("s1"))
+    );
+    // gpui's Windows layer reads a posted move's modifiers from the UI
+    // thread's key state, which `key` writes; the test platform has no such
+    // state, so the move here carries the modifiers the window holds.
+    let on = h.cell_center("p1", 9, 0);
+    let held = h.cx.update(|window, _| window.modifiers());
+    h.cx.simulate_mouse_move(on, None, held);
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.hovered_link("p1").as_deref(),
+        Some("docs/notes.md"),
+        "link mode is on while Ctrl is held"
+    );
+
+    assert_eq!(
+        result(&mut h, "release", json!({})),
+        json!({"released": true})
+    );
+    assert_eq!(h.hovered_link("p1"), None, "release turns link mode off");
+}
+
+#[gpui::test]
+fn driver_clipboard_holds_a_driven_copy(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _file) = notes_link(cx, &dir);
+    // As `driver::endpoint::start` does in a driven run.
+    h.cx.update(|_, cx| clipboard::use_in_process(cx));
+
+    let at = |h: &mut Harness<'_>, col: usize, dx: f32| {
+        let centre = h.cell_center("p1", col, 0);
+        gpui::point(centre.x + gpui::px(dx), centre.y)
+    };
+    let (from, to) = (at(&mut h, 0, -2.0), at(&mut h, 4, 2.0));
+    h.drag(from, to, [Modifiers::none(); 2]);
+
+    assert_eq!(
+        result(&mut h, "clipboard", json!({})),
+        json!({"text": "wrote"})
+    );
+    assert_eq!(
+        h.clipboard(),
+        None,
+        "the test platform's clipboard holds nothing"
+    );
 }
 
 #[gpui::test]

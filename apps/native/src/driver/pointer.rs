@@ -215,6 +215,54 @@ pub fn post(address: usize, messages: &[Posted]) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes `modifiers` into the calling thread's key state, as gpui's
+/// Windows layer reads it for every message it handles (Ctrl, Alt, Shift,
+/// and either Windows key for platform), so posted input carries them: each
+/// key held reads down, each other one up. The function key has no state
+/// there.
+///
+/// # Errors
+///
+/// When Windows will not read or write the thread's key state, and why.
+#[cfg(windows)]
+pub fn set_thread_modifiers(modifiers: gpui::Modifiers) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    };
+
+    /// A key's state byte while it is down.
+    const DOWN: u8 = 0x80;
+    let mut state = [0u8; 256];
+    // SAFETY: reads this thread's own key state into a local of the size it
+    // takes.
+    unsafe { GetKeyboardState(&mut state) }.map_err(|err| format!("GetKeyboardState: {err}"))?;
+    let keys = [
+        (VK_CONTROL, modifiers.control),
+        (VK_MENU, modifiers.alt),
+        (VK_SHIFT, modifiers.shift),
+        (VK_LWIN, modifiers.platform),
+        (VK_RWIN, modifiers.platform),
+    ];
+    for (key, down) in keys {
+        if let Some(byte) = state.get_mut(usize::from(key.0)) {
+            if down {
+                *byte |= DOWN;
+            } else {
+                *byte &= !DOWN;
+            }
+        }
+    }
+    // SAFETY: writes this thread's own key state from a local of the size it
+    // takes.
+    unsafe { SetKeyboardState(&state) }.map_err(|err| format!("SetKeyboardState: {err}"))
+}
+
+/// Off Windows no input is posted, so there is no key state to write.
+#[cfg(not(windows))]
+pub fn set_thread_modifiers(_modifiers: gpui::Modifiers) -> Result<(), String> {
+    Ok(())
+}
+
 /// Posted input needs a Win32 window.
 #[cfg(not(windows))]
 pub(crate) fn window_address(_window: &gpui::Window) -> Result<usize, String> {
@@ -234,6 +282,23 @@ pub fn post(_address: usize, _messages: &[Posted]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{DRAG_THRESHOLD, drag_path, lparam, physical, wheel_wparam};
+
+    #[cfg(windows)]
+    #[test]
+    fn set_thread_modifiers_writes_the_threads_key_state() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+
+        // SAFETY: reads this thread's own key state.
+        let control_down = || unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+        let control = gpui::Modifiers {
+            control: true,
+            ..gpui::Modifiers::none()
+        };
+        assert_eq!(super::set_thread_modifiers(control), Ok(()));
+        assert!(control_down(), "Ctrl reads down once held");
+        assert_eq!(super::set_thread_modifiers(gpui::Modifiers::none()), Ok(()));
+        assert!(!control_down(), "Ctrl reads up once let go");
+    }
 
     #[test]
     fn physical_point_rounds_at_the_scale() {

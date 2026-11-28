@@ -108,6 +108,8 @@ enum Frame {
 /// the dispatcher loop, and the discovery file once a frame has drawn with
 /// the window cloaked.
 pub fn start(window: &mut Window, root: &Entity<RootView>, cx: &mut App) {
+    // A driven run's copies and pastes stay in the process.
+    crate::clipboard::use_in_process(cx);
     let handle = window.window_handle();
     let (calls, received) = mpsc::unbounded::<Call>();
     let listening = pipe::spawn(calls);

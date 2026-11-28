@@ -737,7 +737,7 @@ impl TextInput {
         if self.read_only {
             return;
         }
-        let item = cx.read_from_clipboard();
+        let item = crate::clipboard::read(cx);
         let text = item
             .as_ref()
             .and_then(ClipboardItem::text)
@@ -997,9 +997,10 @@ impl TextInput {
     /// Copies the selection, unless the input is masked.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.is_masked() && !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_owned(),
-            ));
+            crate::clipboard::write(
+                cx,
+                ClipboardItem::new_string(self.content[self.selected_range.clone()].to_owned()),
+            );
         }
     }
 
@@ -1007,9 +1008,10 @@ impl TextInput {
     /// A masked input does neither.
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.is_masked() && !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_owned(),
-            ));
+            crate::clipboard::write(
+                cx,
+                ClipboardItem::new_string(self.content[self.selected_range.clone()].to_owned()),
+            );
             if !self.read_only {
                 self.replace_from_app("", cx);
             }

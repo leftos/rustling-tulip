@@ -1858,7 +1858,7 @@ impl TerminalPane {
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let item = cx.read_from_clipboard();
+        let item = crate::clipboard::read(cx);
         let text = item.as_ref().and_then(ClipboardItem::text);
         let pasted = text.as_deref().filter(|text| !text.is_empty());
         if pasted.is_none() && self.remote && self.session.is_some_and(|s| s.agent_up) {
@@ -2183,7 +2183,7 @@ impl TerminalPane {
             && !event.first_mouse
             && self.tracker.idle()
         {
-            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            let text = crate::clipboard::read(cx).and_then(|item| item.text());
             if text.is_some_and(|text| !text.is_empty()) {
                 self.paste(cx);
             }
