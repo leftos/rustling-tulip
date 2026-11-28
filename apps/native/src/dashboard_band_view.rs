@@ -64,6 +64,7 @@ impl RootView {
                     agents: self.sidebar.session_label_agents(&row.session_id),
                     unseen: self.sidebar.is_unseen(&row.session_id),
                     prompt: self.chat.held_prompt(&row.session_id),
+                    drawer_open: false,
                 })
             })
             .collect();

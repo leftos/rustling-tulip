@@ -756,6 +756,7 @@ mod tests {
                     agents: &[],
                     unseen: false,
                     prompt: None,
+                    drawer_open: false,
                 })
             })
             .collect();

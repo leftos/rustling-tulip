@@ -575,6 +575,7 @@ mod tests {
             agents: &[],
             unseen: false,
             prompt: None,
+            drawer_open: false,
         };
         block.add(&input, kind, at());
     }

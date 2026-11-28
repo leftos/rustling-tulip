@@ -1417,6 +1417,7 @@ impl RootView {
             agents: self.sidebar.session_label_agents(id),
             unseen: self.sidebar.is_unseen(id),
             prompt: self.chat.held_prompt(id),
+            drawer_open: false,
         })
     }
 

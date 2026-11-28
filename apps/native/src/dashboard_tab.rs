@@ -360,6 +360,13 @@ impl RootView {
         ))
     }
 
+    /// Whether the drawer under `session_id`'s row is open.
+    #[must_use]
+    pub(crate) fn dashboard_drawer_open(&self, session_id: &str) -> bool {
+        let key = self.drawer_key(session_id);
+        self.dashboard_drawers.open.contains_key(&key)
+    }
+
     /// The drawer's `Open diff`: the first changed file's diff, in the
     /// tree of the member it lies in.
     pub(crate) fn open_drawer_diff(&mut self, session_id: &str) {

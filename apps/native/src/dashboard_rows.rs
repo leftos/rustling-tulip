@@ -62,6 +62,8 @@ pub(crate) struct RowInput<'a> {
     /// summary pane has it loaded: it says which permission choices the
     /// dialog offers and their digits.
     pub(crate) prompt: Option<&'a ChatPrompt>,
+    /// Whether the session's drawer is open under its By status row.
+    pub(crate) drawer_open: bool,
 }
 
 /// A row for `session` read outside the Dashboard's model, which lists only
@@ -475,7 +477,8 @@ pub struct RowCells {
     /// The ask block under a waiting row: only under a Needs you row whose
     /// session waits on a reported prompt.
     pub ask: Option<AskBlock>,
-    /// The rows its agent tree adds below it: only under a Working row.
+    /// The rows its agent tree adds below it: only under a Working row or a
+    /// row whose drawer is open.
     pub nested: Vec<NestedRow>,
     /// The Last 2 h column; `None` while no record of the session is held.
     pub track: Option<Track>,
@@ -483,7 +486,7 @@ pub struct RowCells {
 
 /// What the row of `input`, listed in group `kind`, draws at `now`. A
 /// session without facts reads dashes and quiet bars, and only a Working
-/// row carries nested rows.
+/// row, or a row whose drawer is open, carries nested rows.
 pub(crate) fn row_cells(input: &RowInput<'_>, kind: GroupKind, now: DateTime<Utc>) -> RowCells {
     let facts = input.facts;
     let figure = context(facts.and_then(|facts| facts.context_percent));
@@ -526,8 +529,10 @@ pub(crate) fn row_cells(input: &RowInput<'_>, kind: GroupKind, now: DateTime<Utc
         } else {
             None
         },
-        nested: match (kind, facts) {
-            (GroupKind::Working, Some(facts)) => nested_rows(&facts.agents, now),
+        nested: match facts {
+            Some(facts) if kind == GroupKind::Working || input.drawer_open => {
+                nested_rows(&facts.agents, now)
+            }
             _ => Vec::new(),
         },
         track: None,
@@ -1381,6 +1386,7 @@ mod tests {
             agents: &[],
             unseen: false,
             prompt: None,
+            drawer_open: false,
         }
     }
 
@@ -2183,7 +2189,7 @@ mod tests {
     }
 
     #[test]
-    fn row_cells_fill_every_column_and_nest_only_under_working_rows() {
+    fn row_cells_fill_every_column_and_nest_under_working_rows_and_open_drawers() {
         let row = row("s1");
         let mut session = in_status("s1", SessionStatus::Working);
         session.started_at = at(-70);
@@ -2224,15 +2230,32 @@ mod tests {
         assert_eq!(cells.nested.len(), 1, "a Working row nests its agents");
 
         let idle = session_with_facts_in(GroupKind::Idle, &facts);
-        assert_eq!(idle.nested.len(), 0, "only a Working row nests");
+        assert_eq!(idle.nested.len(), 0, "a closed drawer's row nests nothing");
+        let idle_open = session_with_drawer_in(GroupKind::Idle, &facts, true);
+        assert_eq!(idle_open.nested.len(), 1, "an open drawer nests its agents");
         let asking = session_with_facts_in(GroupKind::NeedsYou, &facts);
         assert!(asking.asking, "a Needs you row is washed");
     }
 
     fn session_with_facts_in(kind: GroupKind, facts: &SessionFacts) -> RowCells {
+        session_with_drawer_in(kind, facts, false)
+    }
+
+    fn session_with_drawer_in(
+        kind: GroupKind,
+        facts: &SessionFacts,
+        drawer_open: bool,
+    ) -> RowCells {
         let row = row("s1");
         let session = session("s1");
-        row_cells(&input(&row, &session, Some(facts)), kind, at(0))
+        row_cells(
+            &RowInput {
+                drawer_open,
+                ..input(&row, &session, Some(facts))
+            },
+            kind,
+            at(0),
+        )
     }
 
     #[test]

@@ -612,6 +612,44 @@ fn nested_rows_show_under_working_rows_only(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn nested_rows_show_under_an_open_drawer(cx: &mut TestAppContext) {
+    let fixture = on_dashboard(vec![working("w1"), session("i1").in_repo("r1").build()]);
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    show_dashboard(&mut h);
+    h.send(facts_message(vec![
+        facts("w1").agents(agent_tree()).build(),
+        facts("i1").agents(agent_tree()).build(),
+    ]));
+
+    open_drawer(&mut h, "i1");
+    assert_eq!(
+        cells(&mut h, "i1")
+            .nested
+            .iter()
+            .map(|row| row.key.as_str())
+            .collect::<Vec<_>>(),
+        ["subagent:1", "subagent:2", "bg:1"],
+        "an open drawer nests its agent tree"
+    );
+    assert!(
+        drawn(&mut h, "dashboard-sub-i1-subagent:1"),
+        "a subagent row under the open drawer"
+    );
+
+    h.click_on("dashboard-row-i1");
+    assert_eq!(
+        cells(&mut h, "i1").nested.len(),
+        0,
+        "a closed drawer nests nothing"
+    );
+    assert!(
+        !drawn(&mut h, "dashboard-sub-i1-subagent:1"),
+        "no subagent row once the drawer closes"
+    );
+}
+
+#[gpui::test]
 fn a_subagent_row_shows_its_spawn_after_its_name(cx: &mut TestAppContext) {
     let fixture = on_dashboard(vec![working("w1")]);
     let dir = TestDir::new();

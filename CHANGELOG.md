@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- Opening a session's drawer on the Dashboard now lists its subagents, shells and gates under it, whatever the session is doing.
+
 ### Fixed
 
 - A slow update download now finishes instead of starting over at every check; only a download that receives nothing for a minute fails.
