@@ -151,6 +151,7 @@ pub(super) fn write_hook_settings(
     session_id: &str,
     agent: &AgentId,
     options: &OptionValues,
+    agent_version: Option<&str>,
 ) -> Option<HookSettings> {
     let Some(plugin) = agent_registry::plugin(agent) else {
         warn!(
@@ -160,15 +161,17 @@ pub(super) fn write_hook_settings(
         );
         return None;
     };
-    write_hook_files(hub, session_id, plugin, options)
+    write_hook_files(hub, session_id, plugin, options, agent_version)
 }
 
-/// [`write_hook_settings`] with `plugin`'s hook plan.
+/// [`write_hook_settings`] with `plugin`'s hook plan, planned for the CLI
+/// version `agent_version` when the spawn learned one.
 pub(super) fn write_hook_files(
     hub: &Hub,
     session_id: &str,
     plugin: &dyn AgentPlugin,
     options: &OptionValues,
+    agent_version: Option<&str>,
 ) -> Option<HookSettings> {
     let tracer_exe = match tracer_client::cached_tracer_exe(&hub.dirs) {
         Ok(path) => path,
@@ -185,6 +188,7 @@ pub(super) fn write_hook_files(
         tracer_exe: &tracer_exe,
         session_id,
         config_dir: &hub.dirs.config,
+        agent_version,
     };
     let plan = match plugin.hook_plan(options, &shim) {
         Ok(plan) => plan,
@@ -464,6 +468,7 @@ mod tests {
                 "no-tracer",
                 &agent_registry::default_agent(),
                 &claude_options(),
+                None,
             )
             .is_none(),
             "hooks are off when the cached tracer cannot be resolved"
@@ -488,6 +493,7 @@ mod tests {
             "claude-session",
             &agent_registry::default_agent(),
             &claude_options(),
+            None,
         )
         .expect("a cached tracer resolves");
         assert!(settings.created_dir, "the session dir did not exist before");
@@ -537,6 +543,7 @@ mod tests {
             "pre-made",
             &agent_registry::default_agent(),
             &claude_options(),
+            None,
         )
         .expect("writes");
         assert!(!settings.created_dir, "the dir was already there");

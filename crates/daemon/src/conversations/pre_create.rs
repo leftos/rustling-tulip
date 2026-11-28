@@ -67,15 +67,7 @@ pub(crate) async fn run_until(
     parse: Parse,
     expire: impl Future<Output = ()>,
 ) -> Option<String> {
-    let mut run = Run::start(&spec)?;
-    let id = tokio::select! {
-        id = run.read_id(parse) => id,
-        () = expire => {
-            warn!("pre-create: no conversation id before the deadline");
-            None
-        }
-    };
-    run.finish().await;
+    let id = run_until_parsed(spec, parse, expire).await;
     id.filter(|id| {
         let plain = is_plain_id(id);
         if !plain {
@@ -86,6 +78,26 @@ pub(crate) async fn run_until(
         }
         plain
     })
+}
+
+/// Run `spec` and answer what `parse` reads from its stdout, or `None` when
+/// the run gives nothing before its deadline `expire` resolves. The run's
+/// whole process tree is killed when it ends, however it ends.
+pub(crate) async fn run_until_parsed(
+    spec: PreCreateSpec,
+    parse: Parse,
+    expire: impl Future<Output = ()>,
+) -> Option<String> {
+    let mut run = Run::start(&spec)?;
+    let parsed = tokio::select! {
+        parsed = run.read_id(parse) => parsed,
+        () = expire => {
+            warn!("pre-create: no conversation id before the deadline");
+            None
+        }
+    };
+    run.finish().await;
+    parsed
 }
 
 /// The pre-create child's environment: `base` (the daemon's own) without a

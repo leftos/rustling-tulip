@@ -1,5 +1,6 @@
 //! Spawning sessions: request checks, spawn previews, single, workspace and standalone spawns, and the interactive, plain-shell and headless launches.
 
+mod agent_version;
 mod hook_settings;
 mod shell;
 mod worktree;
@@ -12,6 +13,7 @@ pub(super) use self::shell::{
 };
 pub(super) use self::worktree::is_repo_folder;
 
+use self::agent_version::{VERSION_PROBE_TIMEOUT, VersionInput, agent_version};
 use self::hook_settings::{HookSettings, write_hook_files, write_hook_settings};
 use self::shell::{
     AgentLaunch, Launch, ShellFamily, ShellProgram, TypedCommand, choose_agent_command,
@@ -1863,7 +1865,7 @@ async fn spawn_interactive_session(
     .with_spawn_args(&stored_config.extra_args);
     let raw_program = command.program.clone();
     let (program, prepend_args) = resolve_agent_program(&raw_program);
-    let (conversation_id, resume_conversation, discover) = planned_conversation(
+    let planned = planned_conversation(
         PlanInput {
             backend,
             cfg,
@@ -1873,12 +1875,38 @@ async fn spawn_interactive_session(
             extra_env: &stored_config.extra_env,
         },
         tokio::time::sleep(PRE_CREATE_TIMEOUT),
-    )
-    .await;
+    );
+    // The CLI's version decides which hook events its settings may name; it
+    // is asked while the conversation is planned.
+    let version_probe = backend.version_probe();
+    let probed = async {
+        let probe = version_probe.as_ref()?;
+        agent_version(
+            VersionInput {
+                probe,
+                program: &program,
+                leading_args: &prepend_args,
+                cwd: &primary_cwd,
+                env_set: &cfg.env.set,
+                env_remove: &cfg.env.remove,
+            },
+            tokio::time::sleep(VERSION_PROBE_TIMEOUT),
+        )
+        .await
+    };
+    // Boxed, so the two plans do not swell every spawn's own future.
+    let ((conversation_id, resume_conversation, discover), cli_version) =
+        Box::pin(async { tokio::join!(planned, probed) }).await;
     // The argv names the hook files, so they are written before the argv is
     // built. A plugin without hooks plans none; a failure leaves this spawn on
     // the heuristic.
-    let hook_settings = write_hook_settings(hub, &session_id, &agent, &cfg.options);
+    let hook_settings = write_hook_settings(
+        hub,
+        &session_id,
+        &agent,
+        &cfg.options,
+        cli_version.as_deref(),
+    );
     let common = SpawnContext {
         conversation_id: conversation_id.as_deref(),
         resume_conversation: resume_conversation.as_deref(),
@@ -2634,7 +2662,8 @@ fn prepare_shell_resume(
     family: Option<ShellFamily>,
 ) -> anyhow::Result<ShellResume> {
     let options = &cfg.extras.hook_options;
-    let hook_settings = write_hook_files(hub, session_id, plugin, options);
+    // A recovered shell's resume asks no version, so it keeps every hook.
+    let hook_settings = write_hook_files(hub, session_id, plugin, options, None);
     let files = hook_settings.as_ref().map_or(&[][..], HookSettings::files);
     let command = match plugin.shell_resume(options, conversation_id, files) {
         Ok(None) => {
@@ -4371,6 +4400,7 @@ mod tests {
             session_id,
             &agent_registry::default_agent(),
             &claude_options(),
+            None,
         )
         .expect("this hub resolves a cached tracer");
         assert!(file.exists(), "the writer wrote the settings file");
@@ -4398,6 +4428,7 @@ mod tests {
             session_id,
             &agent_registry::default_agent(),
             &claude_options(),
+            None,
         )
         .expect("writes the marker file");
         assert!(file.exists(), "the marker is there before the second spawn");

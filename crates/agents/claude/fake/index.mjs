@@ -79,6 +79,8 @@
  *     counting up, each ended by `\n`. It never writes a `result` line and
  *     never exits on its own (a value that is not a positive whole number
  *     exits 2).
+ *   - Run with `--version`, it prints `2.1.999 (Claude Code)` and exits 0
+ *     before anything else, as the daemon's version probe expects.
  *   - Exits cleanly on "/exit\n" or SIGTERM/SIGBREAK.
  *   - Takes the prompt as Claude does: the argument after `--`, or a bare
  *     argument that is no known flag's value, is the session's first message
@@ -230,6 +232,12 @@ if (streamInterval !== "") {
   await streamJson(streamInterval);
 }
 const args = process.argv.slice(2);
+// `--version` answers as Claude Code does and ends the run before anything
+// else, as the daemon's version probe runs it.
+if (args.includes("--version")) {
+  process.stdout.write("2.1.999 (Claude Code)\n");
+  process.exit(0);
+}
 // `claude auth login` is not a session: the daemon runs the CLI that way to
 // capture a subscription login, so this mode answers on the process's own
 // streams and ends the run before anything the session path below does.

@@ -36,8 +36,8 @@ use agent_api::{
     CatalogEntry, ConversationPlan, ConversationQuery, DraftReading, EnvPlan, FoundConversation,
     HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun, KeyLookup, LiveLine, ReadySignal,
     RecoveredRun, Refusal, ResolvedRows, ScreenRules, ScreenWork, SpawnCheck, SpawnContext,
-    SummarizerRequest, SummarizerSpec, TracerRun, TranscriptLineFacts, UserHooksState, ViewGoal,
-    ViewReading, ViewStep, hook_vocabulary, workspace_prelude,
+    SummarizerRequest, SummarizerSpec, TracerRun, TranscriptLineFacts, UserHooksState,
+    VersionProbe, ViewGoal, ViewReading, ViewStep, hook_vocabulary, workspace_prelude,
 };
 use directories::UserDirs;
 use options::{ClaudeProvider, Effort, PermissionMode};
@@ -452,6 +452,15 @@ impl Agent for ClaudePlugin {
             Some(id) => ConversationPlan::Resumed(id.to_string()),
             None => ConversationPlan::Minted(uuid::Uuid::new_v4().to_string()),
         }
+    }
+
+    /// `claude --version`, whose answer decides which hook events the
+    /// `--settings` document names.
+    fn version_probe(&self) -> Option<VersionProbe> {
+        Some(VersionProbe {
+            args: vec!["--version".to_owned()],
+            parse: hooks::parse_cli_version,
+        })
     }
 
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation> {
@@ -1535,6 +1544,7 @@ mod tests {
             tracer_exe: std::path::Path::new("X:/rt/rt-tracer.exe"),
             session_id: SESSION_ID,
             config_dir: std::path::Path::new("X:/rt"),
+            agent_version: None,
         };
         let hook_args = Agent::hook_plan(&ClaudePlugin, &ClaudeOptions::default(), &shim).args;
         let mut emitted = Vec::new();

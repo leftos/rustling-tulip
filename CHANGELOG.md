@@ -21,6 +21,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The Dashboard answers a question with previews whose option labels wrap, instead of refusing it as unreadable.
 - The diff tab's header hides its folder when the bar is tight, instead of drawing a lone dot beside the file name.
 - On the iPhone, pinching an image in the viewer zooms with the fingers instead of a little past them.
+- A Claude Code older than 2.1.152 no longer stops each new session at a Settings Warning before its first prompt.
 
 ### Changed
 

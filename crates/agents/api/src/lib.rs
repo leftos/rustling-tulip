@@ -101,6 +101,9 @@ pub struct HookShim<'a> {
     pub session_id: &'a str,
     /// The daemon's config dir.
     pub config_dir: &'a Path,
+    /// The version the agent's CLI reported for this spawn's program, when the
+    /// app learned one ([`Agent::version_probe`]); `None` when it is unknown.
+    pub agent_version: Option<&'a str>,
 }
 
 /// How far an agent's user settings file holds the hooks the daemon installs
@@ -333,6 +336,17 @@ pub enum ConversationPlan {
     /// The spawn records no conversation.
     #[default]
     None,
+}
+
+/// How the app learns the version of an agent's CLI: the arguments that make
+/// the agent's program print its version and exit, and the parser that reads
+/// the version from its stdout so far, `None` until the version is whole.
+#[derive(Debug, Clone)]
+pub struct VersionProbe {
+    /// The arguments, after the program's own leading ones.
+    pub args: Vec<String>,
+    /// The version in the output read so far, once it is whole.
+    pub parse: fn(&str) -> Option<String>,
 }
 
 /// What [`Agent::find_conversations`] is asked: the conversations recorded
@@ -792,6 +806,13 @@ pub trait Agent: Send + Sync + 'static {
     /// conversation the spawn continues, when it continues one.
     fn conversation_plan(&self, opts: &Self::Options, resume: Option<&str>) -> ConversationPlan;
 
+    /// How the app asks the agent's program for its CLI version before an
+    /// interactive spawn, which reaches [`Agent::hook_plan`] as
+    /// [`HookShim::agent_version`]. An agent that needs no version asks none.
+    fn version_probe(&self) -> Option<VersionProbe> {
+        None
+    }
+
     /// The conversations the agent recorded for `query`'s folder: the one its
     /// known id names, else those active inside its window, newest first. An
     /// agent that keeps none finds none.
@@ -1214,6 +1235,9 @@ pub trait AgentPlugin: Send + Sync {
     /// decode, an error is logged and the spawn records no conversation.
     fn conversation_plan(&self, opts: &OptionValues, resume: Option<&str>) -> ConversationPlan;
 
+    /// See [`Agent::version_probe`].
+    fn version_probe(&self) -> Option<VersionProbe>;
+
     /// See [`Agent::find_conversations`].
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation>;
 
@@ -1507,6 +1531,10 @@ impl<A: Agent> AgentPlugin for A {
                 ConversationPlan::None
             }
         }
+    }
+
+    fn version_probe(&self) -> Option<VersionProbe> {
+        Agent::version_probe(self)
     }
 
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation> {
@@ -2333,6 +2361,7 @@ mod tests {
             tracer_exe: Path::new("C:/rt/binaries/rt-tracer.exe"),
             session_id: "s-1",
             config_dir: Path::new("C:/rt/config"),
+            agent_version: None,
         };
         assert_eq!(plugin.hook_plan(&good, &shim), Ok(HookPlan::default()));
     }
