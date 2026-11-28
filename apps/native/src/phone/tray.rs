@@ -173,17 +173,22 @@ impl Arranged {
     }
 }
 
-/// A touch down on the tray: how far it has travelled sideways and its
-/// recent movements, for the release velocity.
+/// A touch down on the tray: whether it moved sideways at all, how far it
+/// has travelled sideways together and its recent movements, for the
+/// release velocity.
 #[derive(Debug, Default)]
 struct Swipe {
     travel: f32,
+    /// A movement of this swipe was sideways, however short: it panned,
+    /// so the release coasts.
+    sideways: bool,
     samples: Vec<(Instant, f32)>,
 }
 
 impl Swipe {
     fn moved(&mut self, dx: f32, at: Instant) {
         self.travel += dx;
+        self.sideways |= dx != 0.0;
         self.samples.push((at, dx));
         self.samples
             .retain(|(when, _)| at.saturating_duration_since(*when) <= VELOCITY_WINDOW);
@@ -212,15 +217,15 @@ impl Swipe {
 }
 
 /// What lifting a touch off the tray did: whether the shown card changed,
-/// and whether the touch travelled far enough sideways to be a swipe
-/// rather than a tap.
+/// and whether the touch moved sideways at all.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Lift {
     /// The shown card changed: the lift moved to another card.
     pub(crate) changed: bool,
-    /// The touch travelled at least [`FLICK_MIN_TRAVEL`] sideways, whether
-    /// or not a card changed: at the last card a sideways swipe moves on
-    /// past nothing and snaps back, but it is still a swipe.
+    /// The touch moved sideways at all, however short, whether or not a
+    /// card changed: at the last card a sideways swipe moves on past
+    /// nothing and snaps back, but the release still coasts, and a touch
+    /// that lands during that coast could never be a tap.
     pub(crate) swiped: bool,
 }
 
@@ -325,7 +330,8 @@ impl Tray {
 
     /// The touch lifted after a last `dx` at `at` over a card `width`
     /// wide: it moves one card when it travelled past a third of the
-    /// width or was released at a fling's velocity, else snaps back. The
+    /// width or was released at a fling's velocity, else snaps back, and
+    /// the lift says it swiped when the touch moved sideways at all. The
     /// ends do not wrap.
     pub(crate) fn touch_ended(&self, dx: f32, at: Instant, width: f32) -> Lift {
         let mut state = self.state.borrow_mut();
@@ -333,7 +339,8 @@ impl Tray {
             return Lift::default();
         };
         swipe.travel += dx;
-        let swiped = swipe.travel.abs() >= FLICK_MIN_TRAVEL;
+        swipe.sideways |= dx != 0.0;
+        let swiped = swipe.sideways;
         let towards = step(swipe.travel, swipe.velocity(at), width);
         let from = state.index;
         let to = match towards {
@@ -848,12 +855,46 @@ mod tests {
     }
 
     #[test]
-    fn a_lift_with_little_sideways_travel_did_not_swipe() {
+    fn a_short_sideways_flick_swiped() {
         let (tray, _) = tray_of(2);
         let start = Instant::now();
         tray.touch_started(0.0, start);
         let lift = tray.touch_ended(-10.0, start + Duration::from_millis(400), WIDTH);
         assert!(!lift.changed, "10 px moves nothing");
-        assert!(!lift.swiped, "10 px is a tap's jitter");
+        assert!(lift.swiped, "any sideways pan starts a coast");
+    }
+
+    #[test]
+    fn a_twelve_px_fast_flick_swiped_without_moving_a_card() {
+        let (tray, _) = tray_of(2);
+        let start = Instant::now();
+        tray.touch_started(0.0, start);
+        let lift = tray.touch_ended(-12.0, start + Duration::from_millis(50), WIDTH);
+        assert!(!lift.changed, "12 px is short of a flick's 24");
+        assert!(lift.swiped, "12 px past the slop is still a pan");
+    }
+
+    #[test]
+    fn a_swipe_that_comes_back_still_swiped() {
+        let (tray, _) = tray_of(2);
+        let moves = [(100, -40.0), (200, 35.0)];
+        let lift = drag(&tray, &moves, 220);
+        assert!(!lift.changed, "back to 5 px of net travel moves nothing");
+        assert!(
+            lift.swiped,
+            "it panned out and back; a coast runs either way"
+        );
+    }
+
+    #[test]
+    fn a_vertical_pan_did_not_swipe() {
+        let (tray, _) = tray_of(2);
+        let moves = [(100, 0.0), (200, 0.0)];
+        let lift = drag(&tray, &moves, 220);
+        assert!(!lift.changed, "a vertical pan moves no card");
+        assert!(
+            !lift.swiped,
+            "gpui locks the pan to one axis: no sideways travel"
+        );
     }
 }
