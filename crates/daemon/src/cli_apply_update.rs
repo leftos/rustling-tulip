@@ -69,6 +69,13 @@ const CLIENT_WAIT: Duration = Duration::from_secs(30);
 /// How often the client wait looks at the process list again.
 const CLIENT_POLL: Duration = Duration::from_millis(250);
 
+/// How long a run that lost the update lock to an applying update waits for
+/// it before bringing the client back anyway.
+const LOCK_WAIT: Duration = Duration::from_secs(300);
+
+/// What a run that lost the update lock records for the client it brings back.
+const NOT_APPLIED: &str = "another update is running; this one was not applied";
+
 /// How long to wait for bridges to leave after the daemon stopped.
 const BRIDGE_WAIT: Duration = Duration::from_secs(30);
 
@@ -263,70 +270,254 @@ pub struct Hooks<'a> {
 /// stop failed, or under `--restart-daemon`, and waits for its handshake; then
 /// it starts the client when `--relaunch` asks or `--restart-daemon` saw one
 /// running at the start, unless a client runs from the install folder.
-pub async fn run(
+///
+/// When another update holds the lock it exits `4` without stopping the
+/// daemon or changing a file; under `--relaunch` it first brings the client
+/// back, at once when nothing else runs from `from`, else once the lock is
+/// free or after [`LOCK_WAIT`], recording that it was not applied unless a
+/// result is already there.
+///
+/// A `result_file` of `None` (the updates folder did not resolve) records
+/// nothing, and a `blocked` outcome keeps the run from applying: it then takes
+/// the lock all the same, reports `blocked` and relaunches the client as
+/// asked, but stops and starts no daemon and changes no file.
+async fn run_in(
     request: &Request,
-    result_file: &Path,
+    result_file: Option<&Path>,
+    blocked: Option<Outcome>,
     hooks: &Hooks<'_>,
     out: &mut impl Write,
 ) -> u8 {
-    let hold = match hooks.lock.try_lock() {
-        Ok(Some(hold)) => hold,
-        Ok(None) => {
-            say(out, "another update is running");
-            return LOCKED_CODE;
-        }
-        Err(err) => {
-            say(out, &format!("could not take the update lock: {err:#}"));
-            return LOCKED_CODE;
-        }
+    let Some(hold) = take_lock(request, result_file, hooks, out).await else {
+        return LOCKED_CODE;
     };
     let client_was_running = client_running(&exe_folder(&request.to), hooks.processes);
-    let (outcome, stop) = apply(request, hooks, out).await;
+    let (outcome, stop) = match blocked {
+        Some(outcome) => {
+            // The client that quit for this update may still be leaving.
+            wait_for_clients(&exe_folder(&request.to), hooks, out).await;
+            (outcome, StopState::NotAttempted)
+        }
+        None => apply(request, hooks, out).await,
+    };
     say(out, &outcome.message);
-    record(request, result_file, &outcome, out);
+    if let Some(result_file) = result_file {
+        record(request, result_file, &outcome, Existing::Replace, out);
+    }
     restart(request, client_was_running, stop, hooks, out).await;
     drop(hold);
     outcome.code
 }
 
-/// Write `outcome` to `result_file` and, under `--restart-daemon`, to
-/// [`HOST_RESULT_FILE`] beside it; a write that fails is only said.
-fn record(request: &Request, result_file: &Path, outcome: &Outcome, out: &mut impl Write) {
-    if let Err(err) = write_result(result_file, request, outcome) {
-        say(
-            out,
-            &format!("could not write {}: {err:#}", result_file.display()),
-        );
+/// Take the update lock. When another holder has it (or it cannot be taken),
+/// say so and, under `--relaunch`, bring the client back before giving up.
+async fn take_lock(
+    request: &Request,
+    result_file: Option<&Path>,
+    hooks: &Hooks<'_>,
+    out: &mut impl Write,
+) -> Option<LockHold> {
+    match hooks.lock.try_lock() {
+        Ok(Some(hold)) => return Some(hold),
+        Ok(None) => say(out, "another update is running"),
+        Err(err) => say(out, &format!("could not take the update lock: {err:#}")),
     }
-    // An update a daemon asked for: the same outcome for the daemon alone,
-    // which the host's app, taking its own file at launch, cannot take.
-    if request.restart_daemon {
-        let host_result = result_file.with_file_name(HOST_RESULT_FILE);
-        if let Err(err) = write_result(&host_result, request, outcome) {
+    if request.relaunch {
+        bring_back(request, result_file, hooks, out).await;
+    }
+    None
+}
+
+/// Bring back the client that quit for a run that lost the lock: at once when
+/// nothing else runs from the staging folder (no update is applying), else
+/// once the lock is free, while holding it, or when [`LOCK_WAIT`] ends; and
+/// only when no client runs from the install folder, recording just before
+/// that this run was not applied unless a result is already there.
+async fn bring_back(
+    request: &Request,
+    result_file: Option<&Path>,
+    hooks: &Hooks<'_>,
+    out: &mut impl Write,
+) {
+    let applying = !running_from(&exe_folder(&request.from), hooks.processes).is_empty();
+    let hold = if applying {
+        wait_for_lock(hooks.lock, out).await
+    } else {
+        // The client that quit for this update may still be leaving.
+        wait_for_clients(&exe_folder(&request.to), hooks, out).await;
+        None
+    };
+    if !client_running(&exe_folder(&request.to), hooks.processes) {
+        if let Some(result_file) = result_file {
+            let outcome = Outcome::failed(LOCKED_CODE, NOT_APPLIED.to_string());
+            record(request, result_file, &outcome, Existing::Keep, out);
+        }
+        relaunch(request, hooks.launcher, out);
+    }
+    // Released here, on the thread that took it.
+    drop(hold);
+}
+
+/// Try `lock` every [`CLIENT_POLL`] until it is taken or [`LOCK_WAIT`] has
+/// passed, saying so then. A try that fails counts as the lock still held.
+async fn wait_for_lock(lock: &dyn UpdateLock, out: &mut impl Write) -> Option<LockHold> {
+    let deadline = tokio::time::Instant::now() + LOCK_WAIT;
+    loop {
+        tokio::time::sleep(CLIENT_POLL).await;
+        if let Ok(Some(hold)) = lock.try_lock() {
+            return Some(hold);
+        }
+        if tokio::time::Instant::now() >= deadline {
             say(
                 out,
-                &format!("could not write {}: {err:#}", host_result.display()),
+                &format!(
+                    "another update still held the update lock after {} s",
+                    LOCK_WAIT.as_secs()
+                ),
             );
+            return None;
         }
     }
 }
 
-/// Parse the arguments after `apply-update`, resolve the config and updates
-/// folders, and [`run`] against this machine: its processes, its daemon, a
-/// detached launch and the update mutex.
-pub async fn run_from_args(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> u8 {
-    let resolved = parse(args).and_then(|request| {
-        let config_dir = daemon_client::config_dir()?;
-        let result_file = daemon_client::updates_dir()?.join(LAST_RESULT_FILE);
-        Ok((request, config_dir, result_file))
-    });
-    let (request, config_dir, result_file) = match resolved {
-        Ok(resolved) => resolved,
+/// [`run_in`] with a result file and nothing blocking the run.
+#[cfg(test)]
+async fn run(request: &Request, result_file: &Path, hooks: &Hooks<'_>, out: &mut impl Write) -> u8 {
+    run_in(request, Some(result_file), None, hooks, out).await
+}
+
+/// Whether [`record`] replaces a result file already there or keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Existing {
+    Replace,
+    Keep,
+}
+
+/// Write `outcome` to `result_file` and, under `--restart-daemon`, to
+/// [`HOST_RESULT_FILE`] beside it, leaving a file already there under
+/// [`Existing::Keep`]; a write that fails is only said.
+fn record(
+    request: &Request,
+    result_file: &Path,
+    outcome: &Outcome,
+    existing: Existing,
+    out: &mut impl Write,
+) {
+    // An update a daemon asked for: the same outcome for the daemon alone,
+    // which the host's app, taking its own file at launch, cannot take.
+    let host_result = request
+        .restart_daemon
+        .then(|| result_file.with_file_name(HOST_RESULT_FILE));
+    for path in std::iter::once(result_file.to_path_buf()).chain(host_result) {
+        if existing == Existing::Keep && path.exists() {
+            continue;
+        }
+        if let Err(err) = write_result(&path, request.old_version.as_deref(), outcome) {
+            say(out, &format!("could not write {}: {err:#}", path.display()));
+        }
+    }
+}
+
+/// One folder lookup [`run_from_args`] makes.
+type Resolve<'a> = &'a dyn Fn() -> anyhow::Result<PathBuf>;
+
+/// The folder lookups [`run_from_args`] makes, so tests replace them.
+struct Resolvers<'a> {
+    config_dir: Resolve<'a>,
+    updates_dir: Resolve<'a>,
+}
+
+/// A parsed run and the folders it found: its result file, `None` when the
+/// updates folder did not resolve, and the daemon's config folder, or the line
+/// that says why the run cannot apply.
+struct Prepared {
+    request: Request,
+    result_file: Option<PathBuf>,
+    config_dir: Result<PathBuf, String>,
+}
+
+/// Parse the arguments and resolve the updates folder, then the config folder.
+/// A command line that does not parse is said and recorded here, and its exit
+/// code is the `Err`.
+fn prepare(
+    args: impl IntoIterator<Item = OsString>,
+    resolvers: &Resolvers<'_>,
+    out: &mut impl Write,
+) -> Result<Prepared, u8> {
+    let request = match parse(args) {
+        Ok(request) => request,
         Err(err) => {
-            say(out, &format!("{err:#}"));
-            return USAGE_CODE;
+            refuse_command_line(&format!("{err:#}"), resolvers, out);
+            return Err(USAGE_CODE);
         }
     };
+    let (result_file, config_dir) = match (resolvers.updates_dir)() {
+        Ok(updates) => (
+            Some(updates.join(LAST_RESULT_FILE)),
+            (resolvers.config_dir)().map_err(|err| {
+                format!("could not find the daemon's config folder: {err:#}; nothing was changed")
+            }),
+        ),
+        Err(err) => (
+            None,
+            Err(format!(
+                "could not find the updates folder: {err:#}; nothing was changed"
+            )),
+        ),
+    };
+    Ok(Prepared {
+        request,
+        result_file,
+        config_dir,
+    })
+}
+
+/// Say why the command line did not parse, and record it in the updates folder
+/// when that resolves and holds no result yet. No request names a client to
+/// relaunch, so the next launch is what reads it.
+fn refuse_command_line(message: &str, resolvers: &Resolvers<'_>, out: &mut impl Write) {
+    say(out, message);
+    let Ok(updates) = (resolvers.updates_dir)() else {
+        return;
+    };
+    let path = updates.join(LAST_RESULT_FILE);
+    if path.exists() {
+        return;
+    }
+    let outcome = Outcome::failed(USAGE_CODE, message.to_string());
+    if let Err(err) = write_result(&path, None, &outcome) {
+        say(out, &format!("could not write {}: {err:#}", path.display()));
+    }
+}
+
+/// [`run_in`] a prepared run, which a folder it could not resolve keeps from
+/// applying.
+async fn run_prepared(prepared: &Prepared, hooks: &Hooks<'_>, out: &mut impl Write) -> u8 {
+    let blocked = prepared
+        .config_dir
+        .as_ref()
+        .err()
+        .map(|message| Outcome::failed(USAGE_CODE, message.clone()));
+    let result_file = prepared.result_file.as_deref();
+    run_in(&prepared.request, result_file, blocked, hooks, out).await
+}
+
+/// Parse the arguments after `apply-update`, resolve the updates and config
+/// folders, and [`run_in`] against this machine: its processes, its daemon, a
+/// detached launch and the update mutex. A command line that does not parse
+/// exits `1` untouched; a folder that does not resolve exits `1` without
+/// applying, once it took the lock and relaunched the client as asked.
+pub async fn run_from_args(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> u8 {
+    let resolvers = Resolvers {
+        config_dir: &daemon_client::config_dir,
+        updates_dir: &daemon_client::updates_dir,
+    };
+    let prepared = match prepare(args, &resolvers, out) {
+        Ok(prepared) => prepared,
+        Err(code) => return code,
+    };
+    // A run whose config folder did not resolve stops and waits on no daemon.
+    let config_dir = prepared.config_dir.clone().unwrap_or_default();
     #[cfg(windows)]
     let lock = NamedMutex {
         name: update_core::UPDATE_MUTEX.to_string(),
@@ -340,7 +531,7 @@ pub async fn run_from_args(args: impl IntoIterator<Item = OsString>, out: &mut i
         lock: &lock,
         client_wait: CLIENT_WAIT,
     };
-    run(&request, &result_file, &hooks, out).await
+    run_prepared(&prepared, &hooks, out).await
 }
 
 /// How one run ended: its exit code, whether the update is in place, and the
@@ -909,10 +1100,10 @@ fn clean_up(from: &Path, swapped: &[Swap], out: &mut impl Write) {
 }
 
 /// Write `{"from", "to", "ok", "message"}` to `path` atomically, creating its
-/// folder first.
-fn write_result(path: &Path, request: &Request, outcome: &Outcome) -> anyhow::Result<()> {
+/// folder first; `from` is the version replaced, `None` when unknown.
+fn write_result(path: &Path, from: Option<&str>, outcome: &Outcome) -> anyhow::Result<()> {
     let record = serde_json::json!({
-        "from": request.old_version,
+        "from": from,
         "to": VERSION,
         "ok": outcome.ok,
         "message": outcome.message,
@@ -1157,6 +1348,7 @@ mod tests {
     use super::*;
     use crate::server::test_support::ScratchDir;
     use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     const DAEMON: &str = DAEMON_EXE;
     const TRACER: &str = "rt-tracer.exe";
@@ -1350,6 +1542,95 @@ mod tests {
         }
     }
 
+    /// A lock another process holds for the first `refusals` tries, refused
+    /// with an error instead when `fails`; `held` says whether a hold it gave
+    /// is still alive.
+    struct CountingLock {
+        refusals: usize,
+        fails: bool,
+        tries: Cell<usize>,
+        held: Rc<Cell<bool>>,
+    }
+
+    impl CountingLock {
+        fn refusing(refusals: usize) -> Self {
+            Self {
+                refusals,
+                fails: false,
+                tries: Cell::new(0),
+                held: Rc::new(Cell::new(false)),
+            }
+        }
+
+        /// A lock whose every try fails, as when the mutex cannot be made.
+        fn failing() -> Self {
+            Self {
+                fails: true,
+                ..Self::refusing(usize::MAX)
+            }
+        }
+
+        /// Whether the tries so far were all refused.
+        fn refused(&self) -> bool {
+            self.tries.get() <= self.refusals
+        }
+    }
+
+    /// A hold [`CountingLock`] gave, which marks it free when dropped.
+    struct CountedHold(Rc<Cell<bool>>);
+
+    impl Drop for CountedHold {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    impl UpdateLock for CountingLock {
+        fn try_lock(&self) -> anyhow::Result<Option<LockHold>> {
+            self.tries.set(self.tries.get() + 1);
+            if self.refused() {
+                if self.fails {
+                    anyhow::bail!("the mutex could not be made");
+                }
+                return Ok(None);
+            }
+            self.held.set(true);
+            Ok(Some(Box::new(CountedHold(Rc::clone(&self.held)))))
+        }
+    }
+
+    /// `before` while `lock` has refused every try, `after` once it gave a
+    /// hold.
+    struct UntilLocked<'a> {
+        lock: &'a CountingLock,
+        before: Vec<RunningExe>,
+        after: Vec<RunningExe>,
+    }
+
+    impl ProcessList for UntilLocked<'_> {
+        fn running(&self) -> Vec<RunningExe> {
+            if self.lock.refused() {
+                self.before.clone()
+            } else {
+                self.after.clone()
+            }
+        }
+    }
+
+    /// Records each launch's program and whether `lock` was held at it.
+    struct LaunchesUnderLock<'a> {
+        lock: &'a CountingLock,
+        seen: RefCell<Vec<(PathBuf, bool)>>,
+    }
+
+    impl Launcher for LaunchesUnderLock<'_> {
+        fn launch(&self, program: &Path, _args: &[OsString]) -> anyhow::Result<()> {
+            let held = self.lock.held.get();
+            self.seen.borrow_mut().push((program.to_path_buf(), held));
+            Ok(())
+        }
+    }
+
     /// A staged release in `from` over an installed one in `to`, with the
     /// result file under `updates/`.
     struct Fixture {
@@ -1449,6 +1730,34 @@ mod tests {
         fn result_json(&self) -> serde_json::Value {
             let bytes = std::fs::read(&self.result).expect("the result file is written");
             serde_json::from_slice(&bytes).expect("the result file is JSON")
+        }
+
+        fn host_json(&self) -> serde_json::Value {
+            let host = self.result.with_file_name(HOST_RESULT_FILE);
+            let bytes = std::fs::read(host).expect("the host result file is written");
+            serde_json::from_slice(&bytes).expect("the host result file is JSON")
+        }
+
+        /// The installer's arguments for this fixture, with `extra` after them.
+        fn args(&self, extra: &[&str]) -> Vec<OsString> {
+            let mut args = vec![
+                OsString::from("--from"),
+                self.from.clone().into_os_string(),
+                OsString::from("--to"),
+                self.to.clone().into_os_string(),
+                OsString::from("--old-version"),
+                OsString::from("0.1.0"),
+            ];
+            args.extend(extra.iter().map(OsString::from));
+            args
+        }
+
+        /// The staged daemon of another apply-update, applying from the staging.
+        fn applying(&self) -> RunningExe {
+            RunningExe {
+                pid: 4343,
+                exe: self.from.join(DAEMON),
+            }
         }
     }
 
@@ -2087,13 +2396,14 @@ mod tests {
     async fn a_translocated_bundle_is_refused_untouched() {
         let bundle = Bundle::translocated("apply-update-bundle-translocated");
         let daemon = Daemon::stopping();
+        let launches = Launches::default();
 
         let (code, out) = apply_to(
             &bundle.result,
-            &bundle.request(false),
+            &bundle.request(true),
             &Processes(Vec::new()),
             &daemon,
-            &Launches::default(),
+            &launches,
         )
         .await;
 
@@ -2102,6 +2412,11 @@ mod tests {
                        move it to Applications and update again; nothing was changed";
         assert_eq!(out, format!("apply-update: {message}\n"));
         assert_eq!(daemon.stops.get(), 0, "the daemon was left running");
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![client_start(&bundle_executables(&bundle.to))],
+            "the client comes back and no daemon is started"
+        );
         assert_eq!(
             bundle_client(&bundle.to).as_deref(),
             Some("old"),
@@ -2604,7 +2919,7 @@ mod tests {
         let mut out = Vec::new();
 
         let code = run(
-            &fixture.request(true),
+            &fixture.request(false),
             &fixture.result,
             &hooks(&Processes(Vec::new()), &daemon, &launches, &lock),
             &mut out,
@@ -2621,10 +2936,535 @@ mod tests {
         fixture.assert_unchanged();
         assert!(!fixture.result.exists(), "the other update owns the result");
         assert_eq!(daemon.stops.get(), 0, "the daemon was left alone");
+        assert!(launches.0.borrow().is_empty(), "no relaunch was asked for");
+    }
+
+    /// The record a run that lost the update lock leaves.
+    fn not_applied() -> serde_json::Value {
+        serde_json::json!({
+            "from": "0.1.0",
+            "to": VERSION,
+            "ok": false,
+            "message": "another update is running; this one was not applied",
+        })
+    }
+
+    /// Run `request` against a `lock` another update holds; the exit code, the
+    /// output and the daemon stops.
+    async fn lose(
+        fixture: &Fixture,
+        request: &Request,
+        processes: &dyn ProcessList,
+        lock: &CountingLock,
+        launches: &dyn Launcher,
+    ) -> (u8, String, usize) {
+        let daemon = Daemon::stopping();
+        let mut out = Vec::new();
+        let code = run(
+            request,
+            &fixture.result,
+            &hooks(processes, &daemon, launches, lock),
+            &mut out,
+        )
+        .await;
+        let out = String::from_utf8(out).expect("the output is UTF-8");
+        (code, out, daemon.stops.get())
+    }
+
+    #[tokio::test]
+    async fn a_lost_mutex_relaunches_the_client_at_once_when_nobody_applies() {
+        let fixture = Fixture::new("apply-update-lost-at-once");
+        let lock = CountingLock::refusing(usize::MAX);
+        let launches = Launches::default();
+
+        let request = fixture.request_with(true, true);
+        let (code, out, stops) =
+            lose(&fixture, &request, &Processes(Vec::new()), &lock, &launches).await;
+
+        assert_eq!(code, 4);
+        assert_eq!(out, "apply-update: another update is running\n");
+        assert_eq!(fixture.result_json(), not_applied());
+        assert_eq!(fixture.host_json(), not_applied());
+        assert_eq!(stops, 0, "the daemon was left alone");
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+        assert_eq!(lock.tries.get(), 1, "nobody applies, so it did not wait");
+        fixture.assert_unchanged();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_mutex_waits_for_the_quitting_client_then_relaunches() {
+        let fixture = Fixture::new("apply-update-lost-quitting-client");
+        let lock = CountingLock::refusing(usize::MAX);
+        let processes = GoneAfter {
+            exe: fixture.to.join(CLIENT_EXE),
+            listed: 2,
+            looks: Cell::new(0),
+        };
+        let launches = Launches::default();
+
+        let request = fixture.request(true);
+        let (code, out, stops) = lose(&fixture, &request, &processes, &lock, &launches).await;
+
+        assert_eq!(code, 4);
+        assert_eq!(out, "apply-update: another update is running\n");
+        assert_eq!(
+            lock.tries.get(),
+            1,
+            "nobody applies, so it did not wait for the lock"
+        );
+        assert_eq!(
+            processes.looks.get(),
+            4,
+            "the staging look, two client-wait looks, then R"
+        );
+        assert_eq!(fixture.result_json(), not_applied());
+        assert_eq!(stops, 0);
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+    }
+
+    #[tokio::test]
+    async fn a_lost_mutex_keeps_an_existing_result() {
+        let fixture = Fixture::new("apply-update-lost-kept");
+        let host = fixture.result.with_file_name(HOST_RESULT_FILE);
+        std::fs::create_dir_all(host.parent().expect("the updates folder"))
+            .expect("create the updates folder");
+        for path in [&fixture.result, &host] {
+            std::fs::write(path, "{\"kept\":true}").expect("write an unread result");
+        }
+        let lock = CountingLock::refusing(usize::MAX);
+        let launches = Launches::default();
+
+        let request = fixture.request_with(true, true);
+        let (code, out, stops) =
+            lose(&fixture, &request, &Processes(Vec::new()), &lock, &launches).await;
+
+        assert_eq!(code, 4);
+        assert_eq!(out, "apply-update: another update is running\n");
+        for path in [&fixture.result, &host] {
+            assert_eq!(
+                std::fs::read_to_string(path).expect("the result is still there"),
+                "{\"kept\":true}"
+            );
+        }
+        assert_eq!(stops, 0);
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_mutex_waits_for_an_applying_update_then_relaunches() {
+        let fixture = Fixture::new("apply-update-lost-waits");
+        let lock = CountingLock::refusing(3);
+        let processes = UntilLocked {
+            lock: &lock,
+            before: vec![fixture.applying()],
+            after: Vec::new(),
+        };
+        let launches = LaunchesUnderLock {
+            lock: &lock,
+            seen: RefCell::default(),
+        };
+
+        let (code, out, stops) = lose(
+            &fixture,
+            &fixture.request(true),
+            &processes,
+            &lock,
+            &launches,
+        )
+        .await;
+
+        assert_eq!(code, 4);
+        assert_eq!(out, "apply-update: another update is running\n");
+        assert_eq!(
+            lock.tries.get(),
+            4,
+            "a refused try, two refused polls, then the hold"
+        );
+        assert_eq!(fixture.result_json(), not_applied());
+        assert!(!fixture.result.with_file_name(HOST_RESULT_FILE).exists());
+        assert_eq!(stops, 0);
+        assert_eq!(
+            *launches.seen.borrow(),
+            vec![(fixture.to.join(CLIENT_EXE), true)],
+            "the client starts once, while the lock is held"
+        );
+        assert!(!lock.held.get(), "the hold was released");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_mutex_relaunches_nothing_when_the_holder_relaunched_a_client() {
+        let fixture = Fixture::new("apply-update-lost-holder-relaunched");
+        let lock = CountingLock::refusing(3);
+        let processes = UntilLocked {
+            lock: &lock,
+            before: vec![fixture.applying()],
+            after: vec![RunningExe {
+                pid: 4242,
+                exe: fixture.to.join(CLIENT_EXE),
+            }],
+        };
+        let launches = Launches::default();
+
+        let request = fixture.request_with(true, true);
+        let (code, out, stops) = lose(&fixture, &request, &processes, &lock, &launches).await;
+
+        assert_eq!(code, 4);
+        assert_eq!(out, "apply-update: another update is running\n");
+        assert_eq!(lock.tries.get(), 4);
+        assert!(!fixture.result.exists(), "the holder owns the result");
+        assert!(!fixture.result.with_file_name(HOST_RESULT_FILE).exists());
+        assert_eq!(stops, 0);
+        assert!(launches.0.borrow().is_empty(), "the holder's client runs");
+        assert!(!lock.held.get(), "the hold was released");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_mutex_relaunches_at_the_ceiling() {
+        let fixture = Fixture::new("apply-update-lost-ceiling");
+        let lock = CountingLock::refusing(usize::MAX);
+        let processes = UntilLocked {
+            lock: &lock,
+            before: vec![fixture.applying()],
+            after: Vec::new(),
+        };
+        let launches = Launches::default();
+
+        let (code, out, stops) = lose(
+            &fixture,
+            &fixture.request(true),
+            &processes,
+            &lock,
+            &launches,
+        )
+        .await;
+
+        assert_eq!(code, 4);
+        assert_eq!(
+            out,
+            "apply-update: another update is running\n\
+             apply-update: another update still held the update lock after 300 s\n"
+        );
+        assert_eq!(
+            lock.tries.get(),
+            1201,
+            "the first try and 1200 polls 250 ms apart"
+        );
+        assert_eq!(fixture.result_json(), not_applied());
+        assert_eq!(stops, 0);
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+    }
+
+    #[tokio::test]
+    async fn a_mutex_that_cannot_be_made_counts_as_lost() {
+        let fixture = Fixture::new("apply-update-lock-error");
+        let lock = CountingLock::failing();
+        let launches = Launches::default();
+
+        let (code, out, stops) = lose(
+            &fixture,
+            &fixture.request(true),
+            &Processes(Vec::new()),
+            &lock,
+            &launches,
+        )
+        .await;
+
+        assert_eq!(code, 4);
+        assert_eq!(
+            out,
+            "apply-update: could not take the update lock: the mutex could not be made\n"
+        );
+        assert_eq!(lock.tries.get(), 1);
+        assert_eq!(fixture.result_json(), not_applied());
+        assert_eq!(stops, 0);
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+        fixture.assert_unchanged();
+    }
+
+    /// Prepare and run `args` as [`run_from_args`] does, with `resolvers` and
+    /// `hooks` in place of this machine's.
+    async fn run_args(
+        args: Vec<OsString>,
+        resolvers: &Resolvers<'_>,
+        hooks: &Hooks<'_>,
+    ) -> (u8, String) {
+        let mut out = Vec::new();
+        let code = match prepare(args, resolvers, &mut out) {
+            Ok(prepared) => run_prepared(&prepared, hooks, &mut out).await,
+            Err(code) => code,
+        };
+        (code, String::from_utf8(out).expect("the output is UTF-8"))
+    }
+
+    #[tokio::test]
+    async fn a_bad_command_line_records_and_relaunches_nothing() {
+        let fixture = Fixture::new("apply-update-bad-args");
+        let updates = fixture
+            .result
+            .parent()
+            .expect("the updates folder")
+            .to_path_buf();
+        let found = move || Ok(updates.clone());
+        let missing = || -> anyhow::Result<PathBuf> { anyhow::bail!("no profile folder") };
+        let resolvers = Resolvers {
+            config_dir: &missing,
+            updates_dir: &found,
+        };
+        let lock = CountingLock::refusing(0);
+        let daemon = Daemon::stopping();
+        let launches = Launches::default();
+        let processes = Processes(Vec::new());
+        let hooks = hooks(&processes, &daemon, &launches, &lock);
+
+        let (code, out) =
+            run_args(fixture.args(&["--relaunch", "--bogus"]), &resolvers, &hooks).await;
+
+        assert_eq!(code, 1);
+        assert_eq!(out, "apply-update: unknown argument --bogus\n");
+        assert_eq!(
+            fixture.result_json(),
+            serde_json::json!({
+                "from": null,
+                "to": VERSION,
+                "ok": false,
+                "message": "unknown argument --bogus",
+            })
+        );
+        assert_eq!(lock.tries.get(), 0, "no lock was taken");
+        assert_eq!(daemon.stops.get(), 0);
         assert!(
             launches.0.borrow().is_empty(),
-            "the other update relaunches"
+            "no relaunch target is derived"
         );
+        fixture.assert_unchanged();
+
+        std::fs::write(&fixture.result, "{\"kept\":true}").expect("write an unread result");
+        let (code, _) = run_args(fixture.args(&["--bogus"]), &resolvers, &hooks).await;
+        assert_eq!(code, 1);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.result).expect("the result is still there"),
+            "{\"kept\":true}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_updates_folder_relaunches_without_a_result() {
+        let fixture = Fixture::new("apply-update-no-updates-dir");
+        let config = fixture.to.join("config");
+        let found = move || Ok(config.clone());
+        let missing = || -> anyhow::Result<PathBuf> { anyhow::bail!("no updates folder") };
+        let resolvers = Resolvers {
+            config_dir: &found,
+            updates_dir: &missing,
+        };
+        let lock = CountingLock::refusing(0);
+        let daemon = Daemon::stopping();
+        let launches = Launches::default();
+        let processes = Processes(Vec::new());
+        let hooks = hooks(&processes, &daemon, &launches, &lock);
+
+        let args = fixture.args(&["--relaunch", "--restart-daemon"]);
+        let (code, out) = run_args(args, &resolvers, &hooks).await;
+
+        assert_eq!(code, 1);
+        assert_eq!(
+            out,
+            "apply-update: could not find the updates folder: no updates folder; nothing was changed\n"
+        );
+        assert!(!fixture.result.exists(), "no result path resolved");
+        assert!(!fixture.result.with_file_name(HOST_RESULT_FILE).exists());
+        assert_eq!(lock.tries.get(), 1, "the lock was taken");
+        assert!(!lock.held.get(), "and released");
+        assert_eq!(daemon.stops.get(), 0);
+        assert_eq!(daemon.readies.get(), 0);
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+        fixture.assert_unchanged();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unresolvable_updates_folder_waits_for_the_quitting_client() {
+        let fixture = Fixture::new("apply-update-no-updates-dir-quitting");
+        let config = fixture.to.join("config");
+        let found = move || Ok(config.clone());
+        let missing = || -> anyhow::Result<PathBuf> { anyhow::bail!("no updates folder") };
+        let resolvers = Resolvers {
+            config_dir: &found,
+            updates_dir: &missing,
+        };
+        let lock = CountingLock::refusing(0);
+        let daemon = Daemon::stopping();
+        let launches = Launches::default();
+        let processes = GoneAfter {
+            exe: fixture.to.join(CLIENT_EXE),
+            listed: 2,
+            looks: Cell::new(0),
+        };
+        let hooks = hooks(&processes, &daemon, &launches, &lock);
+
+        let (code, out) = run_args(fixture.args(&["--relaunch"]), &resolvers, &hooks).await;
+
+        assert_eq!(code, 1);
+        assert_eq!(
+            out,
+            "apply-update: could not find the updates folder: no updates folder; nothing was changed\n"
+        );
+        assert_eq!(
+            processes.looks.get(),
+            4,
+            "the start look, two client-wait looks, then R"
+        );
+        assert_eq!(daemon.stops.get(), 0);
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+        fixture.assert_unchanged();
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_config_folder_records_and_relaunches() {
+        let fixture = Fixture::new("apply-update-no-config-dir");
+        let updates = fixture
+            .result
+            .parent()
+            .expect("the updates folder")
+            .to_path_buf();
+        let found = move || Ok(updates.clone());
+        let missing = || -> anyhow::Result<PathBuf> { anyhow::bail!("no profile folder") };
+        let resolvers = Resolvers {
+            config_dir: &missing,
+            updates_dir: &found,
+        };
+        let lock = CountingLock::refusing(0);
+        let daemon = Daemon::stopping();
+        let launches = Launches::default();
+        let processes = Processes(Vec::new());
+        let hooks = hooks(&processes, &daemon, &launches, &lock);
+
+        let args = fixture.args(&["--relaunch", "--restart-daemon"]);
+        let (code, out) = run_args(args, &resolvers, &hooks).await;
+
+        let message =
+            "could not find the daemon's config folder: no profile folder; nothing was changed";
+        assert_eq!(code, 1);
+        assert_eq!(out, format!("apply-update: {message}\n"));
+        let record = serde_json::json!({
+            "from": "0.1.0",
+            "to": VERSION,
+            "ok": false,
+            "message": message,
+        });
+        assert_eq!(fixture.result_json(), record);
+        assert_eq!(fixture.host_json(), record);
+        assert_eq!(lock.tries.get(), 1, "the lock was taken");
+        assert!(!lock.held.get(), "and released");
+        assert_eq!(daemon.stops.get(), 0);
+        assert_eq!(daemon.readies.get(), 0);
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![client_start(&fixture.to)],
+            "no daemon is started"
+        );
+        fixture.assert_unchanged();
+    }
+
+    /// The install folder the installer contract test passes.
+    const INSTALL: &str = r"C:\Program Files\rustling-tulip";
+
+    /// The argument list `RtApplyUpdate` in the installer script always builds
+    /// (after `apply-update`), and each piece it appends under a condition.
+    fn installer_arguments(nsi: &str) -> (String, Vec<String>) {
+        let body = nsi
+            .split("Function RtApplyUpdate")
+            .nth(1)
+            .and_then(|rest| rest.split("FunctionEnd").next())
+            .expect("the installer defines RtApplyUpdate");
+        let (mut base, mut optional) = (None, Vec::new());
+        for line in body.lines() {
+            let Some(value) = line.trim().strip_prefix("StrCpy $2 ") else {
+                continue;
+            };
+            let Some(inner) = ['\'', '"']
+                .into_iter()
+                .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+            else {
+                continue;
+            };
+            if let Some(extra) = inner.strip_prefix("$2 ") {
+                optional.push(extra.to_string());
+            } else if let Some((_, args)) = inner.split_once(" apply-update ") {
+                base = Some(args.to_string());
+            }
+        }
+        (
+            base.expect("RtApplyUpdate builds an apply-update line"),
+            optional,
+        )
+    }
+
+    /// `line` as the process receives it: the installer's variables filled in
+    /// and split at the spaces outside double quotes.
+    fn installer_tokens(line: &str) -> Vec<OsString> {
+        let line = line
+            .replace("$INSTDIR", INSTALL)
+            .replace("$3", INSTALL)
+            .replace("$OldVersion", "0.1.0");
+        assert!(!line.contains('$'), "every variable is filled in: {line}");
+        let (mut tokens, mut current, mut quoted) = (Vec::new(), String::new(), false);
+        for ch in line.chars() {
+            match ch {
+                '"' => quoted = !quoted,
+                ' ' if !quoted => {
+                    if !current.is_empty() {
+                        tokens.push(OsString::from(std::mem::take(&mut current)));
+                    }
+                }
+                _ => current.push(ch),
+            }
+        }
+        assert!(!quoted, "the quotes pair up: {line}");
+        if !current.is_empty() {
+            tokens.push(OsString::from(current));
+        }
+        tokens
+    }
+
+    #[test]
+    fn every_flag_set_the_installer_passes_parses() {
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/installer/rustling-tulip.nsi");
+        let nsi = std::fs::read_to_string(script).expect("read the installer script");
+        let (base, optional) = installer_arguments(&nsi);
+        assert_eq!(base, r#"--from "$INSTDIR\.staging" --to "$3""#);
+        assert_eq!(
+            optional,
+            [
+                r#"--old-version "$OldVersion""#,
+                "--update",
+                "--relaunch",
+                "--restart-daemon"
+            ]
+        );
+        for mask in 0..(1_u32 << optional.len()) {
+            let mut line = base.clone();
+            for (bit, extra) in optional.iter().enumerate() {
+                if mask & (1 << bit) != 0 {
+                    line.push(' ');
+                    line.push_str(extra);
+                }
+            }
+            let parsed = parse(installer_tokens(&line));
+            assert!(parsed.is_ok(), "{line}: {parsed:?}");
+            let request = parsed.expect("the installer's arguments parse");
+            assert_eq!(
+                request,
+                Request {
+                    from: PathBuf::from(format!(r"{INSTALL}\.staging")),
+                    to: PathBuf::from(INSTALL),
+                    old_version: line.contains("--old-version").then(|| "0.1.0".to_string()),
+                    relaunch: line.contains("--relaunch"),
+                    restart_daemon: line.contains("--restart-daemon"),
+                },
+                "{line}"
+            );
+        }
     }
 
     #[test]
