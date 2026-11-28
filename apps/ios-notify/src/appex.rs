@@ -5,7 +5,9 @@
 //! failure. A Needs you alert that names the host's sessions still waiting
 //! first removes the delivered Needs you notifications whose wait ended
 //! ([`clearing::ends`]), so a later alert repairs what a lost background
-//! clear left. The handler is called exactly once. Nothing is logged.
+//! clear left. The handler is called exactly once. It logs outcomes only,
+//! to the system log through `NSLog` ([`crate::nslog`]), never a title or
+//! body.
 
 use std::ptr::NonNull;
 use std::sync::Mutex;
@@ -55,6 +57,7 @@ define_class!(
     impl RTNotificationService {
         #[unsafe(method_id(init))]
         fn init(this: Allocated<Self>) -> Option<Retained<Self>> {
+            crate::nslog::install();
             let this = this.set_ivars(Ivars::default());
             // SAFETY: `init` is the superclass's designated initializer, called once on the
             // allocated object whose ivars are now set.
@@ -68,6 +71,7 @@ define_class!(
 
         #[unsafe(method(serviceExtensionTimeWillExpire))]
         fn time_will_expire(&self) {
+            tracing::warn!("notify: time will expire");
             self.deliver_original();
         }
     }
@@ -86,9 +90,18 @@ impl RTNotificationService {
         }
         let e = ciphertext(&original);
         let keys = install_keys();
+        if keys.is_none() {
+            tracing::warn!("notify: no install keys in the Keychain");
+        }
         match notice::alert(e.as_deref(), keys.as_deref()) {
-            Ok(alert) => self.prune_then_deliver(rewritten(&original, &alert), alert.notice),
-            Err(_) => self.deliver_original(),
+            Ok(alert) => {
+                tracing::info!("notify: decrypted a push");
+                self.prune_then_deliver(rewritten(&original, &alert), alert.notice);
+            }
+            Err(kind) => {
+                tracing::warn!("notify: the push could not be decrypted: {kind:?}");
+                self.deliver_original();
+            }
         }
     }
 

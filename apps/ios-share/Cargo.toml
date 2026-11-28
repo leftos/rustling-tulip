@@ -58,3 +58,5 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = [
     "UIViewController",
 ] }
 tracing = { workspace = true }
+# The extension's tracing events go to the system log through NSLog.
+tracing-subscriber = { workspace = true }

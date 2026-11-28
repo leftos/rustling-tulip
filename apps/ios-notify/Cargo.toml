@@ -51,3 +51,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "UNUserNotificationCenter",
 ] }
 security-framework = { version = "3.7", default-features = false }
+# The extension logs its outcomes, never a title or body, to the system log
+# through NSLog.
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

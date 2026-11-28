@@ -12,7 +12,6 @@
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -120,6 +119,22 @@ pub enum WriteError {
     /// The manifest could not be serialized.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    /// The payload was removed or replaced while the item was written,
+    /// most likely by a later share clearing the inbox; nothing is left.
+    #[error("the payload was removed while the item was written")]
+    Replaced,
+}
+
+/// What [`Inbox::land_file`] and [`Inbox::land_text`] did: the clear of an
+/// earlier share they ran (`Ok(None)` when they ran none, as a pre-check
+/// failed or an earlier item of this share's already cleared), and the
+/// item's id or why it was not written.
+#[derive(Debug)]
+pub struct Landing {
+    /// The clear's outcome: how many manifests it removed, or its error.
+    pub cleared: io::Result<Option<usize>>,
+    /// The item's id, or why it was not written.
+    pub written: Result<String, WriteError>,
 }
 
 /// One manifest as the app reads it.
@@ -175,72 +190,142 @@ fn is_text_or_url(kind: &str) -> bool {
         || kind.starts_with("public.utf16")
 }
 
-/// The providers still to answer and whether the request is complete: the
-/// request completes once, when the last provider answers or the deadline
-/// passes, whichever comes first.
+/// A write admitted into the request by [`Request::admit`], to be handed
+/// back to [`Request::finish`] once it is done.
 #[derive(Debug)]
-pub struct Countdown {
-    left: AtomicUsize,
-    done: AtomicBool,
+pub struct Admitted(());
+
+/// The request is complete: the caller completes it now, asking iOS to
+/// open the app first when `open_app`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// Whether at least one item landed in the inbox.
+    pub open_app: bool,
 }
 
-impl Countdown {
-    /// A countdown over `providers` answers.
-    #[must_use]
-    pub fn new(providers: usize) -> Self {
-        Self {
-            left: AtomicUsize::new(providers),
-            done: AtomicBool::new(false),
+/// The counts behind a [`Request`].
+#[derive(Debug)]
+struct RequestState {
+    left: usize,
+    closed: bool,
+    in_flight: usize,
+    landed: bool,
+    completed: bool,
+}
+
+impl RequestState {
+    /// The completion, once only: when the request is closed and no
+    /// admitted write is still running.
+    fn settle(&mut self) -> Option<Completion> {
+        if self.closed && self.in_flight == 0 {
+            self.complete()
+        } else {
+            None
         }
     }
 
-    /// Whether the request is complete, so an answer writes nothing.
-    #[must_use]
-    pub fn is_done(&self) -> bool {
-        self.done.load(Ordering::Acquire)
+    /// The completion now, unless the request already completed.
+    fn complete(&mut self) -> Option<Completion> {
+        if self.completed {
+            return None;
+        }
+        self.completed = true;
+        Some(Completion {
+            open_app: self.landed,
+        })
     }
 
-    /// One provider has answered; true when it was the last and the
-    /// request is not yet complete, so the caller completes it now.
-    pub fn answer(&self) -> bool {
-        // An answer past the last wraps the count, which never reads 1 again
-        // before the done flag has long been set.
-        let before = self.left.fetch_sub(1, Ordering::AcqRel);
-        before == 1 && self.close()
-    }
-
-    /// The deadline passed (or there is nothing to wait for); true when the
-    /// request is not yet complete, so the caller completes it now.
-    pub fn expire(&self) -> bool {
-        self.close()
-    }
-
-    /// Marks the request complete; true only for the first call.
-    fn close(&self) -> bool {
-        !self.done.swap(true, Ordering::AcqRel)
+    /// One provider has answered; the last closes the request.
+    fn answered(&mut self) {
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            self.closed = true;
+        }
     }
 }
 
-/// Whether the share wrote at least one item into the inbox, so the
-/// extension asks iOS to open the app once it completes.
-#[derive(Debug, Default)]
-pub struct Written(AtomicBool);
+/// The share request: the providers still to answer, the writes still
+/// running and whether any item landed. It closes when the last provider
+/// answers or the deadline passes, after which no answer is admitted, and
+/// completes exactly once: when it is closed and every admitted write has
+/// finished, or at the backstop whatever is still running.
+#[derive(Debug)]
+pub struct Request(Mutex<RequestState>);
 
-impl Written {
-    /// Notes that an item was written into the inbox.
-    pub fn record(&self) {
-        self.0.store(true, Ordering::Release);
+impl Request {
+    /// A request over `providers` answers.
+    #[must_use]
+    pub fn new(providers: usize) -> Self {
+        Self(Mutex::new(RequestState {
+            left: providers,
+            closed: false,
+            in_flight: 0,
+            landed: false,
+            completed: false,
+        }))
     }
 
-    /// Whether an item was written into the inbox.
-    #[must_use]
-    pub fn any(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+    /// Admits an answer's write; `None` once the request is closed, so the
+    /// answer writes nothing.
+    pub fn admit(&self) -> Option<Admitted> {
+        let mut state = self.state();
+        if state.closed {
+            return None;
+        }
+        state.in_flight += 1;
+        Some(Admitted(()))
+    }
+
+    /// An admitted write is done, its item `landed` in the inbox or not;
+    /// its provider has answered. The completion when this closes the
+    /// request and no other write is running.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "taking the token by value lets each admitted write finish once"
+    )]
+    pub fn finish(&self, admitted: Admitted, landed: bool) -> Option<Completion> {
+        let Admitted(()) = admitted;
+        let mut state = self.state();
+        state.in_flight = state.in_flight.saturating_sub(1);
+        state.landed |= landed;
+        state.answered();
+        state.settle()
+    }
+
+    /// A provider answered with nothing to write; the completion as for
+    /// [`Request::finish`].
+    pub fn answer_without_write(&self) -> Option<Completion> {
+        let mut state = self.state();
+        state.answered();
+        state.settle()
+    }
+
+    /// The deadline passed (or there is nothing to wait for): no later
+    /// answer is admitted, and the completion when no write is running.
+    pub fn expire(&self) -> Option<Completion> {
+        let mut state = self.state();
+        state.closed = true;
+        state.settle()
+    }
+
+    /// The backstop passed: the completion now, whatever is still running,
+    /// unless the request already completed.
+    pub fn backstop(&self) -> Option<Completion> {
+        let mut state = self.state();
+        state.closed = true;
+        state.complete()
+    }
+
+    /// The state, recovered from a poisoned lock as its counts stay whole.
+    fn state(&self) -> std::sync::MutexGuard<'_, RequestState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// Clears an earlier share from the inbox once: the first item this share
-/// writes clears it, and every later item leaves the inbox alone.
+/// writes, once it has passed its checks ([`Inbox::land_file`],
+/// [`Inbox::land_text`]), clears it, and every later item leaves the inbox
+/// alone.
 #[derive(Debug, Default)]
 pub struct ClearOnce(Mutex<bool>);
 
@@ -251,6 +336,8 @@ impl ClearOnce {
     ///
     /// Every write asks before it writes, and the lock is held across the
     /// first clear, so a later item of this share's never lands inside it.
+    /// The clear removes every file in the inbox, an earlier share's writes
+    /// still in flight included, so it runs before this share writes any.
     ///
     /// # Errors
     ///
@@ -371,14 +458,39 @@ impl Inbox {
         text: &str,
         created: i64,
     ) -> Result<String, WriteError> {
-        let id = new_id();
-        let item = match kind {
-            TextKind::Text => Item::Text(text),
-            TextKind::Url => Item::Url(text),
-        };
-        let json = manifest_json(&id, item, created)?;
+        let (id, json) = text_manifest(kind, text, created)?;
+        self.place_text(id, &json)
+    }
+
+    /// Like [`Inbox::write_text`], but first clears an earlier share through
+    /// `clear`, and only once the manifest has been built within
+    /// [`MANIFEST_MAX_BYTES`]: an item that fails that check clears nothing.
+    pub fn land_text(
+        &self,
+        clear: &ClearOnce,
+        kind: TextKind,
+        text: &str,
+        created: i64,
+    ) -> Landing {
+        match text_manifest(kind, text, created) {
+            Ok((id, json)) => {
+                let cleared = clear.clear(self);
+                Landing {
+                    cleared,
+                    written: self.place_text(id, &json),
+                }
+            }
+            Err(err) => Landing {
+                cleared: Ok(None),
+                written: Err(err),
+            },
+        }
+    }
+
+    /// Lands a text item's manifest `json` as `{id}.json` and returns `id`.
+    fn place_text(&self, id: String, json: &[u8]) -> Result<String, WriteError> {
         fs::create_dir_all(&self.dir)?;
-        self.place_manifest(&id, &json)?;
+        self.place_manifest(&id, json)?;
         Ok(id)
     }
 
@@ -404,6 +516,23 @@ impl Inbox {
         self.write_with(name, created, |payload| copy_fresh(source, payload))
     }
 
+    /// Like [`Inbox::write_file`], but first clears an earlier share through
+    /// `clear`, and only once `source` is a regular file within
+    /// [`FILE_MAX_BYTES`]: an item that fails either check clears nothing.
+    pub fn land_file(&self, clear: &ClearOnce, source: &Path, name: &str, created: i64) -> Landing {
+        if let Err(err) = file_checks(source) {
+            return Landing {
+                cleared: Ok(None),
+                written: Err(err),
+            };
+        }
+        let cleared = clear.clear(self);
+        Landing {
+            cleared,
+            written: self.write_file(source, name, created),
+        }
+    }
+
     /// Writes a file item shared as `name` at `created` milliseconds whose
     /// payload `fill` writes at the path it is given, and returns its id. The
     /// manifest lands only after `fill` returns.
@@ -412,7 +541,11 @@ impl Inbox {
     ///
     /// Fails when the manifest would be over [`MANIFEST_MAX_BYTES`], when
     /// `fill` fails, or when the manifest cannot be written; the payload is
-    /// then removed.
+    /// then removed. Fails with [`WriteError::Replaced`] when the payload is
+    /// no longer a regular file once `fill` returns or once the manifest has
+    /// landed (a later share cleared the inbox meanwhile); the manifest and
+    /// payload are then removed too. A clear landing between the last check
+    /// and the return is not caught: there is no lock between processes.
     pub fn write_with<F>(&self, name: &str, created: i64, fill: F) -> Result<String, WriteError>
     where
         F: FnOnce(&Path) -> io::Result<()>,
@@ -424,7 +557,9 @@ impl Inbox {
         let payload = self.dir.join(format!("{id}.bin"));
         let placed = fill(&payload)
             .map_err(WriteError::from)
-            .and_then(|()| self.place_manifest(&id, &json));
+            .and_then(|()| payload_check(&payload))
+            .and_then(|()| self.place_manifest(&id, &json))
+            .and_then(|()| self.confirm_payload(&id));
         if let Err(err) = placed {
             remove_quietly(&payload);
             return Err(err);
@@ -445,9 +580,22 @@ impl Inbox {
         Ok(())
     }
 
-    /// Removes every item an earlier share left, so the share being written
-    /// is the only one pending; a write still in flight (a `.tmp` file) is
-    /// left alone. Returns how many manifests were removed.
+    /// Checks that the item `id`, whose manifest has landed, still has its
+    /// payload `{id}.bin` as a regular file; when it does not, removes the
+    /// manifest and fails with [`WriteError::Replaced`].
+    fn confirm_payload(&self, id: &str) -> Result<(), WriteError> {
+        let checked = payload_check(&self.dir.join(format!("{id}.bin")));
+        if checked.is_err() {
+            remove_quietly(&self.dir.join(format!("{id}.json")));
+        }
+        checked
+    }
+
+    /// Removes every file an earlier share left, so the share being written
+    /// is the only one pending: finished items and writes still in flight
+    /// (a `.tmp` manifest, a payload whose manifest has not landed) alike, as
+    /// an earlier share's write that lands later finds its payload gone and
+    /// removes its own manifest. Returns how many manifests were removed.
     ///
     /// # Errors
     ///
@@ -461,7 +609,7 @@ impl Inbox {
         };
         let mut failure = None;
         let mut removed = 0;
-        for (path, manifest) in finished_files(entries) {
+        for (path, manifest) in inbox_files(entries) {
             match fs::remove_file(&path) {
                 Ok(()) => removed += usize::from(manifest),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -477,22 +625,61 @@ impl Inbox {
     }
 }
 
-/// The files an earlier share left among `entries`, each with whether it is
-/// a manifest: every regular file that is not a `.tmp` write in flight, a
-/// payload before the manifest that names it.
-fn finished_files(entries: fs::ReadDir) -> Vec<(PathBuf, bool)> {
+/// The files among `entries`, each with whether it is a finished manifest:
+/// every regular file, payloads and `.tmp` files before the manifests.
+fn inbox_files(entries: fs::ReadDir) -> Vec<(PathBuf, bool)> {
     let mut files: Vec<(PathBuf, bool)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        let extension = path.extension();
-        let write_in_flight = extension.is_some_and(|ext| ext == "tmp");
-        let manifest = extension.is_some_and(|ext| ext == "json");
-        if !write_in_flight && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+        let manifest = path.extension().is_some_and(|ext| ext == "json");
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
             files.push((path, manifest));
         }
     }
     files.sort_by_key(|(_, manifest)| *manifest);
     files
+}
+
+/// A text item's fresh id and its manifest bytes.
+fn text_manifest(
+    kind: TextKind,
+    text: &str,
+    created: i64,
+) -> Result<(String, Vec<u8>), WriteError> {
+    let id = new_id();
+    let item = match kind {
+        TextKind::Text => Item::Text(text),
+        TextKind::Url => Item::Url(text),
+    };
+    let json = manifest_json(&id, item, created)?;
+    Ok((id, json))
+}
+
+/// The checks a file passes before it is written: `source` is a regular
+/// file of at most [`FILE_MAX_BYTES`].
+fn file_checks(source: &Path) -> Result<(), WriteError> {
+    let meta = fs::metadata(source)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the source is not a regular file",
+        )
+        .into());
+    }
+    if !fits(meta.len()) {
+        return Err(WriteError::TooLarge(meta.len()));
+    }
+    Ok(())
+}
+
+/// Whether the payload at `path` is still a regular file, read without
+/// following a link; [`WriteError::Replaced`] when it is not.
+fn payload_check(path: &Path) -> Result<(), WriteError> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        Ok(())
+    } else {
+        Err(WriteError::Replaced)
+    }
 }
 
 /// Copies the file at `source` into a new file at `dest` and flushes it
@@ -591,31 +778,131 @@ mod tests {
         );
     }
 
+    /// Whether `done` completed the request, and with the app opened.
+    fn opens(done: Option<Completion>) -> Option<bool> {
+        done.map(|completion| completion.open_app)
+    }
+
     #[test]
-    fn countdown_completes_once_on_the_last_answer() {
-        let countdown = Countdown::new(2);
-        assert!(!countdown.answer(), "one provider is still to answer");
-        assert!(!countdown.is_done());
-        assert!(countdown.answer(), "the last answer completes");
-        assert!(countdown.is_done());
-        assert!(!countdown.expire(), "the deadline does not complete again");
-        assert!(
-            !countdown.answer(),
-            "an extra answer does not complete again"
+    fn every_item_written_before_the_deadline_completes_once_and_opens() {
+        let request = Request::new(2);
+        let first = request.admit().expect("admitted");
+        let second = request.admit().expect("admitted");
+
+        assert_eq!(
+            opens(request.finish(first, true)),
+            None,
+            "one is still in flight"
+        );
+        assert_eq!(opens(request.finish(second, false)), Some(true));
+        assert_eq!(
+            opens(request.expire()),
+            None,
+            "the deadline does not complete again"
+        );
+        assert_eq!(opens(request.backstop()), None, "nor does the backstop");
+    }
+
+    #[test]
+    fn a_write_in_flight_at_the_deadline_defers_completion_and_opens_when_it_lands() {
+        let request = Request::new(1);
+        let write = request.admit().expect("admitted");
+
+        assert_eq!(
+            opens(request.expire()),
+            None,
+            "the write is still in flight"
+        );
+        assert_eq!(opens(request.finish(write, true)), Some(true));
+    }
+
+    #[test]
+    fn a_write_in_flight_at_the_deadline_that_fails_completes_without_open() {
+        let request = Request::new(2);
+        let write = request.admit().expect("admitted");
+
+        assert_eq!(
+            opens(request.expire()),
+            None,
+            "the write is still in flight"
+        );
+        assert_eq!(opens(request.finish(write, false)), Some(false));
+    }
+
+    #[test]
+    fn no_item_landed_completes_without_open() {
+        let request = Request::new(2);
+        let write = request.admit().expect("admitted");
+
+        assert_eq!(
+            opens(request.answer_without_write()),
+            None,
+            "one is still in flight"
+        );
+        assert_eq!(opens(request.finish(write, false)), Some(false));
+    }
+
+    #[test]
+    fn the_deadline_with_nothing_in_flight_completes_at_once() {
+        let request = Request::new(3);
+        assert_eq!(opens(request.answer_without_write()), None);
+
+        assert_eq!(opens(request.expire()), Some(false));
+        assert!(request.admit().is_none(), "a later answer writes nothing");
+    }
+
+    #[test]
+    fn two_writes_finishing_in_either_order_complete_once() {
+        for first_lands in [true, false] {
+            let request = Request::new(2);
+            let first = request.admit().expect("admitted");
+            let second = request.admit().expect("admitted");
+
+            assert_eq!(
+                opens(request.finish(first, first_lands)),
+                None,
+                "{first_lands}"
+            );
+            assert_eq!(
+                opens(request.finish(second, !first_lands)),
+                Some(true),
+                "{first_lands}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_after_the_deadline_is_not_admitted() {
+        let request = Request::new(1);
+
+        assert_eq!(opens(request.expire()), Some(false));
+        assert!(request.admit().is_none(), "the late answer writes nothing");
+        assert_eq!(opens(request.answer_without_write()), None);
+    }
+
+    #[test]
+    fn the_backstop_completes_with_a_write_still_in_flight() {
+        let request = Request::new(2);
+        let landed = request.admit().expect("admitted");
+        let stuck = request.admit().expect("admitted");
+        assert_eq!(opens(request.finish(landed, true)), None);
+        assert_eq!(opens(request.expire()), None, "a write is still in flight");
+
+        assert_eq!(opens(request.backstop()), Some(true), "one item landed");
+        assert_eq!(
+            opens(request.finish(stuck, true)),
+            None,
+            "it does not complete again"
         );
     }
 
     #[test]
-    fn countdown_deadline_completes_before_the_last_answer() {
-        let countdown = Countdown::new(2);
-        assert!(!countdown.answer());
-        assert!(countdown.expire(), "the deadline completes");
-        assert!(countdown.is_done(), "later answers write nothing");
-        assert!(
-            !countdown.answer(),
-            "the last answer does not complete again"
-        );
-        assert!(!countdown.expire());
+    fn a_second_finish_does_not_complete_twice() {
+        let request = Request::new(1);
+        let write = request.admit().expect("admitted");
+
+        assert_eq!(opens(request.finish(write, true)), Some(true));
+        assert_eq!(opens(request.finish(Admitted(()), true)), None);
     }
 
     #[test]
@@ -764,16 +1051,6 @@ mod tests {
     }
 
     #[test]
-    fn written_is_false_until_an_item_is_recorded() {
-        let written = Written::default();
-        assert!(!written.any(), "nothing is written yet");
-        written.record();
-        assert!(written.any(), "an item was written");
-        written.record();
-        assert!(written.any(), "a second item keeps it set");
-    }
-
-    #[test]
     fn a_file_over_64_mib_is_skipped() {
         assert!(fits(0));
         assert!(fits(FILE_MAX_BYTES));
@@ -830,19 +1107,158 @@ mod tests {
         );
     }
 
+    /// An earlier share's file and text items in `inbox`, as the inbox's
+    /// sorted file names.
+    fn earlier_share(dir: &TestDir, inbox: &Inbox) -> Vec<String> {
+        inbox
+            .write_with("earlier.txt", 1, |payload| fs::write(payload, b"earlier"))
+            .expect("write the earlier file item");
+        inbox
+            .write_text(TextKind::Text, "earlier", 2)
+            .expect("write the earlier text item");
+        let names = dir.names();
+        assert_eq!(names.len(), 3, "{names:?}");
+        names
+    }
+
     #[test]
-    fn clear_leaves_a_write_in_flight() {
+    fn clear_removes_a_write_in_flight() {
         let dir = TestDir::new("clear-tmp");
         let inbox = Inbox::new(dir.0.clone());
         fs::write(dir.0.join("w1.json.tmp"), b"{}").expect("write a tmp manifest");
+        fs::write(dir.0.join("w2.bin"), b"half").expect("write a lone payload");
 
         let removed = inbox.clear().expect("clear the inbox");
 
-        assert_eq!(removed, 0, "no manifest is removed");
+        assert_eq!(removed, 0, "no finished manifest is removed");
         assert_eq!(
             dir.names(),
-            vec!["w1.json.tmp".to_owned()],
-            "the write in flight is left alone"
+            Vec::<String>::new(),
+            "the write in flight is removed"
+        );
+    }
+
+    #[test]
+    fn a_payload_cleared_during_its_copy_lands_no_manifest() {
+        let dir = TestDir::new("cleared-copy");
+        let inbox = Inbox::new(dir.0.clone());
+
+        let written = inbox.write_with("x.jpg", 3, |payload| {
+            fs::write(payload, b"bytes")?;
+            fs::remove_file(payload)
+        });
+
+        assert!(matches!(written, Err(WriteError::Replaced)), "{written:?}");
+        assert_eq!(dir.names(), Vec::<String>::new(), "nothing is left behind");
+    }
+
+    #[test]
+    fn a_payload_cleared_after_its_rename_removes_the_manifest() {
+        let dir = TestDir::new("cleared-rename");
+        let inbox = Inbox::new(dir.0.clone());
+        fs::write(dir.0.join("p1.json"), b"{}").expect("write a manifest alone");
+        fs::write(dir.0.join("p2.json"), b"{}").expect("write a manifest");
+        fs::write(dir.0.join("p2.bin"), b"bytes").expect("write its payload");
+
+        let alone = inbox.confirm_payload("p1");
+        let whole = inbox.confirm_payload("p2");
+
+        assert!(matches!(alone, Err(WriteError::Replaced)), "{alone:?}");
+        assert!(whole.is_ok(), "{whole:?}");
+        assert_eq!(
+            dir.names(),
+            ["p2.bin", "p2.json"],
+            "only the manifest without its payload is removed"
+        );
+    }
+
+    #[test]
+    fn land_file_over_the_cap_clears_nothing() {
+        let dir = TestDir::new("land-cap");
+        let source = TestDir::new("land-cap-source");
+        let inbox = Inbox::new(dir.0.clone());
+        let before = earlier_share(&dir, &inbox);
+        let big = source.0.join("big.bin");
+        fs::File::create(&big)
+            .and_then(|file| file.set_len(FILE_MAX_BYTES + 1))
+            .expect("make a file over the cap");
+        let once = ClearOnce::default();
+
+        let landing = inbox.land_file(&once, &big, "big.bin", 5);
+
+        assert!(
+            matches!(landing.written, Err(WriteError::TooLarge(_))),
+            "{:?}",
+            landing.written
+        );
+        assert!(matches!(landing.cleared, Ok(None)), "{:?}", landing.cleared);
+        assert_eq!(dir.names(), before, "the earlier share stays");
+        assert_eq!(
+            once.clear(&inbox).expect("clear later"),
+            Some(2),
+            "the clear is still the next item's"
+        );
+    }
+
+    #[test]
+    fn land_file_of_a_missing_source_clears_nothing() {
+        let dir = TestDir::new("land-missing");
+        let inbox = Inbox::new(dir.0.clone());
+        let before = earlier_share(&dir, &inbox);
+        let once = ClearOnce::default();
+
+        let landing = inbox.land_file(&once, &dir.0.join("absent.jpg"), "absent.jpg", 5);
+
+        assert!(
+            matches!(landing.written, Err(WriteError::Io(_))),
+            "{:?}",
+            landing.written
+        );
+        assert!(matches!(landing.cleared, Ok(None)), "{:?}", landing.cleared);
+        assert_eq!(dir.names(), before, "the earlier share stays");
+    }
+
+    #[test]
+    fn land_text_over_the_manifest_cap_clears_nothing() {
+        let dir = TestDir::new("land-text-cap");
+        let inbox = Inbox::new(dir.0.clone());
+        let before = earlier_share(&dir, &inbox);
+        let once = ClearOnce::default();
+        let text = "x".repeat(MANIFEST_MAX_BYTES);
+
+        let landing = inbox.land_text(&once, TextKind::Text, &text, 5);
+
+        assert!(
+            matches!(landing.written, Err(WriteError::ManifestTooLarge(_))),
+            "{:?}",
+            landing.written
+        );
+        assert!(matches!(landing.cleared, Ok(None)), "{:?}", landing.cleared);
+        assert_eq!(dir.names(), before, "the earlier share stays");
+    }
+
+    #[test]
+    fn land_file_clears_then_writes() {
+        let dir = TestDir::new("land-file");
+        let source = TestDir::new("land-file-source");
+        let inbox = Inbox::new(dir.0.clone());
+        earlier_share(&dir, &inbox);
+        let note = source.0.join("note.txt");
+        fs::write(&note, b"note").expect("write the source");
+        let once = ClearOnce::default();
+
+        let landing = inbox.land_file(&once, &note, "note.txt", 5);
+
+        let id = landing.written.expect("the file lands");
+        assert!(
+            matches!(landing.cleared, Ok(Some(2))),
+            "{:?}",
+            landing.cleared
+        );
+        assert_eq!(
+            dir.names(),
+            [format!("{id}.bin"), format!("{id}.json")],
+            "only the new item is left"
         );
     }
 

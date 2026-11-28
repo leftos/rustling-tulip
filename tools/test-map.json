@@ -2005,6 +2005,12 @@
     },
     {
       "paths": [
+        "apps/ios-share/**"
+      ],
+      "filter": "package(rustling-tulip-ios-share) | (binary_id(rustling-tulip-native) & test(/^phone::inbox::/))"
+    },
+    {
+      "paths": [
         "apps/native/src/chat_full_result.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^chat_full_result::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_chat::/))"

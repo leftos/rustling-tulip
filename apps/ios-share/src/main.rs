@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "ios")]
 mod appex;
+#[cfg(target_os = "ios")]
+mod nslog;
 
 #[cfg(not(target_os = "ios"))]
 fn main() {}
