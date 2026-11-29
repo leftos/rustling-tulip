@@ -2916,7 +2916,11 @@ mod tests {
             assert_eq!(w.term.typed().await, b"\x7f", "Backspace takes the i back");
             w.term.show(&on_row).await;
             assert_eq!(w.term.typed().await, b"use mul", "the text, as typed");
-            w.types_and_ends(ENTER, "then Enter").await;
+            w.term
+                .show(&edited(&on_row, "❯ 3. Type something.", "❯ 3. use mul"))
+                .await;
+            w.types_and_ends(ENTER, "then Enter, once the field shows the text")
+                .await;
         }
 
         /// A question in vim's NORMAL mode: `i` enters INSERT and changes
@@ -2946,7 +2950,11 @@ mod tests {
             assert_eq!(w.term.typed().await, b"\x7f", "Backspace takes the i back");
             w.term.show(&on_row).await;
             assert_eq!(w.term.typed().await, b"use mul", "the text, as typed");
-            w.types_and_ends(ENTER, "then Enter").await;
+            w.term
+                .show(&edited(&on_row, "❯ 3. Type something.", "❯ 3. use mul"))
+                .await;
+            w.types_and_ends(ENTER, "then Enter, once the field shows the text")
+                .await;
         }
 
         #[tokio::test]

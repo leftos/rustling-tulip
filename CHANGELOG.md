@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- Answering a question with your own text from the chat or the phone no longer leaves it stuck at Sending with a newline in the answer.
+
 ## v0.20.0-alpha
 
 ### Highlights

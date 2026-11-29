@@ -4600,12 +4600,14 @@ mod tests {
             const V21: &str = include_str!("../screen/fixtures/v21-perm-bash.txt");
             const V22: &str = include_str!("../screen/fixtures/v22-perm-bash.txt");
             const V23: &str = include_str!("../screen/fixtures/v23-amend-open.txt");
+            const V24: &str = include_str!("../screen/fixtures/v24-amend-typed.txt");
             const V32: &str = include_str!("../screen/fixtures/v32-ask-q2.txt");
             const V33: &str = include_str!("../screen/fixtures/v33-ask-q2-toggled.txt");
             const V38: &str = include_str!("../screen/fixtures/v38-ask-q3.txt");
             const V42: &str = include_str!("../screen/fixtures/v42-ask-review.txt");
             const V51: &str = include_str!("../screen/fixtures/v51-plan-dialog.txt");
             const V52: &str = include_str!("../screen/fixtures/v52-plan-feedback-open.txt");
+            const V53: &str = include_str!("../screen/fixtures/v53-plan-feedback-typed.txt");
             const V152: &str = include_str!("../screen/fixtures/v152-heads-up-collapsed.txt");
             const OFFER_CLIPPED: &str =
                 include_str!("../screen/fixtures/claude--v2330-heads-up-offer-60x20-clipped.txt");
@@ -4770,7 +4772,16 @@ mod tests {
                 a.typed(b"\x7f", "Backspace takes the i back").await;
                 a.term.show(&on_row).await;
                 a.typed(b"fuzz tests", "the text, as typed").await;
-                a.typed(ENTER, "then Enter").await;
+                a.waits("the text");
+                a.term
+                    .show(&edited(
+                        &on_row,
+                        "  ❯ 4. Type something.",
+                        "  ❯ 4. fuzz tests",
+                    ))
+                    .await;
+                a.typed(ENTER, "then Enter, once the field shows the text")
+                    .await;
                 a.waits("the Enter");
                 a.term.show(C32).await;
                 a.answered().await;
@@ -4813,14 +4824,17 @@ mod tests {
             #[tokio::test]
             async fn plan_feedback_opens_its_field_then_types() {
                 let kind = ChatAnswerKind::TypeSomething {
-                    text: "also test div".to_owned(),
+                    text: "also test div(6, 3) == 2".to_owned(),
                 };
                 let mut a = answer_on("answer-plan-feedback", V51, kind).await;
                 a.typed(b"3", "the feedback option's digit").await;
                 a.waits("the digit");
                 a.term.show(V52).await;
-                a.typed(b"also test div", "the text").await;
-                a.typed(ENTER, "then Enter").await;
+                a.typed(b"also test div(6, 3) == 2", "the text").await;
+                a.waits("the text");
+                a.term.show(V53).await;
+                a.typed(ENTER, "then Enter, once the field shows the text")
+                    .await;
                 a.waits("the Enter");
                 a.term.show(C32).await;
                 a.answered().await;
@@ -4935,7 +4949,10 @@ mod tests {
                 a.waits("the Tab");
                 a.term.show(V23).await;
                 a.typed(b"but print 6*8 instead", "the text").await;
-                a.typed(ENTER, "then Enter").await;
+                a.waits("the text");
+                a.term.show(V24).await;
+                a.typed(ENTER, "then Enter, once the field shows the text")
+                    .await;
                 a.waits("the Enter");
                 a.term.show(C32).await;
                 a.answered().await;

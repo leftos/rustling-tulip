@@ -2978,7 +2978,9 @@ pub(crate) fn recipe(
     if field_focused(prompt) {
         return match answer {
             ChatAnswerKind::TypeSomething { text } if prompt.kind == ChatPromptKind::Plan => {
-                typed_text(text).map(|step| AnswerRecipe { steps: vec![step] })
+                typed_text(text, ScreenExpect::Any).map(|steps| AnswerRecipe {
+                    steps: steps.into(),
+                })
             }
             _ => Err(AnswerRefusal::NotThisDialog),
         };
@@ -3021,13 +3023,24 @@ fn field_focused(prompt: &ChatPrompt) -> bool {
     }
 }
 
-/// The step that types `text` into a focused field and sends it.
-fn typed_text(text: &str) -> Result<RecipeStep, AnswerRefusal> {
+/// The steps that type `text` into a focused field and send it, the Enter
+/// waiting for `entered`.
+///
+/// The Enter is a step of its own, typed once a reading shows the text in
+/// the field: Claude Code reads text and an Enter that reach it in one input
+/// chunk as a paste, and a paste's Enter is a newline in the field.
+fn typed_text(text: &str, entered: ScreenExpect) -> Result<[RecipeStep; 2], AnswerRefusal> {
     check_field_text(text)?;
-    Ok(RecipeStep {
-        keys: vec![Key::Text(text.to_owned()), Key::Enter],
-        expect: ScreenExpect::Any,
-    })
+    Ok([
+        RecipeStep {
+            keys: vec![Key::Text(text.to_owned())],
+            expect: ScreenExpect::SameDialog,
+        },
+        RecipeStep {
+            keys: vec![Key::Enter],
+            expect: entered,
+        },
+    ])
 }
 
 /// Whether `text` may be typed into a field as keys: not empty, and with no
@@ -3346,7 +3359,7 @@ fn submit_multi(prompt: &ChatPrompt) -> Result<AnswerRecipe, AnswerRefusal> {
 }
 
 /// Answering a question with text: the cursor moved to the `Type something`
-/// option, then `i` and Backspace, then the text and Enter.
+/// option, then `i` and Backspace, then the text and Enter ([`typed_text`]).
 ///
 /// The `i` and Backspace go first because the vim editor mode reads raw keys
 /// as commands in NORMAL mode, so the text would arrive as vim commands and
@@ -3354,11 +3367,11 @@ fn submit_multi(prompt: &ChatPrompt) -> Result<AnswerRecipe, AnswerRefusal> {
 /// mode, `i` types the letter and the Backspace takes it back, so the pair
 /// leaves the field as it was.
 ///
-/// The two steps expect a settled reading only: in vim's NORMAL mode `i`
-/// changes the footer alone, which the parsed screen does not carry, so a
-/// same-dialog check would never see the step taken.
+/// The `i` and Backspace steps expect a settled reading only: in vim's
+/// NORMAL mode `i` changes the footer alone, which the parsed screen does
+/// not carry, so a same-dialog check would never see the step taken.
 fn type_something(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, AnswerRefusal> {
-    let typed = typed_text(text)?;
+    let typed = typed_text(text, ScreenExpect::Any)?;
     let option = type_something_option(prompt).ok_or(AnswerRefusal::NotThisDialog)?;
     let mut steps: Vec<RecipeStep> = cursor_move(prompt, option)?.into_iter().collect();
     steps.push(RecipeStep {
@@ -3369,7 +3382,7 @@ fn type_something(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, Answe
         keys: vec![Key::Backspace],
         expect: ScreenExpect::Any,
     });
-    steps.push(typed);
+    steps.extend(typed);
     Ok(AnswerRecipe { steps })
 }
 
@@ -3388,24 +3401,18 @@ fn review_recipe(
 }
 
 /// Allowing with a message: Tab, with the cursor on option 1, turns it into
-/// a field, then the text and Enter.
+/// a field, then the text and Enter ([`typed_text`]).
 fn allow_with_text(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, AnswerRefusal> {
     if prompt.kind != ChatPromptKind::Permission || !prompt.can_amend || prompt.cursor != Some(1) {
         return Err(AnswerRefusal::NotThisDialog);
     }
-    check_field_text(text)?;
-    Ok(AnswerRecipe {
-        steps: vec![
-            RecipeStep {
-                keys: vec![Key::Tab],
-                expect: ScreenExpect::SameDialog,
-            },
-            RecipeStep {
-                keys: vec![Key::Text(text.to_owned()), Key::Enter],
-                expect: ScreenExpect::DialogGone,
-            },
-        ],
-    })
+    let typed = typed_text(text, ScreenExpect::DialogGone)?;
+    let mut steps = vec![RecipeStep {
+        keys: vec![Key::Tab],
+        expect: ScreenExpect::SameDialog,
+    }];
+    steps.extend(typed);
+    Ok(AnswerRecipe { steps })
 }
 
 /// Denying with a message: the digit of the last option labelled `No`; the
@@ -3430,19 +3437,16 @@ fn deny_with_text(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, Answe
 }
 
 /// A plan's feedback: the feedback option's digit turns it into a field,
-/// then the text and Enter.
+/// then the text and Enter ([`typed_text`]).
 fn plan_feedback(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, AnswerRefusal> {
     let feedback = feedback_option(prompt).ok_or(AnswerRefusal::NotThisDialog)?;
-    let typed = typed_text(text)?;
-    Ok(AnswerRecipe {
-        steps: vec![
-            RecipeStep {
-                keys: vec![digit_for(prompt, feedback)?],
-                expect: ScreenExpect::SameDialog,
-            },
-            typed,
-        ],
-    })
+    let typed = typed_text(text, ScreenExpect::Any)?;
+    let mut steps = vec![RecipeStep {
+        keys: vec![digit_for(prompt, feedback)?],
+        expect: ScreenExpect::SameDialog,
+    }];
+    steps.extend(typed);
+    Ok(AnswerRecipe { steps })
 }
 
 /// The hint row the agents panel shows while it holds the keys; what
@@ -5090,7 +5094,11 @@ mod tests {
                     expect: ScreenExpect::SameDialog,
                 },
                 RecipeStep {
-                    keys: vec![Key::Text("x".to_owned()), Key::Enter],
+                    keys: vec![Key::Text("x".to_owned())],
+                    expect: ScreenExpect::SameDialog,
+                },
+                RecipeStep {
+                    keys: vec![Key::Enter],
                     expect: ScreenExpect::Any,
                 },
             ]
@@ -5179,11 +5187,14 @@ mod tests {
     fn plain_and_unicode_typed_text_is_typed() {
         for text in ["use 6*8 instead", "café ✓ — ok"] {
             for (name, prompt, answer) in text_answers(text) {
-                let typed = recipe(&prompt, &answer)
-                    .map(|recipe| recipe.steps.last().map(|step| step.keys.clone()));
+                // The last two steps, last first.
+                let typed = recipe(&prompt, &answer).map(|recipe| {
+                    let steps = recipe.steps.into_iter().rev().take(2);
+                    steps.map(|step| step.keys).collect::<Vec<_>>()
+                });
                 assert_eq!(
                     typed,
-                    Ok(Some(vec![Key::Text(text.to_owned()), Key::Enter])),
+                    Ok(vec![vec![Key::Enter], vec![Key::Text(text.to_owned())]]),
                     "{name}: {text:?}"
                 );
             }
@@ -7031,7 +7042,11 @@ mod tests {
                     expect: ScreenExpect::Any,
                 },
                 RecipeStep {
-                    keys: vec![Key::Text("x".to_owned()), Key::Enter],
+                    keys: vec![Key::Text("x".to_owned())],
+                    expect: ScreenExpect::SameDialog,
+                },
+                RecipeStep {
+                    keys: vec![Key::Enter],
                     expect: ScreenExpect::Any,
                 },
             ]
@@ -7063,7 +7078,11 @@ mod tests {
                     expect: ScreenExpect::Any,
                 },
                 RecipeStep {
-                    keys: vec![Key::Text("x".to_owned()), Key::Enter],
+                    keys: vec![Key::Text("x".to_owned())],
+                    expect: ScreenExpect::SameDialog,
+                },
+                RecipeStep {
+                    keys: vec![Key::Enter],
                     expect: ScreenExpect::Any,
                 },
             ]

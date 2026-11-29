@@ -2946,13 +2946,19 @@ mod tests {
         let v23 = include_str!("fixtures/v23-amend-open.txt");
         let v52 = include_str!("fixtures/v52-plan-feedback-open.txt");
         let v53 = include_str!("fixtures/v53-plan-feedback-typed.txt");
-        let typed = |value: &str| Ok(vec![(vec![Key::Text(text(value)), Key::Enter], Any)]);
+        let typed = |value: &str| {
+            Ok(vec![
+                (vec![Key::Text(text(value))], SameDialog),
+                (vec![Key::Enter], Any),
+            ])
+        };
         // A Type something answer types `i` and Backspace first, for vim's NORMAL mode.
         let typed_into_field = |value: &str| {
             Ok(vec![
                 (vec![Key::Text(text("i"))], Any),
                 (vec![Key::Backspace], Any),
-                (vec![Key::Text(text(value)), Key::Enter], Any),
+                (vec![Key::Text(text(value))], SameDialog),
+                (vec![Key::Enter], Any),
             ])
         };
         let refused = Err(AnswerRefusal::NotThisDialog);
@@ -2977,10 +2983,8 @@ mod tests {
                 },
                 Ok(vec![
                     (vec![Key::Tab], SameDialog),
-                    (
-                        vec![Key::Text(text("but print 6*8 instead")), Key::Enter],
-                        DialogGone,
-                    ),
+                    (vec![Key::Text(text("but print 6*8 instead"))], SameDialog),
+                    (vec![Key::Enter], DialogGone),
                 ]),
             ),
             (
@@ -3004,9 +3008,10 @@ mod tests {
                 Ok(vec![
                     (vec![Key::Digit(3)], SameDialog),
                     (
-                        vec![Key::Text(text("also test div(6, 3) == 2")), Key::Enter],
-                        Any,
+                        vec![Key::Text(text("also test div(6, 3) == 2"))],
+                        SameDialog,
                     ),
+                    (vec![Key::Enter], Any),
                 ]),
             ),
             (
@@ -3293,7 +3298,8 @@ mod tests {
                     (vec![Key::Down; 3], OptionSelected(4)),
                     (vec![Key::Text(text("i"))], Any),
                     (vec![Key::Backspace], Any),
-                    (vec![Key::Text(text("x")), Key::Enter], Any),
+                    (vec![Key::Text(text("x"))], SameDialog),
+                    (vec![Key::Enter], Any),
                 ]),
             ),
             (
@@ -3486,7 +3492,8 @@ mod tests {
                     (vec![Key::Down; 4], OptionSelected(5)),
                     (vec![Key::Text(text("i"))], Any),
                     (vec![Key::Backspace], Any),
-                    (vec![Key::Text(text("fuzz tests")), Key::Enter], Any),
+                    (vec![Key::Text(text("fuzz tests"))], SameDialog),
+                    (vec![Key::Enter], Any),
                 ]),
             ),
             (
@@ -3692,6 +3699,77 @@ mod tests {
             assert!(
                 holds(first, &before, &after),
                 "{pair}: {first:?} does not hold"
+            );
+        }
+    }
+
+    /// A typed answer's text goes in a step of its own, whose expectation
+    /// holds once the field shows the text, and the Enter follows in the next
+    /// step: text and an Enter that reach Claude Code in one input chunk read
+    /// as a paste, whose Enter is a newline in the field.
+    #[test]
+    fn a_typed_answers_enter_waits_for_the_text_in_the_field() {
+        let v36 = include_str!("fixtures/v36-ask-other-cursor.txt");
+        let v52 = include_str!("fixtures/v52-plan-feedback-open.txt");
+        let amend = "but print 6*8 instead";
+        let feedback = "also test div(6, 3) == 2";
+        let cases = [
+            (
+                "v36-ask-other-cursor -> v37-ask-other-typed2",
+                v36,
+                ChatAnswerKind::TypeSomething {
+                    text: text("fuzz tests"),
+                },
+                "fuzz tests",
+                v36,
+                include_str!("fixtures/v37-ask-other-typed2.txt"),
+            ),
+            (
+                "v23-amend-open -> v24-amend-typed",
+                include_str!("fixtures/v22-perm-bash.txt"),
+                ChatAnswerKind::AllowWithText { text: text(amend) },
+                amend,
+                include_str!("fixtures/v23-amend-open.txt"),
+                include_str!("fixtures/v24-amend-typed.txt"),
+            ),
+            (
+                "v52-plan-feedback-open -> v53-plan-feedback-typed",
+                v52,
+                ChatAnswerKind::TypeSomething {
+                    text: text(feedback),
+                },
+                feedback,
+                v52,
+                include_str!("fixtures/v53-plan-feedback-typed.txt"),
+            ),
+        ];
+        let agent = agent_registry::default_agent();
+        for (case, shown, answer, value, open, typed) in cases {
+            let prompt = prompt_of(shown);
+            let recipe = recipe_for(&agent, &prompt, &answer).expect("the answer has a recipe");
+            let at = recipe
+                .steps
+                .iter()
+                .position(|step| step.keys == [Key::Text(text(value))])
+                .expect("the text is typed in a step of its own");
+            assert_eq!(
+                recipe.steps.get(at + 1).map(|step| step.keys.clone()),
+                Some(vec![Key::Enter]),
+                "{case}: the Enter is the next step"
+            );
+            let expect = &recipe.steps[at].expect;
+            let (open, typed) = (read_capture(open), read_capture(typed));
+            assert_ne!(open, typed, "{case}: the typed text changes the reading");
+            assert!(
+                holds(expect, &open, &typed),
+                "{case}: {expect:?} does not hold on the typed field"
+            );
+            let mut gone = typed.clone();
+            gone.prompt = None;
+            gone.composer = ComposerState::Ready;
+            assert!(
+                !holds(expect, &open, &gone),
+                "{case}: {expect:?} holds with the prompt gone"
             );
         }
     }
