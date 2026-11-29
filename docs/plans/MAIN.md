@@ -498,6 +498,7 @@
   - [ ] RT-738 Add Questions, Next up and the No live agent table to the repo lanes
   - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md
   - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes
+  - [ ] RT-2308 Keep the Dashboard's first count pill whole in a very narrow window
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
 - [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired
