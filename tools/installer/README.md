@@ -37,6 +37,12 @@ Every install extracts its files, and the `pwa` folder (`File /r`; `makensis` fa
 
 The app's `Restart to update` runs the downloaded setup as `/S /UPDATE /RELAUNCH`: `/UPDATE` writes only the uninstall key's `DisplayVersion`, leaving the autostart value, the desktop shortcut and the PATH entry as they are, and `/RELAUNCH` has `apply-update` start the client again afterwards.
 
+The setup takes its own named mutex `Local\rustling-tulip-installer` before it clears `.staging`, so two setups never share the folder, and holds it until `apply-update` returns. A second setup prints `Waiting for another rustling-tulip setup to finish` and waits up to 5 minutes, then aborts (`Another rustling-tulip setup is still running; this one was not applied.`). The update mutex `Local\rustling-tulip-update` stays `apply-update`'s own. A file that cannot be written to `.staging` aborts the run with `Setup could not unpack the update; nothing was changed.` and exit code 2.
+
+Under `/UPDATE`, a run that aborts before `apply-update` ran writes `last-result.json` in the updates folder itself (`{from, message, ok: false, to}`, messages `the installer could not unpack the update; nothing was changed`, `the installer could not start apply-update; nothing was changed`, and `another rustling-tulip setup is still running; this one was not applied`, the last only when no record exists yet) but no `host-update-result.json`, so the client shows its usual failed-update toast. Under `/RELAUNCH` it starts the installed client with `--updated-from`, unless a client of this build already runs.
+
+Before `apply-update`, the setup sets the manual-reset event `Local\rustling-tulip-quit-for-update`. A running client of this build quits as Restart to update does (sessions kept, no exit dialog), and the setup passes `--relaunch` so the client comes back; the event is reset after `apply-update` returns and on any failure.
+
 ## Stopping the daemon
 
 After it copies the daemon and tracer and before it copies the client, and before the uninstaller deletes the files, the script stops a running daemon with the shipped daemon's own `rustling-tulipd shutdown`.

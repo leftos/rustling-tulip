@@ -224,6 +224,8 @@ pub mod ui_theme;
 mod undo;
 mod undo_view;
 pub mod update;
+#[cfg(windows)]
+mod update_quit;
 mod update_view;
 mod viewer_find;
 mod viewer_header_fit;
@@ -785,6 +787,8 @@ pub fn open_main_window(
             #[cfg(windows)]
             session_end::install(window);
             let root = cx.new(|cx| RootView::new(wanted_session, start_mode, window, cx));
+            #[cfg(windows)]
+            update_quit::watch(&root, cx);
             if drive {
                 start_driver(window, &root, cx);
             }

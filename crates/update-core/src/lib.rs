@@ -767,6 +767,16 @@ pub fn clean_old(updates_root: &Path, keep: Option<&Path>) {
 /// installer's `apply-update` takes the same one.
 pub const UPDATE_MUTEX: &str = r"Local\rustling-tulip-update";
 
+/// The named mutex an installer run holds from before it clears its staging
+/// folder until its `apply-update` returns, so one installer runs at a time;
+/// the installer script (`tools/installer/rustling-tulip.nsi`) takes it.
+pub const INSTALLER_MUTEX: &str = r"Local\rustling-tulip-installer";
+
+/// The named manual-reset event a running client waits on, which the
+/// installer script (`tools/installer/rustling-tulip.nsi`) sets to ask it to
+/// quit for the update.
+pub const QUIT_FOR_UPDATE_EVENT: &str = r"Local\rustling-tulip-quit-for-update";
+
 /// The outcome `apply-update` recorded in `updates/last-result.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LastResult {

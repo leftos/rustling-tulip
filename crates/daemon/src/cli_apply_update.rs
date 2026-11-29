@@ -3426,6 +3426,132 @@ mod tests {
         tokens
     }
 
+    /// The installer script's text.
+    fn installer_script() -> String {
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/installer/rustling-tulip.nsi");
+        std::fs::read_to_string(script).expect("read the installer script")
+    }
+
+    /// The body of the section or function that `start` opens, up to `end`.
+    fn script_block<'a>(nsi: &'a str, start: &str, end: &str) -> &'a str {
+        let block = nsi
+            .split(start)
+            .nth(1)
+            .and_then(|rest| rest.split(end).next());
+        assert!(block.is_some(), "the installer has {start}");
+        block.unwrap_or_default()
+    }
+
+    #[test]
+    fn the_installer_takes_the_installer_mutex_before_clearing_staging() {
+        let nsi = installer_script();
+        let section = script_block(&nsi, r#"Section "rustling-tulip" SEC_APP"#, "SectionEnd");
+        let create = format!(
+            r#"System::Call 'kernel32::CreateMutexW(p 0, i 0, w "{}") p .r0'"#,
+            update_core::INSTALLER_MUTEX
+        );
+        let locked = section
+            .find(&create)
+            .expect("SEC_APP creates the installer mutex");
+        let cleared = section
+            .find(r#"RMDir /r "$INSTDIR\.staging""#)
+            .expect("SEC_APP clears the staging folder");
+        assert!(
+            locked < cleared,
+            "the mutex comes before the staging folder is cleared"
+        );
+        let waited = section[locked..]
+            .find("kernel32::WaitForSingleObject")
+            .map(|at| at + locked)
+            .expect("SEC_APP waits on the installer mutex");
+        assert!(
+            waited < cleared,
+            "the wait comes before the staging folder is cleared"
+        );
+    }
+
+    #[test]
+    fn the_installer_signals_the_quit_event_by_its_shared_name() {
+        let nsi = installer_script();
+        let ask = script_block(&nsi, "Function RtAskClientToQuit", "FunctionEnd");
+        let open = format!(
+            r#"kernel32::OpenEventW(i 0x0002, i 0, w "{}")"#,
+            update_core::QUIT_FOR_UPDATE_EVENT
+        );
+        assert!(ask.contains(&open), "{ask}");
+        assert!(ask.contains("kernel32::SetEvent"), "{ask}");
+        assert!(
+            ask.contains("StrCpy $RelaunchMode 1"),
+            "a client asked to quit is relaunched: {ask}"
+        );
+        let section = script_block(&nsi, r#"Section "rustling-tulip" SEC_APP"#, "SectionEnd");
+        let asked = section
+            .find("Call RtAskClientToQuit")
+            .expect("SEC_APP asks");
+        let applied = section.find("Call RtApplyUpdate").expect("SEC_APP applies");
+        let released = section
+            .find("Call RtReleaseQuitEvent")
+            .expect("SEC_APP releases");
+        assert!(asked < applied && applied < released, "{section}");
+        let failed = script_block(&nsi, "Function .onInstFailed", "FunctionEnd");
+        assert!(failed.contains("Call RtReleaseQuitEvent"), "{failed}");
+    }
+
+    #[test]
+    fn the_installers_abort_record_decodes_as_a_last_result() {
+        let nsi = installer_script();
+        let templates: Vec<&str> = nsi
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("FileWrite $2 '")?
+                    .strip_suffix('\'')
+            })
+            .filter(|template| template.contains(r#""ok":false"#))
+            .collect();
+        assert_eq!(
+            templates.len(),
+            2,
+            "one record with a from version, one without"
+        );
+        let messages: Vec<&str> = nsi
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("StrCpy $FailMessage \"")?
+                    .strip_suffix('"')
+            })
+            .collect();
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        let dir = ScratchDir::new("installer-record");
+        let path = dir.path().join("last-result.json");
+        for template in &templates {
+            for message in &messages {
+                let json = template
+                    .replace("$OldVersion", "0.1.0")
+                    .replace("${VERSION}", "0.2.0")
+                    .replace("$FailMessage", message);
+                assert!(!json.contains('$'), "every variable is filled in: {json}");
+                std::fs::write(&path, &json).expect("write the record");
+                let decoded = update_core::read_last_result(&path);
+                let expected = update_core::LastResult {
+                    from: template.contains("$OldVersion").then(|| "0.1.0".to_owned()),
+                    to: "0.2.0".to_owned(),
+                    ok: false,
+                    message: (*message).to_owned(),
+                };
+                assert_eq!(decoded, Some(expected), "{json}");
+            }
+        }
+        assert!(
+            templates
+                .iter()
+                .any(|template| template.contains(r#""from":null"#)),
+            "a first install records a null from"
+        );
+    }
+
     #[test]
     fn every_flag_set_the_installer_passes_parses() {
         let script =

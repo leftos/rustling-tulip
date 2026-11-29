@@ -1385,7 +1385,7 @@ Only a manual check reports its outcome, as one toast updated in place by repeat
 
 A newer release shows only the footer notice. Automatic checks and Settings' `Check now` stay silent, and a click while a check runs marks that check manual, so its result is reported when it ends. This menu and the gates row menu mount through `update_view::footer_menu_layers`.
 
-The press starts the installer detached and quits through the Keep-sessions-running path, so sessions keep running in their tracers and the new client comes back on the new version. A second update while one runs is refused with the toast `An update is already running`; an installer that cannot be started gives the toast `Couldn't start the update`.
+The press starts the installer detached and quits through the Keep-sessions-running path, so sessions keep running in their tracers and the new client comes back on the new version. A second update while one runs is refused with the toast `An update is already running`; an installer that cannot be started gives the toast `Couldn't start the update`. A client of this build also quits the same way, with no exit dialog, when a setup the user ran by hand sets the quit-for-update event (`update_quit.rs`, `docs/auto-update.md` decision 6).
 
 On macOS the press unpacks the zip beside the installed app and starts the staged daemon's `apply-update`, which swaps the whole bundle once the client has quit (`docs/auto-update.md` decision 6). The unpack runs on the UI thread, so the window pauses for a few seconds, and a bundle the update cannot replace (translocated, or in a folder the client cannot write) is refused with the same `Couldn't start the update` toast and nothing changed. There is no update lock off Windows.
 

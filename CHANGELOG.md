@@ -14,6 +14,9 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- Installing over a running app no longer fails: setup now closes the app, keeping its sessions running, and opens it again afterwards.
+- Two setups started at once no longer delete each other's files; the second waits for the first to finish.
+- An update whose setup fails before it can install now brings the app back and says why it didn't install.
 - Pressing Restart to update while another update is already running now brings the app back and says why the update didn't install.
 - A question waiting for an answer no longer stops showing as Needs you when a subagent or another session sends its agent a message.
 - An update now always brings the daemon back, even if the app crashes as it restarts, and never opens a second copy of the app.
