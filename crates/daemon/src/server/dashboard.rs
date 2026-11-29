@@ -411,9 +411,9 @@ fn not_this_prompt() -> TypeRefusal {
     }
 }
 
-/// One session's drawer detail: its first prompt as last read, and what its
-/// worktrees did since it started. An unknown session is refused with the
-/// request's id.
+/// One session's drawer detail: its first prompt as last read, when it
+/// started, its members' worktrees and what they did since it started. An
+/// unknown session is refused with the request's id.
 async fn session_detail(
     hub: &Hub,
     session_id: String,
@@ -438,11 +438,17 @@ async fn session_detail(
     let prompt = hub.dashboard.prompt(&session_id);
     let mut work = hub.dashboard.recent_work(&members, started_at).await;
     work.issues_done = hub.dashboard.issues_done(&session_id, started_at);
+    let worktrees = members
+        .into_iter()
+        .map(|member| member.worktree_path)
+        .collect();
     DaemonMessage::SessionDetail {
         prompt,
         session_id,
         lines,
         work,
+        started_at: Some(started_at),
+        worktrees,
         request_id,
     }
 }
@@ -1875,7 +1881,7 @@ mod tests {
         assert!(
             matches!(
                 reply,
-                DaemonMessage::SessionDetail { ref session_id, ref lines, prompt: Some(ref prompt), ref work, request_id: Some(ref id) }
+                DaemonMessage::SessionDetail { ref session_id, ref lines, prompt: Some(ref prompt), ref work, request_id: Some(ref id), .. }
                     if session_id == "s1" && lines.is_empty() && prompt == "fix the login bug"
                         && *work == RecentWork::default() && id == "d1"
             ),
@@ -1890,6 +1896,33 @@ mod tests {
                     if message == "unknown session: nope" && id == "d1"
             ),
             "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_detail_carries_its_start_and_worktrees() {
+        let (hub, _scratch, script) = scripted_hub("dash-detail-start");
+        add_session(&hub, &script, "s1", "conv1", 1, NOT_A_REPO);
+        let started = Utc::now() - chrono::Duration::minutes(42);
+        hub.sessions
+            .update("s1", |record| record.started_at = started);
+        let mut c1 = conn(1);
+
+        let reply = ask_detail(&hub, &mut c1, "s1").await;
+        let (started_at, worktrees) = match reply {
+            DaemonMessage::SessionDetail {
+                started_at,
+                worktrees,
+                ..
+            } => Some((started_at, worktrees)),
+            _ => None,
+        }
+        .expect("a detail reply");
+        assert_eq!(started_at, Some(started), "the record's start");
+        assert_eq!(
+            worktrees,
+            vec![NOT_A_REPO.to_owned()],
+            "the member's worktree"
         );
     }
 

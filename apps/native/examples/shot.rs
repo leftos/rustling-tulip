@@ -765,6 +765,8 @@ impl View {
             | Self::SettingsClaude
             | Self::SettingsLinear
             | Self::SettingsAccounts
+            // The Dashboard opens, then the asking row's drawer.
+            | Self::Dashboard
             // The chat opens over the terminal's draft, then its Clear arms.
             | Self::ChatDraftClear => 2,
             _ => 1,
@@ -3002,6 +3004,16 @@ fn drive(
         }
         View::SpawnHosts => press("ctrl-shift-n", window, cx),
         View::Jump => press("ctrl-shift-p", window, cx),
+        View::Dashboard if step == 1 => {
+            let root = window
+                .root::<RootView>()
+                .flatten()
+                .context("the window has no root view")?;
+            root.update(cx, |root, cx| {
+                root.toggle_dashboard_drawer(DRAWER_SESSION, cx);
+            });
+            Ok(())
+        }
         View::Dashboard | View::DashboardCompact | View::DashboardRepo => {
             let y = (DASHBOARD_ITEM + 0.5) * RAIL_ITEM_HEIGHT;
             #[expect(
@@ -4852,6 +4864,10 @@ impl FakeDaemon {
             ClientMessage::OpenViewerTab { id, path } => return viewer_opened(id, path),
             ClientMessage::OpenDashboardTab { id } => return dashboard_opened(id),
             ClientMessage::WatchDashboard { on: true } => return self.watch_replies(),
+            ClientMessage::GetSessionDetail {
+                session_id,
+                request_id,
+            } => shot_session_detail(session_id, request_id.as_deref(), self.now)?,
             ClientMessage::TestSummary { request_id } => shot_summary_test(request_id.clone()),
             ClientMessage::TestLinear { request_id } => shot_linear_test(request_id.clone()),
             ClientMessage::GetLinearIssues { .. } if self.view == View::PhoneLinear => {
@@ -6221,6 +6237,45 @@ fn dashboard_opened(id: &str) -> Result<Vec<DaemonMessage>> {
     ])
 }
 
+/// The session whose drawer the `dashboard` shot opens: the asking one,
+/// which names [`SHOT_ISSUE`].
+const DRAWER_SESSION: &str = "s-ask";
+
+/// The `dashboard` shot's drawer detail for `session_id`, answering
+/// `request_id` as of `now`: two summary lines, the prompt, a commit, a
+/// changed file and an open pull request, and the session's start and
+/// worktree.
+fn shot_session_detail(
+    session_id: &str,
+    request_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<DaemonMessage> {
+    let ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
+    parse_message(json!({
+        "type": "session_detail",
+        "session_id": session_id,
+        "lines": [
+            { "text": "Asked whether to merge the parser PR", "at": ago(3), "source": "model" },
+            { "text": "Parsed the route and altitude blocks", "at": ago(12), "source": "model" },
+        ],
+        "prompt": "/nextup RT-139",
+        "work": {
+            "commits": [{
+                "sha": "4f9c2e1a7b3d", "short_sha": "4f9c2e1",
+                "subject": "feat: parse the flight plan's route block", "at": ago(14),
+            }],
+            "issues_done": [],
+            "files": [{ "path": "src/FlightPlan/Parser.cs", "status": "M", "added": 42, "deleted": 7 }],
+            "files_total": 1,
+            "pull_request": { "number": 118, "state": "open", "checks": "passed" },
+        },
+        "started_at": ago(38),
+        "worktrees": [YAAT_PATH],
+        "request_id": request_id,
+    }))
+    .context("the drawer's detail")
+}
+
 /// The `dashboard` shot's sessions: the asking one holds a question, and
 /// an exited run joins the unseen review in Done.
 fn dashboard_rows(rows: &mut Vec<Row>) {
@@ -6428,7 +6483,7 @@ fn dashboard_facts(now: DateTime<Utc>) -> Result<DaemonMessage> {
                 "tokens_in": 410_000,
                 "cost_usd": 0.21,
                 "activity": [2, 3, 1, 0, 0, 0, 0, 0, 0, 0],
-                "last_activity_at": ago(3),
+                "last_activity_at": ago(3), "issue": SHOT_ISSUE,
             },
             {
                 "session_id": "s-metar",

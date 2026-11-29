@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, Keystroke, PathBuilder, Pixels,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, Keystroke, PathBuilder, Pixels,
     SharedString, StyledText, Window, canvas, div, point, prelude::*, px, relative,
 };
 use protocol::{SessionMode, SessionStatus, TabContent};
@@ -25,10 +25,11 @@ use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
 use crate::dashboard::{self, DashboardRow, GroupKind, HeaderCounts};
 use crate::dashboard_facts::HostTracks;
 use crate::dashboard_rows::{
-    AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LOADING, DRAWER_PROMPT,
-    DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, GO_TO_PANE, HeaderFigures, NOTHING_YET, NestedRow,
-    OPEN_DIFF, QUEUE_HINT, QueueChip, RowCells, RowInput, agent_glyph, header_figures,
-    header_pills, queue_chips, row_cells, visible_columns,
+    AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LINEAR, DRAWER_LOADING, DRAWER_PROMPT,
+    DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, DrawerLinear, GO_TO_PANE, HeaderFigures,
+    NO_LINEAR_ISSUE, NOTHING_YET, NestedRow, OPEN_DIFF, QUEUE_HINT, QueueChip, RowCells, RowInput,
+    agent_glyph, header_figures, header_pills, middle_ellipsis, queue_chips, row_cells,
+    visible_columns,
 };
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::truncating;
@@ -265,7 +266,7 @@ impl RootView {
                     .unwrap_or(t.text_2);
                 body.push(self.dashboard_row(cells, columns, accent, cx));
                 if let Some(drawer) = self.dashboard_drawer(&cells.session_id) {
-                    body.push(drawer_element(&drawer, cx));
+                    body.push(drawer_element(&drawer, self.dashboard_width, cx));
                 }
                 if let Some(ask) = &cells.ask {
                     let answer_out = self
@@ -514,16 +515,63 @@ impl RootView {
     }
 }
 
+/// The drawer's content width below which its Linear column goes under the
+/// other two.
+const DRAWER_STACK_W: f32 = 720.0;
+/// The gap between the drawer's columns.
+const DRAWER_COLUMN_GAP: f32 = 24.0;
+/// About how wide one character of a worktree path draws, for its middle
+/// ellipsis.
+const PATH_CHAR_W: f32 = 7.0;
+/// The `Worktree ` label's length in characters.
+const WORKTREE_LABEL_CHARS: usize = 9;
+/// The fewest characters of a worktree path a line keeps.
+const PATH_MIN_CHARS: usize = 12;
+/// The characters of a worktree path a line keeps before the first layout.
+const PATH_UNLAID_CHARS: usize = 60;
+
+/// Whether the drawer of a view `width` wide stacks its Linear column under
+/// the other two, and how many characters of a worktree path that column
+/// fits; before the first layout, three columns.
+fn drawer_layout(width: Option<f32>) -> (bool, usize) {
+    let Some(width) = width else {
+        return (false, PATH_UNLAID_CHARS);
+    };
+    let inner = width - PAD_LEFT - GLYPH_W - GAP - PAD_RIGHT;
+    let stacked = inner < DRAWER_STACK_W;
+    let column = if stacked {
+        inner
+    } else {
+        (inner - 2.0 * DRAWER_COLUMN_GAP) / 3.0
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a column's width in characters is a small non-negative count"
+    )]
+    let chars = (column / PATH_CHAR_W).max(0.0) as usize;
+    (
+        stacked,
+        chars
+            .saturating_sub(WORKTREE_LABEL_CHARS)
+            .max(PATH_MIN_CHARS),
+    )
+}
+
 /// The drawer under an open row, tagged `dashboard-drawer-{id}`: an error
-/// line (`-error`) while the last request was refused; the running summary
-/// (`-summary`) over the prompt (`-prompt`) beside the recent work
-/// (`-work`); then `Go to pane` (`-go-to-pane`), `Open diff`
-/// (`-open-diff`) while the session has changed files, and the ended mark
-/// (`-ended`).
-fn drawer_element(cells: &DrawerCells, cx: &mut Context<RootView>) -> AnyElement {
+/// line (`-error`) while the last request was refused; three equal columns,
+/// the running summary (`-summary`) over the prompt (`-prompt`), the recent
+/// work (`-work`) and the Linear column (`-linear`), which goes under the
+/// other two in a view (`width`) too narrow for three; then `Go to pane`
+/// (`-go-to-pane`), `Open diff` (`-open-diff`) while the session has
+/// changed files, `Open {key}` (`-open-issue`) while it names an issue, and
+/// the ended mark (`-ended`).
+fn drawer_element(
+    cells: &DrawerCells,
+    width: Option<f32>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
     let t = theme(cx);
-    let offset = crate::fonts::ui_text_size(cx);
-    let shift = crate::fonts::ui_weight_shift(cx);
     let name = format!("dashboard-drawer-{}", cells.session_id);
     let selector = name.clone();
     let error = cells.error.clone().map(|error| {
@@ -545,15 +593,160 @@ fn drawer_element(cells: &DrawerCells, cx: &mut Context<RootView>) -> AnyElement
         .border_color(gpui::rgb(t.line))
         .driver_id(move || selector)
         .when_some(error, ParentElement::child)
+        .child(drawer_columns(&name, cells, width, cx))
+        .child(drawer_buttons(&name, cells, cx))
+        .into_any_element()
+}
+
+/// The drawer's three columns side by side, or in a view `width` too
+/// narrow for three, the Linear column under the other two.
+fn drawer_columns(name: &str, cells: &DrawerCells, width: Option<f32>, cx: &App) -> Div {
+    let t = theme(cx);
+    let offset = crate::fonts::ui_text_size(cx);
+    let shift = crate::fonts::ui_weight_shift(cx);
+    let (stacked, path_chars) = drawer_layout(width);
+    let summary = drawer_summary_column(offset, shift, name, cells, &t);
+    let work = drawer_work_column(offset, shift, name, cells, &t);
+    let linear = drawer_linear_column(name, &cells.linear, path_chars, cx);
+    let row = div()
+        .flex()
+        .gap(px(DRAWER_COLUMN_GAP))
+        .child(summary)
+        .child(work);
+    if stacked {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(row)
+            .child(div().child(linear))
+    } else {
+        row.child(linear)
+    }
+}
+
+/// The drawer's Linear column: its heading, the issue's lines, then each
+/// worktree (`-linear-worktree`, each line `-linear-worktree-{n}`, its path cut in the middle to
+/// `path_chars`), the tokens (`-linear-tokens`) and the start
+/// (`-linear-started`).
+fn drawer_linear_column(name: &str, linear: &DrawerLinear, path_chars: usize, cx: &App) -> Div {
+    let t = theme(cx);
+    let offset = crate::fonts::ui_text_size(cx);
+    let shift = crate::fonts::ui_weight_shift(cx);
+    let column_id = format!("{name}-linear");
+    let worktree_id = format!("{column_id}-worktree");
+    let tokens_id = format!("{column_id}-tokens");
+    let started_id = format!("{column_id}-started");
+    let worktrees: Vec<AnyElement> = linear
+        .worktrees
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let text = format!("Worktree {}", middle_ellipsis(path, path_chars));
+            let id = format!("{worktree_id}-{index}");
+            line_text(&id, &text)
+                .driver_id(move || id.clone())
+                .into_any_element()
+        })
+        .collect();
+    flexible()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .driver_id(move || column_id.clone())
+        .child(drawer_heading(offset, shift, DRAWER_LINEAR, &t))
+        .children(drawer_issue_lines(name, linear, &t))
         .child(
             div()
                 .flex()
-                .gap(px(24.0))
-                .child(drawer_summary_column(offset, shift, &name, cells, &t))
-                .child(drawer_work_column(offset, shift, &name, cells, &t)),
+                .flex_col()
+                .gap(px(4.0))
+                .min_w(px(0.0))
+                .driver_id(move || worktree_id.clone())
+                .children(worktrees),
         )
-        .child(drawer_buttons(&name, cells, cx))
-        .into_any_element()
+        .child(line_text(&tokens_id, &linear.tokens).driver_id(move || tokens_id.clone()))
+        .when_some(linear.started.clone(), |column, started| {
+            column.child(line_text(&started_id, &started).driver_id(move || started_id.clone()))
+        })
+}
+
+/// The Linear column's issue lines: `{KEY} · {state}` (`-linear-issue`),
+/// the state in its colour, the title on at most two lines
+/// (`-linear-title`), `{project} · {releases}` (`-linear-project`) and the
+/// no-key notice (`-linear-notice`), each only when known; a session that
+/// names no issue reads `No Linear issue` (`-linear-none`).
+fn drawer_issue_lines(name: &str, linear: &DrawerLinear, t: &UiTheme) -> Vec<AnyElement> {
+    let Some(key) = linear.key.clone() else {
+        let id = format!("{name}-linear-none");
+        return vec![
+            div()
+                .text_color(gpui::rgb(t.subtle))
+                .driver_id(move || id.clone())
+                .child(NO_LINEAR_ISSUE)
+                .into_any_element(),
+        ];
+    };
+    let issue_id = format!("{name}-linear-issue");
+    let state = linear.state.clone().map(|state| {
+        div()
+            .flex_none()
+            .text_color(gpui::rgb(linear.state_color.unwrap_or(t.text_2)))
+            .child(state)
+    });
+    let mut lines = vec![
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .min_w(px(0.0))
+            .driver_id(move || issue_id.clone())
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(DEFAULT_FAMILY)
+                    .font_weight(FontWeight::BOLD)
+                    .child(key),
+            )
+            .when_some(state, |line, state| {
+                line.child(div().flex_none().text_color(gpui::rgb(t.text_2)).child("·"))
+                    .child(state)
+            })
+            .into_any_element(),
+    ];
+    if let Some(title) = linear.title.clone() {
+        let id = format!("{name}-linear-title");
+        lines.push(
+            div()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .line_clamp(2)
+                .text_color(gpui::rgb(t.text_2))
+                .driver_id(move || id.clone())
+                .child(title)
+                .into_any_element(),
+        );
+    }
+    if let Some(project) = &linear.project {
+        let id = format!("{name}-linear-project");
+        lines.push(
+            line_text(&id, project)
+                .driver_id(move || id.clone())
+                .into_any_element(),
+        );
+    }
+    if let Some(notice) = linear.notice.clone() {
+        let id = format!("{name}-linear-notice");
+        lines.push(
+            div()
+                .text_color(gpui::rgb(t.subtle))
+                .driver_id(move || id.clone())
+                .child(notice)
+                .into_any_element(),
+        );
+    }
+    lines
 }
 
 /// What an empty drawer column reads: `Loading…` before the first answer,
@@ -693,14 +886,16 @@ fn drawer_work_column(offset: i8, shift: i8, name: &str, cells: &DrawerCells, t:
         .children(lines)
 }
 
-/// The drawer's buttons, `Go to pane` then `Open diff` while there are
-/// changed files, and the ended mark.
+/// The drawer's buttons, `Go to pane`, `Open diff` while there are
+/// changed files and `Open {key}` while the session names an issue, then
+/// the ended mark.
 fn drawer_buttons(name: &str, cells: &DrawerCells, cx: &mut Context<RootView>) -> Div {
     let t = theme(cx);
     let offset = crate::fonts::ui_text_size(cx);
     let shift = crate::fonts::ui_weight_shift(cx);
     let go = cells.session_id.clone();
     let diff = cells.session_id.clone();
+    let issue = cells.session_id.clone();
     let ended_id = format!("{name}-ended");
     div()
         .flex()
@@ -737,6 +932,24 @@ fn drawer_buttons(name: &str, cells: &DrawerCells, cx: &mut Context<RootView>) -
                 .child(OPEN_DIFF)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
                     this.open_drawer_diff(&diff);
+                })),
+            )
+        })
+        .when_some(cells.linear.open_label(), |row, label| {
+            row.child(
+                outlined_button(
+                    offset,
+                    shift,
+                    &format!("{name}-open-issue"),
+                    ButtonSize::Compact,
+                    true,
+                    Layer::Base,
+                    &t,
+                )
+                .text_color(gpui::rgb(t.text_2))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open_drawer_issue(&issue, window, cx);
                 })),
             )
         })

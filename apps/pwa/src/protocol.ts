@@ -6165,8 +6165,13 @@ export type DaemonMessage =
    * `lines`: The whole summary ring, newest first.
    *
    * `prompt`: The session's first real user prompt, at most 2 KB.
+   *
+   * `started_at`: When the session started; `None` from a daemon that predates it.
+   *
+   * `worktrees`: The worktree path of each of the session's members, in member
+   * order.
    */
-  | { type: "session_detail"; session_id: string; lines?: SummaryLine[]; prompt?: string | null; work?: RecentWork; request_id?: string | null }
+  | { type: "session_detail"; session_id: string; lines?: SummaryLine[]; prompt?: string | null; work?: RecentWork; started_at?: string | null; worktrees?: string[]; request_id?: string | null }
   /**
    * The activity track's stretches over the last `hours` hours, to
    * Dashboard watchers only.

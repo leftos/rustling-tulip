@@ -1003,6 +1003,271 @@ fn a_session_detail_reply_draws_in_the_drawer(cx: &mut TestAppContext) {
     }
 }
 
+/// The Dashboard on By status with working `w1` naming RT-444 on 3.1M input
+/// tokens, on a host with a Linear key, holding its copy.
+fn drawer_naming_rt_444<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
+    let mut h = Harness::with(cx, dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured: true,
+    });
+    h.send(support::linear_issues(vec![support::linear_issue(
+        "RT-444",
+        "Settings height",
+    )]));
+    h.send(facts_message(vec![
+        facts("w1").issue("RT-444").tokens_in(3_100_000).build(),
+    ]));
+    h
+}
+
+/// The daemon's `SessionDetail` for `id`, answering `request_id`: a session
+/// that started 5 minutes ago in one worktree.
+fn started_detail_reply(id: &str, request_id: &str) -> DaemonMessage {
+    serde_json::from_value(json!({
+        "type": "session_detail",
+        "session_id": id,
+        "started_at": minutes_ago(5),
+        "worktrees": ["D:/src/r1.wt/rt-444-settings-height"],
+        "request_id": request_id,
+    }))
+    .expect("session detail fixture")
+}
+
+#[gpui::test]
+fn the_drawer_shows_the_linear_column(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = drawer_naming_rt_444(cx, &dir);
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+
+    let linear = drawer(&mut h, "w1").expect("the drawer is open").linear;
+    assert_eq!(linear.key.as_deref(), Some("RT-444"));
+    assert_eq!(linear.state.as_deref(), Some("In Progress"));
+    assert_eq!(linear.state_color, Some(0x00f2_c94c));
+    assert_eq!(linear.title.as_deref(), Some("Settings height"));
+    assert_eq!(linear.project.as_deref(), Some("Linear links · vNext"));
+    assert_eq!(
+        linear.worktrees,
+        vec!["D:/src/r1.wt/rt-444-settings-height"]
+    );
+    assert_eq!(linear.tokens, "Tokens 3.1M");
+    assert!(
+        linear
+            .started
+            .as_deref()
+            .is_some_and(|started| started.starts_with("Started ")),
+        "{:?}",
+        linear.started
+    );
+    for part in [
+        "-linear",
+        "-linear-issue",
+        "-linear-title",
+        "-linear-worktree",
+        "-linear-worktree-0",
+        "-linear-tokens",
+        "-linear-started",
+        "-open-issue",
+        "-summary",
+        "-work",
+    ] {
+        assert!(
+            drawn(&mut h, &format!("dashboard-drawer-w1{part}")),
+            "dashboard-drawer-w1{part} is drawn"
+        );
+    }
+    let work = h.bounds("dashboard-drawer-w1-work");
+    let column = h.bounds("dashboard-drawer-w1-linear");
+    assert!(
+        column.left() > work.left() && column.top() == work.top(),
+        "a wide view sets the Linear column right of the work: {column:?} beside {work:?}"
+    );
+}
+
+/// The Dashboard on By status with working `w1`, its facts naming `issue`,
+/// on a host whose Linear context has the team `RT` in workspace `acme`
+/// and a key when `key_configured`; no copy is held.
+fn drawer_naming<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TestDir,
+    issue: &str,
+    key_configured: bool,
+) -> Harness<'a> {
+    let mut h = Harness::with(cx, dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured,
+    });
+    h.send(facts_message(vec![facts("w1").issue(issue).build()]));
+    h
+}
+
+#[gpui::test]
+fn no_open_button_without_a_linear_address(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = drawer_naming(cx, &dir, "RT-444", false);
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+
+    let linear = drawer(&mut h, "w1").expect("the drawer is open").linear;
+    assert_eq!(linear.key.as_deref(), Some("RT-444"), "the key still shows");
+    assert_eq!(linear.open_url, None, "no key on the host: no address");
+    assert_eq!(linear.open_label(), None);
+    assert!(drawn(&mut h, "dashboard-drawer-w1-linear-issue"));
+    assert!(
+        !drawn(&mut h, "dashboard-drawer-w1-open-issue"),
+        "no Open button"
+    );
+}
+
+#[gpui::test]
+fn no_open_button_for_a_key_of_no_workspace_team(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = drawer_naming(cx, &dir, "OPS-340", true);
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+
+    let linear = drawer(&mut h, "w1").expect("the drawer is open").linear;
+    assert_eq!(linear.key.as_deref(), Some("OPS-340"));
+    assert_eq!(
+        linear.open_url, None,
+        "a team the workspace lacks: no address"
+    );
+    assert!(
+        !drawn(&mut h, "dashboard-drawer-w1-open-issue"),
+        "no Open button"
+    );
+}
+
+#[gpui::test]
+fn open_key_opens_the_copys_url(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = drawer_naming(cx, &dir, "RT-444", true);
+    let mut copy = support::linear_issue("RT-444", "Settings height");
+    copy.url = "https://linear.app/acme/issue/RT-444/settings-height".to_owned();
+    h.send(support::linear_issues(vec![copy]));
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+    h.click_on("dashboard-drawer-w1-open-issue");
+    assert_eq!(
+        h.opened(),
+        [support::Opened::Url(
+            "https://linear.app/acme/issue/RT-444/settings-height".to_owned()
+        )],
+        "the copy's own address, not the bare one"
+    );
+}
+
+#[gpui::test]
+fn an_ended_drawer_opened_before_facts_fills_in_when_they_arrive(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured: true,
+    });
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+    update(
+        &mut h,
+        session("w1").in_repo("r1").status("stopped").build(),
+    );
+    assert_eq!(
+        drawer(&mut h, "w1").expect("the drawer is open").linear.key,
+        None,
+        "no facts yet"
+    );
+
+    h.send(facts_message(vec![
+        facts("w1").issue("RT-444").tokens_in(3_100_000).build(),
+    ]));
+    let cells = drawer(&mut h, "w1").expect("the drawer stays open");
+    assert!(cells.ended);
+    assert_eq!(
+        cells.linear.key.as_deref(),
+        Some("RT-444"),
+        "the facts fill it in"
+    );
+    assert_eq!(cells.linear.tokens, "Tokens 3.1M");
+    assert!(drawn(&mut h, "dashboard-drawer-w1-open-issue"));
+}
+
+#[gpui::test]
+fn open_key_opens_the_issue(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = drawer_naming_rt_444(cx, &dir);
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+    h.click_on("dashboard-drawer-w1-open-issue");
+    assert_eq!(
+        h.opened(),
+        [support::Opened::Url(
+            "https://linear.app/acme/issue/RT-444".to_owned()
+        )]
+    );
+}
+
+#[gpui::test]
+fn a_session_without_an_issue_has_no_open_button(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
+    show_dashboard(&mut h);
+    h.send(facts_message(vec![facts("s1").tokens_in(842_000).build()]));
+    let request_id = open_drawer(&mut h, "s1");
+    h.send(started_detail_reply("s1", &request_id));
+
+    let linear = drawer(&mut h, "s1").expect("the drawer is open").linear;
+    assert_eq!(linear.key, None);
+    assert_eq!(linear.tokens, "Tokens 842k", "the column keeps the tokens");
+    assert_eq!(linear.worktrees.len(), 1, "and the worktree");
+    assert!(
+        drawn(&mut h, "dashboard-drawer-s1-linear"),
+        "the column shows"
+    );
+    assert!(
+        drawn(&mut h, "dashboard-drawer-s1-linear-none"),
+        "No Linear issue"
+    );
+    assert!(
+        !drawn(&mut h, "dashboard-drawer-s1-open-issue"),
+        "no Open button"
+    );
+    assert!(drawn(&mut h, "dashboard-drawer-s1-go-to-pane"));
+}
+
+#[gpui::test]
+fn an_ended_sessions_drawer_keeps_its_linear_column(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = drawer_naming_rt_444(cx, &dir);
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+
+    update(
+        &mut h,
+        session("w1").in_repo("r1").status("stopped").build(),
+    );
+    h.send(facts_message(vec![facts("w1").context(40).build()]));
+    h.advance(std::time::Duration::from_secs(6));
+
+    let cells = drawer(&mut h, "w1").expect("the drawer stays open");
+    assert!(cells.ended);
+    assert_eq!(
+        cells.linear.key.as_deref(),
+        Some("RT-444"),
+        "the key it showed"
+    );
+    assert_eq!(cells.linear.tokens, "Tokens 3.1M", "the tokens it showed");
+    assert!(drawn(&mut h, "dashboard-drawer-w1-linear-issue"));
+    assert!(drawn(&mut h, "dashboard-drawer-w1-open-issue"));
+}
+
 #[gpui::test]
 fn a_second_click_closes_the_drawer(cx: &mut TestAppContext) {
     let dir = TestDir::new();

@@ -7,7 +7,7 @@
 //! `SessionFacts`, so every wording and every number is unit-testable without
 //! GPUI; the Dashboard view draws these.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use protocol::{
     AgentDescriptor, AgentKind, AgentNode, AgentState, ChatPrompt, ChatPromptKind, NowKind,
     PendingInput, PendingQuestion, PromptChoice, PullRequestChecks, PullRequestState, RecentWork,
@@ -18,6 +18,7 @@ use protocol::{
 use crate::activity_track::Track;
 use crate::dashboard::{DashboardRow, GroupKind, HeaderCounts};
 use crate::dashboard_facts::FactsStore;
+use crate::linear_card::{Card, Notice};
 use crate::needs_you::{self, Reason};
 use crate::sidebar::SidebarModel;
 use crate::status_glyph::{Glyph, glyph};
@@ -1145,6 +1146,10 @@ pub const NOTHING_YET: &str = "Nothing yet";
 pub const DRAWER_LOADING: &str = "Loading…";
 /// The mark on a drawer whose session ended.
 pub const DRAWER_ENDED: &str = "Session ended";
+/// The drawer's Linear column heading.
+pub const DRAWER_LINEAR: &str = "Linear";
+/// What the Linear column reads for a session that names no issue.
+pub const NO_LINEAR_ISSUE: &str = "No Linear issue";
 /// The drawer's button that opens the first changed file's diff.
 pub const OPEN_DIFF: &str = "Open diff";
 /// What a drawer's error line reads before the daemon's message.
@@ -1159,6 +1164,10 @@ pub(crate) struct DrawerDetail {
     pub lines: Vec<SummaryLine>,
     pub prompt: Option<String>,
     pub work: RecentWork,
+    /// When the session started; `None` from a daemon that does not say.
+    pub started_at: Option<DateTime<Utc>>,
+    /// Each member's worktree path.
+    pub worktrees: Vec<String>,
 }
 
 /// One line of the drawer's running summary: its window label, its text,
@@ -1191,6 +1200,48 @@ pub struct DrawerCells {
     pub ended: bool,
     /// The last request's refusal, as the drawer words it.
     pub error: Option<String>,
+    /// The Linear column.
+    pub linear: DrawerLinear,
+}
+
+/// The drawer's Linear column: the session's issue as the host's copy has
+/// it, then the session's worktrees, tokens and start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrawerLinear {
+    /// The session's issue key; `None` when it names none, when the column
+    /// reads `No Linear issue` and the drawer offers no `Open {key}`.
+    pub key: Option<String>,
+    /// The issue's workflow state and its colour as `0xrrggbb`, from the
+    /// copy.
+    pub state: Option<String>,
+    pub state_color: Option<u32>,
+    /// The issue's title; `None` with no copy, when the key shows alone.
+    pub title: Option<String>,
+    /// `{project} · {releases}`, each part left out when the copy has
+    /// none; `None` when it has neither.
+    pub project: Option<String>,
+    /// The Linear card's no-key notice, on a host with no Linear key.
+    pub notice: Option<String>,
+    /// The address `Open {key}` opens: the copy's own, else the one the
+    /// key was looked up with; `None` when neither is an http(s) address.
+    pub open_url: Option<String>,
+    /// Each member's worktree path, from the detail.
+    pub worktrees: Vec<String>,
+    /// `Tokens 3.1M`, the row's input-token figure.
+    pub tokens: String,
+    /// `Started 14:05` in local time, with the date before the time when
+    /// it was not today; `None` until the detail says.
+    pub started: Option<String>,
+}
+
+impl DrawerLinear {
+    /// The drawer's `Open {key}` label; `None` when the session names no
+    /// issue or the issue has no address to open.
+    #[must_use]
+    pub fn open_label(&self) -> Option<String> {
+        self.open_url.as_ref()?;
+        self.key.as_ref().map(|key| format!("Open {key}"))
+    }
 }
 
 /// What an open drawer for `session_id` draws at `now` from what it last
@@ -1222,7 +1273,93 @@ pub(crate) fn drawer_cells(
         open_diff: !shown.work.files.is_empty(),
         ended,
         error: error.map(|message| format!("{DRAWER_ERROR} {message}")),
+        linear: DrawerLinear::default(),
     }
+}
+
+/// The drawer's Linear column at `now`: the issue from `card`, the
+/// host's card for the session's issue (`None` when it names none), the
+/// tokens from `facts` and the worktrees and start from `detail`. Only a
+/// card made from a copy fills the state, title and project; a card with
+/// no key keeps its notice.
+pub(crate) fn drawer_linear(
+    card: Option<&Card>,
+    facts: Option<&SessionFacts>,
+    detail: Option<&DrawerDetail>,
+    now: DateTime<Utc>,
+) -> DrawerLinear {
+    let tokens = facts.map_or_else(|| DASH.to_owned(), |facts| format_tokens(facts.tokens_in));
+    let mut column = DrawerLinear {
+        worktrees: detail
+            .map(|detail| detail.worktrees.clone())
+            .unwrap_or_default(),
+        tokens: format!("Tokens {tokens}"),
+        started: detail
+            .and_then(|detail| detail.started_at)
+            .map(|at| started_line(at, now)),
+        ..DrawerLinear::default()
+    };
+    let Some(card) = card else {
+        return column;
+    };
+    column.key = Some(card.identifier.clone());
+    column.open_url = Some(card.open_url.clone()).filter(|url| is_web_address(url));
+    column.notice = card
+        .notice
+        .as_ref()
+        .filter(|notice| matches!(notice, Notice::NoKey))
+        .map(|notice| notice.text(&card.identifier));
+    if card.title.is_none() {
+        return column;
+    }
+    column.state = card.state.as_ref().map(|state| state.name.clone());
+    column.state_color = card.state.as_ref().and_then(|state| state.color);
+    column.title.clone_from(&card.title);
+    column.project = project_line(card);
+    column
+}
+
+/// Whether `url` is an http(s) address, as an issue's web address is.
+fn is_web_address(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// The card's project and releases as `{project} · {releases}`, each left
+/// out when the copy has none; `None` when it has neither.
+fn project_line(card: &Card) -> Option<String> {
+    let parts: Vec<&str> = card
+        .fields
+        .iter()
+        .filter(|(label, value)| matches!(*label, "Project" | "Release") && value != DASH)
+        .map(|(_, value)| value.as_str())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// `Started {HH:MM}` in local time for a start at `at`, with the date
+/// (`Nov 27`) before the time when it was not on `now`'s local day.
+fn started_line(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let local = at.with_timezone(&Local);
+    if local.date_naive() == now.with_timezone(&Local).date_naive() {
+        format!("Started {}", local.format("%H:%M"))
+    } else {
+        format!("Started {}", local.format("%b %-d %H:%M"))
+    }
+}
+
+/// `text` cut to at most `max` characters by putting `…` in place of its
+/// middle, so a path keeps its root and its last folder.
+pub(crate) fn middle_ellipsis(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let kept = max.saturating_sub(1);
+    let head = kept / 2;
+    let tail = kept - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{start}…{end}")
 }
 
 /// The summary window a line made at `at` falls in at `now`: `now` under
@@ -2658,6 +2795,7 @@ mod tests {
             lines: vec![line("Wired it", 57), template, unknown],
             prompt: Some("  Build\n the   drawer ".to_owned()),
             work: RecentWork::default(),
+            ..DrawerDetail::default()
         };
         let cells = drawer_cells("s1", Some(&detail), None, false, at(60));
         let read: Vec<(&str, &str, &str)> = cells
@@ -2733,6 +2871,159 @@ mod tests {
             cells.error.as_deref(),
             Some("Couldn't load the session's detail: unknown session: s1")
         );
+    }
+
+    /// The facts of a session naming `issue` with 3.1M input tokens.
+    fn issue_facts(issue: Option<&str>) -> SessionFacts {
+        serde_json::from_value(json!({
+            "session_id": "s1",
+            "now": { "kind": "unknown", "text": "" },
+            "tokens_in": 3_100_000,
+            "issue": issue,
+        }))
+        .expect("facts fixture")
+    }
+
+    /// A detail of a session that started at `started` in one worktree.
+    fn started_detail(started: DateTime<Utc>) -> DrawerDetail {
+        DrawerDetail {
+            started_at: Some(started),
+            worktrees: vec!["D:/src/r1.wt/rt-444-settings-height".to_owned()],
+            ..DrawerDetail::default()
+        }
+    }
+
+    /// The card the cache gives RT-444 from `copy`, on a host with a key
+    /// when `key_configured`.
+    fn rt_444_card(copy: Option<&protocol::LinearIssue>, key_configured: bool) -> Card {
+        let lookup = crate::linear_card::Lookup {
+            identifier: "RT-444",
+            web_url: "https://linear.app/acme/issue/RT-444",
+            key_configured,
+            in_flight: false,
+        };
+        crate::linear_card::card(copy, &lookup, at(60))
+    }
+
+    /// What `started_line` should read for `at`, in this machine's zone.
+    fn local_time(at: DateTime<Utc>, format: &str) -> String {
+        format!("Started {}", at.with_timezone(&Local).format(format))
+    }
+
+    #[test]
+    fn a_drawer_builds_its_linear_column_from_the_cached_issue() {
+        let copy: protocol::LinearIssue = serde_json::from_value(json!({
+            "identifier": "RT-444",
+            "title": "Settings height",
+            "url": "https://linear.app/acme/issue/RT-444/settings-height",
+            "state": { "name": "In Progress", "kind": "started", "color": "#f2c94c" },
+            "project": "Settings",
+            "releases": ["v0.20", "v0.21"],
+            "fetched_at": at(59),
+        }))
+        .expect("issue fixture");
+        let card = rt_444_card(Some(&copy), true);
+        let facts = issue_facts(Some("RT-444"));
+        let detail = started_detail(at(0));
+        let column = drawer_linear(Some(&card), Some(&facts), Some(&detail), at(60));
+        assert_eq!(column.key.as_deref(), Some("RT-444"));
+        assert_eq!(column.state.as_deref(), Some("In Progress"));
+        assert_eq!(column.state_color, Some(0x00f2_c94c));
+        assert_eq!(column.title.as_deref(), Some("Settings height"));
+        assert_eq!(column.project.as_deref(), Some("Settings · v0.20, v0.21"));
+        assert_eq!(column.notice, None);
+        assert_eq!(
+            column.open_url.as_deref(),
+            Some("https://linear.app/acme/issue/RT-444/settings-height"),
+            "the copy's own address"
+        );
+        assert_eq!(column.open_label().as_deref(), Some("Open RT-444"));
+        assert_eq!(
+            column.worktrees,
+            vec!["D:/src/r1.wt/rt-444-settings-height"]
+        );
+        assert_eq!(column.tokens, "Tokens 3.1M");
+        let expected = if at(0).with_timezone(&Local).date_naive()
+            == at(60).with_timezone(&Local).date_naive()
+        {
+            local_time(at(0), "%H:%M")
+        } else {
+            local_time(at(0), "%b %-d %H:%M")
+        };
+        assert_eq!(column.started.as_deref(), Some(expected.as_str()));
+
+        let bare: protocol::LinearIssue = serde_json::from_value(json!({
+            "identifier": "RT-444", "title": "Settings height",
+            "url": "https://linear.app/acme/issue/RT-444", "fetched_at": at(59),
+        }))
+        .expect("bare issue fixture");
+        let card = rt_444_card(Some(&bare), true);
+        let column = drawer_linear(Some(&card), Some(&facts), Some(&detail), at(60));
+        assert_eq!(column.project, None, "no project and no release: no line");
+        assert_eq!(column.state, None);
+    }
+
+    #[test]
+    fn a_drawer_without_a_copy_shows_the_bare_key() {
+        let card = rt_444_card(None, true);
+        let facts = issue_facts(Some("RT-444"));
+        let column = drawer_linear(Some(&card), Some(&facts), None, at(60));
+        assert_eq!(column.key.as_deref(), Some("RT-444"), "the key alone");
+        assert_eq!(
+            (column.state, column.title, column.project, column.notice),
+            (None, None, None, None),
+            "no copy, nothing but the key"
+        );
+        assert_eq!(
+            column.open_url.as_deref(),
+            Some("https://linear.app/acme/issue/RT-444"),
+            "the address the key was looked up with"
+        );
+        assert_eq!(column.worktrees, Vec::<String>::new(), "no detail yet");
+        assert_eq!(column.started, None, "no detail yet");
+    }
+
+    #[test]
+    fn a_drawer_without_a_key_shows_the_no_key_notice() {
+        let copy = serde_json::from_value::<protocol::LinearIssue>(json!({
+            "identifier": "RT-444", "title": "Settings height",
+            "url": "https://linear.app/acme/issue/RT-444", "fetched_at": at(59),
+        }))
+        .expect("issue fixture");
+        let card = rt_444_card(Some(&copy), false);
+        let facts = issue_facts(Some("RT-444"));
+        let column = drawer_linear(Some(&card), Some(&facts), None, at(60));
+        assert_eq!(column.key.as_deref(), Some("RT-444"));
+        assert_eq!(column.notice.as_deref(), Some(crate::linear_card::NO_KEY));
+        assert_eq!(column.title, None, "a host with no key shows no copy");
+        assert_eq!(column.open_label().as_deref(), Some("Open RT-444"));
+    }
+
+    #[test]
+    fn a_drawer_without_an_issue_says_no_linear_issue() {
+        let facts = issue_facts(None);
+        let detail = started_detail(at(0));
+        let column = drawer_linear(None, Some(&facts), Some(&detail), at(60 * 48));
+        assert_eq!(column.key, None, "no issue");
+        assert_eq!(column.open_label(), None, "no Open button");
+        assert_eq!(column.open_url, None);
+        assert_eq!(
+            column.worktrees,
+            vec!["D:/src/r1.wt/rt-444-settings-height"]
+        );
+        assert_eq!(column.tokens, "Tokens 3.1M");
+        assert_eq!(
+            column.started.as_deref(),
+            Some(local_time(at(0), "%b %-d %H:%M").as_str()),
+            "two days ago: the date before the time"
+        );
+        let unknown = drawer_linear(None, None, None, at(0));
+        assert_eq!(unknown.tokens, "Tokens —", "no facts: a dash");
+        assert_eq!(
+            middle_ellipsis("D:/src/rustling-tulip.wt/rt-734-drawer-linear", 20),
+            "D:/src/ru…wer-linear"
+        );
+        assert_eq!(middle_ellipsis("D:/src/r1", 20), "D:/src/r1");
     }
 
     #[test]

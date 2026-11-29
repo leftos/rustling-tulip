@@ -153,7 +153,7 @@ To look at a UI change, run `.\rt.ps1 native-shot <view>`: it writes a PNG of th
 
 The views:
 
-- `main`, `source-control`, `diff`, `settings`, `viewer`, `viewer-md`, `dashboard`: those screens as named; `dashboard` is seeded to the By status view, where This PC has a Linear context and the sessions titled "RT-139 Flight plan parser" and "RT-139 Check the footer pill spacing" show their title chips; `main` also shows an idle session "RT-139 hover card" with its Linear title chip in the sidebar leaf.
+- `main`, `source-control`, `diff`, `settings`, `viewer`, `viewer-md`, `dashboard`: those screens as named; `dashboard` is seeded to the By status view with the `s-ask` row's drawer open, its Linear column drawn, and where This PC has a Linear context and the sessions titled "RT-139 Flight plan parser" and "RT-139 Check the footer pill spacing" show their title chips; `main` also shows an idle session "RT-139 hover card" with its Linear title chip in the sidebar leaf.
 - `settings-claude`: Settings on Claude's page scrolled to its end, the end of Launch command and then Hooks.
 - `dashboard-compact`: the Dashboard's Compact view over scripted agents in several repos, a workspace and a folder, at 1920x1080, with This PC's Linear context so the RT-139 titles show their chips and the agent-tree chips their dot and identifier.
 - `dashboard-repo`: the Dashboard's By repo view (reached through the saved view, as the Dashboard's default) over scripted agents: the Need you column, lanes with their two-hour bars, captions and a dispatch run nested under the working session, and the No live agent table.

@@ -7697,6 +7697,13 @@ pub enum DaemonMessage {
         prompt: Option<String>,
         #[serde(default)]
         work: RecentWork,
+        /// When the session started; `None` from a daemon that predates it.
+        #[serde(default)]
+        started_at: Option<DateTime<Utc>>,
+        /// The worktree path of each of the session's members, in member
+        /// order.
+        #[serde(default)]
+        worktrees: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
@@ -12423,6 +12430,8 @@ mod tests {
             lines: lines.clone(),
             prompt: Some("Fix the build".to_string()),
             work: work.clone(),
+            started_at: Some(dashboard_time(1)),
+            worktrees: vec!["D:/src/r1.wt/fix-tab".to_string()],
             request_id: Some("req-4".to_string()),
         };
         let json = serde_json::to_string(&detail).expect("serialize");
@@ -12433,6 +12442,8 @@ mod tests {
             lines: back_lines,
             prompt,
             work: back_work,
+            started_at,
+            worktrees,
             request_id,
         } = back
         else {
@@ -12442,6 +12453,8 @@ mod tests {
         assert_eq!(back_lines, lines);
         assert_eq!(prompt, Some("Fix the build".to_string()));
         assert_eq!(back_work, work);
+        assert_eq!(started_at, Some(dashboard_time(1)));
+        assert_eq!(worktrees, vec!["D:/src/r1.wt/fix-tab".to_string()]);
         assert_eq!(request_id, Some("req-4".to_string()));
 
         let bare: DaemonMessage =
@@ -12461,6 +12474,30 @@ mod tests {
         assert_eq!(prompt, None);
         assert_eq!(work, RecentWork::default());
         assert_eq!(request_id, None);
+    }
+
+    #[test]
+    fn a_session_detail_without_the_new_fields_still_reads() {
+        let today = r#"{"type":"session_detail","session_id":"s1","lines":[],"prompt":"Fix the build","work":{"commits":[],"issues_done":[],"files":[],"files_total":0},"request_id":"req-4"}"#;
+        let old: DaemonMessage = serde_json::from_str(today).expect("today's detail decodes");
+        let DaemonMessage::SessionDetail {
+            prompt,
+            started_at,
+            worktrees,
+            request_id,
+            ..
+        } = old
+        else {
+            panic!("decoded as another message");
+        };
+        assert_eq!(prompt, Some("Fix the build".to_string()));
+        assert_eq!(started_at, None, "no start from an older daemon");
+        assert_eq!(
+            worktrees,
+            Vec::<String>::new(),
+            "no worktrees from an older daemon"
+        );
+        assert_eq!(request_id, Some("req-4".to_string()));
     }
 
     #[test]

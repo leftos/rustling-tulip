@@ -13,6 +13,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Opening a session's drawer on the Dashboard now lists its subagents, shells and gates under it, whatever the session is doing.
 - A Dashboard row now shows its Linear issue's state and title, finding the issue in the session's first prompt when its branch names none.
 - The Dashboard header now counts the day's issues Done and shows each open Linear release's progress, and a session's drawer lists the issue it finished.
+- A session's drawer on the Dashboard now shows its Linear issue, worktree, tokens and start time, with a button to open the issue.
 
 ### Fixed
 

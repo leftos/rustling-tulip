@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use gpui::{Context, Task, Window};
 use protocol::{
-    ClientMessage, DaemonMessage, PendingInput, PromptChoice, SessionSnapshot, SessionStatus,
-    SessionSummary, TabContent,
+    ClientMessage, DaemonMessage, PendingInput, PromptChoice, SessionFacts, SessionSnapshot,
+    SessionStatus, SessionSummary, TabContent,
 };
 
 use crate::RootView;
@@ -22,8 +22,10 @@ use crate::dashboard::{self, GroupKind};
 use crate::dashboard_facts::HeldTracks;
 use crate::dashboard_rows::{
     ContextLabel, DrawerCells, DrawerDetail, context_label, diff_target, drawer_cells,
+    drawer_linear,
 };
 use crate::diff_tab::PENDING_ACTIVATE_TTL;
+use crate::linear_card::Card;
 use crate::notices::ToastKind;
 use crate::source_control::ScKey;
 use crate::target::HostKey;
@@ -231,6 +233,9 @@ struct Drawer {
     /// A change came inside [`DETAIL_REFETCH`] of the last fetch: the timer
     /// that fetches once the interval is up.
     due: Option<Task<()>>,
+    /// The session's facts at the last fetch, which an ended session's
+    /// Linear column keeps showing.
+    facts: Option<SessionFacts>,
 }
 
 /// The open drawers, by the host and session each was opened for.
@@ -326,7 +331,7 @@ impl RootView {
 
     /// A By status row's click: opens the drawer under `session_id`'s row
     /// and asks for its detail, or closes the open one.
-    pub(crate) fn toggle_dashboard_drawer(&mut self, session_id: &str, cx: &mut Context<Self>) {
+    pub fn toggle_dashboard_drawer(&mut self, session_id: &str, cx: &mut Context<Self>) {
         let key = self.drawer_key(session_id);
         if self.dashboard_drawers.open.remove(&key).is_none() {
             let summary = self
@@ -351,13 +356,61 @@ impl RootView {
     pub fn dashboard_drawer(&self, session_id: &str) -> Option<DrawerCells> {
         let key = self.drawer_key(session_id);
         let drawer = self.dashboard_drawers.open.get(&key)?;
-        Some(drawer_cells(
-            session_id,
-            drawer.detail.as_ref(),
-            drawer.error.as_deref(),
-            ended(self.sidebar.session(session_id)),
-            Utc::now(),
-        ))
+        let now = Utc::now();
+        let ended = ended(self.sidebar.session(session_id));
+        let facts = if ended {
+            drawer.facts.as_ref().or(self.drawer_facts(&key))
+        } else {
+            self.drawer_facts(&key).or(drawer.facts.as_ref())
+        };
+        let card = facts
+            .and_then(|facts| facts.issue.as_deref())
+            .map(|issue| self.drawer_card(&key.0, issue, now));
+        Some(DrawerCells {
+            linear: drawer_linear(card.as_ref(), facts, drawer.detail.as_ref(), now),
+            ..drawer_cells(
+                session_id,
+                drawer.detail.as_ref(),
+                drawer.error.as_deref(),
+                ended,
+                now,
+            )
+        })
+    }
+
+    /// The facts `key`'s host holds for its session now.
+    fn drawer_facts(&self, key: &(HostKey, String)) -> Option<&SessionFacts> {
+        self.dashboard_facts.store(&key.0)?.facts().get(&key.1)
+    }
+
+    /// `host`'s card for `issue` at `now`, opening the address built
+    /// from the host's Linear context until a copy names its own; with
+    /// neither, no address (empty).
+    fn drawer_card(&self, host: &HostKey, issue: &str, now: DateTime<Utc>) -> Card {
+        let web_url = self
+            .linear_contexts
+            .get(host)
+            .and_then(|context| context.bare_address(issue))
+            .unwrap_or_default();
+        self.linear_issues.card(host, issue, &web_url, now)
+    }
+
+    /// The drawer's `Open {key}`: opens the session's issue as a title
+    /// chip does, at the copy's address, else the one built for the key.
+    pub(crate) fn open_drawer_issue(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(url) = self
+            .dashboard_drawer(session_id)
+            .and_then(|cells| cells.linear.open_url)
+        else {
+            return;
+        };
+        let host = self.drawer_key(session_id).0;
+        self.open_issue_link(&url, &host, window, cx);
     }
 
     /// Whether the drawer under `session_id`'s row is open.
@@ -396,9 +449,13 @@ impl RootView {
     fn fetch_drawer(&mut self, key: &(HostKey, String)) {
         let request_id = self.dashboard_drawers.request_id();
         let now = (self.now)();
+        let facts = self.drawer_facts(key).cloned();
         let Some(drawer) = self.dashboard_drawers.open.get_mut(key) else {
             return;
         };
+        if facts.is_some() {
+            drawer.facts = facts;
+        }
         drawer.waiting = Some(request_id.clone());
         drawer.last_fetch = Some(now);
         drawer.due = None;
@@ -476,6 +533,8 @@ impl RootView {
                 lines,
                 prompt,
                 work,
+                started_at,
+                worktrees,
                 request_id: Some(id),
             } if is_drawer_request(Some(id)) => {
                 let Some(drawer) = self.dashboard_drawers.waiting_on(host, id) else {
@@ -488,6 +547,8 @@ impl RootView {
                     lines: lines.clone(),
                     prompt: prompt.clone(),
                     work: work.clone(),
+                    started_at: *started_at,
+                    worktrees: worktrees.clone(),
                 });
                 cx.notify();
                 true
