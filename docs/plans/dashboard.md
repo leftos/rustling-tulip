@@ -24,7 +24,7 @@ With many sessions open, the user has no single place that answers "what is ever
 
 Settled (owner ruling, 2026-10-28), from the ops-tower absorption mocks (RT-464, [canvases/ops-tower-absorb/RECIPE.md](./canvases/ops-tower-absorb/RECIPE.md)):
 
-- **By repo lane**: the owner's chosen default layout (a toggle choice once DB.25 lands; Compact is the default today), by repo lane, ops-tower's home, lane B of [canvases/ops-tower-absorb/ot-dashboard-additions/index.html](./canvases/ops-tower-absorb/ot-dashboard-additions/index.html).
+- **By repo lane**: the owner's chosen default layout (the toggle's default choice), by repo lane, ops-tower's home, lane B of [canvases/ops-tower-absorb/ot-dashboard-additions/index.html](./canvases/ops-tower-absorb/ot-dashboard-additions/index.html).
 
   A need-you band on top (the waits with their asks, an accounts card, Linear Questions counted by repo), then one lane per repo: a small chart of thin two-hour bars per session or dispatch with gate ticks and a caption ("busy 1h 48m of 2h · gate held now"), and the sessions with subagents. The lanes carry no Questions, Next up, To-do counts or Open plan: the owner's 2026-11-28 ruling removed them (RT-2284).
 
@@ -41,15 +41,17 @@ Out of this design's scope, each with its own design; the Dashboard consumes wha
 
 ## Layout
 
-Three views of the same sessions, switched by the header's toggle: **Compact** (the default, see "Compact" below), **By repo** (the additions mock's `laneB()`, `bandB()` and `laneRepo()`; drawn, and reached only through `enable_lanes_probe()` until DB.25 adds the toggle choice) and **By status** (the Dashboard mock's lane A, `laneA()`, with the additions mock's `Last 2 h` column).
+Three views of the same sessions, switched by the header's toggle: **Compact** (see "Compact" below), **By repo** (the default; the additions mock's `laneB()`, `bandB()` and `laneRepo()`) and **By status** (the Dashboard mock's lane A, `laneA()`, with the additions mock's `Last 2 h` column).
 
 The Dashboard mock's sample data (`const S`) is a plausible 14:32 with eight sessions in three repos; the additions mock adds the tracks (`const T`), Questions, Next up and accounts, and its state tabs show the quiet and trouble states.
 
-**Orchestrator decision (not an owner ruling):** the switch is remembered per client, in `native-ui.json` (`dashboard.view`: `"compact"` or `"by_status"`). A missing key, a non-string or an unknown value loads as `"compact"`, the default on a fresh install, with the rest of the file loading.
+**Orchestrator decision (not an owner ruling):** the switch is remembered per client, in `native-ui.json` (`dashboard.view`: `"repo"`, `"compact"` or `"by_status"`). A missing key, a non-string or an unknown value loads as `"repo"`, the default on a fresh install, with the rest of the file loading.
 
 ### Header strip
 
-One band at the top of both views: the title, count pills (`N need you` in the asking colour, then working, idle, done), the day's figures (`Today $X API-equiv`, tokens, commits, issues Done), one progress bar per Linear release the listed sessions' issues belong to (`vNext 11/18`), the Linear sync age (`Linear · 1m ago`, in the danger colour with its age when Linear is unreachable) and the view toggle, today the two-way `Compact | By status` (selectors `dashboard-view-compact` and `dashboard-view-by-status`), which DB.25 widens for By repo. In a narrow view the day figures drop first, then the pills clip, so the toggle stays visible. The toggle is one keyboard stop: Tab reaches it while no field or other control holds the keyboard, Left and Right pick a view, Enter and Space flip it once per press (a held key does nothing), Tab leaves it, and Escape leaves it too and clears the armed one-click actions. The figures, release bars and sync age stay hidden while the day's totals are zero and the Linear sync time is unset; the issues Done figure is shown once Linear has synced or when it is above zero.
+One band at the top of both views: the title, count pills (`N need you` in the asking colour, then working, idle, done), the day's figures (`Today $X API-equiv`, tokens, commits, issues Done), one progress bar per Linear release the listed sessions' issues belong to (`vNext 11/18`), the Linear sync age (`Linear · 1m ago`, in the danger colour with its age when Linear is unreachable) and the view toggle, the three-way `Compact | By repo | By status` (selectors `dashboard-view-compact`, `dashboard-view-by-repo` and `dashboard-view-by-status`). In a narrow view the day figures drop first, then the pills clip, so the toggle stays visible. The toggle is one keyboard stop: Tab reaches it while no field or other control holds the keyboard, Left and Right move one choice and stop at the ends, Enter and Space step to the next choice and wrap, each once per press (a held key does nothing), Tab leaves it, and Escape leaves it too and clears the armed one-click actions.
+
+The figures, release bars and sync age stay hidden while the day's totals are zero and the Linear sync time is unset; the issues Done figure is shown once Linear has synced or when it is above zero.
 
 ### Compact
 
@@ -175,7 +177,7 @@ The client sends `GetSessionDetail` (request ids `dashboard-detail-N`) when the 
 
 Driver ids are `dashboard-drawer-{id}`, with `-summary`, `-summary-{n}`, `-prompt`, `-work`, `-work-{n}`, `-go-to-pane`, `-open-diff`, `-ended` and `-error`.
 
-**Orchestrator decision (not an owner ruling):** in By repo a click on a session row switches to By status with that row's drawer open, since the additions mock gives lane rows no drawer of their own.
+**Orchestrator decision (not an owner ruling):** in By repo a click on a session row switches to By status (saved), opens that row's drawer and scrolls the row to the top of the body with the drawer under it, since the additions mock gives lane rows no drawer of their own.
 
 ### Which sessions are listed
 
@@ -515,8 +517,8 @@ Ids: **SA** for the summarizer service, **DB** for the Dashboard. Each names its
   Proof: specs that waits run longest first with working answer buttons, Questions never raise the badge, a dry fleet adds one and a later run-dry does not, and the calm state shows with nothing due. Waits on DB.11, DB.13, the accounts fleet verdict (RT-39 and RT-66, [architecture.md](../architecture.md) "Claude accounts") and the board's Questions (RT-56).
 
   Need you column and calm state built, drawn above the lanes only; Accounts and Questions are RT-737.
-- [x] DB.24 Draw the repo lanes. `apps/native/src/dashboard_lanes.rs` (lanes in the sidebar's sort, live and total counts, the No live agent table, Show all lanes), `apps/native/src/dashboard_lanes_view.rs` (lane head with chart and caption, session rows with nested rows, the No live agent table; `enable_lanes_probe()` turns the view on until DB.25), `apps/native/src/activity_track.rs` (the lane caption), `apps/native/src/dashboard_view.rs`, `apps/native/tests/ui/ui_dashboard_lanes.rs`, `apps/native/examples/shot.rs` (the `dashboard-repo` view). The lanes carry no Questions, Next up, To-do counts or Open plan (owner ruling 2026-11-28, RT-2284).
-- [ ] DB.25 Switch between By repo and By status, remembered per client. The toggle, `native-ui.json` `dashboard.view` and the Compact view are built as a two-way `Compact | By status` switch (`apps/native/src/dashboard_view.rs`, `apps/native/src/sidebar.rs`); what is left is the By repo choice: `apps/native/src/dashboard.rs` (the view), the toggle's third choice, `"repo"` as a saved value, `apps/native/src/lib.rs` (a By repo row click opens By status with that row's drawer; today it shows the session's pane), `apps/native/tests/ui/ui_dashboard.rs`.
+- [x] DB.24 Draw the repo lanes. `apps/native/src/dashboard_lanes.rs` (lanes in the sidebar's sort, live and total counts, the No live agent table, Show all lanes), `apps/native/src/dashboard_lanes_view.rs` (lane head with chart and caption, session rows with nested rows, the No live agent table), `apps/native/src/activity_track.rs` (the lane caption), `apps/native/src/dashboard_view.rs`, `apps/native/tests/ui/ui_dashboard_lanes.rs`, `apps/native/examples/shot.rs` (the `dashboard-repo` view). The lanes carry no Questions, Next up, To-do counts or Open plan (owner ruling 2026-11-28, RT-2284).
+- [x] DB.25 Switch between By repo and By status, remembered per client. The `Compact | By repo | By status` toggle and `"repo"` as a saved `native-ui.json` `dashboard.view` value (default): `apps/native/src/dashboard_view.rs`, `apps/native/src/sidebar.rs`, `apps/native/src/lib.rs` (a lane row click opens By status with that row's drawer), `apps/native/tests/ui/ui_dashboard.rs`.
 
   Proof: specs that the toggle offers By repo, picking it survives a reload of the UI state, and a lane row click lands on its drawer. Waits on DB.14, DB.24.
 - [ ] SA.11 Document the summarizer and the Dashboard.

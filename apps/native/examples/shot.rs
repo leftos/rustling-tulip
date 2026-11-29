@@ -373,9 +373,6 @@ fn main() -> Result<()> {
         .init();
     let shot = Shot::from_args(std::env::args().skip(1))?;
     shot.prepare()?;
-    if shot.view == View::DashboardRepo {
-        rustling_tulip_native::enable_lanes_probe();
-    }
     let outcome: Rc<RefCell<Option<Result<()>>>> = Rc::new(RefCell::new(None));
     let slot = Rc::clone(&outcome);
     gpui_platform::application()
@@ -1230,6 +1227,8 @@ impl Shot {
         let state = match self.view {
             View::MainCompact => compact_ui_state(),
             View::Dashboard => json!({ "dashboard": { "view": "by_status" } }),
+            View::DashboardCompact => json!({ "dashboard": { "view": "compact" } }),
+            View::DashboardRepo => json!({ "dashboard": { "view": "repo" } }),
             View::Connections | View::ConnectionsSsh | View::ConnectionsScanError => {
                 connections_ui_state()
             }

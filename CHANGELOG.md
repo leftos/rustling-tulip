@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Added
 
+- The Dashboard now opens on By repo: a lane per repo with each session's last two hours, its sessions and their agents; clicking a session opens its drawer in By status.
 - A session's Dashboard row now lists the gate runs it holds or queues for, and a working session waiting on a gate says so.
 - A dispatch run's row on the Dashboard now shows its own two-hour activity bar.
 - The Dashboard's two-hour track now marks when each session's gate runs held a slot.

@@ -2076,11 +2076,12 @@ fn no_tracks_yet_draws_an_empty_cell(cx: &mut TestAppContext) {
     assert!(!drawn(&mut h, "dashboard-track-caption=w2"));
 }
 
-/// Opens the Dashboard in its default view, Compact; By status is never drawn,
-/// so a check that its body is not drawn is not read from stale bounds.
+/// Opens the Dashboard and picks Compact; By status is never drawn, so a
+/// check that its body is not drawn is not read from stale bounds.
 fn show_compact(h: &mut Harness<'_>) {
     open_dashboard(h);
-    assert!(drawn(h, "dashboard-compact"), "Compact is the default");
+    h.click_on("dashboard-view-compact");
+    assert!(drawn(h, "dashboard-compact"), "Compact is picked");
 }
 
 fn compact_blocks(h: &mut Harness<'_>) -> Vec<CompactBlock> {
@@ -2345,7 +2346,8 @@ fn nothing_passes_the_right_edge_at_any_width(cx: &mut TestAppContext) {
     let mut h = Harness::with(cx, &dir, &fleet_fixture(fleet));
     h.cx.simulate_resize(size(px(1000.0), px(700.0)));
     h.click_on("tab-d1");
-    assert!(drawn(&mut h, "dashboard-compact"), "Compact is the default");
+    h.click_on("dashboard-view-compact");
+    assert!(drawn(&mut h, "dashboard-compact"), "Compact is picked");
     let long = "Running Bash · 1m: cargo nextest run --workspace ".repeat(6);
     h.send(facts_message(vec![
         facts("w1")
@@ -2749,13 +2751,9 @@ fn the_view_toggle_is_remembered(cx: &mut TestAppContext) {
     h.keys("escape");
     h.keys("tab");
     h.keys("left");
-    assert_eq!(
-        saved_view(&dir),
-        "compact",
-        "the keyboard reaches the toggle"
-    );
+    assert_eq!(saved_view(&dir), "repo", "the keyboard reaches the toggle");
     h.keys("enter");
-    assert_eq!(saved_view(&dir), "by_status", "Enter flips the view");
+    assert_eq!(saved_view(&dir), "by_status", "Enter steps the view");
     h.keys("escape");
     h.keys("left");
     assert_eq!(saved_view(&dir), "by_status", "Escape left the toggle");
@@ -2768,10 +2766,133 @@ fn the_view_toggle_is_remembered(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_dashboard_opens_by_repo_by_default(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
+    open_dashboard(&mut h);
+    assert!(drawn(&mut h, "dashboard-lanes"), "By repo is the default");
+    assert!(drawn(&mut h, "dashboard-lane-row-s1"));
+    assert!(!drawn(&mut h, "dashboard-compact"));
+    assert!(!drawn(&mut h, "dashboard-body"));
+}
+
+#[gpui::test]
+fn the_toggle_offers_by_repo_and_switches(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
+    open_dashboard(&mut h);
+    let order: Vec<_> = [
+        "dashboard-view-compact",
+        "dashboard-view-by-repo",
+        "dashboard-view-by-status",
+    ]
+    .into_iter()
+    .map(|selector| (selector, h.bounds(selector)))
+    .collect();
+    assert!(
+        order
+            .windows(2)
+            .all(|pair| pair[0].1.right() <= pair[1].1.left()),
+        "Compact | By repo | By status: {order:?}"
+    );
+
+    h.click_on("dashboard-view-compact");
+    assert_eq!(saved_view(&dir), "compact");
+    assert!(drawn(&mut h, "dashboard-compact"));
+    h.click_on("dashboard-view-by-status");
+    assert_eq!(saved_view(&dir), "by_status");
+    assert!(drawn(&mut h, "dashboard-body"));
+    h.click_on("dashboard-view-by-repo");
+    assert_eq!(saved_view(&dir), "repo", "By repo is a choice of its own");
+}
+
+#[gpui::test]
+fn the_view_choice_survives_a_reload_of_the_ui_state(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = on_dashboard(vec![working("s1")]);
+    for (choice, saved, body) in [
+        ("dashboard-view-compact", "compact", "dashboard-compact"),
+        ("dashboard-view-by-status", "by_status", "dashboard-body"),
+        ("dashboard-view-by-repo", "repo", "dashboard-lanes"),
+    ] {
+        let mut h = Harness::with(cx, &dir, &fixture);
+        open_dashboard(&mut h);
+        h.click_on(choice);
+        assert_eq!(saved_view(&dir), saved);
+        drop(h);
+
+        let mut h = Harness::with(cx, &dir, &fixture);
+        open_dashboard(&mut h);
+        assert!(drawn(&mut h, body), "{saved} came back");
+        drop(h);
+    }
+}
+
+#[gpui::test]
+fn left_and_right_move_one_choice_without_wrapping(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
+    open_dashboard(&mut h);
+    h.keys("tab");
+    for (key, saved) in [
+        ("left", "compact"),
+        ("left", "compact"),
+        ("right", "repo"),
+        ("right", "by_status"),
+        ("right", "by_status"),
+        ("left", "repo"),
+    ] {
+        h.keys(key);
+        assert_eq!(saved_view(&dir), saved, "{key} to {saved}");
+    }
+}
+
+#[gpui::test]
+fn a_held_arrow_on_the_toggle_moves_one_choice(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
+    open_dashboard(&mut h);
+    h.keys("tab");
+    h.keys("left");
+    assert_eq!(saved_view(&dir), "compact", "a first Left moves");
+    h.held("right");
+    h.held("right");
+    assert_eq!(
+        saved_view(&dir),
+        "compact",
+        "a held Right's repeats move nothing"
+    );
+    h.keys("right");
+    assert_eq!(saved_view(&dir), "repo", "a first Right moves one choice");
+    h.held("left");
+    assert_eq!(
+        saved_view(&dir),
+        "repo",
+        "a held Left's repeat moves nothing"
+    );
+}
+
+#[gpui::test]
+fn enter_steps_to_the_next_choice_and_wraps(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
+    open_dashboard(&mut h);
+    h.keys("tab");
+    h.keys("enter");
+    assert_eq!(saved_view(&dir), "by_status", "By repo steps to By status");
+    h.keys("enter");
+    assert_eq!(saved_view(&dir), "compact", "By status wraps to Compact");
+    h.keys("space");
+    assert_eq!(saved_view(&dir), "repo", "Space steps too");
+    h.held("enter");
+    assert_eq!(saved_view(&dir), "repo", "a held Enter steps nothing");
+}
+
+#[gpui::test]
 fn a_held_enter_on_the_toggle_does_not_flip_the_view(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
-    show_compact(&mut h);
+    open_dashboard(&mut h);
     h.keys("tab");
     h.held("enter");
     h.held("enter");
@@ -2938,7 +3059,7 @@ fn a_session_without_facts_draws_its_label_state_and_empty_cells(cx: &mut TestAp
 fn an_empty_fleet_draws_the_calm_line(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &on_dashboard(Vec::new()));
-    open_dashboard(&mut h);
+    show_compact(&mut h);
     assert_eq!(compact_blocks(&mut h), Vec::new());
     assert!(drawn(&mut h, "dashboard-compact-empty"));
     assert_eq!(COMPACT_EMPTY_TEXT, "No agents running.");
@@ -3126,7 +3247,7 @@ fn escape_on_the_toggle_disarms_a_tab_close(cx: &mut TestAppContext) {
     // a dialog instead.
     let stopped = session("s1").in_repo("r1").status("stopped").build();
     let mut h = Harness::with(cx, &dir, &on_dashboard(vec![stopped]));
-    show_compact(&mut h);
+    open_dashboard(&mut h);
     h.sent();
 
     h.click_on("tab-close-t1");

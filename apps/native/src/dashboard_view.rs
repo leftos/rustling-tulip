@@ -1,6 +1,7 @@
 //! The Dashboard tab: the header strip with its count pills, day figures and
 //! view toggle, the queue strip while a session waits, then the chosen view.
-//! Compact draws in `dashboard_compact_view`; By status draws here: the
+//! Compact draws in `dashboard_compact_view`, By repo in
+//! `dashboard_lanes_view`; By status draws here: the
 //! column header, then each group's heading and its two-line rows, a Working
 //! row's agent tree nested below it. Every text and number comes from
 //! `dashboard_rows`; this file only lays them out. A row click toggles the
@@ -23,7 +24,6 @@ use crate::activity_track::{BarRun, HoldTick, RunKind, Track};
 use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
 use crate::dashboard::{self, DashboardRow, GroupKind, HeaderCounts};
 use crate::dashboard_facts::HostTracks;
-use crate::dashboard_lanes_view::lanes_probe_on;
 use crate::dashboard_rows::{
     AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LOADING, DRAWER_PROMPT,
     DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, GO_TO_PANE, HeaderFigures, NOTHING_YET, NestedRow,
@@ -172,6 +172,15 @@ impl RootView {
         visible_columns(self.dashboard_width.unwrap_or(f32::INFINITY))
     }
 
+    /// Opens By status, saved like a toggle press, and scrolls
+    /// `session_id`'s row to the top of its body, any drawer under it
+    /// following. The scroll waits for the body's layout (`scroll_probe`).
+    pub(crate) fn scroll_by_status_to(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        self.set_dashboard_view(DashboardView::ByStatus, cx);
+        self.dashboard_scroll_to = Some(session_id.to_owned());
+        cx.notify();
+    }
+
     /// Shows the Dashboard's `view`, saving the choice when it changed.
     pub(crate) fn set_dashboard_view(&mut self, view: DashboardView, cx: &mut Context<Self>) {
         if self.sidebar.set_dashboard_view(view) {
@@ -183,8 +192,9 @@ impl RootView {
     /// The keys of the view toggle, the Dashboard's one keyboard stop, in the
     /// main window: Tab reaches it while no drawn field or control holds the
     /// keyboard (a pane the tab change left behind is not drawn),
-    /// Left and Right pick a view, Enter and Space flip it once per press (a
-    /// `held` repeat does nothing), and Tab or Escape leaves it, Escape also
+    /// Left and Right move one view without wrapping, Enter and Space step
+    /// to the next view, By status wrapping to Compact, each once per press
+    /// (a `held` repeat does nothing), and Tab or Escape leaves it, Escape also
     /// dropping Esc's one-click arms as it does anywhere else. `false` for
     /// any other key, so it goes on its way.
     pub(crate) fn on_dashboard_toggle_key(
@@ -212,15 +222,12 @@ impl RootView {
             cx.notify();
             return true;
         }
-        let flipped = match self.sidebar.dashboard_view() {
-            DashboardView::Compact => DashboardView::ByStatus,
-            DashboardView::ByStatus => DashboardView::Compact,
-        };
+        let current = self.sidebar.dashboard_view();
         match ks.key.as_str() {
-            "left" => self.set_dashboard_view(DashboardView::Compact, cx),
-            "right" => self.set_dashboard_view(DashboardView::ByStatus, cx),
-            "enter" | "space" if held => {}
-            "enter" | "space" => self.set_dashboard_view(flipped, cx),
+            "left" | "right" | "enter" | "space" if held => {}
+            "left" => self.set_dashboard_view(current.left(), cx),
+            "right" => self.set_dashboard_view(current.right(), cx),
+            "enter" | "space" => self.set_dashboard_view(current.next(), cx),
             "tab" => {
                 self.root_focus.focus(window, cx);
                 cx.notify();
@@ -235,14 +242,13 @@ impl RootView {
         true
     }
 
-    /// The By status view: its sticky column header and the scrolled body,
-    /// and where in the body each session's row sits.
-    fn by_status_body(&self, cx: &mut Context<Self>) -> ([AnyElement; 2], HashMap<String, usize>) {
+    /// The By status view: its sticky column header, the scrolled body and
+    /// the probe that carries out a pending scroll to a row.
+    fn by_status_body(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let t = theme(cx);
         let columns = self.dashboard_columns();
         let accents = self.sidebar.session_accents();
         let groups = self.dashboard_view_rows();
-        let row_at = row_indices(&groups);
         let mut body: Vec<AnyElement> = Vec::new();
         for (heading, rows) in groups {
             body.push(group_heading(
@@ -295,7 +301,7 @@ impl RootView {
             .track_scroll(&self.dashboard_scroll)
             .children(body)
             .into_any_element();
-        ([header, scrolled], row_at)
+        [header, scrolled, scroll_probe(cx).into_any_element()]
     }
 
     /// The Dashboard tab's body.
@@ -303,28 +309,10 @@ impl RootView {
         let t = theme(cx);
         let counts = dashboard::model(&self.sidebar, &self.dashboard_facts.facts()).counts();
         let chips = self.dashboard_queue();
-        let (view, row_at) = if lanes_probe_on() {
-            let row_at = if chips.is_empty() {
-                HashMap::new()
-            } else {
-                row_indices(&self.dashboard_view_rows())
-            };
-            (vec![self.dashboard_lanes_element(cx)], row_at)
-        } else {
-            match self.sidebar.dashboard_view() {
-                DashboardView::Compact => {
-                    let row_at = if chips.is_empty() {
-                        HashMap::new()
-                    } else {
-                        row_indices(&self.dashboard_view_rows())
-                    };
-                    (vec![self.dashboard_compact_element(cx)], row_at)
-                }
-                DashboardView::ByStatus => {
-                    let (parts, row_at) = self.by_status_body(cx);
-                    (parts.into_iter().collect(), row_at)
-                }
-            }
+        let view: Vec<AnyElement> = match self.sidebar.dashboard_view() {
+            DashboardView::ByStatus => self.by_status_body(cx).into_iter().collect(),
+            DashboardView::Compact => vec![self.dashboard_compact_element(cx)],
+            DashboardView::ByRepo => vec![self.dashboard_lanes_element(cx)],
         };
         let toggle = self.dashboard_view_toggle(cx);
         div()
@@ -349,7 +337,7 @@ impl RootView {
                 .child(toggle),
             )
             .when(!chips.is_empty(), |view| {
-                view.child(queue_strip(&chips, &row_at, cx))
+                view.child(queue_strip(&chips, cx))
             })
             .child(
                 div()
@@ -919,6 +907,33 @@ fn ask_choice_button(
         }))
     })
     .into_any_element()
+}
+
+/// Carries out a pending scroll to a By status row. Drawn after the body, it
+/// runs once the body has been laid out in this frame, which a scroll asked
+/// for earlier would miss, and asks the body's handle to put the row's top
+/// at the top of the view; the redraw after the frame applies it.
+fn scroll_probe(cx: &mut Context<RootView>) -> impl IntoElement {
+    let root = cx.entity();
+    canvas(
+        move |_, _, cx| {
+            let asked = root.update(cx, |this, _| {
+                let id = this.dashboard_scroll_to.take()?;
+                let rows = this.dashboard_view_rows();
+                let index = *row_indices(&rows, |id| this.dashboard_drawer_open(id)).get(&id)?;
+                this.dashboard_scroll.scroll_to_top_of_item(index);
+                Some(index)
+            });
+            if asked.is_some() {
+                cx.defer(move |cx| root.update(cx, |_, cx| cx.notify()));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Notes the laid-out size of the room under the header and queue strips; a
@@ -1767,16 +1782,23 @@ fn figures_view(offset: i8, shift: i8, figures: HeaderFigures, t: &UiTheme) -> D
 }
 
 /// Where in the By status body each session's row sits: after its group's
-/// heading, and after the rows, ask blocks and nested rows before it, as
-/// `by_status_body` pushes them.
-fn row_indices(groups: &[(&'static str, Vec<RowCells>)]) -> HashMap<String, usize> {
+/// heading, and after the rows, open drawers, ask blocks and nested rows
+/// before it, as `by_status_body` pushes them; `drawer_open` says whether
+/// a session's drawer is open.
+pub(crate) fn row_indices(
+    groups: &[(&'static str, Vec<RowCells>)],
+    drawer_open: impl Fn(&str) -> bool,
+) -> HashMap<String, usize> {
     let mut row_at = HashMap::new();
     let mut at = 0;
     for (_, rows) in groups {
         at += 1;
         for cells in rows {
             row_at.insert(cells.session_id.clone(), at);
-            at += 1 + usize::from(cells.ask.is_some()) + cells.nested.len();
+            at += 1
+                + usize::from(drawer_open(&cells.session_id))
+                + usize::from(cells.ask.is_some())
+                + cells.nested.len();
         }
     }
     row_at
@@ -1784,11 +1806,7 @@ fn row_indices(groups: &[(&'static str, Vec<RowCells>)]) -> HashMap<String, usiz
 
 /// The sessions waiting on the user, longest first, each chip opening By
 /// status and scrolling its row into view, then the order's hint.
-fn queue_strip(
-    chips: &[QueueChip],
-    row_at: &HashMap<String, usize>,
-    cx: &mut Context<RootView>,
-) -> Div {
+fn queue_strip(chips: &[QueueChip], cx: &mut Context<RootView>) -> Div {
     let t = theme(cx);
     let mark = glyph(
         SessionStatus::AwaitingInput,
@@ -1799,7 +1817,7 @@ fn queue_strip(
     );
     let chips = chips.iter().map(|chip| {
         let name = format!("dashboard-queue-{}", chip.session_id);
-        let index = row_at.get(&chip.session_id).copied();
+        let session_id = chip.session_id.clone();
         let selector = name.clone();
         div()
             .id(SharedString::from(name.clone()))
@@ -1841,13 +1859,7 @@ fn queue_strip(
                     .child(chip.age.clone()),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if this.sidebar.dashboard_view() != DashboardView::ByStatus {
-                    this.set_dashboard_view(DashboardView::ByStatus, cx);
-                }
-                if let Some(index) = index {
-                    this.dashboard_scroll.scroll_to_item(index);
-                }
-                cx.notify();
+                this.scroll_by_status_to(&session_id, cx);
             }))
     });
     div()

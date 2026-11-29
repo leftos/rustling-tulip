@@ -52,13 +52,20 @@ const DISPATCH_EDGE_ALPHA: u32 = 0x4d;
 /// The arrow a dispatch chip draws before its name.
 const DISPATCH_ARROW: &str = "↗";
 
-/// The toggle's two views: the value, label, hover text and selector.
-const VIEW_CHOICES: [(DashboardView, &str, &str, &str); 2] = [
+/// The toggle's three views, in its order: the value, label, hover text and
+/// selector.
+const VIEW_CHOICES: [(DashboardView, &str, &str, &str); 3] = [
     (
         DashboardView::Compact,
         "Compact",
         "Every agent at a glance, no scrolling",
         "dashboard-view-compact",
+    ),
+    (
+        DashboardView::ByRepo,
+        "By repo",
+        "A lane per repo, with its sessions' last two hours",
+        "dashboard-view-by-repo",
     ),
     (
         DashboardView::ByStatus,
@@ -377,7 +384,7 @@ impl RootView {
             )
     }
 
-    /// The header's `Compact | By status` control. It is one keyboard stop
+    /// The header's `Compact | By repo | By status` control. It is one keyboard stop
     /// (`on_dashboard_toggle_key`), so the accent border follows the focus.
     pub(crate) fn dashboard_view_toggle(&self, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);

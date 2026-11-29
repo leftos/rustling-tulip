@@ -356,7 +356,6 @@ pub use crate::dashboard_compact::{
 pub use crate::dashboard_lanes::{
     ANSWER_IN_NEED_YOU, Lane, LaneBar, Lanes, NO_LIVE_HEADING, NoLiveRow, SHOW_ALL_LANES,
 };
-pub use crate::dashboard_lanes_view::enable_lanes_probe;
 pub use crate::dashboard_rows::{
     AskBlock, AskBox, AskChoice, Columns as DashboardColumns, DrawerCells, DrawerLine,
     HeaderFigures, NestedRow, QueueChip, ReleaseFigure, RowCells,
@@ -1619,8 +1618,12 @@ pub struct RootView {
     /// The Dashboard's facts, as the daemon last streamed them.
     dashboard_facts: dashboard_facts::HostFacts,
     dashboard_tracks: dashboard_facts::HostTracks,
-    /// The Dashboard body's scroll, which a queue chip moves to its row.
+    /// The Dashboard body's scroll, which a queue chip or a lane row moves
+    /// to its row.
     dashboard_scroll: gpui::ScrollHandle,
+    /// The session whose By status row the body scrolls to the top once it
+    /// has been laid out; `scroll_probe` takes it.
+    dashboard_scroll_to: Option<String>,
     /// Repaints the Dashboard while its tab is active, so the ages count.
     dashboard_timer: Option<Task<()>>,
     /// The width of the room under the Dashboard's strips as last laid out;
@@ -2177,6 +2180,7 @@ impl RootView {
             dashboard_facts: dashboard_facts::HostFacts::default(),
             dashboard_tracks: dashboard_facts::HostTracks::default(),
             dashboard_scroll: gpui::ScrollHandle::new(),
+            dashboard_scroll_to: None,
             dashboard_timer: None,
             dashboard_width: None,
             dashboard_height: None,

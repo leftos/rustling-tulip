@@ -1,13 +1,11 @@
-//! The Dashboard's By repo view, drawn while [`enable_lanes_probe`] has been
-//! called on this thread: the Need you column, the lanes' heading with the
+//! The Dashboard's By repo view: the Need you column, the lanes' heading with the
 //! track legend and `Show all lanes`, then a lane per repo or workspace from
 //! `dashboard_lanes` (its head with the swatch, name and counts beside the
 //! chart of one bar per session and dispatch run over the last two hours and
 //! its caption, then its session rows, each Working row's agent tree nested
-//! under it), and last the No live agent table. A lane row click shows the
-//! session's pane.
+//! under it), and last the No live agent table. A lane row click opens By
+//! status with the drawer under that session's row.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -45,25 +43,17 @@ const SWATCH: f32 = 10.0;
 /// The lanes' margin from the view's sides.
 const LANE_MARGIN: f32 = 14.0;
 
-thread_local! {
-    /// Whether this thread draws the By repo lanes; only a spec or a shot
-    /// switches it on.
-    static LANES_PROBE: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Switches the Dashboard's By repo lanes on for this thread, in place of
-/// the view the toggle chose, so the UI specs and the shot can read them
-/// while the toggle has no choice for them. Nothing else calls this.
-pub fn enable_lanes_probe() {
-    LANES_PROBE.with(|probe| probe.set(true));
-}
-
-/// Whether the Dashboard draws the lanes here.
-pub(crate) fn lanes_probe_on() -> bool {
-    LANES_PROBE.with(Cell::get)
-}
-
 impl RootView {
+    /// A lane row's click: By status, saved like a toggle press, with the
+    /// drawer under `session_id`'s row open and the row scrolled to the top
+    /// of the body, its drawer under it.
+    fn open_lane_row_drawer(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if !self.dashboard_drawer_open(session_id) {
+            self.toggle_dashboard_drawer(session_id, cx);
+        }
+        self.scroll_by_status_to(session_id, cx);
+    }
+
     /// The By repo lanes and the No live agent table, as the view draws them.
     #[must_use]
     pub fn dashboard_lanes(&self) -> Lanes {
@@ -294,8 +284,8 @@ impl RootView {
             .child(fixed(CONTEXT_W).child(context_cell(offset, cells, &t)))
             .child(fixed(RUN_W).child(numbers(offset, &cells.run, &cells.last, &t)))
             .child(fixed(COST_W).child(numbers(offset, &cells.cost, &cells.tokens, &t)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_session(&id, window, cx);
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_lane_row_drawer(&id, cx);
             }))
             .into_any_element()
     }

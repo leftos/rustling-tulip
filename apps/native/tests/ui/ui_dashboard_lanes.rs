@@ -1,15 +1,16 @@
 //! Dashboard By repo specs: a lane per repo with a listed session and the
 //! No live agent table for one without, `Show all lanes` adding it as a
 //! faded lane, a lane's rows nesting the agent tree, its chart's bars and
-//! caption, and a waiting row pointing at the Need you column above. The
-//! lanes draw while the spec has switched the lanes probe on.
+//! caption, a waiting row pointing at the Need you column above, and a lane
+//! row click opening By status with that row's drawer. Each spec reaches the
+//! lanes by picking By repo on the view toggle.
 
 use crate::support;
 
 use chrono::{DateTime, Duration, Utc};
 use gpui::{TestAppContext, px, size};
 use protocol::{ActivitySegment, SegmentActivity, SegmentKind, SessionSnapshot, TabEntry};
-use rustling_tulip_native::{ANSWER_IN_NEED_YOU, Lane, Lanes, enable_lanes_probe};
+use rustling_tulip_native::{ANSWER_IN_NEED_YOU, Lane, Lanes};
 use serde_json::json;
 use support::{
     Fixture, Harness, TestDir, activity_tracks_message, facts, facts_message, pane, repo, session,
@@ -41,15 +42,15 @@ fn on_lanes(sessions: Vec<SessionSnapshot>) -> Fixture {
     }
 }
 
-/// Switches the lanes on, widens the window and opens the Dashboard tab.
+/// Widens the window, opens the Dashboard tab and picks By repo.
 fn open_lanes(h: &mut Harness<'_>) {
-    enable_lanes_probe();
     h.cx.simulate_resize(size(px(1920.0), px(1200.0)));
     h.click_on("tab-d1");
     assert_eq!(
         h.root(|root, _| root.active_tab_id().map(str::to_owned)),
         Some("d1".to_owned())
     );
+    h.click_on("dashboard-view-by-repo");
 }
 
 fn lanes(h: &mut Harness<'_>) -> Lanes {
@@ -474,4 +475,159 @@ fn an_open_by_status_drawer_leaves_the_lane_bars_unchanged(cx: &mut TestAppConte
         "the same bars either way"
     );
     assert_eq!(closed.len(), 2);
+}
+
+#[gpui::test]
+fn a_lane_row_click_opens_by_status_with_its_drawer(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_lanes(vec![working("s1"), working("s2")]));
+    open_lanes(&mut h);
+    assert!(
+        !drawn(&mut h, "dashboard-body"),
+        "By status is not drawn yet"
+    );
+
+    h.click_on("dashboard-lane-row-s2");
+    let text = std::fs::read_to_string(dir.path().join("native-ui.json")).expect("a saved layout");
+    let saved: serde_json::Value = serde_json::from_str(&text).expect("native-ui.json is JSON");
+    assert_eq!(
+        saved["dashboard"]["view"], "by_status",
+        "saved like a toggle press"
+    );
+    assert_eq!(
+        h.root(|root, _| root.active_tab_id().map(str::to_owned)),
+        Some("d1".to_owned()),
+        "the Dashboard stays, no pane is shown"
+    );
+    assert!(
+        h.root(|root, _| root.dashboard_drawer("s2")).is_some(),
+        "its drawer is open"
+    );
+    assert!(h.root(|root, _| root.dashboard_drawer("s1")).is_none());
+    let (body, drawer) = (h.bounds("dashboard-body"), h.bounds("dashboard-drawer-s2"));
+    assert!(
+        drawer.top() >= body.top() && drawer.top() < body.bottom(),
+        "the drawer is in view: {drawer:?} in {body:?}"
+    );
+}
+
+/// Forty idle sessions in `r1`, `idle00` to `idle39`: at 1920 by 800 the
+/// By status body shows about a dozen of their rows.
+fn forty_idle() -> Vec<SessionSnapshot> {
+    (0..40)
+        .map(|n| {
+            session(&format!("idle{n:02}"))
+                .in_repo("r1")
+                .status_since(minutes_ago(n))
+                .build()
+        })
+        .collect()
+}
+
+/// The By status rows' session ids, in the order its body draws them.
+fn by_status_order(h: &mut Harness<'_>) -> Vec<String> {
+    h.root(|root, _| root.dashboard_view_rows())
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .map(|row| row.session_id)
+        .collect()
+}
+
+/// Opens the lanes over forty idle sessions in a 1920 by 800 window.
+fn short_lanes<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
+    let mut h = Harness::with(cx, dir, &on_lanes(forty_idle()));
+    open_lanes(&mut h);
+    h.cx.simulate_resize(size(px(1920.0), px(800.0)));
+    h
+}
+
+/// Scrolls the lanes to `id`'s lane row and clicks it.
+fn click_lane_row(h: &mut Harness<'_>, id: &str) {
+    let row = format!("dashboard-lane-row-{id}");
+    h.scroll_into_view("dashboard-lanes", &row);
+    h.click_on(&row);
+}
+
+/// Asserts `id`'s By status row sits at the top of the body with its open
+/// drawer under it, inside the body.
+fn assert_on_top_with_its_drawer(h: &mut Harness<'_>, id: &str) {
+    let body = h.bounds("dashboard-body");
+    let row = h.bounds(&format!("dashboard-row-{id}"));
+    let drawer = h.bounds(&format!("dashboard-drawer-{id}"));
+    let gap = row.top() - body.top();
+    assert!(
+        gap > px(-1.0) && gap < px(1.0),
+        "{id}'s row is at the top: {row:?} in {body:?}"
+    );
+    assert!(
+        drawer.top() >= row.bottom() - px(1.0) && drawer.bottom() <= body.bottom(),
+        "{id}'s drawer is under it, in view: {drawer:?} in {body:?}"
+    );
+}
+
+#[gpui::test]
+fn a_lane_row_click_scrolls_its_drawer_into_view_on_the_first_by_status_frame(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = short_lanes(cx, &dir);
+    assert!(
+        !drawn(&mut h, "dashboard-body"),
+        "By status was never drawn"
+    );
+    let order = by_status_order(&mut h);
+    assert_eq!(order.len(), 40);
+
+    click_lane_row(&mut h, &order[20]);
+    assert_on_top_with_its_drawer(&mut h, &order[20]);
+    let body = h.bounds("dashboard-body");
+    assert!(
+        h.bounds(&format!("dashboard-row-{}", order[0])).bottom() <= body.top(),
+        "the body scrolled past its first row"
+    );
+}
+
+#[gpui::test]
+fn a_lane_row_click_scrolls_its_drawer_into_view_from_a_scrolled_by_status(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = short_lanes(cx, &dir);
+    h.click_on("dashboard-view-by-status");
+    let order = by_status_order(&mut h);
+    h.scroll_into_view("dashboard-body", &format!("dashboard-row-{}", order[16]));
+    let body = h.bounds("dashboard-body");
+    assert!(
+        h.bounds(&format!("dashboard-row-{}", order[0])).top() < body.top(),
+        "By status is scrolled"
+    );
+    assert!(
+        h.bounds(&format!("dashboard-row-{}", order[22])).top() >= body.bottom(),
+        "the target row starts below the fold"
+    );
+    h.click_on("dashboard-view-by-repo");
+
+    click_lane_row(&mut h, &order[22]);
+    assert_on_top_with_its_drawer(&mut h, &order[22]);
+}
+
+#[gpui::test]
+fn a_lane_row_click_lands_below_two_open_drawers(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = short_lanes(cx, &dir);
+    h.click_on("dashboard-view-by-status");
+    let order = by_status_order(&mut h);
+    h.click_on(&format!("dashboard-row-{}", order[0]));
+    h.click_on(&format!("dashboard-row-{}", order[1]));
+    assert!(drawn(&mut h, &format!("dashboard-drawer-{}", order[0])));
+    assert!(drawn(&mut h, &format!("dashboard-drawer-{}", order[1])));
+    let body = h.bounds("dashboard-body");
+    assert!(
+        h.bounds(&format!("dashboard-row-{}", order[20])).top() >= body.bottom(),
+        "the target row starts below the fold"
+    );
+    h.click_on("dashboard-view-by-repo");
+
+    click_lane_row(&mut h, &order[20]);
+    assert_on_top_with_its_drawer(&mut h, &order[20]);
 }

@@ -1313,15 +1313,50 @@ pub struct DashboardSettings {
     pub view: DashboardView,
 }
 
-/// The view the Dashboard tab draws. Saved as `"compact"` or `"by_status"`.
+/// The view the Dashboard tab draws, in the toggle's order. Saved as
+/// `"compact"`, `"repo"` or `"by_status"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DashboardView {
     /// One line per agent, with no scrolling.
-    #[default]
     Compact,
+    /// A lane per repo or workspace, with its sessions and their last two
+    /// hours.
+    #[default]
+    #[serde(rename = "repo")]
+    ByRepo,
     /// The grouped two-line rows.
     ByStatus,
+}
+
+impl DashboardView {
+    /// The view one place left on the toggle; Compact, the first, stays.
+    #[must_use]
+    pub fn left(self) -> Self {
+        match self {
+            Self::Compact | Self::ByRepo => Self::Compact,
+            Self::ByStatus => Self::ByRepo,
+        }
+    }
+
+    /// The view one place right on the toggle; By status, the last, stays.
+    #[must_use]
+    pub fn right(self) -> Self {
+        match self {
+            Self::Compact => Self::ByRepo,
+            Self::ByRepo | Self::ByStatus => Self::ByStatus,
+        }
+    }
+
+    /// The view after this one on the toggle, By status wrapping to Compact.
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Compact => Self::ByRepo,
+            Self::ByRepo => Self::ByStatus,
+            Self::ByStatus => Self::Compact,
+        }
+    }
 }
 
 /// Reads `dashboard` so that a value that is not its object loads as the
@@ -1333,11 +1368,11 @@ fn dashboard_or_default<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Reads `dashboard.view` so that any value that is not a known choice loads
-/// as Compact and never fails the rest of the file.
+/// as By repo and never fails the rest of the file.
 fn dashboard_view_or_default<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<DashboardView, D::Error> {
-    read_choice(deserializer, "dashboard.view", "compact")
+    read_choice(deserializer, "dashboard.view", "repo")
 }
 
 /// Reads `needs_you_sound` so that any value that is not a known choice
@@ -10324,25 +10359,70 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_file_without_a_dashboard_view_loads_compact() {
-        let dir = TestDir::new("dashboard-view-released");
+    fn a_missing_dashboard_view_loads_as_by_repo() {
+        let dir = TestDir::new("dashboard-view-missing");
         let file = v0_5_1_alpha_ui_file();
         assert!(file.get("dashboard").is_none(), "no release wrote it");
         let ui = load_released(&dir, &file);
-        assert_eq!(ui.dashboard.view, DashboardView::Compact);
+        assert_eq!(ui.dashboard.view, DashboardView::ByRepo);
         assert_eq!(ui.sidebar_view, SidebarView::Tabs, "the rest still loads");
-        for view in [json!("repo"), json!(7), serde_json::Value::Null] {
+        for dashboard in [json!({}), json!(3)] {
+            let mut file = v0_5_1_alpha_ui_file();
+            file["dashboard"] = dashboard.clone();
+            let ui = load_released(&dir, &file);
+            assert_eq!(ui.dashboard.view, DashboardView::ByRepo, "{dashboard}");
+            assert_eq!(ui.sidebar_view, SidebarView::Tabs, "{dashboard}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_dashboard_view_loads_as_by_repo() {
+        let dir = TestDir::new("dashboard-view-unknown");
+        for view in [
+            json!("by_repo"),
+            json!("lanes"),
+            json!(7),
+            serde_json::Value::Null,
+        ] {
             let mut file = v0_5_1_alpha_ui_file();
             file["dashboard"] = json!({ "view": view });
             let ui = load_released(&dir, &file);
-            assert_eq!(ui.dashboard.view, DashboardView::Compact, "{view}");
+            assert_eq!(ui.dashboard.view, DashboardView::ByRepo, "{view}");
             assert_eq!(ui.sidebar_view, SidebarView::Tabs, "{view}");
         }
-        let mut file = v0_5_1_alpha_ui_file();
-        file["dashboard"] = json!(3);
-        let ui = load_released(&dir, &file);
-        assert_eq!(ui.dashboard.view, DashboardView::Compact);
-        assert_eq!(ui.sidebar_view, SidebarView::Tabs);
+    }
+
+    #[test]
+    fn a_saved_compact_or_by_status_view_still_loads() {
+        let dir = TestDir::new("dashboard-view-released-values");
+        std::fs::create_dir_all(&dir.0).expect("create the config dir");
+        for (text, view) in [
+            (
+                r#"{"dashboard":{"view":"compact"}}"#,
+                DashboardView::Compact,
+            ),
+            (
+                r#"{"dashboard":{"view":"by_status"}}"#,
+                DashboardView::ByStatus,
+            ),
+        ] {
+            std::fs::write(dir.0.join(UI_FILE), text).expect("write");
+            assert_eq!(load_ui_state(&dir.0).dashboard.view, view, "{text}");
+        }
+    }
+
+    #[test]
+    fn by_repo_saves_as_repo() {
+        let dir = TestDir::new("dashboard-view-saves-repo");
+        let mut model = SidebarModel::default();
+        assert_eq!(model.dashboard_view(), DashboardView::ByRepo, "the default");
+        assert!(model.set_dashboard_view(DashboardView::Compact));
+        assert!(model.set_dashboard_view(DashboardView::ByRepo));
+        save_ui_state(&dir.0, model.ui_state()).expect("save");
+        let text = std::fs::read_to_string(dir.0.join(UI_FILE)).expect("read");
+        let saved: serde_json::Value = serde_json::from_str(&text).expect("the file is JSON");
+        assert_eq!(saved["dashboard"]["view"], json!("repo"));
+        assert_eq!(load_ui_state(&dir.0).dashboard.view, DashboardView::ByRepo);
     }
 
     #[test]
