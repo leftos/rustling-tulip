@@ -94,7 +94,7 @@
 - [ ] RT-253 Check whether the daemon's tokio-rustls can be dev-only after TS.5
 - [ ] RT-260 Autostart test: stop writing to the live HKCU Run key
 - [ ] RT-262 Run the ui_ellipsis specs: test-release builds without debug assertions
-- [ ] RT-324 Drive the native client headless: hidden window, virtual input, captures
+- [ ] RT-324 Drive the native client headless: hidden window, virtual input, captures · release vNext
 - [ ] RT-346 Make rt.ps1 test -Validate fast: it ran 652 s through the gate
 - [ ] RT-347 Make the UI test harness's in_model refuse a selector it does not know
 - [ ] RT-554 Make the UI specs' absence checks able to fail
@@ -491,19 +491,19 @@
 - [ ] RT-1969 Show no Linear card on Ctrl for an identifier that moved from under the pointer
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
-- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries
-  - [ ] RT-528 Count a session's recent work from where its branch stood at start, not by commit time
-  - [ ] RT-529 Polish the Dashboard rows: the cut Agents summary and the first-frame column flicker
-  - [ ] RT-737 Add the accounts card and Questions to the need-you band
-  - [ ] RT-738 Add Questions, Next up and the No live agent table to the repo lanes
-  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md
-  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes
-  - [ ] RT-2308 Keep the Dashboard's first count pill whole in a very narrow window
+- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
+  - [ ] RT-528 Count a session's recent work from where its branch stood at start, not by commit time · release vNext
+  - [ ] RT-529 Polish the Dashboard rows: the cut Agents summary and the first-frame column flicker · release vNext
+  - [ ] RT-737 Add the accounts card and Questions to the need-you band · release vNext
+  - [ ] RT-738 Add Questions, Next up and the No live agent table to the repo lanes · release vNext
+  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
+  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
+  - [ ] RT-2308 Keep the Dashboard's first count pill whole in a very narrow window · release vNext
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
-- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired
-  - [ ] RT-479 Add a Costs tab with ops-tower's subscription-share model
-  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip
+- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
+  - [ ] RT-479 Add a Costs tab with ops-tower's subscription-share model · release vNext
+  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext
 - [ ] RT-721 Show whether LINEAR_API_KEY is found on the Dashboard settings tab
 - [ ] RT-742 Keep an ended session's activity track for its two hours
 - [ ] RT-743 Name a workspace session's track lane from its workspace, not its label
