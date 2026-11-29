@@ -20,18 +20,14 @@
 
 ## Updates and installer
 
-- [ ] RT-457 Close a running native client before the installer replaces it · release vNext
 - [ ] RT-585 Look for the installed tracer in the folder the installer uses
 - [ ] RT-594 Make the Check for updates toggle stop in-flight work and schedule a check when turned on
-- [ ] RT-596 Hold the update lock across the installer's staging steps · release vNext
-- [ ] RT-676 Let a manual install over a running client finish when the close dialog takes over 30 s
 - [ ] RT-718 Let Tab reach Settings' Restart to update button
 - [ ] RT-719 Keep Check now and its status line consistent with a ready update, and keep unconfirmed Settings edits on a restart quit
 - [ ] RT-840 Sign the installer's uninstaller too
 - [ ] RT-1033 macOS updates: unpack the update in the background download step, not on Restart
 - [ ] RT-1034 macOS updates: serialize update starts with a lock the client and apply-update both take
 - [ ] RT-1035 macOS updates: tell a standard user in /Applications what can work, not to move the app
-- [ ] RT-1333 Keep a second installer from clearing the first one's staged files
 - [ ] RT-1336 Keep one process list and one update mutex in the daemon
 - [ ] RT-1337 Release a host's update guard when its installer never stops the daemon
 - [ ] RT-1353 Clean a macOS host's update leftovers when only its daemon runs
@@ -51,13 +47,12 @@
 - [ ] RT-1431 Clear a host update in flight when apply-update cannot stop the daemon
 - [ ] RT-1456 Stop apply-update logging a failed .staging removal on every update
 - [ ] RT-1599 Show one toast when a manual update check meets the end of a remote-update countdown
-- [ ] RT-2285 Keep the installer from deleting .staging after an apply-update that lost the update mutex
 - [ ] RT-2286 Retire a stray old-build daemon after a successful update with no client relaunched
 - [ ] RT-2287 Tell a remote update requester the outcome when apply-update never stopped the daemon
 - [ ] RT-2288 Refuse to start a daemon from the native client while an update runs from .staging
 - [ ] RT-2289 Make the update mutex exclude updaters in other Windows sessions
 - [ ] RT-2292 Accept an older daemon in apply-update's handshake wait, and word its give-up line by what follows
-- [ ] RT-2294 Record and relaunch when the installer aborts before apply-update runs · release vNext
+- [ ] RT-2299 Record a host update's result when its installer aborts before apply-update
 
 ## Session lifecycle and daemon CLI
 
@@ -497,13 +492,8 @@
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
 - [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries
-  - [ ] RT-501 Draw the repo lanes, the default view (DB.24) · release vNext
-  - [ ] RT-502 Switch between By repo and By status, remembered per client (DB.25) · release vNext
   - [ ] RT-528 Count a session's recent work from where its branch stood at start, not by commit time
   - [ ] RT-529 Polish the Dashboard rows: the cut Agents summary and the first-frame column flicker
-  - [ ] RT-734 Show the Linear column in the Dashboard drawer · release vNext
-  - [ ] RT-735 Show each session's Linear issue state and title from the Linear client · release vNext
-  - [ ] RT-736 Count issues Done and release progress in the Dashboard header · release vNext
   - [ ] RT-737 Add the accounts card and Questions to the need-you band
   - [ ] RT-738 Add Questions, Next up and the No live agent table to the repo lanes
   - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md
@@ -544,6 +534,9 @@
 - [ ] RT-2137 Key the Dashboard's rows and ask answers by host and session
 - [ ] RT-2290 Count an open drawer in the Dashboard's row indices so a queue chip scrolls to its row
 - [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50
+- [ ] RT-2301 Count issues named in a session's commit messages as its issues Done
+- [ ] RT-2303 Use the singular for one in the Dashboard header's day figures
+- [ ] RT-2306 Say why the Dashboard drawer has no Linear details instead of always asking for a key
 
 ## Repos, workspaces and worktrees
 
@@ -781,6 +774,12 @@
 - [ ] RT-2272 Probe the Claude version a shell-typed launch command really runs
 - [ ] RT-2273 Gate StopFailure and Elicitation hooks for a Claude CLI older than 2.1.78
 - [ ] RT-2283 Restore an empty driven clipboard after paste, and hold no modifier when a move's post fails
+- [ ] RT-2295 Fetch a Dashboard-detected Linear issue at once, without the service lock on every update
+- [ ] RT-2296 Order the Dashboard's Compact blocks as the sidebar draws them
+- [ ] RT-2297 Keep a driven client from quitting on a real installer's quit signal
+- [ ] RT-2298 Group the Dashboard's repo lanes by host as the sidebar does
+- [ ] RT-2302 Count an issue completed just before midnight on its own day
+- [ ] RT-2305 Count canceled issues consistently in a Dashboard release bar
 
 ## Design files
 
@@ -789,7 +788,7 @@
 - [agent-cli.md](agent-cli.md) — RT-53
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
-- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-501, RT-502, RT-721, RT-734, RT-735, RT-736, RT-737, RT-738, RT-739, RT-779, RT-1509, RT-1574, RT-2284
+- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-737, RT-738, RT-739, RT-779, RT-1509, RT-1574, RT-2284, RT-2301
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
