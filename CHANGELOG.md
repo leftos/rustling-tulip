@@ -10,6 +10,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A dispatch run's row on the Dashboard now shows its own two-hour activity bar.
 - The Dashboard's two-hour track now marks when each session's gate runs held a slot.
 - Opening a session's drawer on the Dashboard now lists its subagents, shells and gates under it, whatever the session is doing.
+- A Dashboard row now shows its Linear issue's state and title, finding the issue in the session's first prompt when its branch names none.
 
 ### Fixed
 

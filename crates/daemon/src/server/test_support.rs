@@ -164,6 +164,25 @@ fn idle_keep_awake_status() -> tokio::sync::watch::Receiver<crate::keep_awake::S
     .1
 }
 
+/// A test Dashboard over `sessions` in `dirs`, reading Linear through
+/// `linear`, its pull-request reads running no program.
+pub(crate) fn test_dashboard(
+    sessions: &Arc<crate::session::SessionRegistry>,
+    dirs: &crate::paths::Dirs,
+    linear: &Arc<super::linear::LinearHub>,
+) -> crate::dashboard::Dashboard {
+    crate::dashboard::Dashboard::new(
+        Arc::clone(sessions),
+        dirs.activity_dir(),
+        crate::paths::day_ledger_file(dirs),
+        crate::dashboard::Handles {
+            runs: None,
+            linear: Arc::clone(linear),
+        },
+    )
+    .with_pr_program(crate::dashboard::pr::NO_PROGRAM)
+}
+
 pub(super) fn build_test_hub(
     scratch: ScratchDir,
     bin_templates: Option<PathBuf>,
@@ -186,13 +205,8 @@ pub(super) fn build_test_hub(
     let keep_awake_status = idle_keep_awake_status();
     let devices = crate::devices::DeviceStore::load(&crate::paths::devices_file(&dirs));
     let push = push_state_in(scratch.path().join("push"));
-    let dashboard = crate::dashboard::Dashboard::new(
-        Arc::clone(&sessions),
-        dirs.activity_dir(),
-        crate::paths::day_ledger_file(&dirs),
-        None,
-    )
-    .with_pr_program(crate::dashboard::pr::NO_PROGRAM);
+    let linear = super::linear::LinearHub::without_key();
+    let dashboard = test_dashboard(&sessions, &dirs, &linear);
     let summarizer = test_summarizer(
         &state,
         &dirs,
@@ -268,7 +282,7 @@ pub(super) fn build_test_hub(
         subagent_tails,
         perf: crate::perf::Perf::new(None),
         host_update: Arc::new(super::HostUpdate::nothing_installed()),
-        linear: super::linear::LinearHub::without_key(),
+        linear,
     };
     (hub, scratch, attention_rx)
 }

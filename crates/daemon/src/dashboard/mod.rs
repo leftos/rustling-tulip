@@ -35,11 +35,12 @@ use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
 use crate::activity_log;
+use crate::server::linear::LinearHub;
 use crate::session::{SessionRecord, SessionRegistry};
 use crate::sync::lock;
 
 use self::gates::Placed;
-use self::linear::issue_from_branch;
+use self::linear::session_issue;
 use self::now::{NowInput, now_line, one_line, running_text, subagent_name};
 
 /// How often the facts are read while a Dashboard is watched.
@@ -95,6 +96,19 @@ struct Inner {
     /// newest runs on the machine, so a hold is kept here until it leaves the
     /// window. Locked only inside a pass's blocking task.
     gate_runs: Arc<Mutex<tracks::SeenRuns>>,
+    /// The daemon's Linear hub: its team keys find a first prompt's issue, the
+    /// issues the live sessions name join its refresh, and its copies' fetch
+    /// times give the sync age.
+    linear: Arc<LinearHub>,
+}
+
+/// The daemon's services the Dashboard reads besides its sessions.
+pub(crate) struct Handles {
+    /// The daemon's live dispatch runs, whose linked runs nest under their
+    /// sessions; `None` when it follows none.
+    pub(crate) runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
+    /// The daemon's one Linear client and cache.
+    pub(crate) linear: Arc<LinearHub>,
 }
 
 struct State {
@@ -103,6 +117,10 @@ struct State {
     entries: BTreeMap<String, Entry>,
     /// What the day's listed sessions spent and the commits they made.
     ledger: ledger::Ledger,
+    /// The issues of the workspace's teams the live sessions name: the
+    /// Dashboard's share of the Linear refresh, whose copies give the sync
+    /// age.
+    live_issues: BTreeSet<String>,
 }
 
 /// A connection that watches a Dashboard.
@@ -116,6 +134,8 @@ struct Watcher {
     tracks_sent: Option<Vec<ActivitySegment>>,
     /// The window start that track was built at, beside [`Self::tracks_sent`].
     tracks_window_start: Option<DateTime<Utc>>,
+    /// The sync age last sent to it.
+    synced_sent: Option<DateTime<Utc>>,
     /// Whether it has had its first message.
     greeted: bool,
 }
@@ -181,31 +201,33 @@ struct Job {
 impl Dashboard {
     /// The service over `sessions`, reading with each agent plugin's reader,
     /// the status-change logs under `activity_dir` and its day ledger in
-    /// `ledger_path`, and nesting the runs of `runs`.
+    /// `ledger_path`, nesting the runs of `handles`' runs and reading Linear
+    /// through its hub.
     pub(crate) fn new(
         sessions: Arc<SessionRegistry>,
         activity_dir: PathBuf,
         ledger_path: PathBuf,
-        runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
+        handles: Handles,
     ) -> Self {
         Self::with_reader_factory(
             sessions,
             activity_dir,
             ledger_path,
             Arc::new(plugin_reader),
-            runs,
+            handles,
         )
     }
 
-    /// The service over `sessions`, reading with `factory`'s readers, and
-    /// nesting the runs of `runs`.
+    /// The service over `sessions`, reading with `factory`'s readers, nesting
+    /// the runs of `handles`' runs and reading Linear through its hub.
     pub(crate) fn with_reader_factory(
         sessions: Arc<SessionRegistry>,
         activity_dir: PathBuf,
         ledger_path: PathBuf,
         factory: ReaderFactory,
-        runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
+        handles: Handles,
     ) -> Self {
+        let Handles { runs, linear } = handles;
         Self {
             inner: Arc::new(Inner {
                 sessions,
@@ -215,6 +237,7 @@ impl Dashboard {
                     watchers: HashMap::new(),
                     entries: BTreeMap::new(),
                     ledger: ledger::Ledger::open(ledger_path, Utc::now()),
+                    live_issues: BTreeSet::new(),
                 }),
                 watcher_count: watch::Sender::new(0),
                 pass: tokio::sync::Mutex::new(()),
@@ -224,6 +247,7 @@ impl Dashboard {
                 gate_history: None,
                 gate_state: None,
                 gate_runs: Arc::default(),
+                linear,
             }),
         }
     }
@@ -286,6 +310,7 @@ impl Dashboard {
                     totals_sent: DayTotals::default(),
                     tracks_sent: None,
                     tracks_window_start: None,
+                    synced_sent: None,
                     greeted: false,
                 },
             );
@@ -405,6 +430,8 @@ impl Dashboard {
     fn watchers_changed(&self, state: &mut State) {
         if state.watchers.is_empty() {
             state.entries.clear();
+            state.live_issues.clear();
+            self.inner.linear.set_dashboard_identifiers(BTreeSet::new());
         }
         let watchers = state.watchers.len();
         self.inner.watcher_count.send_if_modified(|count| {
@@ -420,6 +447,7 @@ impl Dashboard {
     async fn read_pass(&self, now: DateTime<Utc>) -> bool {
         let listed = listed_sessions(&self.inner.sessions, self.inner.runs.as_deref());
         let placed = self.placed_gates(&listed, now);
+        let team_keys = self.inner.linear.team_keys();
         let jobs = {
             let mut state = lock(&self.inner.state);
             if state.watchers.is_empty() {
@@ -446,6 +474,12 @@ impl Dashboard {
             return false;
         }
         apply_jobs(&mut state, &listed, &placed, done, now);
+        // Set under the state lock, so a last watcher leaving meanwhile, which
+        // empties the set, is never undone.
+        state.live_issues = name_issues(&mut state, &listed, &team_keys);
+        self.inner
+            .linear
+            .set_dashboard_identifiers(state.live_issues.clone());
         true
     }
 
@@ -516,10 +550,15 @@ impl Dashboard {
         let write = {
             let mut state = lock(&self.inner.state);
             let totals = state.ledger.totals(today);
+            let synced = self
+                .inner
+                .linear
+                .oldest_fetch(state.live_issues.iter().map(String::as_str));
             let State {
                 watchers,
                 entries,
                 ledger,
+                ..
             } = &mut *state;
             watchers.retain(|connection, watcher| {
                 watcher.sent.retain(|id, _| entries.contains_key(id));
@@ -528,13 +567,17 @@ impl Dashboard {
                     .filter(|(id, entry)| watcher.sent.get(*id) != Some(&entry.facts))
                     .map(|(_, entry)| entry.facts.clone())
                     .collect();
-                if changed.is_empty() && watcher.greeted && watcher.totals_sent == totals {
+                if changed.is_empty()
+                    && watcher.greeted
+                    && watcher.totals_sent == totals
+                    && watcher.synced_sent == synced
+                {
                     return true;
                 }
                 let message = DaemonMessage::DashboardFacts {
                     facts: changed.clone(),
                     totals: totals.clone(),
-                    linear_synced_at: None,
+                    linear_synced_at: synced,
                 };
                 if watcher.out_tx.send(message).is_err() {
                     warn!(
@@ -545,6 +588,7 @@ impl Dashboard {
                 }
                 watcher.greeted = true;
                 watcher.totals_sent = totals.clone();
+                watcher.synced_sent = synced;
                 for facts in changed {
                     watcher.sent.insert(facts.session_id.clone(), facts);
                 }
@@ -884,6 +928,42 @@ fn apply_jobs(
     }
 }
 
+/// Name each listed session's issue in its facts, from its branch, else from
+/// its first prompt through one of `team_keys`' teams; the issues of those
+/// teams the live sessions name, which join the Linear refresh. A branch key
+/// of no team still names its row's issue but is never asked for.
+fn name_issues(state: &mut State, listed: &[Listed], team_keys: &[String]) -> BTreeSet<String> {
+    let mut live = BTreeSet::new();
+    for session in listed {
+        let Some(entry) = state.entries.get_mut(&session.id) else {
+            continue;
+        };
+        let prompt = entry
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.first_prompt.as_deref());
+        entry.facts.issue = session_issue(&session.branch, prompt, team_keys);
+        let ended = matches!(
+            session.status,
+            SessionStatus::Stopped | SessionStatus::Error
+        );
+        if !ended
+            && let Some(issue) = &entry.facts.issue
+            && of_a_team(issue, team_keys)
+        {
+            live.insert(issue.clone());
+        }
+    }
+    live
+}
+
+/// Whether `identifier`'s key is one of `team_keys`.
+fn of_a_team(identifier: &str, team_keys: &[String]) -> bool {
+    identifier
+        .split_once('-')
+        .is_some_and(|(key, _)| team_keys.iter().any(|team| team == key))
+}
+
 /// Mark a turn's start: the session moved into `Working`, or was first seen
 /// outside it (its latest turn's start is then unknown, so it counts from
 /// when that status began).
@@ -947,7 +1027,6 @@ fn build_facts(
     };
     let mut facts = empty_facts(&session.id);
     facts.now = now_line(&input, now);
-    facts.issue = issue_from_branch(&session.branch);
     let Some(snapshot) = snapshot else {
         facts.agents = session.runs.iter().map(run_node).chain(gates).collect();
         return facts;
@@ -1281,7 +1360,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "tests assert preconditions with expect")]
 mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use agent_api::{
         ActivitySnapshot, BackgroundTask, ContextReading, EndedTask, OpenCall, SubagentNode,
@@ -1462,6 +1541,7 @@ mod tests {
             watchers: HashMap::new(),
             entries: BTreeMap::new(),
             ledger: ledger::Ledger::open(scratch.path().join("day-ledger.json"), at(0)),
+            live_issues: BTreeSet::new(),
         };
         let mut session = listed(SessionStatus::Idle);
         session.started_at = at(0) - Duration::days(3);

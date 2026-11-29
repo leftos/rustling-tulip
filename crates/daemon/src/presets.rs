@@ -3203,13 +3203,8 @@ mod tests {
             active: false,
         });
         let devices = crate::devices::DeviceStore::load(&crate::paths::devices_file(&dirs));
-        let dashboard = crate::dashboard::Dashboard::new(
-            Arc::clone(&sessions),
-            dirs.activity_dir(),
-            crate::paths::day_ledger_file(&dirs),
-            None,
-        )
-        .with_pr_program(crate::dashboard::pr::NO_PROGRAM);
+        let linear = crate::server::linear::LinearHub::without_key();
+        let dashboard = crate::server::test_support::test_dashboard(&sessions, &dirs, &linear);
         let summarizer = crate::server::test_support::test_summarizer(
             &state,
             &dirs,
@@ -3281,7 +3276,7 @@ mod tests {
             subagent_tails,
             perf: crate::perf::Perf::new(None),
             host_update: Arc::new(crate::server::HostUpdate::nothing_installed()),
-            linear: crate::server::linear::LinearHub::without_key(),
+            linear,
         };
         (hub, preset_rx, scratch)
     }

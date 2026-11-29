@@ -456,21 +456,24 @@ mod tests {
     use agent_api::ActivitySnapshot;
     use chrono::Utc;
     use protocol::{
-        ActivitySegment, AgentKind, ClientMessage, DaemonMessage, DayTotals, RecentWork,
-        SegmentActivity, SegmentKind, SessionFacts, SessionMember, SessionStatus, WorkTotals,
+        ActivitySegment, AgentKind, ClientMessage, DaemonMessage, DayTotals, LinearIssue,
+        RecentWork, SegmentActivity, SegmentKind, SessionFacts, SessionMember, SessionStatus,
+        WorkTotals,
     };
-    use tokio::sync::{Mutex as AsyncMutex, mpsc};
+    use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};
 
     use crate::activity_log;
     use crate::dashboard::test_support::Script;
     use crate::dashboard::{Dashboard, TICK};
-    use crate::server::Hub;
+    use crate::linear::test_support::{Fake, batch_reply, context_reply, keyed};
     use crate::server::connection::{AuthKind, ConnCtx, FetchRegistry, PtyLane};
     use crate::server::dispatch;
+    use crate::server::linear::{LinearHub, REFRESH_TICK, spawn_refresh};
     use crate::server::test_support::{
-        ScratchDir, drain, git_init, git_ok, hello, idle_record, loopback_ws_client, next_message,
-        test_hub, ws_next, ws_send,
+        HANG_GUARD, ScratchDir, drain, git_init, git_ok, hello, idle_record, loopback_ws_client,
+        next_message, test_hub, ws_next, ws_send,
     };
+    use crate::server::{Hub, StateEvent};
     use crate::session::SessionRecord;
 
     /// One test connection: its id and the queue its messages land on.
@@ -549,6 +552,92 @@ mod tests {
             .collect()
     }
 
+    /// The Dashboard's handles on `hub`: its Linear hub, and `runs`.
+    fn handles(
+        hub: &Hub,
+        runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
+    ) -> crate::dashboard::Handles {
+        crate::dashboard::Handles {
+            runs,
+            linear: Arc::clone(&hub.linear),
+        }
+    }
+
+    /// [`scripted_hub`] whose Linear client posts to a fake with a key, the
+    /// team keys (`RT`, at `acme`) already fetched; the fake, for more
+    /// replies.
+    async fn scripted_linear_hub(tag: &str) -> (Hub, ScratchDir, Script, Fake) {
+        let (mut hub, scratch) = test_hub(tag);
+        let fake = Fake::with(vec![Ok(context_reply(&["RT"], "acme"))]);
+        let mut client = keyed(&fake);
+        client
+            .refresh_context(Utc::now())
+            .await
+            .expect("the context parses");
+        hub.linear = LinearHub::with_client(client);
+        let script = Script::default();
+        hub.dashboard = Dashboard::with_reader_factory(
+            Arc::clone(&hub.sessions),
+            hub.dirs.activity_dir(),
+            crate::paths::day_ledger_file(&hub.dirs),
+            script.factory(),
+            handles(&hub, None),
+        )
+        .with_pr_program(crate::dashboard::pr::NO_PROGRAM);
+        (hub, scratch, script, fake)
+    }
+
+    /// The identifiers the last issue request `fake` was sent asked for,
+    /// sorted.
+    fn last_asked(fake: &Fake) -> Vec<String> {
+        let requests = fake.requests();
+        let last = requests.last().expect("an issue request was sent");
+        let mut asked: Vec<String> = last["variables"]
+            .as_object()
+            .expect("the request carries variables")
+            .values()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect();
+        asked.sort();
+        asked
+    }
+
+    /// The next `LinearIssues` broadcast on `events`, skipping every other
+    /// event.
+    async fn next_issues(events: &mut broadcast::Receiver<StateEvent>) -> Vec<LinearIssue> {
+        tokio::time::timeout(HANG_GUARD, async {
+            loop {
+                if let StateEvent::LinearIssues(issues) =
+                    events.recv().await.expect("the state stream is open")
+                {
+                    return issues;
+                }
+            }
+        })
+        .await
+        .expect("issues are broadcast")
+    }
+
+    /// Run one 5-minute Linear refresh on a paused clock, answered with the
+    /// context and then `reply`'s issues; the issues it broadcast.
+    async fn one_refresh(hub: &Hub, fake: &Fake, reply: &[&str]) -> Vec<LinearIssue> {
+        tokio::time::pause();
+        fake.push(Ok(context_reply(&["RT"], "acme")));
+        let reply: Vec<String> = reply.iter().map(|id| (*id).to_owned()).collect();
+        fake.push(Ok(batch_reply(&reply)));
+        let mut events = hub.state_events.subscribe();
+        let (_clients_tx, clients_rx) = watch::channel(1usize);
+        let refresh = spawn_refresh(hub, clients_rx);
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(REFRESH_TICK).await;
+        let issues = next_issues(&mut events).await;
+        refresh.abort();
+        tokio::time::resume();
+        issues
+    }
+
     /// A hub whose Dashboard reads through a script.
     fn scripted_hub(tag: &str) -> (Hub, ScratchDir, Script) {
         let (mut hub, scratch) = test_hub(tag);
@@ -558,7 +647,7 @@ mod tests {
             hub.dirs.activity_dir(),
             crate::paths::day_ledger_file(&hub.dirs),
             script.factory(),
-            None,
+            handles(&hub, None),
         )
         .with_pr_program(crate::dashboard::pr::NO_PROGRAM);
         (hub, scratch, script)
@@ -582,7 +671,7 @@ mod tests {
             hub.dirs.activity_dir(),
             crate::paths::day_ledger_file(&hub.dirs),
             script.factory(),
-            Some(Arc::clone(&runs)),
+            handles(&hub, Some(Arc::clone(&runs))),
         )
         .with_pr_program(crate::dashboard::pr::NO_PROGRAM);
         (hub, scratch, script, runs)
@@ -600,7 +689,7 @@ mod tests {
             hub.dirs.activity_dir(),
             crate::paths::day_ledger_file(&hub.dirs),
             script.factory(),
-            None,
+            handles(&hub, None),
         )
         .with_pr_program(crate::dashboard::pr::NO_PROGRAM)
         .with_gate_history(history);
@@ -619,7 +708,7 @@ mod tests {
             hub.dirs.activity_dir(),
             crate::paths::day_ledger_file(&hub.dirs),
             script.factory(),
-            None,
+            handles(&hub, None),
         )
         .with_pr_program(crate::dashboard::pr::NO_PROGRAM)
         .with_gate_state(read);
@@ -757,6 +846,226 @@ mod tests {
             messages[0][0].issue,
             Some("RT-42".to_owned()),
             "the first member's branch names the issue"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sessions_first_prompt_names_its_issue_in_its_facts() {
+        let (hub, _scratch, script, _fake) = scripted_linear_hub("dash-prompt-issue").await;
+        hub.sessions
+            .insert(member_record("s1", "conv1", "main", NOT_A_REPO));
+        script.set(
+            "conv1",
+            ActivitySnapshot {
+                first_prompt: Some("/nextup RT-443 and UTF-8".to_owned()),
+                ..ActivitySnapshot::default()
+            },
+        );
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        let messages = facts_messages(&mut c1);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert_eq!(
+            messages[0][0].issue,
+            Some("RT-443".to_owned()),
+            "a branch naming none leaves the first prompt's issue"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_detected_issue_joins_the_linear_refresh_set() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-refresh-set").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-42-x");
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+
+        let issues = one_refresh(&hub, &fake, &["RT-42"]).await;
+
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-42"],
+            "the refresh asks for the issue only the branch names"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ended_sessions_issue_leaves_the_refresh_set() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-refresh-ended").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-42-x");
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-43-y");
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+        let mut ended = member_record("s2", "conv2", "rt-43-y", NOT_A_REPO);
+        ended.status = SessionStatus::Stopped;
+        hub.sessions.insert(ended);
+        hub.dashboard.tick(Utc::now()).await;
+
+        let issues = one_refresh(&hub, &fake, &["RT-42"]).await;
+
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-42"],
+            "the ended session's issue is not asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sync_age_is_the_oldest_fetch_among_listed_issues() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-sync-age").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-1-a");
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-2-b");
+        add_session_on_branch(&hub, &script, "s3", "conv3", "rt-9-uncached");
+        let mut events = hub.state_events.subscribe();
+        tokio::time::pause();
+        fake.push(Ok(batch_reply(&["RT-1".to_owned()])));
+        hub.linear
+            .request(&["RT-1".to_owned()], &hub.state_events)
+            .await;
+        let oldest = next_issues(&mut events).await[0].fetched_at;
+        tokio::time::advance(Duration::from_secs(120)).await;
+        fake.push(Ok(batch_reply(&["RT-2".to_owned()])));
+        hub.linear
+            .request(&["RT-2".to_owned()], &hub.state_events)
+            .await;
+        let newer = next_issues(&mut events).await[0].fetched_at;
+        tokio::time::resume();
+        assert!(newer > oldest, "the copies were fetched two minutes apart");
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        let synced: Vec<_> = drain(&mut c1.rx)
+            .into_iter()
+            .filter_map(|message| match message {
+                DaemonMessage::DashboardFacts {
+                    linear_synced_at, ..
+                } => Some(linear_synced_at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            synced,
+            [Some(oldest)],
+            "the oldest copy's fetch; an issue with no copy counts for nothing"
+        );
+    }
+
+    /// Have `hub`'s Linear hub fetch `identifier` through `fake`, and answer
+    /// when its copy was fetched.
+    async fn cache_issue(
+        hub: &Hub,
+        fake: &Fake,
+        events: &mut broadcast::Receiver<StateEvent>,
+        identifier: &str,
+    ) -> chrono::DateTime<Utc> {
+        fake.push(Ok(batch_reply(&[identifier.to_owned()])));
+        hub.linear
+            .request(&[identifier.to_owned()], &hub.state_events)
+            .await;
+        next_issues(events).await[0].fetched_at
+    }
+
+    /// The sync age of every `DashboardFacts` waiting on `conn`.
+    fn synced_ages(conn: &mut Conn) -> Vec<Option<chrono::DateTime<Utc>>> {
+        drain(&mut conn.rx)
+            .into_iter()
+            .filter_map(|message| match message {
+                DaemonMessage::DashboardFacts {
+                    linear_synced_at, ..
+                } => Some(linear_synced_at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Add session `id` on `branch` that has ended.
+    fn add_ended_session(hub: &Hub, script: &Script, id: &str, conversation: &str, branch: &str) {
+        let mut ended = member_record(id, conversation, branch, NOT_A_REPO);
+        ended.status = SessionStatus::Stopped;
+        hub.sessions.insert(ended);
+        script.set(conversation, tokens(1));
+    }
+
+    #[tokio::test]
+    async fn an_ended_sessions_issue_does_not_age_the_sync() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-sync-ended").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-1-a");
+        add_ended_session(&hub, &script, "s2", "conv2", "rt-2-b");
+        let mut events = hub.state_events.subscribe();
+        tokio::time::pause();
+        cache_issue(&hub, &fake, &mut events, "RT-2").await;
+        tokio::time::advance(Duration::from_secs(120)).await;
+        let live = cache_issue(&hub, &fake, &mut events, "RT-1").await;
+        tokio::time::resume();
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        assert_eq!(
+            synced_ages(&mut c1),
+            [Some(live)],
+            "the ended session's older copy is left out"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_ended_sessions_naming_issues_leave_no_sync_age() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-sync-only-ended").await;
+        add_ended_session(&hub, &script, "s1", "conv1", "rt-1-a");
+        let mut events = hub.state_events.subscribe();
+        cache_issue(&hub, &fake, &mut events, "RT-1").await;
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        assert_eq!(synced_ages(&mut c1), [None]);
+    }
+
+    #[tokio::test]
+    async fn no_sync_age_while_linear_is_off() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-sync-off").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-1-a");
+        let mut events = hub.state_events.subscribe();
+        cache_issue(&hub, &fake, &mut events, "RT-1").await;
+        hub.linear
+            .set_enabled(&hub.state, false, &hub.state_events)
+            .await
+            .expect("the switch saves");
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        assert_eq!(
+            synced_ages(&mut c1),
+            [None],
+            "a copy left from before the switch went off ages nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_branch_key_outside_the_team_keys_stays_out_of_the_refresh_set() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-refresh-team").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "deps/react-19");
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-42-x");
+        let mut c1 = conn(1);
+        send(&hub, &c1, ON).await;
+        let messages = facts_messages(&mut c1);
+        assert_eq!(
+            messages[0][0].issue,
+            Some("REACT-19".to_owned()),
+            "the branch's key still names the row's issue"
+        );
+
+        one_refresh(&hub, &fake, &["RT-42"]).await;
+
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-42"],
+            "a key of no team of the workspace is not asked for"
         );
     }
 

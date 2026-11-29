@@ -448,6 +448,12 @@ pub struct RowCells {
     pub branch: String,
     /// The Linear column's issue key, or `—`.
     pub issue: String,
+    /// The issue's workflow state, its colour as `0xrrggbb` and its title,
+    /// from the host's copy of the issue; `None` with no copy, when the key
+    /// is drawn alone.
+    pub issue_state: Option<String>,
+    pub issue_state_color: Option<u32>,
+    pub issue_title: Option<String>,
     /// The Now column's first line: the state word, how long the status has
     /// held (`None` without a stamp) and the stuck flags.
     pub state_word: String,
@@ -507,6 +513,9 @@ pub(crate) fn row_cells(input: &RowInput<'_>, kind: GroupKind, now: DateTime<Utc
         container: input.row.container_name.clone(),
         branch: branch_label(input.session),
         issue: issue_key(facts),
+        issue_state: None,
+        issue_state_color: None,
+        issue_title: None,
         state_word: state_word(input),
         age: input
             .session
@@ -893,8 +902,8 @@ pub struct HeaderFigures {
     /// `8.6M`, the day's tokens.
     pub tokens: String,
     pub commits: u32,
-    /// How many issues the day closed; `None` until the issue cache has
-    /// synced, since the daemon fills it from Linear.
+    /// How many issues the day closed; always `None` for now, since the
+    /// daemon does not count them yet, so the figure stays hidden.
     pub issues_done: Option<u32>,
     pub releases: Vec<ReleaseFigure>,
     /// `Linear · 1m ago`, once the issue cache has synced.
@@ -923,7 +932,9 @@ pub(crate) fn header_figures(store: &FactsStore, now: DateTime<Utc>) -> Option<H
         cost: format_cost(Some(totals.cost_usd)),
         tokens: format_tokens(totals.tokens),
         commits: totals.commits,
-        issues_done: synced.map(|_| totals.issues_done),
+        // The daemon does not count the issues Done yet, so the figure stays
+        // hidden rather than showing a 0 it never measured.
+        issues_done: None,
         releases: totals
             .releases
             .iter()
@@ -2317,7 +2328,11 @@ mod tests {
         let figures = header_figures(&store, at(0)).expect("known figures");
         assert_eq!(figures.cost, "$4.10");
         assert_eq!(figures.tokens, "8.6M");
-        assert_eq!((figures.commits, figures.issues_done), (14, Some(5)));
+        assert_eq!(
+            (figures.commits, figures.issues_done),
+            (14, None),
+            "the issues figure stays hidden until the daemon counts it"
+        );
         assert_eq!(figures.releases[0].name, "vNext");
         assert!((figures.releases[0].share - 0.5).abs() < 1e-9);
         assert_eq!(figures.synced.as_deref(), Some("Linear · 1m ago"));

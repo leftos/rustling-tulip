@@ -424,6 +424,69 @@ fn each_column_shows_its_field(cx: &mut TestAppContext) {
     assert!(drawn(&mut h, "dashboard-spark-w1"));
 }
 
+/// Working session `w1` in `r1` on the Dashboard, its facts naming RT-444;
+/// with `cached`, This PC's daemon has a key and the team `RT` and sent its
+/// copy of RT-444.
+fn naming_rt_444<'a>(cx: &'a mut TestAppContext, dir: &TestDir, cached: bool) -> Harness<'a> {
+    let mut h = Harness::with(cx, dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured: true,
+    });
+    if cached {
+        h.send(support::linear_issues(vec![support::linear_issue(
+            "RT-444",
+            "Settings height",
+        )]));
+    }
+    h.send(facts_message(vec![facts("w1").issue("RT-444").build()]));
+    h
+}
+
+#[gpui::test]
+fn the_linear_column_shows_a_cached_issues_state_and_title(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = naming_rt_444(cx, &dir, true);
+
+    let row = cells(&mut h, "w1");
+    assert_eq!(row.issue, "RT-444", "the key leads");
+    assert_eq!(row.issue_state.as_deref(), Some("In Progress"), "the state");
+    assert_eq!(
+        row.issue_state_color,
+        Some(0x00f2_c94c),
+        "the state's colour"
+    );
+    assert_eq!(
+        row.issue_title.as_deref(),
+        Some("Settings height"),
+        "the title"
+    );
+    for part in ["issue", "issue-state", "issue-title"] {
+        assert!(
+            drawn(&mut h, &format!("dashboard-row-w1-{part}")),
+            "the {part} is drawn"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_linear_column_shows_the_bare_key_without_a_cached_issue(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = naming_rt_444(cx, &dir, false);
+
+    let row = cells(&mut h, "w1");
+    assert_eq!(row.issue, "RT-444");
+    assert_eq!(
+        (row.issue_state, row.issue_state_color, row.issue_title),
+        (None, None, None),
+        "no copy, no state or title"
+    );
+    assert!(drawn(&mut h, "dashboard-row-w1-issue"), "the key alone");
+    assert!(!drawn(&mut h, "dashboard-row-w1-issue-title"));
+}
+
 #[gpui::test]
 fn a_long_now_line_wraps_whole(cx: &mut TestAppContext) {
     let fixture = on_dashboard(vec![

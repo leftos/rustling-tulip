@@ -14,7 +14,7 @@
 //! connection's initial state, read under that lock, never lands after a
 //! newer broadcast. The Test's request runs with neither lock held.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -361,6 +361,10 @@ pub(crate) struct LinearHub {
     key_source: KeySource,
     /// Whether `RUSTLING_TULIP_LINEAR_OFFLINE` took the daemon off Linear.
     offline: bool,
+    /// The identifiers the Dashboard's live sessions name, which the title
+    /// scan and the 5-minute refresh ask for besides the sessions' titles
+    /// and labels; the Dashboard alone writes it.
+    dashboard: Mutex<BTreeSet<String>>,
 }
 
 impl LinearHub {
@@ -376,6 +380,7 @@ impl LinearHub {
             clock,
             key_source,
             offline,
+            dashboard: Mutex::new(BTreeSet::new()),
         })
     }
 
@@ -449,8 +454,45 @@ impl LinearHub {
     }
 
     /// The team keys the clients were last sent.
-    fn team_keys(&self) -> Vec<String> {
+    pub(crate) fn team_keys(&self) -> Vec<String> {
         crate::sync::lock(&self.published).context.team_keys.clone()
+    }
+
+    /// Replace the identifiers the Dashboard's live sessions name with
+    /// `identifiers`; an identifier left out is no longer asked for on their
+    /// account.
+    pub(crate) fn set_dashboard_identifiers(&self, identifiers: BTreeSet<String>) {
+        *crate::sync::lock(&self.dashboard) = identifiers;
+    }
+
+    /// The identifiers the Dashboard's live sessions name.
+    fn dashboard_identifiers(&self) -> Vec<String> {
+        crate::sync::lock(&self.dashboard).iter().cloned().collect()
+    }
+
+    /// The oldest fetch among the copies of `identifiers` the clients were
+    /// last sent; `None` when none of them was sent, and while the switch is
+    /// off, the daemon is off Linear or no key Linear accepts is in use, when
+    /// no copy is refreshed.
+    pub(crate) fn oldest_fetch<'a>(
+        &self,
+        identifiers: impl IntoIterator<Item = &'a str>,
+    ) -> Option<DateTime<Utc>> {
+        let published = crate::sync::lock(&self.published);
+        let refreshing = !self.offline
+            && published.status.enabled
+            && matches!(
+                published.status.key,
+                LinearKeyState::Stored | LinearKeyState::Environment
+            );
+        if !refreshing {
+            return None;
+        }
+        identifiers
+            .into_iter()
+            .filter_map(|identifier| published.issues.get(identifier))
+            .map(|issue| issue.fetched_at)
+            .min()
     }
 
     /// Record `issues` as sent and broadcast them; nothing when there are
@@ -816,14 +858,16 @@ impl Wiring {
         }
     }
 
-    /// Fetch the identifiers in `snapshots`' titles and labels that have no
-    /// cached copy, that Linear did not lately answer without, and that the
-    /// scan did not ask for in the last 5 minutes.
+    /// Fetch the identifiers in `snapshots`' titles and labels, and the ones
+    /// the Dashboard's live sessions name, that have no cached copy, that
+    /// Linear did not lately answer without, and that the scan did not ask
+    /// for in the last 5 minutes.
     async fn scan(&self, snapshots: &[SessionSnapshot]) {
         let team_keys = self.linear.team_keys();
         let identifiers: Vec<String> = snapshots
             .iter()
             .flat_map(|snapshot| session_identifiers(snapshot, &team_keys))
+            .chain(self.linear.dashboard_identifiers())
             .collect();
         if identifiers.is_empty() {
             return;
@@ -860,7 +904,8 @@ impl Wiring {
     /// again (the store, then the variable) while none is in use, refresh
     /// the team keys when due (scanning every session again when they
     /// changed), then fetch, in one call, every identifier a live session
-    /// names whose copy is missing or older than a minute.
+    /// names, in its title, its labels or the Dashboard's facts, whose copy
+    /// is missing or older than a minute.
     async fn tick(&self) {
         let changed = {
             let mut service = self.linear.service.lock().await;
@@ -888,6 +933,7 @@ impl Wiring {
             .iter()
             .filter(|snapshot| is_live(snapshot))
             .flat_map(|snapshot| session_identifiers(snapshot, &team_keys))
+            .chain(self.linear.dashboard_identifiers())
             .collect();
         if identifiers.is_empty() {
             return;

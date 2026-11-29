@@ -517,12 +517,12 @@ pub(crate) async fn bind_loopback() -> anyhow::Result<tokio::net::TcpListener> {
 }
 
 /// The Dashboard over `sessions`, its day ledger in the config dir, nesting
-/// the runs of `runs`, drawing the gate holds `gate_history` reads and the
-/// gate rows `gate_state` reads.
+/// the runs of `handles` and reading Linear through its hub, drawing the gate
+/// holds `gate_history` reads and the gate rows `gate_state` reads.
 fn dashboard_service(
     sessions: &Arc<SessionRegistry>,
     dirs: &Dirs,
-    runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
+    handles: crate::dashboard::Handles,
     gate_history: Option<crate::gate_state::HistorySource>,
     gate_state: Option<crate::dashboard::GateStateSource>,
 ) -> crate::dashboard::Dashboard {
@@ -530,7 +530,7 @@ fn dashboard_service(
         Arc::clone(sessions),
         dirs.activity_dir(),
         crate::paths::day_ledger_file(dirs),
-        runs,
+        handles,
     );
     let dashboard = match gate_history {
         Some(history) => dashboard.with_gate_history(history),
@@ -663,10 +663,14 @@ pub async fn run(
 
     let gate_hub = crate::gate_state::LIVE_READER
         .map(|_| crate::gate_state::GateHub::live(crate::paths::resolve_gates_root()));
+    let linear = linear::LinearHub::live(state.linear_enabled());
     let dashboard = dashboard_service(
         &sessions,
         &dirs,
-        dispatch_runs.as_ref().map(|hub| Arc::clone(&hub.runs)),
+        crate::dashboard::Handles {
+            runs: dispatch_runs.as_ref().map(|hub| Arc::clone(&hub.runs)),
+            linear: Arc::clone(&linear),
+        },
         gate_hub.as_ref().map(crate::gate_state::GateHub::history),
         gate_hub.as_ref().map(gate_state_source),
     );
@@ -685,7 +689,6 @@ pub async fn run(
         dispatch_runs.as_ref().map(|hub| Arc::clone(&hub.runs)),
     );
     let (fallback_push, fallback_rx) = tokio::sync::mpsc::channel(4);
-    let linear_enabled = state.linear_enabled();
     let hub = Hub {
         state,
         sessions,
@@ -734,7 +737,7 @@ pub async fn run(
         subagent_tails,
         perf: crate::perf::Perf::new(crate::perf::os::machine_source()),
         host_update: Arc::new(HostUpdate::for_this_daemon()?),
-        linear: linear::LinearHub::live(linear_enabled),
+        linear,
     };
     start_hub_tasks(&hub, client_count_rx, fallback_rx);
     let resume_ids = start_logins(&hub, &login_hub, resume_ids).await;

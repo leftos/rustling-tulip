@@ -279,7 +279,10 @@ mod tests {
             hub.dirs.activity_dir(),
             crate::paths::day_ledger_file(&hub.dirs),
             script.factory(),
-            None,
+            crate::dashboard::Handles {
+                runs: None,
+                linear: Arc::clone(&hub.linear),
+            },
         )
         .with_pr_program(crate::dashboard::pr::NO_PROGRAM);
         (hub, scratch, script)

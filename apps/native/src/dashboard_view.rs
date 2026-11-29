@@ -117,6 +117,7 @@ impl RootView {
                             track,
                             ..row_cells(&input, kind, now)
                         };
+                        self.fill_issue(&mut cells, now);
                         dispatch_tracks(&self.dashboard_tracks, &mut cells.nested, now);
                         cells
                     })
@@ -124,6 +125,23 @@ impl RootView {
                 (kind.heading(), rows)
             })
             .collect()
+    }
+
+    /// Fill `cells`' Linear state and title from its host's copy of its
+    /// issue, with ages counted to `now`; a key with no copy, or on a host
+    /// with no key, keeps them empty, so the key is drawn alone.
+    fn fill_issue(&self, cells: &mut RowCells, now: DateTime<Utc>) {
+        if cells.issue == DASH {
+            return;
+        }
+        let host = self.host_of_session(&cells.session_id);
+        let card = self.linear_issues.card(&host, &cells.issue, "", now);
+        let Some(title) = card.title else {
+            return;
+        };
+        cells.issue_state_color = card.state.as_ref().and_then(|state| state.color);
+        cells.issue_state = card.state.map(|state| state.name);
+        cells.issue_title = Some(title);
     }
 
     /// The queue strip's chips, longest wait first; empty hides the strip.
@@ -409,13 +427,7 @@ impl RootView {
             )))
             .child(fixed(SESSION_W).child(session))
             .when(columns.linear, |row| {
-                row.child(
-                    fixed(LINEAR_W).child(
-                        line_text(&format!("{name}-issue"), &cells.issue)
-                            .font_family(DEFAULT_FAMILY)
-                            .font_weight(FontWeight::BOLD),
-                    ),
-                )
+                row.child(fixed(LINEAR_W).child(linear_cell(cells, &name, &t)))
             })
             .child(flexible().child(now_cell(
                 offset,
@@ -966,6 +978,48 @@ fn two_lines(offset: i8, first: impl IntoElement, second: Option<Div>) -> Div {
         .when_some(second, |cell, second| {
             cell.child(second.text_size(crate::fonts::ui_px_at(offset, SMALL_TEXT)))
         })
+}
+
+/// The Linear column: the issue key (tagged `<name>-issue`), then, with the
+/// host's copy of the issue, its state in the state's colour
+/// (`<name>-issue-state`) and its title (`<name>-issue-title`), each after a
+/// `·`.
+fn linear_cell(cells: &RowCells, name: &str, t: &UiTheme) -> Div {
+    let tag = format!("{name}-issue");
+    let key_tag = tag.clone();
+    let key = line_text(&tag, &cells.issue)
+        .flex_none()
+        .font_family(DEFAULT_FAMILY)
+        .font_weight(FontWeight::BOLD)
+        .driver_id(move || key_tag);
+    let Some(title) = cells.issue_title.as_deref() else {
+        return key;
+    };
+    let dot = || div().flex_none().text_color(gpui::rgb(t.text_2)).child("·");
+    let state = cells.issue_state.as_deref().map(|state| {
+        let state_tag = format!("{tag}-state");
+        let selector = state_tag.clone();
+        line_text(&state_tag, state)
+            .flex_none()
+            .text_color(gpui::rgb(cells.issue_state_color.unwrap_or(t.text_2)))
+            .driver_id(move || selector)
+    });
+    let title_tag = format!("{tag}-title");
+    let selector = title_tag.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .min_w(px(0.0))
+        .child(key)
+        .when_some(state, |line, state| line.child(dot()).child(state))
+        .child(dot())
+        .child(
+            line_text(&title_tag, title)
+                .flex_1()
+                .text_color(gpui::rgb(t.text_2))
+                .driver_id(move || selector),
+        )
 }
 
 /// The Session column's two lines: the title, led by its Linear chip

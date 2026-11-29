@@ -1,7 +1,10 @@
-//! A session's Linear issue, read from its branch name.
+//! A session's Linear issue, read from its branch name, else from its first
+//! prompt.
 //!
 //! A Linear branch names its issue often enough to fill the Dashboard's Issue
 //! column without a Linear client: `rt-703`, `feat/rt-703-toast` and the like.
+//! A first prompt (`/nextup RT-443`) names one only through an identifier of
+//! one of the workspace's teams, so `UTF-8` in a prompt is never an issue.
 
 /// Branch words that look like a key but never name an issue, lower-cased: the
 /// team list that would settle it needs a Linear client.
@@ -28,9 +31,31 @@ const NOT_KEYS: [&str; 20] = [
     "node",
 ];
 
+/// The issue a session works on: the one its `branch` names, else the first
+/// identifier of one of `team_keys`' teams in its first prompt `prompt`. With
+/// no team keys known, a prompt names none.
+pub(crate) fn session_issue(
+    branch: &str,
+    prompt: Option<&str>,
+    team_keys: &[String],
+) -> Option<String> {
+    issue_from_branch(branch).or_else(|| issue_from_prompt(prompt?, team_keys))
+}
+
+/// The first identifier of one of `team_keys`' teams in `prompt`; none with
+/// no team keys.
+fn issue_from_prompt(prompt: &str, team_keys: &[String]) -> Option<String> {
+    if team_keys.is_empty() {
+        return None;
+    }
+    crate::linear::identifiers_in(prompt, team_keys)
+        .into_iter()
+        .next()
+}
+
 /// The issue key `branch` names, if any: its last segment first, then the rest
 /// from the first on.
-pub(crate) fn issue_from_branch(branch: &str) -> Option<String> {
+fn issue_from_branch(branch: &str) -> Option<String> {
     let segments: Vec<&str> = branch.split('/').collect();
     let (last, rest) = segments.split_last()?;
     std::iter::once(last)
@@ -78,7 +103,46 @@ fn ends_key(rest: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::issue_from_branch;
+    use super::{issue_from_branch, session_issue};
+
+    fn rt() -> Vec<String> {
+        vec!["RT".to_owned()]
+    }
+
+    #[test]
+    fn a_prompt_names_an_issue_of_a_known_team() {
+        assert_eq!(
+            session_issue("main", Some("/nextup RT-443 then RT-9"), &rt()),
+            Some("RT-443".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_branch_issue_wins_over_a_prompt_issue() {
+        assert_eq!(
+            session_issue("feat/rt-12-x", Some("work on RT-443"), &rt()),
+            Some("RT-12".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_prompt_identifier_of_an_unknown_team_is_ignored() {
+        assert_eq!(
+            session_issue("main", Some("fix UTF-8 paths and ABC-12"), &rt()),
+            None
+        );
+    }
+
+    #[test]
+    fn no_team_keys_finds_nothing_in_a_prompt() {
+        let prompt = Some("RT-443 and https://linear.app/acme/issue/RT-1");
+        assert_eq!(session_issue("main", prompt, &[]), None);
+        assert_eq!(
+            session_issue("rt-5", prompt, &[]),
+            Some("RT-5".to_owned()),
+            "the branch still names its issue"
+        );
+    }
 
     #[test]
     fn a_branch_names_its_issue() {
