@@ -2969,4 +2969,78 @@ mod tests {
                 .await;
         }
     }
+
+    /// The Dashboard header's release bars.
+    mod release_progress {
+        use chrono::Utc;
+        use protocol::ReleaseProgress;
+        use serde_json::json;
+
+        use super::{Conn, ON, add_session_on_branch, conn, day_totals, scripted_linear_hub, send};
+        use crate::linear::test_support::{counts_reply, release_counts_json, release_issue_json};
+        use crate::server::Hub;
+        use crate::server::linear::scan_once;
+        use crate::server::test_support::ScratchDir;
+
+        /// A watched hub with a session on `rt-5-x`, after a scan fetched its
+        /// issue `RT-5`, in the release `vNext`, and that release's counts,
+        /// and a Dashboard tick; the watcher.
+        async fn counted(tag: &str) -> (Hub, ScratchDir, Conn) {
+            let (hub, scratch, script, fake) = scripted_linear_hub(tag).await;
+            add_session_on_branch(&hub, &script, "s1", "conv1", "rt-5-x");
+            let watcher = conn(1);
+            send(&hub, &watcher, ON).await;
+            let issue = release_issue_json("RT-5", &[("rel-a", "vNext")]);
+            fake.push(Ok(json!({ "data": { "i0": issue } })));
+            fake.push(Ok(counts_reply(vec![release_counts_json(
+                "rel-a", "vNext", 11, 18, false,
+            )])));
+            scan_once(&hub).await;
+            hub.dashboard.tick(Utc::now()).await;
+            (hub, scratch, watcher)
+        }
+
+        fn v_next() -> Vec<ReleaseProgress> {
+            vec![ReleaseProgress {
+                name: "vNext".to_owned(),
+                done: 11,
+                total: 18,
+            }]
+        }
+
+        #[tokio::test]
+        async fn the_day_totals_carry_release_progress() {
+            let (_hub, _scratch, mut watcher) = counted("dash-release-progress").await;
+
+            let totals = day_totals(&mut watcher);
+            assert_eq!(
+                totals.last().map(|totals| totals.releases.clone()),
+                Some(v_next()),
+                "{totals:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn no_release_progress_while_linear_is_off() {
+            let (hub, _scratch, mut watcher) = counted("dash-release-off").await;
+            let totals = day_totals(&mut watcher);
+            assert_eq!(
+                totals.last().map(|totals| totals.releases.clone()),
+                Some(v_next())
+            );
+
+            hub.linear
+                .set_enabled(&hub.state, false, &hub.state_events)
+                .await
+                .expect("the switch saves");
+            hub.dashboard.tick(Utc::now()).await;
+
+            let totals = day_totals(&mut watcher);
+            assert_eq!(
+                totals.last().map(|totals| totals.releases.clone()),
+                Some(Vec::new()),
+                "{totals:?}"
+            );
+        }
+    }
 }

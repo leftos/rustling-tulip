@@ -22,7 +22,8 @@ use anyhow::Context as _;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::future::BoxFuture;
 use protocol::{
-    ClientMessage, DaemonMessage, LinearIssue, LinearKeyState, SessionSnapshot, SessionStatus,
+    ClientMessage, DaemonMessage, LinearIssue, LinearKeyState, ReleaseProgress, SessionSnapshot,
+    SessionStatus,
 };
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -33,7 +34,7 @@ use super::connection::ConnCtx;
 use super::{Hub, StateEvent};
 use crate::linear::{
     Failure, LinearCache, LinearClient, LinearContextData, LinearError, LinearTransport,
-    ReqwestTransport, identifiers_in,
+    ReleaseCounts, ReqwestTransport, identifiers_in,
 };
 use crate::linear_key::REJECTION_ID;
 use crate::session::{SessionEvent, SessionRegistry};
@@ -210,6 +211,10 @@ struct Published {
     context: WireContext,
     status: WireStatus,
     issues: HashMap<String, LinearIssue>,
+    /// Each release's last counts, by release id.
+    releases: HashMap<String, ReleaseCounts>,
+    /// The ids of the releases each fetched issue belongs to, by identifier.
+    release_ids: HashMap<String, Vec<String>>,
 }
 
 /// The client, the switch, the key's state and the identifiers Linear did
@@ -221,6 +226,15 @@ struct Service {
     /// Each identifier the title scan asked for in the last 5 minutes, with
     /// when; only the scan reads it.
     scan_tried: HashMap<String, DateTime<Utc>>,
+    /// The ids of the releases each fetched issue belongs to, by the
+    /// identifier it was asked for.
+    release_ids: HashMap<String, Vec<String>>,
+    /// Each release's last counts, by release id; replaced only by a reply
+    /// that carries the release.
+    release_counts: HashMap<String, ReleaseCounts>,
+    /// Each release id the scan asked counts for in the last 5 minutes, with
+    /// when; only the scan reads it.
+    counts_tried: HashMap<String, DateTime<Utc>>,
     /// The host's Linear switch; off, no request is made.
     enabled: bool,
     /// The state the key in use was chosen with.
@@ -238,6 +252,9 @@ impl Service {
             client,
             unknown: HashMap::new(),
             scan_tried: HashMap::new(),
+            release_ids: HashMap::new(),
+            release_counts: HashMap::new(),
+            counts_tried: HashMap::new(),
             enabled,
             chosen,
             rejections: Rejections::default(),
@@ -282,6 +299,7 @@ impl Service {
     fn forget_tries(&mut self) {
         self.scan_tried.clear();
         self.unknown.clear();
+        self.counts_tried.clear();
     }
 
     /// Record how a request ended: a success clears the last error; a
@@ -346,7 +364,41 @@ impl Service {
         for identifier in outcome.unknown {
             self.unknown.insert(identifier, now);
         }
+        self.release_ids.extend(outcome.release_ids);
         outcome.issues
+    }
+
+    /// The ids of the releases the fetched issues of `identifiers` belong
+    /// to, deduplicated, to ask counts for at `now`: every one when `every`,
+    /// else only those with no counts that the scan did not ask for in the
+    /// last 5 minutes, each of those recorded as asked.
+    fn counts_due(
+        &mut self,
+        identifiers: &[String],
+        every: bool,
+        now: DateTime<Utc>,
+    ) -> Vec<String> {
+        self.counts_tried
+            .retain(|_, since| now - *since < SCAN_RETRY);
+        let ids: BTreeSet<String> = identifiers
+            .iter()
+            .filter_map(|identifier| self.release_ids.get(identifier))
+            .flatten()
+            .cloned()
+            .collect();
+        if every {
+            return ids.into_iter().collect();
+        }
+        let due: Vec<String> = ids
+            .into_iter()
+            .filter(|id| {
+                !self.release_counts.contains_key(id) && !self.counts_tried.contains_key(id)
+            })
+            .collect();
+        for id in &due {
+            self.counts_tried.insert(id.clone(), now);
+        }
+        due
     }
 }
 
@@ -373,6 +425,8 @@ impl LinearHub {
             context: WireContext::of(&service),
             status: WireStatus::of(&service),
             issues: HashMap::new(),
+            releases: HashMap::new(),
+            release_ids: HashMap::new(),
         };
         Arc::new(Self {
             service: AsyncMutex::new(service),
@@ -492,13 +546,7 @@ impl LinearHub {
         identifiers: impl IntoIterator<Item = &'a str>,
     ) -> Option<DateTime<Utc>> {
         let published = crate::sync::lock(&self.published);
-        let refreshing = !self.offline
-            && published.status.enabled
-            && matches!(
-                published.status.key,
-                LinearKeyState::Stored | LinearKeyState::Environment
-            );
-        if !refreshing {
+        if !self.refreshing(&published) {
             return None;
         }
         identifiers
@@ -506,6 +554,58 @@ impl LinearHub {
             .filter_map(|identifier| published.issues.get(identifier))
             .map(|issue| issue.fetched_at)
             .min()
+    }
+
+    /// Whether copies are refreshed: the daemon is on Linear, the switch the
+    /// clients were last sent is on and a key Linear accepts is in use.
+    fn refreshing(&self, published: &Published) -> bool {
+        !self.offline
+            && published.status.enabled
+            && matches!(
+                published.status.key,
+                LinearKeyState::Stored | LinearKeyState::Environment
+            )
+    }
+
+    /// The done and total counts of each open release the copies of
+    /// `identifiers` the clients were last sent belong to, by release id, and
+    /// that has counts, sorted by name and then id; none while copies are not
+    /// refreshed (see [`Self::oldest_fetch`]).
+    pub(crate) fn release_progress<'a>(
+        &self,
+        identifiers: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<ReleaseProgress> {
+        let published = crate::sync::lock(&self.published);
+        if !self.refreshing(&published) {
+            return Vec::new();
+        }
+        let ids: BTreeSet<&str> = identifiers
+            .into_iter()
+            .filter_map(|identifier| published.release_ids.get(identifier))
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let mut open: Vec<&ReleaseCounts> = ids
+            .into_iter()
+            .filter_map(|id| published.releases.get(id))
+            .filter(|counts| counts.completed_at.is_none())
+            .collect();
+        open.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        open.into_iter()
+            .map(|counts| ReleaseProgress {
+                name: counts.name.clone(),
+                done: counts.done,
+                total: counts.total,
+            })
+            .collect()
+    }
+
+    /// Record `service`'s release counts and each issue's release ids as the
+    /// ones the Dashboard reads. Called with the service lock held.
+    fn publish_releases(&self, service: &Service) {
+        let mut published = crate::sync::lock(&self.published);
+        published.releases.clone_from(&service.release_counts);
+        published.release_ids.clone_from(&service.release_ids);
     }
 
     /// Record `issues` as sent and broadcast them; nothing when there are
@@ -677,6 +777,7 @@ impl LinearHub {
         let wanted = service.wanted(identifiers, now, |cache, id| cache.needs_fetch(id, now));
         let fetched = service.fetch(&wanted, now).await;
         self.publish(&service, events);
+        self.publish_releases(&service);
         if !fetched.is_empty() {
             self.publish_issues(fetched, events);
             return None;
@@ -895,7 +996,36 @@ impl Wiring {
         let wanted = service.scan_due(wanted, now);
         let fetched = service.fetch(&wanted, now).await;
         self.linear.publish(&service, &self.events);
+        self.linear.publish_releases(&service);
         self.linear.publish_issues(fetched, &self.events);
+        self.refresh_release_counts(&mut service, false).await;
+        // A failed counts request changes the status.
+        self.linear.publish(&service, &self.events);
+    }
+
+    /// Ask the counts of the releases the Dashboard's issues belong to:
+    /// every one when `every`, else only the ones with no counts the scan did
+    /// not lately ask for (see [`Service::counts_due`]). A release the reply
+    /// carries gets its new counts; any other keeps its last ones. Nothing is
+    /// asked with no usable key. Called after the issues are published, with
+    /// the service lock held.
+    async fn refresh_release_counts(&self, service: &mut Service, every: bool) {
+        if !service.usable() {
+            return;
+        }
+        let identifiers = self.linear.dashboard_identifiers();
+        let ids = service.counts_due(&identifiers, every, self.linear.clock.now());
+        if ids.is_empty() {
+            return;
+        }
+        let outcome = service.client.fetch_release_counts(&ids).await;
+        if let Some(failure) = outcome.failure.as_ref() {
+            service.record(Some(failure));
+        }
+        for counts in outcome.counts {
+            service.release_counts.insert(counts.id.clone(), counts);
+        }
+        self.linear.publish_releases(service);
     }
 
     /// After the key or the switch changed, or a Test passed: fetch the context at once and
@@ -956,8 +1086,20 @@ impl Wiring {
         let wanted = service.wanted(&identifiers, now, |cache, id| cache.needs_fetch(id, now));
         let fetched = service.fetch(&wanted, now).await;
         self.linear.publish(&service, &self.events);
+        self.linear.publish_releases(&service);
         self.linear.publish_issues(fetched, &self.events);
+        self.refresh_release_counts(&mut service, true).await;
+        // A failed counts request changes the status.
+        self.linear.publish(&service, &self.events);
     }
+}
+
+/// Run one title scan over every session of `hub` now, as the scan task
+/// does on start.
+#[cfg(test)]
+pub(crate) async fn scan_once(hub: &Hub) {
+    let wiring = Wiring::of(hub);
+    wiring.scan(&wiring.sessions.snapshots()).await;
 }
 
 /// Start the title scan for the daemon's life: it fetches the team keys when
@@ -1040,7 +1182,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::linear::test_support::{Fake, batch_reply, context_reply, keyed};
+    use crate::linear::test_support::{
+        Fake, batch_reply, context_reply, counts_reply, keyed, release_counts_json,
+        release_issue_json,
+    };
     use crate::server::connection::AuthKind;
     use crate::server::test_support::{
         HANG_GUARD, ScratchDir, dispatch_on, hello, idle_record, mem_session, next_message,
@@ -1399,6 +1544,174 @@ mod tests {
             "one batch, the exited session left out"
         );
         refresh.abort();
+    }
+
+    /// A keyed hub whose Dashboard names `RT-1`, an issue in the releases
+    /// `vNext` and `v2`, after one scan fetched it and then the counts of
+    /// both releases.
+    async fn counted_hub(tag: &str) -> (Hub, ScratchDir, Fake) {
+        let (hub, scratch, fake) = keyed_hub(tag).await;
+        hub.linear
+            .set_dashboard_identifiers(BTreeSet::from(["RT-1".to_owned()]));
+        let issue = release_issue_json("RT-1", &[("rel-a", "vNext"), ("rel-b", "v2")]);
+        fake.push(Ok(json!({ "data": { "i0": issue } })));
+        fake.push(Ok(counts_reply(vec![
+            release_counts_json("rel-a", "vNext", 11, 18, false),
+            release_counts_json("rel-b", "v2", 1, 4, false),
+        ])));
+        scan_once(&hub).await;
+        (hub, scratch, fake)
+    }
+
+    fn progress(name: &str, done: u32, total: u32) -> ReleaseProgress {
+        ReleaseProgress {
+            name: name.to_owned(),
+            done,
+            total,
+        }
+    }
+
+    /// The query and the variables of the last request `fake` was sent.
+    fn last_request(fake: &Fake) -> (String, Value) {
+        let requests = fake.requests();
+        let last = requests.last().expect("a request was sent");
+        (
+            last["query"].as_str().unwrap_or_default().to_owned(),
+            last["variables"].clone(),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_hub_asks_counts_for_a_new_release_id() {
+        let (hub, _scratch, fake) = counted_hub("linear-release-new").await;
+
+        let (query, variables) = last_request(&fake);
+        assert!(query.starts_with("query ReleaseCounts("), "{query}");
+        assert_eq!(variables, json!({ "r0": "rel-a", "r1": "rel-b" }));
+        assert_eq!(
+            hub.linear.release_progress(["RT-1"]),
+            [progress("v2", 1, 4), progress("vNext", 11, 18)]
+        );
+        let before = fake.requests().len();
+        scan_once(&hub).await;
+        assert_eq!(
+            fake.requests().len(),
+            before,
+            "the scan asks no counts for a release that has them"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_release_alias_keeps_its_last_counts() {
+        let (hub, _scratch, fake) = counted_hub("linear-release-missing").await;
+        fake.push(Ok(context_reply(&["RT"], "acme")));
+        fake.push(Ok(counts_reply(vec![release_counts_json(
+            "rel-a", "vNext", 12, 18, false,
+        )])));
+
+        Wiring::of(&hub).tick().await;
+
+        let (query, variables) = last_request(&fake);
+        assert!(query.starts_with("query ReleaseCounts("), "{query}");
+        assert_eq!(
+            variables,
+            json!({ "r0": "rel-a", "r1": "rel-b" }),
+            "the tick asks every release's counts"
+        );
+        assert_eq!(
+            hub.linear.release_progress(["RT-1"]),
+            [progress("v2", 1, 4), progress("vNext", 12, 18)],
+            "v2, missing from the reply, keeps its last counts"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_releases_with_one_name_both_get_bars() {
+        for order in [["RT-5", "YAAT-308"], ["YAAT-308", "RT-5"]] {
+            let (hub, _scratch, fake) = keyed_hub("linear-release-same-name").await;
+            let releases = |identifier: &str| {
+                if identifier == "RT-5" {
+                    [("rel-a", "vNext")]
+                } else {
+                    [("rel-b", "vNext")]
+                }
+            };
+            for identifier in order {
+                let issue = release_issue_json(identifier, &releases(identifier));
+                fake.push(Ok(json!({ "data": { "i0": issue } })));
+                hub.linear
+                    .request(&[identifier.to_owned()], &hub.state_events)
+                    .await;
+            }
+            hub.linear.set_dashboard_identifiers(BTreeSet::from([
+                "RT-5".to_owned(),
+                "YAAT-308".to_owned(),
+            ]));
+            fake.push(Ok(counts_reply(vec![
+                release_counts_json("rel-a", "vNext", 3, 5, false),
+                release_counts_json("rel-b", "vNext", 7, 9, false),
+            ])));
+            scan_once(&hub).await;
+
+            assert_eq!(
+                hub.linear.release_progress(["RT-5", "YAAT-308"]),
+                [progress("vNext", 3, 5), progress("vNext", 7, 9)],
+                "fetched {order:?}"
+            );
+            fake.push(Ok(context_reply(&["RT"], "acme")));
+            fake.push(Ok(counts_reply(vec![
+                release_counts_json("rel-a", "vNext", 3, 5, false),
+                release_counts_json("rel-b", "vNext", 7, 9, false),
+            ])));
+            Wiring::of(&hub).tick().await;
+            let (_query, variables) = last_request(&fake);
+            assert_eq!(
+                variables,
+                json!({ "r0": "rel-a", "r1": "rel-b" }),
+                "the tick asks both ids, fetched {order:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_release_no_listed_issue_names_drops_its_bar() {
+        let (hub, _scratch, fake) = counted_hub("linear-release-dropped").await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(120)).await;
+        // RT-1 now sits in another release that is also named v2, with no
+        // counts yet.
+        let issue = release_issue_json("RT-1", &[("rel-a", "vNext"), ("rel-c", "v2")]);
+        fake.push(Ok(json!({ "data": { "i0": issue } })));
+        hub.linear
+            .request(&["RT-1".to_owned()], &hub.state_events)
+            .await;
+
+        assert_eq!(
+            hub.linear.release_progress(["RT-1"]),
+            [progress("vNext", 11, 18)],
+            "rel-b's bar goes; rel-c has no counts yet"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_completed_release_has_no_bar() {
+        let (hub, _scratch, fake) = keyed_hub("linear-release-completed").await;
+        hub.linear
+            .set_dashboard_identifiers(BTreeSet::from(["RT-1".to_owned()]));
+        let issue = release_issue_json("RT-1", &[("rel-a", "vNext"), ("rel-b", "v1")]);
+        fake.push(Ok(json!({ "data": { "i0": issue } })));
+        let mut shipped = release_counts_json("rel-b", "v1", 4, 4, false);
+        shipped["completedAt"] = json!("2026-11-20T10:00:00.000Z");
+        fake.push(Ok(counts_reply(vec![
+            release_counts_json("rel-a", "vNext", 11, 18, false),
+            shipped,
+        ])));
+        scan_once(&hub).await;
+
+        assert_eq!(
+            hub.linear.release_progress(["RT-1"]),
+            [progress("vNext", 11, 18)]
+        );
     }
 
     /// Save and apply the switch at `enabled`.

@@ -15,7 +15,7 @@ use protocol::{LinearIssue, LinearState, LinearStateKind};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::user_env::{self, Secret};
 
@@ -30,6 +30,9 @@ pub(crate) const OFFLINE_VARIABLE: &str = "RUSTLING_TULIP_LINEAR_OFFLINE";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most identifiers one issue query asks for.
 const BATCH_SIZE: usize = 50;
+/// The most releases one counts query asks for: each costs about 277 of the
+/// 10,000 complexity points Linear allows one query, with its done page.
+const COUNTS_BATCH_SIZE: usize = 30;
 /// How long the team keys and `urlKey` stay current: under the 5-minute
 /// tick, so every tick fetches them again and a new team is seen within it.
 const CONTEXT_MAX_AGE: TimeDelta = TimeDelta::minutes(4);
@@ -44,7 +47,15 @@ const TEST_QUERY: &str = "query Test { teams { nodes { key } } organization { na
 const AUTHENTICATION_ERROR: &str = "AUTHENTICATION_ERROR";
 /// The fields one issue query asks for, for each issue.
 const ISSUE_FIELDS: &str = "identifier title url priority priorityLabel updatedAt completedAt \
-     state { name type color } project { name } assignee { name } releases { nodes { name } }";
+     state { name type color } project { name } assignee { name } releases { nodes { id name } }";
+/// The most done issues one release's counts query lists; a release with
+/// more reads as this many done.
+const DONE_PAGE: u32 = 250;
+/// The fields the release counts query asks for, for each release: its
+/// issue count, and a page of its issues in a completed state.
+const RELEASE_FIELDS: &str = "id name completedAt issueCount \
+     done: issues(filter: { state: { type: { eq: \"completed\" } } }, first: 250) \
+     { nodes { id } pageInfo { hasNextPage } }";
 /// The text before the workspace in a Linear issue URL.
 const URL_HOST: &str = "linear.app/";
 /// The text between the workspace and the identifier in a Linear issue URL.
@@ -335,7 +346,8 @@ impl LinearClient {
                 continue;
             }
             match fetch_batch(self.transport.as_ref(), key, batch, now).await {
-                Ok(issues) => {
+                Ok((issues, release_ids)) => {
+                    outcome.release_ids.extend(release_ids);
                     outcome.unknown.extend(
                         batch
                             .iter()
@@ -363,6 +375,66 @@ impl LinearClient {
     pub(crate) fn cache(&self) -> &LinearCache {
         &self.cache
     }
+
+    /// Fetch the issue counts of the releases `ids` names, in batches of at
+    /// most 30. A release Linear answered without, or one in a failed batch,
+    /// has no counts in the outcome; a refused key asks no further batch.
+    /// Without a key this does nothing.
+    pub(crate) async fn fetch_release_counts(&self, ids: &[String]) -> CountsOutcome {
+        let mut outcome = CountsOutcome::default();
+        let Some(key) = &self.key else {
+            return outcome;
+        };
+        for batch in ids.chunks(COUNTS_BATCH_SIZE) {
+            let found = ask_aliased(
+                self.transport.as_ref(),
+                key,
+                batch,
+                counts_body,
+                parse_counts,
+            );
+            match found.await {
+                Ok(counts) => outcome.counts.extend(counts),
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        releases = batch.len(),
+                        "linear: a release counts batch failed; their last counts stay"
+                    );
+                    let failure = Failure::of(&err);
+                    let rejected = failure.rejected;
+                    outcome.failure = Some(failure);
+                    if rejected {
+                        break;
+                    }
+                }
+            }
+        }
+        outcome
+    }
+}
+
+/// One release's issue counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReleaseCounts {
+    /// The id the release was asked for by.
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// Its issues in a completed state, at most 250.
+    pub(crate) done: u32,
+    /// Every issue associated with it.
+    pub(crate) total: u32,
+    /// When it was completed; `None` while it is open.
+    pub(crate) completed_at: Option<DateTime<Utc>>,
+}
+
+/// What [`LinearClient::fetch_release_counts`] found.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct CountsOutcome {
+    /// The counts of each release a reply carried.
+    pub(crate) counts: Vec<ReleaseCounts>,
+    /// The last batch failure; `None` when every batch succeeded.
+    pub(crate) failure: Option<Failure>,
 }
 
 /// What [`LinearClient::fetch_issues`] found.
@@ -373,6 +445,9 @@ pub(crate) struct FetchOutcome {
     /// The identifiers a batch Linear answered came back without: Linear
     /// does not know them, or they cannot be read with this key.
     pub(crate) unknown: Vec<String>,
+    /// The ids of the releases each fetched issue belongs to, by the
+    /// identifier it was asked for; an issue in none has an empty list.
+    pub(crate) release_ids: HashMap<String, Vec<String>>,
     /// The last batch failure; `None` when every batch Linear was asked for
     /// succeeded.
     pub(crate) failure: Option<Failure>,
@@ -452,6 +527,61 @@ struct Named {
     name: String,
 }
 
+/// A release as the issue query returns it.
+#[derive(Deserialize)]
+struct ReleaseNode {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+}
+
+/// One release as the counts query returns it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseCountNode {
+    name: String,
+    #[serde(default)]
+    completed_at: Option<DateTime<Utc>>,
+    issue_count: u32,
+    done: DonePage,
+}
+
+/// A release's page of done issues.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DonePage {
+    nodes: Vec<serde::de::IgnoredAny>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+}
+
+impl ReleaseCountNode {
+    /// The counts of the release asked for by `id`: the done page's length,
+    /// 250 when Linear has more, and the issue count.
+    fn into_counts(self, id: String) -> ReleaseCounts {
+        if self.done.page_info.has_next_page {
+            debug!(
+                release = %self.name,
+                "linear: a release has more done issues than one page; its done count is capped at 250"
+            );
+        }
+        let done =
+            u32::try_from(self.done.nodes.len()).map_or(DONE_PAGE, |done| done.min(DONE_PAGE));
+        ReleaseCounts {
+            id,
+            name: self.name,
+            done,
+            total: self.issue_count,
+            completed_at: self.completed_at,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct StateNode {
     name: String,
@@ -481,10 +611,20 @@ struct IssueNode {
     #[serde(default)]
     assignee: Option<Named>,
     #[serde(default)]
-    releases: Option<Nodes<Named>>,
+    releases: Option<Nodes<ReleaseNode>>,
 }
 
 impl IssueNode {
+    /// The ids of the releases the issue belongs to that Linear gave an id
+    /// for.
+    fn release_ids(&self) -> Vec<String> {
+        self.releases
+            .iter()
+            .flat_map(|releases| &releases.nodes)
+            .filter_map(|release| release.id.clone())
+            .collect()
+    }
+
     /// The issue under `identifier`, the one it was asked for.
     fn into_issue(self, identifier: String, now: DateTime<Utc>) -> LinearIssue {
         LinearIssue {
@@ -601,31 +741,57 @@ fn parse_context(mut reply: Value) -> Result<LinearContextData, LinearError> {
     })
 }
 
-/// What one issue query's reply says.
-enum BatchReply {
-    /// The issues it returned; aliases that came back null are left out.
-    Issues(Vec<LinearIssue>),
-    /// The query failed only on these aliases' issues (Linear fails the
-    /// whole query on an issue that does not exist or cannot be read).
+/// What one aliased query's reply says.
+enum BatchReply<T> {
+    /// What it returned; aliases that came back null are left out.
+    Found(T),
+    /// The query failed only on these aliases' objects (Linear fails the
+    /// whole query on one that does not exist or cannot be read).
     Unknown(Vec<usize>),
 }
 
 /// One aliased query for `batch`: `i0: issue(id: $i0) { … }` and so on, the
 /// identifiers passed as variables so none is ever spliced into the query.
 fn issues_body(batch: &[String]) -> Value {
+    aliased_body(
+        "Issues",
+        'i',
+        &format!("issue(id: $ID) {{ {ISSUE_FIELDS} }}"),
+        batch,
+    )
+}
+
+/// One aliased query for the releases `batch` names by id:
+/// `r0: release(id: $r0) { … }` and so on.
+fn counts_body(batch: &[String]) -> Value {
+    aliased_body(
+        "ReleaseCounts",
+        'r',
+        &format!("release(id: $ID) {{ {RELEASE_FIELDS} }}"),
+        batch,
+    )
+}
+
+/// The query `name` asking `field` (whose `$ID` is each alias's variable)
+/// once per value of `batch`, under the aliases `{prefix}0`, `{prefix}1` and
+/// so on, each value passed as the variable of its alias's name.
+fn aliased_body(name: &str, prefix: char, field: &str, batch: &[String]) -> Value {
     let params: Vec<String> = (0..batch.len())
-        .map(|index| format!("$i{index}: String!"))
+        .map(|index| format!("${prefix}{index}: String!"))
         .collect();
     let fields: Vec<String> = (0..batch.len())
-        .map(|index| format!("i{index}: issue(id: $i{index}) {{ {ISSUE_FIELDS} }}"))
+        .map(|index| {
+            let alias = format!("{prefix}{index}");
+            format!("{alias}: {}", field.replace("$ID", &format!("${alias}")))
+        })
         .collect();
     let variables: Map<String, Value> = batch
         .iter()
         .enumerate()
-        .map(|(index, identifier)| (format!("i{index}"), Value::String(identifier.clone())))
+        .map(|(index, value)| (format!("{prefix}{index}"), Value::String(value.clone())))
         .collect();
     let query = format!(
-        "query Issues({}) {{ {} }}",
+        "query {name}({}) {{ {} }}",
         params.join(", "),
         fields.join(" ")
     );
@@ -633,15 +799,15 @@ fn issues_body(batch: &[String]) -> Value {
 }
 
 /// The alias indexes `errors` name, when every error's path is exactly one
-/// of the batch's `count` aliases; `None` when any error is about something
-/// else.
-fn alias_errors(errors: &[Value], count: usize) -> Option<Vec<usize>> {
+/// of the batch's `count` aliases `{prefix}0`, `{prefix}1` and so on;
+/// `None` when any error is about something else.
+fn alias_errors(errors: &[Value], count: usize, prefix: char) -> Option<Vec<usize>> {
     let mut indexes = Vec::new();
     for error in errors {
         let [alias] = error.get("path")?.as_array()?.as_slice() else {
             return None;
         };
-        let index: usize = alias.as_str()?.strip_prefix('i')?.parse().ok()?;
+        let index: usize = alias.as_str()?.strip_prefix(prefix)?.parse().ok()?;
         if index >= count {
             return None;
         }
@@ -652,54 +818,112 @@ fn alias_errors(errors: &[Value], count: usize) -> Option<Vec<usize>> {
     Some(indexes)
 }
 
-/// The reply to the issue query for `asked`. Each issue carries the
-/// identifier it was asked for, which differs from Linear's own when the
-/// issue has moved to another team.
-fn parse_batch(
-    mut reply: Value,
-    asked: &[String],
-    now: DateTime<Utc>,
-) -> Result<BatchReply, LinearError> {
-    let errors = error_list(&reply);
+/// The `data` object of the reply to an aliased query over `count` values
+/// whose aliases start with `prefix`, or the aliases its errors name.
+fn aliased_data(
+    reply: &mut Value,
+    count: usize,
+    prefix: char,
+) -> Result<BatchReply<Map<String, Value>>, LinearError> {
+    let errors = error_list(reply);
     if is_authentication_error(errors) {
         return Err(LinearError::Rejected);
     }
     if !errors.is_empty() {
-        return alias_errors(errors, asked.len())
+        return alias_errors(errors, count, prefix)
             .map(BatchReply::Unknown)
             .ok_or_else(|| LinearError::GraphQl(error_text(errors)));
     }
-    let Value::Object(mut data) = take_data(&mut reply) else {
+    let Value::Object(data) = take_data(reply) else {
         return Err(LinearError::Shape("the reply holds no data".to_owned()));
     };
+    Ok(BatchReply::Found(data))
+}
+
+/// One issue batch's issues, and the ids of the releases each belongs to by
+/// the identifier it was asked for.
+type IssuesAndReleases = (Vec<LinearIssue>, Vec<(String, Vec<String>)>);
+
+/// The reply to the issue query for `asked`, and the ids of the releases
+/// each of its issues belongs to. Each issue carries the identifier it was asked for, which
+/// differs from Linear's own when the issue has moved to another team.
+fn parse_batch(
+    mut reply: Value,
+    asked: &[String],
+    now: DateTime<Utc>,
+) -> Result<BatchReply<IssuesAndReleases>, LinearError> {
+    let mut data = match aliased_data(&mut reply, asked.len(), 'i')? {
+        BatchReply::Found(data) => data,
+        BatchReply::Unknown(unknown) => return Ok(BatchReply::Unknown(unknown)),
+    };
     let mut issues = Vec::new();
+    let mut releases = Vec::new();
     for (index, identifier) in asked.iter().enumerate() {
         match data.remove(&format!("i{index}")) {
             None | Some(Value::Null) => {}
             Some(node) => {
                 let node: IssueNode = serde_json::from_value(node).map_err(|err| shape(&err))?;
+                releases.push((identifier.clone(), node.release_ids()));
                 issues.push(node.into_issue(identifier.clone(), now));
             }
         }
     }
-    Ok(BatchReply::Issues(issues))
+    Ok(BatchReply::Found((issues, releases)))
 }
 
-/// Fetch one batch. While Linear fails the query only on some identifiers'
-/// issues, those identifiers are dropped and the rest asked for again; each
-/// round drops at least one, so there are at most as many rounds as
-/// identifiers.
+/// The reply to the release counts query for the release ids `asked`; a
+/// release whose alias came back null or missing has no counts.
+fn parse_counts(
+    mut reply: Value,
+    asked: &[String],
+) -> Result<BatchReply<Vec<ReleaseCounts>>, LinearError> {
+    let mut data = match aliased_data(&mut reply, asked.len(), 'r')? {
+        BatchReply::Found(data) => data,
+        BatchReply::Unknown(unknown) => return Ok(BatchReply::Unknown(unknown)),
+    };
+    let mut counts = Vec::new();
+    for (index, id) in asked.iter().enumerate() {
+        match data.remove(&format!("r{index}")) {
+            None | Some(Value::Null) => {}
+            Some(node) => {
+                let node: ReleaseCountNode =
+                    serde_json::from_value(node).map_err(|err| shape(&err))?;
+                counts.push(node.into_counts(id.clone()));
+            }
+        }
+    }
+    Ok(BatchReply::Found(counts))
+}
+
+/// Fetch one issue batch and the ids of the releases its issues belong to.
 async fn fetch_batch(
     transport: &dyn LinearTransport,
     key: &Secret,
     batch: &[String],
     now: DateTime<Utc>,
-) -> Result<Vec<LinearIssue>, LinearError> {
+) -> Result<IssuesAndReleases, LinearError> {
+    ask_aliased(transport, key, batch, issues_body, |reply, asking| {
+        parse_batch(reply, asking, now)
+    })
+    .await
+}
+
+/// Ask one aliased query, built by `body`, for `batch`. While Linear fails
+/// the query only on some aliases' objects, those values are dropped and the
+/// rest asked for again; each round drops at least one, so there are at most
+/// as many rounds as values.
+async fn ask_aliased<T: Default>(
+    transport: &dyn LinearTransport,
+    key: &Secret,
+    batch: &[String],
+    body: fn(&[String]) -> Value,
+    parse: impl Fn(Value, &[String]) -> Result<BatchReply<T>, LinearError>,
+) -> Result<T, LinearError> {
     let mut asking = batch.to_vec();
     while !asking.is_empty() {
-        let reply = transport.post(key, issues_body(&asking)).await?;
-        let unknown = match parse_batch(reply, &asking, now)? {
-            BatchReply::Issues(issues) => return Ok(issues),
+        let reply = transport.post(key, body(&asking)).await?;
+        let unknown = match parse(reply, &asking)? {
+            BatchReply::Found(found) => return Ok(found),
             BatchReply::Unknown(unknown) => unknown,
         };
         let before = asking.len();
@@ -707,15 +931,15 @@ async fn fetch_batch(
             .into_iter()
             .enumerate()
             .filter(|(index, _)| !unknown.contains(index))
-            .map(|(_, identifier)| identifier)
+            .map(|(_, value)| value)
             .collect();
         if asking.len() == before {
             return Err(LinearError::GraphQl(
-                "Linear refused issues without naming one asked for".to_owned(),
+                "Linear refused the query without naming an alias asked for".to_owned(),
             ));
         }
     }
-    Ok(Vec::new())
+    Ok(T::default())
 }
 
 /// The Linear issue identifiers in `text`, deduplicated, in first-seen
@@ -944,6 +1168,47 @@ pub(crate) mod test_support {
         issue
     }
 
+    /// [`issue_json`] for an issue in `releases`, each an `(id, name)`.
+    pub(crate) fn release_issue_json(identifier: &str, releases: &[(&str, &str)]) -> Value {
+        let mut issue = issue_json(identifier);
+        let nodes: Vec<Value> = releases
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        issue["releases"] = json!({ "nodes": nodes });
+        issue
+    }
+
+    /// A release as the counts query returns it: `done` completed issues on
+    /// its page, more on a next page when `more`, of `total`.
+    pub(crate) fn release_counts_json(
+        id: &str,
+        name: &str,
+        done: usize,
+        total: u32,
+        more: bool,
+    ) -> Value {
+        let nodes: Vec<Value> = (0..done)
+            .map(|index| json!({ "id": format!("{id}-done-{index}") }))
+            .collect();
+        json!({
+            "id": id,
+            "name": name,
+            "issueCount": total,
+            "done": { "nodes": nodes, "pageInfo": { "hasNextPage": more } }
+        })
+    }
+
+    /// A counts reply holding each of `releases` under its alias, in order.
+    pub(crate) fn counts_reply(releases: Vec<Value>) -> Value {
+        let data: serde_json::Map<String, Value> = releases
+            .into_iter()
+            .enumerate()
+            .map(|(index, release)| (format!("r{index}"), release))
+            .collect();
+        json!({ "data": data })
+    }
+
     /// A reply holding each identifier under its alias, in order.
     pub(crate) fn batch_reply(identifiers: &[String]) -> Value {
         let data: serde_json::Map<String, Value> = identifiers
@@ -982,7 +1247,10 @@ mod tests {
     use protocol::{LinearState, LinearStateKind};
     use serde_json::json;
 
-    use super::test_support::{Fake, batch_reply, done_issue_json, issue_json, keyed};
+    use super::test_support::{
+        Fake, batch_reply, counts_reply, done_issue_json, issue_json, keyed, release_counts_json,
+        release_issue_json,
+    };
     use super::*;
 
     fn t0() -> DateTime<Utc> {
@@ -1430,6 +1698,118 @@ mod tests {
                 .needs_fetch("ABC-5", t0() + TimeDelta::seconds(30))
         );
         assert!(client.cache().get("RT-9").is_none());
+    }
+
+    #[tokio::test]
+    async fn release_ids_parse_from_an_issues_releases() {
+        let issue = release_issue_json("RT-1", &[("rel-a", "vNext"), ("rel-b", "v2")]);
+        let fake = Fake::with(vec![Ok(json!({ "data": { "i0": issue } }))]);
+        let mut client = keyed(&fake);
+
+        let outcome = client.fetch_issues(&ids(&["RT-1"]), t0()).await;
+
+        assert_eq!(
+            outcome.release_ids,
+            HashMap::from([("RT-1".to_owned(), ids(&["rel-a", "rel-b"]))])
+        );
+        assert_eq!(
+            outcome.issues[0].releases,
+            ids(&["vNext", "v2"]),
+            "the copy keeps the names only"
+        );
+        let query = fake.requests()[0]["query"]
+            .as_str()
+            .expect("a query")
+            .to_owned();
+        assert!(query.contains("releases { nodes { id name } }"), "{query}");
+    }
+
+    #[tokio::test]
+    async fn release_counts_parse_done_and_total() {
+        let fake = Fake::with(vec![Ok(counts_reply(vec![release_counts_json(
+            "rel-a", "vNext", 11, 18, false,
+        )]))]);
+        let client = keyed(&fake);
+
+        let outcome = client.fetch_release_counts(&ids(&["rel-a"])).await;
+
+        assert_eq!(
+            outcome,
+            CountsOutcome {
+                counts: vec![ReleaseCounts {
+                    id: "rel-a".to_owned(),
+                    name: "vNext".to_owned(),
+                    done: 11,
+                    total: 18,
+                    completed_at: None,
+                }],
+                failure: None,
+            }
+        );
+        let request = &fake.requests()[0];
+        assert_eq!(
+            variables(request),
+            json!({ "r0": "rel-a" })
+                .as_object()
+                .expect("an object")
+                .clone()
+        );
+        let query = request["query"].as_str().expect("a query");
+        assert!(
+            query.starts_with("query ReleaseCounts($r0: String!) { r0: release(id: $r0) { id name completedAt issueCount done: issues("),
+            "{query}"
+        );
+        assert!(
+            query.contains(
+                "issues(filter: { state: { type: { eq: \"completed\" } } }, first: 250) \
+                 { nodes { id } pageInfo { hasNextPage } }"
+            ),
+            "{query}"
+        );
+    }
+
+    #[tokio::test]
+    async fn release_counts_go_out_in_batches_of_30() {
+        let asked: Vec<String> = (0..31).map(|index| format!("rel-{index}")).collect();
+        let first: Vec<Value> = asked[..30]
+            .iter()
+            .map(|id| release_counts_json(id, id, 1, 2, false))
+            .collect();
+        let fake = Fake::with(vec![
+            Ok(counts_reply(first)),
+            Ok(counts_reply(vec![release_counts_json(
+                "rel-30", "rel-30", 1, 2, false,
+            )])),
+        ]);
+        let client = keyed(&fake);
+
+        let counts = client.fetch_release_counts(&asked).await.counts;
+
+        let sizes: Vec<usize> = fake
+            .requests()
+            .iter()
+            .map(|request| variables(request).len())
+            .collect();
+        assert_eq!(sizes, [30, 1]);
+        assert_eq!(counts.len(), 31);
+    }
+
+    #[tokio::test]
+    async fn a_capped_done_page_counts_250() {
+        let fake = Fake::with(vec![Ok(counts_reply(vec![release_counts_json(
+            "rel-a", "vNext", 250, 400, true,
+        )]))]);
+        let client = keyed(&fake);
+
+        let counts = client.fetch_release_counts(&ids(&["rel-a"])).await.counts;
+
+        assert_eq!(
+            counts
+                .iter()
+                .map(|counts| (counts.done, counts.total))
+                .collect::<Vec<_>>(),
+            [(250, 400)]
+        );
     }
 
     #[test]

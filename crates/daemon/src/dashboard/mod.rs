@@ -610,7 +610,13 @@ impl Dashboard {
         let today = ledger::local_date(now);
         let write = {
             let mut state = lock(&self.inner.state);
-            let totals = state.ledger.totals(today);
+            let mut totals = state.ledger.totals(today);
+            totals.releases = self.inner.linear.release_progress(
+                state
+                    .live_issues
+                    .union(&state.ended_issues)
+                    .map(String::as_str),
+            );
             let synced = self
                 .inner
                 .linear
