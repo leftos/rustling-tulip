@@ -399,7 +399,7 @@
       "paths": [
         "apps/native/src/activity_track.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^activity_track::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_dashboard::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^activity_track::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard|ui_dashboard_lanes)::/))"
     },
     {
       "paths": [
@@ -417,13 +417,25 @@
       "paths": [
         "apps/native/src/dashboard_view.rs"
       ],
-      "filter": "binary_id(rustling-tulip-native::ui) & test(/^ui_dashboard::/)"
+      "filter": "binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard|ui_dashboard_lanes)::/)"
     },
     {
       "paths": [
         "apps/native/src/dashboard_band_view.rs"
       ],
-      "filter": "binary_id(rustling-tulip-native::ui) & test(/^ui_dashboard::/)"
+      "filter": "binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard|ui_dashboard_lanes)::/)"
+    },
+    {
+      "paths": [
+        "apps/native/src/dashboard_lanes.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^dashboard_lanes::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_dashboard_lanes::/))"
+    },
+    {
+      "paths": [
+        "apps/native/src/dashboard_lanes_view.rs"
+      ],
+      "filter": "binary_id(rustling-tulip-native::ui) & test(/^ui_dashboard_lanes::/)"
     },
     {
       "paths": [
@@ -660,6 +672,12 @@
         "apps/native/src/gates_view.rs"
       ],
       "filter": "binary_id(rustling-tulip-native::ui) & test(/^(ui_gates)::/)"
+    },
+    {
+      "paths": [
+        "apps/native/src/clipboard.rs"
+      ],
+      "filter": "binary_id(rustling-tulip-native) & test(/^clipboard::/)"
     },
     {
       "paths": [
@@ -1433,6 +1451,12 @@
         "apps/native/tests/ui/ui_dashboard.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^dashboard::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_dashboard::/))"
+    },
+    {
+      "paths": [
+        "apps/native/tests/ui/ui_dashboard_lanes.rs"
+      ],
+      "filter": "binary_id(rustling-tulip-native::ui) & test(/^ui_dashboard_lanes::/)"
     },
     {
       "paths": [

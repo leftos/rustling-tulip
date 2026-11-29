@@ -23,6 +23,7 @@ use crate::activity_track::{BarRun, HoldTick, RunKind, Track};
 use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
 use crate::dashboard::{self, DashboardRow, GroupKind, HeaderCounts};
 use crate::dashboard_facts::HostTracks;
+use crate::dashboard_lanes_view::lanes_probe_on;
 use crate::dashboard_rows::{
     AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LOADING, DRAWER_PROMPT,
     DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, GO_TO_PANE, HeaderFigures, NOTHING_YET, NestedRow,
@@ -42,23 +43,23 @@ use crate::{RootView, UI_TEXT_SIZE, tooltip};
 
 /// The grid's columns, as the mock sizes them; Now and Summary share what is
 /// left. Fixed: the columns of every row must line up.
-const GLYPH_W: f32 = 30.0;
-const SESSION_W: f32 = 232.0;
-const LINEAR_W: f32 = 248.0;
+pub(crate) const GLYPH_W: f32 = 30.0;
+pub(crate) const SESSION_W: f32 = 232.0;
+pub(crate) const LINEAR_W: f32 = 248.0;
 const AGENTS_W: f32 = 104.0;
-const CONTEXT_W: f32 = 74.0;
+pub(crate) const CONTEXT_W: f32 = 74.0;
 const ACTIVITY_W: f32 = 70.0;
 const TRACK_W: f32 = 150.0;
-const RUN_W: f32 = 72.0;
-const COST_W: f32 = 66.0;
+pub(crate) const RUN_W: f32 = 72.0;
+pub(crate) const COST_W: f32 = 66.0;
 const GAP: f32 = 12.0;
 const PAD_LEFT: f32 = 14.0;
 const PAD_RIGHT: f32 = 18.0;
-const ROW_MIN_H: f32 = 46.0;
+pub(crate) const ROW_MIN_H: f32 = 46.0;
 const SUBROW_H: f32 = 23.0;
 const COLUMNS_H: f32 = 26.0;
 /// A row's second line and the smaller figures.
-const SMALL_TEXT: f32 = 11.5;
+pub(crate) const SMALL_TEXT: f32 = 11.5;
 /// The column header's and the group headings' capitals.
 const CAPS_TEXT: f32 = 10.5;
 /// The context bar's size.
@@ -72,7 +73,7 @@ const TICK_W: f32 = 2.0;
 const HATCH_STEP: f32 = 4.0;
 const HATCH_STROKE: f32 = 1.0;
 /// A finished nested node draws this opaque.
-const DIMMED: f32 = 0.55;
+pub(crate) const DIMMED: f32 = 0.55;
 /// The repaint interval while some age is under a minute.
 const FAST_REPAINT: Duration = Duration::from_secs(1);
 /// The repaint interval once every age reads in minutes.
@@ -302,18 +303,27 @@ impl RootView {
         let t = theme(cx);
         let counts = dashboard::model(&self.sidebar, &self.dashboard_facts.facts()).counts();
         let chips = self.dashboard_queue();
-        let (view, row_at) = match self.sidebar.dashboard_view() {
-            DashboardView::Compact => {
-                let row_at = if chips.is_empty() {
-                    HashMap::new()
-                } else {
-                    row_indices(&self.dashboard_view_rows())
-                };
-                (vec![self.dashboard_compact_element(cx)], row_at)
-            }
-            DashboardView::ByStatus => {
-                let (parts, row_at) = self.by_status_body(cx);
-                (parts.into_iter().collect(), row_at)
+        let (view, row_at) = if lanes_probe_on() {
+            let row_at = if chips.is_empty() {
+                HashMap::new()
+            } else {
+                row_indices(&self.dashboard_view_rows())
+            };
+            (vec![self.dashboard_lanes_element(cx)], row_at)
+        } else {
+            match self.sidebar.dashboard_view() {
+                DashboardView::Compact => {
+                    let row_at = if chips.is_empty() {
+                        HashMap::new()
+                    } else {
+                        row_indices(&self.dashboard_view_rows())
+                    };
+                    (vec![self.dashboard_compact_element(cx)], row_at)
+                }
+                DashboardView::ByStatus => {
+                    let (parts, row_at) = self.by_status_body(cx);
+                    (parts.into_iter().collect(), row_at)
+                }
             }
         };
         let toggle = self.dashboard_view_toggle(cx);
@@ -945,7 +955,7 @@ fn size_probe(cx: &mut Context<RootView>) -> impl IntoElement {
 }
 
 /// A line of the grid: the row's padding and the gap between its cells.
-fn grid_line<E: Styled>(element: E) -> E {
+pub(crate) fn grid_line<E: Styled>(element: E) -> E {
     element
         .flex()
         .items_center()
@@ -954,21 +964,21 @@ fn grid_line<E: Styled>(element: E) -> E {
         .pr(px(PAD_RIGHT))
 }
 
-fn fixed(width: f32) -> Div {
+pub(crate) fn fixed(width: f32) -> Div {
     div().flex_none().w(px(width)).min_w(px(0.0))
 }
 
-fn flexible() -> Div {
+pub(crate) fn flexible() -> Div {
     div().flex_1().min_w(px(0.0))
 }
 
 /// One line of text that ends in `…` when its cell is too narrow.
-fn line_text(id: &str, text: &str) -> Div {
+pub(crate) fn line_text(id: &str, text: &str) -> Div {
     truncating(id, StyledText::new(text.to_owned()))
 }
 
 /// A cell's two lines, the second smaller and quieter.
-fn two_lines(offset: i8, first: impl IntoElement, second: Option<Div>) -> Div {
+pub(crate) fn two_lines(offset: i8, first: impl IntoElement, second: Option<Div>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1025,7 +1035,7 @@ fn linear_cell(cells: &RowCells, name: &str, t: &UiTheme) -> Div {
 /// The Session column's two lines: the title, led by its Linear chip
 /// `issue` (tagged `<name>-title-issue`) and then showing the rest, over
 /// the container and branch.
-fn session_cell(
+pub(crate) fn session_cell(
     cells: &RowCells,
     accent: u32,
     name: &str,
@@ -1091,7 +1101,14 @@ pub(crate) fn state_colour(shape: Shape, t: &UiTheme) -> u32 {
     }
 }
 
-fn now_cell(offset: i8, shift: i8, cells: &RowCells, shape: Shape, name: &str, t: &UiTheme) -> Div {
+pub(crate) fn now_cell(
+    offset: i8,
+    shift: i8,
+    cells: &RowCells,
+    shape: Shape,
+    name: &str,
+    t: &UiTheme,
+) -> Div {
     let first = div()
         .flex()
         .items_center()
@@ -1160,7 +1177,7 @@ pub(crate) fn stuck_flag(offset: i8, shift: i8, id: &str, text: &str, t: &UiThem
 
 /// The context bar and its figure, tagged `dashboard-ctx-{id}`, and
 /// `dashboard-ctx-{id}-hot` on the bar's fill past 80%.
-fn context_cell(offset: i8, cells: &RowCells, t: &UiTheme) -> Div {
+pub(crate) fn context_cell(offset: i8, cells: &RowCells, t: &UiTheme) -> Div {
     let base = format!("dashboard-ctx-{}", cells.session_id);
     let hot = format!("{base}-hot");
     let colour = if cells.context_hot {
@@ -1256,7 +1273,7 @@ fn track_caption(offset: i8, id: &str, short: &str, t: &UiTheme) -> Div {
 
 /// The two-hour bar: its runs, its hold ticks over them, and a gap's note as
 /// its tooltip.
-fn track_bar(id: &str, track: &Track, t: &UiTheme) -> impl IntoElement {
+pub(crate) fn track_bar(id: &str, track: &Track, t: &UiTheme) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("dashboard-track-bar-{id}")))
         .relative()
@@ -1270,7 +1287,7 @@ fn track_bar(id: &str, track: &Track, t: &UiTheme) -> impl IntoElement {
 }
 
 /// One run of the bar, placed by its fractions.
-fn track_run(id: &str, run: &BarRun, t: &UiTheme) -> AnyElement {
+pub(crate) fn track_run(id: &str, run: &BarRun, t: &UiTheme) -> AnyElement {
     let placed = div()
         .absolute()
         .top_0()
@@ -1302,7 +1319,7 @@ fn track_run(id: &str, run: &BarRun, t: &UiTheme) -> AnyElement {
 }
 
 /// A gate hold's mark, brighter while the hold is open.
-fn hold_tick(tick: HoldTick, t: &UiTheme) -> Div {
+pub(crate) fn hold_tick(tick: HoldTick, t: &UiTheme) -> Div {
     div()
         .absolute()
         .top_0()
@@ -1331,7 +1348,7 @@ fn paint_hatch(bounds: Bounds<Pixels>, colour: u32, window: &mut Window) {
 }
 
 /// A right-aligned pair of figures, the second smaller and quieter.
-fn numbers(offset: i8, first: &str, second: &str, t: &UiTheme) -> Div {
+pub(crate) fn numbers(offset: i8, first: &str, second: &str, t: &UiTheme) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1386,7 +1403,7 @@ fn nested_track_cell(name: &str, track: &Track, t: &UiTheme) -> Div {
 /// Linear columns, its task across Now and Summary, its stuck flag, and its
 /// age under Run. With `issue`, the name leads with its Linear identifier
 /// (tagged `<row>-issue`) and shows the rest.
-fn nested_row(
+pub(crate) fn nested_row(
     session_id: &str,
     nested: &NestedRow,
     columns: Columns,

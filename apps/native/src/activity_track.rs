@@ -47,6 +47,11 @@ pub struct Track {
     pub long: String,
     /// The bar's tooltip when it holds a gap.
     pub note: Option<String>,
+    /// The key's own wire segments, which a lane's caption reads with its
+    /// other keys' segments.
+    pub(crate) record: Vec<ActivitySegment>,
+    /// The window the bar covers, which a lane's caption reads in.
+    pub(crate) window: TrackWindow,
 }
 
 /// What a legend entry shows.
@@ -64,7 +69,7 @@ pub struct LegendEntry {
 }
 
 /// The stretch of time a bar covers: the `hours` up to `end`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TrackWindow {
     end: DateTime<Utc>,
     hours: u32,
@@ -146,7 +151,48 @@ pub(crate) fn session_track(
         long,
         note: first_gap
             .map(|(_, to)| format!("no record before {} · the daemon restarted", hhmm(to))),
+        record: own.into_iter().cloned().collect(),
+        window,
     })
+}
+
+/// A lane's caption over the wire segments of every key it shows, inside
+/// `window`: `busy <span> of 2h` over the union of their working
+/// stretches, then `gate held now` or `last gate <age> ago`; `since HH:MM`
+/// first when every key's record starts inside the window; `idle for 2h`
+/// when nothing ran, asked or held a gate.
+pub(crate) fn lane_caption(segments: &[&ActivitySegment], window: TrackWindow) -> String {
+    let holds = of_kind(segments, SegmentKind::Hold);
+    let spent = Spent {
+        busy: stretch_span(segments, window, SegmentActivity::Working),
+        asking: stretch_span(segments, window, SegmentActivity::Asking),
+    };
+    let since = record_start(segments, window).map(hhmm);
+    captions(spent, &holds, since, window).1
+}
+
+/// When the lane's record starts inside `window`: the earliest end of a gap
+/// that opens the window, once every key's record opens with one; `None`
+/// while some key was recorded from before the window or nothing was.
+fn record_start(segments: &[&ActivitySegment], window: TrackWindow) -> Option<DateTime<Utc>> {
+    let mut keys: Vec<&str> = segments
+        .iter()
+        .map(|segment| segment.key.as_str())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let starts: Option<Vec<DateTime<Utc>>> = keys
+        .into_iter()
+        .map(|key| {
+            segments
+                .iter()
+                .filter(|segment| segment.key == key && segment.kind == SegmentKind::Gap)
+                .filter_map(|gap| window.clip(gap))
+                .find(|(from, _)| *from == window.start())
+                .map(|(_, to)| to)
+        })
+        .collect();
+    starts?.into_iter().min()
 }
 
 fn of_kind<'a>(segments: &[&'a ActivitySegment], kind: SegmentKind) -> Vec<&'a ActivitySegment> {
@@ -553,6 +599,81 @@ mod tests {
         assert_eq!(drawn.runs, []);
         assert_eq!(drawn.ticks, []);
         assert_eq!(drawn.short, "idle");
+    }
+
+    fn keyed(key: &str, segment: ActivitySegment) -> ActivitySegment {
+        ActivitySegment {
+            key: key.to_owned(),
+            ..segment
+        }
+    }
+
+    fn lane(segments: &[ActivitySegment]) -> String {
+        let refs: Vec<&ActivitySegment> = segments.iter().collect();
+        lane_caption(&refs, TrackWindow::new(now(), 2))
+    }
+
+    #[test]
+    fn lane_caption_unions_busy_stretches() {
+        let caption = lane(&[
+            keyed("session-a", work(100, Some(60))),
+            keyed("session-b", work(80, Some(50))),
+            keyed("dispatch-r1", work(30, Some(20))),
+        ]);
+        assert_eq!(
+            caption, "busy 1h00m of 2h",
+            "50 merged minutes across keys, then 10"
+        );
+    }
+
+    #[test]
+    fn lane_caption_says_gate_held_now() {
+        let held = lane(&[
+            keyed("session-a", work(46, None)),
+            keyed("session-b", hold(5, None)),
+        ]);
+        assert_eq!(held, "busy 46m of 2h · gate held now");
+        let past = lane(&[
+            keyed("session-a", work(46, None)),
+            keyed("session-b", hold(20, Some(12))),
+        ]);
+        assert_eq!(past, "busy 46m of 2h · last gate 12m ago");
+    }
+
+    #[test]
+    fn lane_caption_says_idle_for_2h() {
+        assert_eq!(lane(&[]), "idle for 2h", "a lane with no record");
+        let idle = lane(&[
+            keyed("session-a", stretch(SegmentActivity::Idle, 130, None)),
+            keyed("session-b", stretch(SegmentActivity::Idle, 60, None)),
+        ]);
+        assert_eq!(idle, "idle for 2h");
+    }
+
+    #[test]
+    fn lane_caption_starts_with_since_when_the_record_starts_in_the_window() {
+        let caption = lane(&[
+            keyed("session-a", gap(130, 90)),
+            keyed("session-a", work(60, Some(14))),
+            keyed("session-b", gap(130, 60)),
+            keyed("session-b", work(50, Some(40))),
+        ]);
+        let start = ago(90).with_timezone(&Local).format("%H:%M");
+        assert_eq!(
+            caption,
+            format!("since {start} · busy 46m of 2h"),
+            "the earliest start"
+        );
+
+        let covered = lane(&[
+            keyed("session-a", gap(130, 90)),
+            keyed("session-a", work(60, Some(14))),
+            keyed("session-b", work(100, Some(90))),
+        ]);
+        assert_eq!(
+            covered, "busy 56m of 2h",
+            "a key with no gap in its record leaves out since"
+        );
     }
 
     #[test]

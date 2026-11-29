@@ -26,6 +26,7 @@ mod ui_commit;
 mod ui_connections;
 mod ui_container_menu;
 mod ui_dashboard;
+mod ui_dashboard_lanes;
 mod ui_delete_worktree;
 mod ui_device_pairing;
 mod ui_diff_tab;

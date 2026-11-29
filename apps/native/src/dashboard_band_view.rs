@@ -2,10 +2,10 @@
 //! the user, each with its ask block, washed in the asking colour while any
 //! wait exists and calm with none.
 //!
-//! By repo has no home yet, so nothing in the product draws the band: RT-501
-//! mounts it, and the specs switch it on for the root view through
-//! [`enable_band_probe`]. The column's texts and numbers come from
-//! `dashboard`; this file only lays them out.
+//! The column draws above the Dashboard's By repo lanes; the specs can also
+//! switch it on over the root view through [`enable_band_probe`]. The
+//! column's texts and numbers come from `dashboard`; this file only lays
+//! them out.
 
 use std::cell::Cell;
 
@@ -46,12 +46,25 @@ fn band_probe_on() -> bool {
 }
 
 impl RootView {
-    /// The band over the root view while a spec has switched the probe on;
-    /// nothing draws it in the product until RT-501 mounts it.
+    /// The band over the root view while a spec has switched the probe on.
     pub(crate) fn dashboard_band_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !band_probe_on() {
             return None;
         }
+        Some(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .child(self.dashboard_need_you(cx))
+                .into_any_element(),
+        )
+    }
+
+    /// The band's Need you column over the sessions waiting now, longest
+    /// wait first; the By repo lanes draw it above them.
+    pub(crate) fn dashboard_need_you(&self, cx: &mut Context<Self>) -> AnyElement {
         let model = dashboard::model(&self.sidebar, &self.dashboard_facts.facts());
         let inputs: Vec<RowInput<'_>> = model
             .waits()
@@ -74,15 +87,7 @@ impl RootView {
                 .session(id)
                 .is_some_and(|session| self.dashboard_answers.is_out_any_host(session))
         };
-        Some(
-            div()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .child(band(&waits.waits, &answers, cx))
-                .into_any_element(),
-        )
+        band(&waits.waits, &answers, cx).into_any_element()
     }
 }
 

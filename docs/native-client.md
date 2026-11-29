@@ -444,7 +444,7 @@ A follow tab (`TabContent::Follow { source, host }`, `follow_tab_view.rs`) follo
 
 A client has at most one Dashboard tab (`TabContent::Dashboard`, a non-grid tab like a viewer). The activity rail's Dashboard button sends `OpenDashboardTab` only when no Dashboard tab is listed and otherwise activates the listed one; the daemon answers `DashboardTabOpened`, names the tab "Dashboard" and adds it last. `RestoreTab` and `RestoreTabSnapshot` skip a Dashboard while another is listed (logged at info), and Undo of a closed Dashboard while one is open focuses the open one.
 
-The tab body draws one of two views, chosen by the header's `Compact | By status` toggle and saved per client in `native-ui.json` `dashboard.view` (default `compact`; a file without the key loads as compact): Compact (`dashboard_compact.rs` the model, `dashboard_compact_view.rs` the drawing) and By status (`dashboard_view.rs`). By repo is designed in `docs/plans/dashboard.md` and not built.
+The tab body draws one of two views, chosen by the header's `Compact | By status` toggle and saved per client in `native-ui.json` `dashboard.view` (default `compact`; a file without the key loads as compact): Compact (`dashboard_compact.rs` the model, `dashboard_compact_view.rs` the drawing) and By status (`dashboard_view.rs`). By repo (`dashboard_lanes.rs` the model, `dashboard_lanes_view.rs` the drawing) is built and reached only through `enable_lanes_probe()` until the toggle offers it (DB.25 in `docs/plans/dashboard.md`).
 
 Above either view sit a header strip (its `issues Done` figure is drawn only once the issue cache has synced) and a queue strip. In a narrow view the header drops its day figures first, then clips the pills, so the toggle stays visible. The toggle is one keyboard stop: held Enter or Space on it does nothing, and Escape on it clears the armed one-click actions.
 
@@ -548,7 +548,7 @@ Inside a group the line follows the displayed order and the drop moves the dragg
 
 ## Dashboard
 
-The tab's opening, views, rows and drawer are under "Tab layouts"; its settings page is Settings › Dashboard, and its toast wording is under "The app's own toasts". What the daemon sends it is in `docs/architecture.md` (the Dashboard rows of the Task index) and `docs/plans/dashboard.md`, whose unbuilt parts (By repo with its repo lanes, gate holds, the By repo/By status toggle) stay designs.
+The tab's opening, views, rows and drawer are under "Tab layouts"; its settings page is Settings › Dashboard, and its toast wording is under "The app's own toasts". What the daemon sends it is in `docs/architecture.md` (the Dashboard rows of the Task index) and `docs/plans/dashboard.md`, whose unbuilt parts (gate holds, the By repo toggle choice) stay designs.
 
 - **Activity tracks**: a By status row draws a thin two-hour bar (`activity_track.rs` the model, `dashboard_view.rs` the drawing) from `DaemonMessage::ActivityTracks`: working, asking, idle and finished runs, and a hatched gap where the daemon kept no record. The daemon builds it from the status-change logs (`activity/` in `docs/on-disk.md`); a dispatch run draws in its linked session's lane and nests under that session's row.
 - **Drawer**: the recent-work block of a drawer also carries the branch's pull request as one line (`PR #118 · checks passed`, or merged, closed), from `RecentWork.pull_request` (`dashboard_rows.rs`).

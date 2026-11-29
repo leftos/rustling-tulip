@@ -12,7 +12,9 @@
 //! menus), `source-control`, `diff`, `settings`, `spawn` (the spawn dialog with its
 //! Target dropdown open), `viewer` (a viewer tab
 //! over a small Rust file, scrolled to a line) and `viewer-md` (a viewer tab
-//! over a Markdown file, rendered), `dashboard`, `connections` (the host
+//! over a Markdown file, rendered), `dashboard`, `dashboard-repo` (the
+//! Dashboard's By repo lanes over the same sessions, a dispatch run's bar in
+//! its chart), `connections` (the host
 //! picker with a saved tailnet host and a saved SSH host),
 //! `connections-ssh` (its add form switched to SSH, filled in, after a
 //! passing Test connection) and `connections-scan-error` (the host picker
@@ -371,6 +373,9 @@ fn main() -> Result<()> {
         .init();
     let shot = Shot::from_args(std::env::args().skip(1))?;
     shot.prepare()?;
+    if shot.view == View::DashboardRepo {
+        rustling_tulip_native::enable_lanes_probe();
+    }
     let outcome: Rc<RefCell<Option<Result<()>>>> = Rc::new(RefCell::new(None));
     let slot = Rc::clone(&outcome);
     gpui_platform::application()
@@ -402,6 +407,7 @@ enum View {
     ViewerMd,
     Dashboard,
     DashboardCompact,
+    DashboardRepo,
     Connections,
     ConnectionsSsh,
     ConnectionsScanError,
@@ -472,7 +478,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 80] = [
+    const ALL: [Self; 81] = [
         Self::Main,
         Self::MainCompact,
         Self::MainNarrow,
@@ -486,6 +492,7 @@ impl View {
         Self::ViewerMd,
         Self::Dashboard,
         Self::DashboardCompact,
+        Self::DashboardRepo,
         Self::Connections,
         Self::ConnectionsSsh,
         Self::ConnectionsScanError,
@@ -660,6 +667,7 @@ impl View {
             Self::ViewerMd => "viewer-md",
             Self::Dashboard => "dashboard",
             Self::DashboardCompact => "dashboard-compact",
+            Self::DashboardRepo => "dashboard-repo",
             Self::Connections => "connections",
             Self::ConnectionsSsh => "connections-ssh",
             Self::ConnectionsScanError => "connections-scan-error",
@@ -771,7 +779,7 @@ impl View {
         match self {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
             Self::Toast => TOAST_WINDOW_SIZE,
-            Self::DashboardCompact => DASHBOARD_COMPACT_WINDOW_SIZE,
+            Self::DashboardCompact | Self::DashboardRepo => DASHBOARD_COMPACT_WINDOW_SIZE,
             Self::Summary => SUMMARY_WINDOW_SIZE,
             Self::Chat
             | Self::ChatCompact
@@ -944,7 +952,7 @@ impl View {
                         .viewer_tab(VIEWER_TAB)
                         .is_some_and(|tab| tab.load() == ViewerLoad::Loaded)
             }
-            Self::Dashboard | Self::DashboardCompact => {
+            Self::Dashboard | Self::DashboardCompact | Self::DashboardRepo => {
                 root.active_tab_id() == Some(DASHBOARD_TAB)
                     && root
                         .dashboard_view_rows()
@@ -1121,6 +1129,7 @@ impl Shot {
             | View::Jump
             | View::Dashboard
             | View::DashboardCompact
+            | View::DashboardRepo
             | View::Connections
             | View::ConnectionsSsh
             | View::ConnectionsScanError
@@ -2993,7 +3002,7 @@ fn drive(
         }
         View::SpawnHosts => press("ctrl-shift-n", window, cx),
         View::Jump => press("ctrl-shift-p", window, cx),
-        View::Dashboard | View::DashboardCompact => {
+        View::Dashboard | View::DashboardCompact | View::DashboardRepo => {
             let y = (DASHBOARD_ITEM + 0.5) * RAIL_ITEM_HEIGHT;
             #[expect(
                 clippy::cast_possible_truncation,
@@ -3577,7 +3586,10 @@ impl Fixture {
         if matches!(view, View::PanesAccent | View::PanesAccentChosen) {
             rows.extend(accent_rows());
         }
-        if matches!(view, View::Dashboard | View::DashboardCompact) {
+        if matches!(
+            view,
+            View::Dashboard | View::DashboardCompact | View::DashboardRepo
+        ) {
             dashboard_rows(&mut rows);
         }
         if view == View::DashboardCompact {
@@ -3617,9 +3629,12 @@ impl Fixture {
             tabs.clear();
         }
         check_reply_shapes(now)?;
-        if matches!(view, View::Dashboard | View::DashboardCompact) {
+        if matches!(
+            view,
+            View::Dashboard | View::DashboardCompact | View::DashboardRepo
+        ) {
             dashboard_facts(now)?;
-            dashboard_tracks(now)?;
+            dashboard_tracks(now, view)?;
         }
         Ok(Self {
             repos,
@@ -4352,7 +4367,12 @@ fn issue_row() -> Row {
 fn shows_linear(view: View) -> bool {
     matches!(
         view,
-        View::Main | View::Dashboard | View::DashboardCompact | View::Subagents | View::Dispatch
+        View::Main
+            | View::Dashboard
+            | View::DashboardCompact
+            | View::DashboardRepo
+            | View::Subagents
+            | View::Dispatch
     )
 }
 
@@ -4766,7 +4786,10 @@ impl FakeDaemon {
     /// The Dashboard watch's replies. The phone's session page reads its
     /// session's context figure; the `chat` shot's s-petal already has one.
     fn watch_replies(&self) -> Result<Vec<DaemonMessage>> {
-        let mut replies = vec![dashboard_facts(self.now)?, dashboard_tracks(self.now)?];
+        let mut replies = vec![
+            dashboard_facts(self.now)?,
+            dashboard_tracks(self.now, self.view)?,
+        ];
         if self.view.is_phone() {
             replies.push(phone_session_facts()?);
         }
@@ -6296,8 +6319,9 @@ fn compact_rows(rows: &mut Vec<Row>) {
 }
 
 /// The tracks the `dashboard` shot's watch is sent, as of `now`: a working
-/// session in a gate after a restart gap, one that asks, and one idle.
-fn dashboard_tracks(now: DateTime<Utc>) -> Result<DaemonMessage> {
+/// session in a gate after a restart gap, one that asks, and one idle; the
+/// `dashboard-repo` shot's also holds the working session's dispatch run.
+fn dashboard_tracks(now: DateTime<Utc>, view: View) -> Result<DaemonMessage> {
     let ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
     let stretch = |session: &str, activity: &str, from: i64, to: Option<i64>| {
         json!({
@@ -6311,7 +6335,7 @@ fn dashboard_tracks(now: DateTime<Utc>) -> Result<DaemonMessage> {
             "label": session, "from": ago(from), "to": to.map(ago),
         })
     };
-    parse_message(json!({
+    let mut message = parse_message(json!({
         "type": "activity_tracks",
         "now": now,
         "hours": 2,
@@ -6330,7 +6354,21 @@ fn dashboard_tracks(now: DateTime<Utc>) -> Result<DaemonMessage> {
             stretch("s-metar", "working", 60, Some(15)),
             stretch("s-metar", "idle", 15, None),
         ],
-    }))
+    }))?;
+    if view == View::DashboardRepo
+        && let DaemonMessage::ActivityTracks { segments, .. } = &mut message
+    {
+        segments.push(parse_segment(json!({
+            "repo": "tulip", "key": "dispatch-d1", "kind": "dispatch", "label": "d1",
+            "activity": "working", "from": ago(9), "to": null,
+        }))?);
+    }
+    Ok(message)
+}
+
+/// One wire segment of an activity track.
+fn parse_segment(value: serde_json::Value) -> Result<protocol::ActivitySegment> {
+    serde_json::from_value(value).context("the shot's activity segment")
 }
 
 /// The facts the `dashboard` shot's watch is sent, as of `now`: the

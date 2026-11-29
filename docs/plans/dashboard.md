@@ -2,7 +2,7 @@
 
 Design for RT-28 (Wave 9): one view of every live agent session, so the user learns what each one is doing, what it has done and what it waits on without opening its terminal. It absorbs ops-tower's Dashboard and Agents views (`X:\dev\ops-tower`, `docs/dashboard.md` and `docs/agents-transcripts.md`) and is fed by a summarizer service in the daemon.
 
-Mocks (approved): [canvases/dashboard/index.html](./canvases/dashboard/index.html), lane A ("Dense rows"), the By status view; [canvases/ops-tower-absorb/ot-dashboard-additions/index.html](./canvases/ops-tower-absorb/ot-dashboard-additions/index.html), lane B ("By repo lane, with Next up"), the default view.
+Mocks (approved): [canvases/dashboard/index.html](./canvases/dashboard/index.html), lane A ("Dense rows"), the By status view; [canvases/ops-tower-absorb/ot-dashboard-additions/index.html](./canvases/ops-tower-absorb/ot-dashboard-additions/index.html), lane B ("By repo lane, with Next up"), the By repo view (its Next up is dropped, RT-2284).
 
 Their screenshots rebuild from [canvases/dashboard/RECIPE.md](./canvases/dashboard/RECIPE.md) and [canvases/ops-tower-absorb/RECIPE.md](./canvases/ops-tower-absorb/RECIPE.md). Evidence: [spikes/waiting-alerts.md](../spikes/waiting-alerts.md) (the summarizer prompt), [spikes/local-summarizer.md](../spikes/local-summarizer.md) (RT-27, the provider). Status source: [hook-status.md](./hook-status.md).
 
@@ -24,24 +24,24 @@ With many sessions open, the user has no single place that answers "what is ever
 
 Settled (owner ruling, 2026-10-28), from the ops-tower absorption mocks (RT-464, [canvases/ops-tower-absorb/RECIPE.md](./canvases/ops-tower-absorb/RECIPE.md)):
 
-- **Default layout, by repo lane**: the Dashboard's default layout is by repo lane, ops-tower's home, lane B of [canvases/ops-tower-absorb/ot-dashboard-additions/index.html](./canvases/ops-tower-absorb/ot-dashboard-additions/index.html).
+- **By repo lane**: the owner's chosen default layout (a toggle choice once DB.25 lands; Compact is the default today), by repo lane, ops-tower's home, lane B of [canvases/ops-tower-absorb/ot-dashboard-additions/index.html](./canvases/ops-tower-absorb/ot-dashboard-additions/index.html).
 
-  A need-you band on top (the waits with their asks, an accounts card, Linear Questions counted by repo), then one lane per repo: a small chart of thin two-hour bars per session or dispatch with gate ticks and a caption ("busy 1h 48m of 2h · gate held now"), the sessions with subagents on the left, that repo's Questions and Next up (three To-do issues and "+N more") on the right.
+  A need-you band on top (the waits with their asks, an accounts card, Linear Questions counted by repo), then one lane per repo: a small chart of thin two-hour bars per session or dispatch with gate ticks and a caption ("busy 1h 48m of 2h · gate held now"), and the sessions with subagents. The lanes carry no Questions, Next up, To-do counts or Open plan: the owner's 2026-11-28 ruling removed them (RT-2284).
 
-  Repos with no live agent sit in a "No live agent" table with "Show all lanes".
+  Repos and workspaces with no listed session sit in a "No live agent" table with "Show all lanes".
 - **Second view, by status**: lane A (by status, dense rows, as approved) stays as the header's second view.
 - **Two-hour activity track**: in. It needs a per-session status-change log that survives a daemon restart, or shows a hatched "no record before HH:MM · the daemon restarted" stretch; dispatch rows read from the dispatch run folder (RT-31).
 
 Out of this design's scope, each with its own design; the Dashboard consumes what they publish, and each DB step names the dependency:
 
-- **Plan tab** (board and daily briefing): a Plan tab from a new rail icon (owner); RT-56, mock [canvases/ops-tower-absorb/ot-plan-board/index.html](./canvases/ops-tower-absorb/ot-plan-board/index.html). The lanes' Questions and Next up and the "No live agent" table read its board.
+- **Plan tab** (board and daily briefing): a Plan tab from a new rail icon (owner); RT-56, mock [canvases/ops-tower-absorb/ot-plan-board/index.html](./canvases/ops-tower-absorb/ot-plan-board/index.html). The lanes and the "No live agent" table do not read its board (RT-2284).
 - **Gates**: a rail view plus a footer strip (owner); RT-55, [native-client.md](../native-client.md) "Gates". Gate ticks and gate rows read its reader.
 - **Accounts**: a footer chip and popover plus Settings → Accounts (owner); RT-39 and RT-66, [architecture.md](../architecture.md) "Claude accounts". The accounts card reads its fleet verdict.
 - **Costs**: ops-tower's subscription-share model plus a Costs tab (owner); no issue yet, mock [canvases/ops-tower-absorb/ot-costs/index.html](./canvases/ops-tower-absorb/ot-costs/index.html). The header's Today figure is the API-equivalent sum below until the Costs tab ships (RT-479); then it shows the subscription share with API prices muted beside it, and a click opens the Costs tab, as the costs mock's lane A draws it.
 
 ## Layout
 
-Three views of the same sessions, switched by the header's toggle: **Compact** (the default, see "Compact" below), **By repo** (the additions mock's `laneB()`, `bandB()` and `laneRepo()`) and **By status** (the Dashboard mock's lane A, `laneA()`, with the additions mock's `Last 2 h` column).
+Three views of the same sessions, switched by the header's toggle: **Compact** (the default, see "Compact" below), **By repo** (the additions mock's `laneB()`, `bandB()` and `laneRepo()`; drawn, and reached only through `enable_lanes_probe()` until DB.25 adds the toggle choice) and **By status** (the Dashboard mock's lane A, `laneA()`, with the additions mock's `Last 2 h` column).
 
 The Dashboard mock's sample data (`const S`) is a plausible 14:32 with eight sessions in three repos; the additions mock adds the tracks (`const T`), Questions, Next up and accounts, and its state tabs show the quiet and trouble states.
 
@@ -82,14 +82,13 @@ The rail button's and the tab's badge, and the `need you` pill, count the waitin
 
 When nothing waits, the accounts last and no Question is open, the band is calm (no wash).
 
-**Lanes**: a `Lanes · N with a live agent` heading with the track legend (working, asking, idle, finished, gate hold) and `Show all lanes`, then one lane (`.lane`) per repo or workspace with a listed session, in sidebar order:
+**Lanes**: a `Lanes · N with a live agent` heading with the track legend (working, asking, idle, finished, gate hold) and `Show all lanes`, then one lane (`.lane`) per repo or workspace with a listed session, in the sidebar's sort:
 
-- **Lane head**: the repo's swatch and name, `N live · M sessions`; the **activity track** chart: one thin two-hour bar per session (labelled by its issue key, else its label) and per dispatch run (labelled by its title, in lilac), over an axis from two hours ago to `now`; the caption; and `Open plan` (the Plan tab on this repo).
-- **Caption**: `busy <span> of 2h` (the union of the lane's working stretches), then `gate held now` or `last gate <age> ago`; `since HH:MM` first when the record starts inside the window; `idle for 2h` when nothing ran.
-- **Left, sessions**: one row per session (`.brow`): glyph; label and branch; the Linear issue line and title; the state word, its age and stuck flags over the now line (a waiting session's reads `Answer in Need you above`); context; run and last activity; cost. A working session's agent tree nests under it (subagents, dispatch runs tagged `dispatch`, background shells, gates), as in By status.
-- **Right, Questions and Next up**: the repo's Questions (issue key, the waiting note, age) on the asking wash, then `Next up · N in To do`: the first three To-do issues in board order (key, priority, title) and `+N more · Open plan`, from the Plan tab's board.
+- **Lane head**: the repo's swatch and name, `N live · M sessions`; the **activity track** chart: one thin two-hour bar per session (labelled by its issue key, else its label) and per dispatch run (labelled by its title, in lilac), over an axis from two hours ago to `now`; and the caption.
+- **Caption**: none until a bar of the lane has a recorded stretch; then `busy <span> of 2h` (the union of the lane's working stretches), then `gate held now` or `last gate <age> ago`; `since HH:MM` first when the record starts inside the window; `idle for 2h` when nothing ran.
+- **Sessions**: one row per session (`.brow`): glyph; label and branch; the Linear issue line and title; the state word, its age and stuck flags over the now line (a waiting session's reads `Answer in Need you above`); context; run and last activity; cost. A working session's agent tree nests under it (subagents, dispatch runs tagged `dispatch`, background shells, gates), as in By status.
 
-**No live agent**: a table of the repos with open To-do issues and no listed session: repo, its next issue (key and title), `N to do`, `N landed`, its Question count, `Open plan`. `Show all lanes` adds a faded lane for each of them above the table (ops-tower's OPS-179).
+**No live agent**: a table of the repos and workspaces with no listed session, one row each by name. `Show all lanes` adds a faded lane for each of them above the table (ops-tower's OPS-179).
 
 ### By status
 
@@ -219,7 +218,7 @@ What each field needs, and whether the tree has it today (paths at `main` b4b55b
 | Gate ticks | gate holds from the gate's journal, matched to a session by working folder (ops-tower's activity route) | built (`crates/daemon/src/dashboard/tracks.rs` `holds`) | DB.20 |
 | Dispatch rows | the dispatch run folder's live-run files and `stream.jsonl`, designed in [dispatch-follow.md](./dispatch-follow.md) (RT-31) | none | RT-31 (DF.1 to DF.5), then DB.21 |
 | Accounts card | the accounts feature's fleet verdict (when every account runs dry at the current pace, or that all are blocked now) | none | RT-39 and RT-66 ([architecture.md](../architecture.md) "Claude accounts"), then DB.23 |
-| Questions, Next up, No live agent | the Plan tab's board: blocked issues waiting on the owner, To-do issues in board order, per repo | none | RT-56, then DB.23, DB.24 |
+| Questions | the Plan tab's board: blocked issues waiting on the owner, per repo | none | RT-56, then DB.23 |
 
 ### The transcript activity reader
 
@@ -383,7 +382,7 @@ A typed DeepSeek key is stored in **Windows Credential Manager** through the sto
 
 `crates/protocol/src/lib.rs`. The summary types (`AlertKind`, `AlertTrigger`, `SummarySource`, `PendingAsk`, `SessionSummary`, `SessionSnapshot.summary`, `WaitingAlert`, `Attention.alert_id`, `RepoEntry.spoken_name`, `WorkspaceEntry.spoken_name`) landed with SA.1 (RT-444).
 
-The app is unreleased, so the changes below are made outright. The need-you band's accounts card and the lanes' Questions and Next up add no Dashboard message: they read what the accounts feature (RT-39) and the Plan tab (RT-56) already send every client.
+The app is unreleased, so the changes below are made outright. The need-you band's accounts card and Questions add no Dashboard message: they read what the accounts feature (RT-39) and the Plan tab (RT-56) already send every client.
 
 **Orchestrator decision (not an owner ruling):** removed (DB.1), as nothing without speech reads them: both `spoken_name` fields; `WaitingAlert`'s `prefix`, `speech`, `alert_id` and `trigger`; `Attention.alert_id`; `AlertTrigger`; `SessionSummary.pending` and `PendingAsk`, since the Dashboard reads `pending_input`, which carries the structured question.
 
@@ -434,7 +433,7 @@ ops-tower's Agents tab is the view this Dashboard absorbs (RT-67, from ops-tower
 - **Detail drawer (OPS-67)**: fetched on open, never on the poll; the prompt (2 KB cap), last actions, worktree changes and gate slot; stable row keys (`session:{id}`, `subagent:{agentId}`); an ended row's open drawer stays, marked ended. The drawer follows it.
 - **Need-you rail**: a pure reducer (`ui/rail.js` `needYou`) listing agent waits longest first; the need-you band, the queue strip and the Needs you group follow it through `needs_you::rows`. Its account item and Linear questions are the band's accounts card and Questions column, fed by RT-39 and RT-56.
 - **Lanes and the two-hour track (OPS-92, OPS-179)**: one lane per repo with a live agent, `Show all lanes` for the rest, and per-session bars from a transition log with gate holds as ticks; the By repo view follows them.
-- **No tab bar**: ops-tower's dashboard is its home page. Here the Dashboard is a tab (Q4), whose default view is ops-tower's home.
+- **No tab bar**: ops-tower's dashboard is its home page. Here the Dashboard is a tab (Q4), whose By repo view is ops-tower's home.
 
 ## Steps
 
@@ -515,13 +514,9 @@ Ids: **SA** for the summarizer service, **DB** for the Dashboard. Each names its
 
   Proof: specs that waits run longest first with working answer buttons, Questions never raise the badge, a dry fleet adds one and a later run-dry does not, and the calm state shows with nothing due. Waits on DB.11, DB.13, the accounts fleet verdict (RT-39 and RT-66, [architecture.md](../architecture.md) "Claude accounts") and the board's Questions (RT-56).
 
-  Need you column and calm state built, unmounted until DB.24; Accounts and Questions are RT-737.
-- [ ] DB.24 Draw the repo lanes, the default view.
-
-  `apps/native/src/dashboard_lanes.rs` (new, plain Rust: lanes in sidebar order, live and total counts, captions, the No live agent table, Show all lanes), `apps/native/src/dashboard_lanes_view.rs` (new: lane head with chart and caption, session rows with nested rows, Questions and Next up, the No live agent table), `apps/native/src/lib.rs` (mounted; `Open plan` opens the Plan tab), `apps/native/tests/ui/ui_dashboard.rs`, `apps/native/examples/shot.rs` (a `dashboard-repo` view).
-
-  Proof: specs that a repo with a listed session gets a lane, one without lands in the table, Show all lanes adds it faded, and Next up shows three issues and `+N more`; a `native-shot dashboard-repo` before and after. Waits on DB.22, DB.23, the board's Next up and To-do counts and the Plan tab (RT-56).
-- [ ] DB.25 Switch between By repo and By status, remembered per client. The toggle, `native-ui.json` `dashboard.view` and the Compact view are built as a two-way `Compact | By status` switch (`apps/native/src/dashboard_view.rs`, `apps/native/src/sidebar.rs`); what is left is the By repo choice: `apps/native/src/dashboard.rs` (the view), the toggle's third choice, `"repo"` as a saved value, `apps/native/src/lib.rs` (a By repo row click opens By status with that row's drawer), `apps/native/tests/ui/ui_dashboard.rs`.
+  Need you column and calm state built, drawn above the lanes only; Accounts and Questions are RT-737.
+- [x] DB.24 Draw the repo lanes. `apps/native/src/dashboard_lanes.rs` (lanes in the sidebar's sort, live and total counts, the No live agent table, Show all lanes), `apps/native/src/dashboard_lanes_view.rs` (lane head with chart and caption, session rows with nested rows, the No live agent table; `enable_lanes_probe()` turns the view on until DB.25), `apps/native/src/activity_track.rs` (the lane caption), `apps/native/src/dashboard_view.rs`, `apps/native/tests/ui/ui_dashboard_lanes.rs`, `apps/native/examples/shot.rs` (the `dashboard-repo` view). The lanes carry no Questions, Next up, To-do counts or Open plan (owner ruling 2026-11-28, RT-2284).
+- [ ] DB.25 Switch between By repo and By status, remembered per client. The toggle, `native-ui.json` `dashboard.view` and the Compact view are built as a two-way `Compact | By status` switch (`apps/native/src/dashboard_view.rs`, `apps/native/src/sidebar.rs`); what is left is the By repo choice: `apps/native/src/dashboard.rs` (the view), the toggle's third choice, `"repo"` as a saved value, `apps/native/src/lib.rs` (a By repo row click opens By status with that row's drawer; today it shows the session's pane), `apps/native/tests/ui/ui_dashboard.rs`.
 
   Proof: specs that the toggle offers By repo, picking it survives a reload of the UI state, and a lane row click lands on its drawer. Waits on DB.14, DB.24.
 - [ ] SA.11 Document the summarizer and the Dashboard.

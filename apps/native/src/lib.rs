@@ -50,6 +50,8 @@ mod dashboard_band_view;
 mod dashboard_compact;
 mod dashboard_compact_view;
 mod dashboard_facts;
+mod dashboard_lanes;
+mod dashboard_lanes_view;
 mod dashboard_rows;
 mod dashboard_tab;
 mod dashboard_view;
@@ -351,6 +353,10 @@ pub use crate::dashboard_band_view::enable_band_probe;
 pub use crate::dashboard_compact::{
     COMPACT_EMPTY_TEXT, ChipKind, CompactBlock, CompactChip, CompactRow, Tally,
 };
+pub use crate::dashboard_lanes::{
+    ANSWER_IN_NEED_YOU, Lane, LaneBar, Lanes, NO_LIVE_HEADING, NoLiveRow, SHOW_ALL_LANES,
+};
+pub use crate::dashboard_lanes_view::enable_lanes_probe;
 pub use crate::dashboard_rows::{
     AskBlock, AskBox, AskChoice, Columns as DashboardColumns, DrawerCells, DrawerLine,
     HeaderFigures, NestedRow, QueueChip, ReleaseFigure, RowCells,
@@ -1624,6 +1630,9 @@ pub struct RootView {
     dashboard_height: Option<f32>,
     /// The keyboard stop of the Dashboard's view toggle.
     dashboard_toggle_focus: FocusHandle,
+    /// Whether the By repo lanes show a faded lane for each container with
+    /// no listed session; not saved.
+    dashboard_lanes_all: bool,
     /// The tab active after the last tab change, so a diff or viewer tab
     /// takes the keyboard when it becomes active.
     last_active_tab: Option<String>,
@@ -2172,6 +2181,7 @@ impl RootView {
             dashboard_width: None,
             dashboard_height: None,
             dashboard_toggle_focus: cx.focus_handle(),
+            dashboard_lanes_all: false,
             last_active_tab: None,
             last_focused_session: None,
             pick_folder,

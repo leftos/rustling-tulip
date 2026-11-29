@@ -2420,7 +2420,7 @@ impl SidebarModel {
 
     /// The keys of every host's repo and workspace containers a live
     /// session counts for ([`active_container_keys`]).
-    fn active_keys(&self) -> HashSet<String> {
+    pub(crate) fn active_keys(&self) -> HashSet<String> {
         self.slices()
             .flat_map(|(host, slice)| {
                 active_container_keys(
