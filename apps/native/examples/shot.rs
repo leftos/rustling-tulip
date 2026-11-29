@@ -2270,6 +2270,7 @@ fn phone_linear_issues(now: DateTime<Utc>) -> DaemonMessage {
         releases: vec!["vNext".to_owned()],
         assignee: Some("Ada Lovelace".to_owned()),
         updated_at: Some(now - chrono::Duration::hours(3)),
+        completed_at: None,
         fetched_at: now,
         stale: false,
     };
@@ -4394,6 +4395,7 @@ fn shot_linear(now: DateTime<Utc>) -> [DaemonMessage; 2] {
         releases: vec!["vNext".to_owned()],
         assignee: None,
         updated_at: Some(now),
+        completed_at: None,
         fetched_at: now,
         stale: false,
     };

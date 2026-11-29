@@ -11,6 +11,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The Dashboard's two-hour track now marks when each session's gate runs held a slot.
 - Opening a session's drawer on the Dashboard now lists its subagents, shells and gates under it, whatever the session is doing.
 - A Dashboard row now shows its Linear issue's state and title, finding the issue in the session's first prompt when its branch names none.
+- The Dashboard header now counts the day's issues Done, and a session's drawer lists the issue it finished.
 
 ### Fixed
 

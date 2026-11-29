@@ -10,7 +10,8 @@
 //! figures, because what it spent unseen is unknown.
 //!
 //! The commits are a set of shas per day, so a commit two sessions' worktrees
-//! both contain counts once.
+//! both contain counts once; the issues Done are a set of identifiers per day
+//! the same way.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -42,7 +43,8 @@ struct Days {
     days: BTreeMap<NaiveDate, Day>,
 }
 
-/// One local calendar day: what its sessions spent and the commits it saw.
+/// One local calendar day: what its sessions spent, the commits it saw and
+/// the issues its sessions finished.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Day {
     #[serde(default)]
@@ -50,6 +52,10 @@ struct Day {
     /// Every commit sha a listed session's worktree showed today.
     #[serde(default)]
     commits: BTreeSet<String>,
+    /// Every issue identifier a listed session finished today; one recorded
+    /// stays, whatever its state does later.
+    #[serde(default)]
+    issues_done: BTreeSet<String>,
 }
 
 /// One session's figures on one day: what it holds now and the base it
@@ -221,6 +227,30 @@ impl Ledger {
         changed
     }
 
+    /// Add `identifiers` to `today`'s issues Done. Answers whether any was
+    /// new.
+    pub(crate) fn record_issues_done(
+        &mut self,
+        today: NaiveDate,
+        identifiers: impl IntoIterator<Item = String>,
+    ) -> bool {
+        let day = self.days.days.entry(today).or_default();
+        let mut changed = false;
+        for identifier in identifiers {
+            changed |= day.issues_done.insert(identifier);
+        }
+        self.dirty |= changed;
+        changed
+    }
+
+    /// Whether `identifier` is among `today`'s issues Done.
+    pub(crate) fn has_issue_done(&self, today: NaiveDate, identifier: &str) -> bool {
+        self.days
+            .days
+            .get(&today)
+            .is_some_and(|day| day.issues_done.contains(identifier))
+    }
+
     /// Log `folder`'s failed commit read at warn, once per failure text.
     pub(crate) fn record_failure(&mut self, folder: &Path, error: &str) {
         if self.failures.get(folder).is_some_and(|last| last == error) {
@@ -235,7 +265,7 @@ impl Ledger {
     }
 
     /// `today`'s totals: its sessions' figures after each one's base, and how
-    /// many commits it saw.
+    /// many commits it saw and issues its sessions finished.
     #[must_use]
     pub(crate) fn totals(&self, today: NaiveDate) -> DayTotals {
         let Some(day) = self.days.days.get(&today) else {
@@ -253,7 +283,7 @@ impl Ledger {
                 .map(|session| session.spent_tokens())
                 .sum(),
             commits: u32::try_from(day.commits.len()).unwrap_or(u32::MAX),
-            issues_done: 0,
+            issues_done: u32::try_from(day.issues_done.len()).unwrap_or(u32::MAX),
             releases: Vec::new(),
         }
     }
@@ -265,6 +295,21 @@ impl Ledger {
         if !self.writable || !self.write_due(today, now) {
             return None;
         }
+        self.take_bytes(today, now)
+    }
+
+    /// The file's bytes when the day records changed since the last write,
+    /// whatever the interval, marking the write made at `now` on `today`.
+    pub(crate) fn take_dirty_write(&mut self, today: NaiveDate, now: Instant) -> Option<Vec<u8>> {
+        if !self.writable || !self.dirty {
+            return None;
+        }
+        self.take_bytes(today, now)
+    }
+
+    /// The pruned records' bytes, marking the write made at `now` on
+    /// `today`; `None`, and still due, when they do not serialize.
+    fn take_bytes(&mut self, today: NaiveDate, now: Instant) -> Option<Vec<u8>> {
         prune(&mut self.days, today);
         let bytes = match serde_json::to_vec_pretty(&self.days) {
             Ok(bytes) => bytes,
@@ -544,6 +589,8 @@ mod tests {
         let kept = day("2026-09-30");
         ledger.note(too_old, &seen("s1", noon("2026-09-28"), 10, 0.1));
         ledger.note(kept, &seen("s2", noon("2026-09-30"), 20, 0.2));
+        ledger.record_issues_done(too_old, ["RT-1".to_owned()]);
+        ledger.record_issues_done(kept, ["RT-2".to_owned()]);
         let now = Instant::now();
         let bytes = ledger
             .take_write(today, now)
@@ -559,6 +606,91 @@ mod tests {
             !reopened.days.days.contains_key(&too_old),
             "a day older than 30 days is dropped"
         );
+        assert_eq!(
+            reopened.totals(kept).issues_done,
+            1,
+            "a kept day keeps its issues Done"
+        );
+    }
+
+    #[test]
+    fn an_issue_counts_once_and_only_rises() {
+        let scratch = ScratchDir::new("day-ledger-issues");
+        let mut ledger = ledger(&scratch, "2026-10-28");
+        let today = day("2026-10-28");
+
+        assert!(ledger.record_issues_done(today, ["RT-1".to_owned()]));
+        assert!(!ledger.record_issues_done(today, ["RT-1".to_owned()]));
+        assert!(!ledger.record_issues_done(today, Vec::new()));
+        assert_eq!(ledger.totals(today).issues_done, 1, "an issue counts once");
+
+        assert!(ledger.record_issues_done(today, ["RT-1".to_owned(), "RT-2".to_owned()]));
+        assert_eq!(ledger.totals(today).issues_done, 2);
+    }
+
+    #[test]
+    fn an_issue_done_by_an_ended_session_still_counts() {
+        let scratch = ScratchDir::new("day-ledger-issues-ended");
+        let path = scratch.path().join("day-ledger.json");
+        let mut ledger = Ledger::open(path.clone(), noon("2026-10-28"));
+        let today = day("2026-10-28");
+
+        ledger.record_issues_done(today, ["RT-7".to_owned()]);
+        ledger.note(today, &seen("s1", noon("2026-10-28"), 0, 0.0));
+        assert_eq!(
+            ledger.totals(today).issues_done,
+            1,
+            "a pass that names no issue takes nothing away"
+        );
+        let bytes = ledger
+            .take_write(today, Instant::now())
+            .expect("the first write is due");
+        crate::atomic_file::write_atomic(&path, &bytes).expect("the ledger writes");
+
+        let reopened = Ledger::open(path, noon("2026-10-28"));
+        assert_eq!(
+            reopened.totals(today).issues_done,
+            1,
+            "the count survives a restart"
+        );
+    }
+
+    #[test]
+    fn a_new_local_date_starts_with_no_issues_done() {
+        let scratch = ScratchDir::new("day-ledger-issues-new-day");
+        let mut ledger = ledger(&scratch, "2026-10-28");
+        let first = day("2026-10-28");
+        let second = day("2026-10-29");
+
+        ledger.record_issues_done(first, ["RT-1".to_owned()]);
+
+        assert_eq!(ledger.totals(second).issues_done, 0);
+        assert_eq!(ledger.totals(first).issues_done, 1, "the first day is kept");
+    }
+
+    #[test]
+    fn an_old_day_ledger_without_issues_reads_as_none() {
+        let scratch = ScratchDir::new("day-ledger-old-shape");
+        let path = scratch.path().join("day-ledger.json");
+        std::fs::write(
+            &path,
+            br#"{"days":{"2026-10-28":{"sessions":{"s1":{"base_cost_usd":0.0,"base_tokens":0,"cost_usd":1.0,"tokens":100}},"commits":["a"]}}}"#,
+        )
+        .expect("seed an old ledger");
+        let today = day("2026-10-28");
+
+        let mut ledger = Ledger::open(path.clone(), noon("2026-10-28"));
+        let totals = ledger.totals(today);
+        assert_eq!(totals.issues_done, 0);
+        assert_eq!((totals.tokens, totals.commits), (100, 1), "the rest reads");
+        assert!(path.exists(), "an old file is read, not moved aside");
+
+        ledger.record_issues_done(today, ["RT-3".to_owned()]);
+        let bytes = ledger
+            .take_write(today, Instant::now())
+            .expect("the first write is due");
+        let text = String::from_utf8(bytes).expect("the ledger is UTF-8");
+        assert!(text.contains("\"issues_done\""), "{text}");
     }
 
     #[test]

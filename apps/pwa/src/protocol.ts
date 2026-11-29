@@ -6751,6 +6751,11 @@ export interface LinearIssue {
   assignee?: string | null;
   /** When the issue last changed in Linear. */
   updated_at?: string | null;
+  /**
+   * When Linear reports the issue completed; `None` while it is not, or
+   * when the copy predates the field.
+   */
+  completed_at?: string | null;
   /** When the daemon last fetched the issue. */
   fetched_at: string;
   /** The last refresh of the issue failed, so this is the cached copy. */

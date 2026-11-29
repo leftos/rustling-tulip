@@ -40,7 +40,7 @@ use crate::session::{SessionRecord, SessionRegistry};
 use crate::sync::lock;
 
 use self::gates::Placed;
-use self::linear::session_issue;
+use self::linear::{is_done, session_issue};
 use self::now::{NowInput, now_line, one_line, running_text, subagent_name};
 
 /// How often the facts are read while a Dashboard is watched.
@@ -121,6 +121,11 @@ struct State {
     /// Dashboard's share of the Linear refresh, whose copies give the sync
     /// age.
     live_issues: BTreeSet<String>,
+    /// The issues of the workspace's teams that listed sessions which ended
+    /// today name and that are not yet Done today: they stay in the Linear
+    /// refresh so a finish after the session's end still counts, but never
+    /// age the sync.
+    ended_issues: BTreeSet<String>,
 }
 
 /// A connection that watches a Dashboard.
@@ -238,6 +243,7 @@ impl Dashboard {
                     entries: BTreeMap::new(),
                     ledger: ledger::Ledger::open(ledger_path, Utc::now()),
                     live_issues: BTreeSet::new(),
+                    ended_issues: BTreeSet::new(),
                 }),
                 watcher_count: watch::Sender::new(0),
                 pass: tokio::sync::Mutex::new(()),
@@ -325,10 +331,26 @@ impl Dashboard {
     }
 
     /// Stop `connection` watching; a connection that was not is left alone.
+    /// The last watcher leaving writes the day ledger when it changed since
+    /// its last write, so a restart before the next interval loses nothing.
     pub(crate) fn unwatch(&self, connection: u64) {
-        let mut state = lock(&self.inner.state);
-        if state.watchers.remove(&connection).is_some() {
+        let write = {
+            let mut state = lock(&self.inner.state);
+            if state.watchers.remove(&connection).is_none() {
+                return;
+            }
             self.watchers_changed(&mut state);
+            if !state.watchers.is_empty() {
+                return;
+            }
+            let path = state.ledger.path().to_path_buf();
+            state
+                .ledger
+                .take_dirty_write(ledger::local_date(Utc::now()), Instant::now())
+                .map(|bytes| (path, bytes))
+        };
+        if let Some((path, bytes)) = write {
+            write_ledger(&path, &bytes);
         }
     }
 
@@ -374,6 +396,37 @@ impl Dashboard {
         started_at: DateTime<Utc>,
     ) -> RecentWork {
         work::recent_work(&self.inner.work, &self.inner.pr, members, started_at).await
+    }
+
+    /// The issues Done the drawer lists for `session_id`: its issue as last
+    /// named, when the copy the clients were last sent is Done for a session
+    /// started at `started_at`, with that copy's title. None while no
+    /// connection watches.
+    pub(crate) fn issues_done(
+        &self,
+        session_id: &str,
+        started_at: DateTime<Utc>,
+    ) -> Vec<protocol::WorkIssue> {
+        let issue = {
+            let state = lock(&self.inner.state);
+            state
+                .entries
+                .get(session_id)
+                .and_then(|entry| entry.facts.issue.clone())
+        };
+        let Some(issue) = issue else {
+            return Vec::new();
+        };
+        self.inner
+            .linear
+            .published_copies([issue.as_str()])
+            .into_iter()
+            .filter(|copy| is_done(copy, started_at))
+            .map(|copy| protocol::WorkIssue {
+                key: copy.identifier,
+                title: copy.title,
+            })
+            .collect()
     }
 
     /// One tick: read every listed session's transcript as of `now` and send
@@ -431,6 +484,7 @@ impl Dashboard {
         if state.watchers.is_empty() {
             state.entries.clear();
             state.live_issues.clear();
+            state.ended_issues.clear();
             self.inner.linear.set_dashboard_identifiers(BTreeSet::new());
         }
         let watchers = state.watchers.len();
@@ -477,9 +531,16 @@ impl Dashboard {
         // Set under the state lock, so a last watcher leaving meanwhile, which
         // empties the set, is never undone.
         state.live_issues = name_issues(&mut state, &listed, &team_keys);
-        self.inner
-            .linear
-            .set_dashboard_identifiers(state.live_issues.clone());
+        let today = ledger::local_date(now);
+        let done = done_issues(&state, &listed, &team_keys, &self.inner.linear, now);
+        state.ledger.record_issues_done(today, done);
+        state.ended_issues = ended_issues(&state, &listed, &team_keys, today);
+        let share = state
+            .live_issues
+            .union(&state.ended_issues)
+            .cloned()
+            .collect();
+        self.inner.linear.set_dashboard_identifiers(share);
         true
     }
 
@@ -595,20 +656,19 @@ impl Dashboard {
                 true
             });
             let path = ledger.path().to_path_buf();
-            let write = ledger
-                .take_write(today, Instant::now())
-                .map(|bytes| (path, bytes));
+            // With the last watcher gone, a changed ledger is written now
+            // rather than at an interval no later pass will reach.
+            let bytes = if watchers.is_empty() {
+                ledger.take_dirty_write(today, Instant::now())
+            } else {
+                ledger.take_write(today, Instant::now())
+            };
+            let write = bytes.map(|bytes| (path, bytes));
             self.watchers_changed(&mut state);
             write
         };
-        if let Some((path, bytes)) = write
-            && let Err(err) = crate::atomic_file::write_atomic(&path, &bytes)
-        {
-            warn!(
-                ?err,
-                path = %path.display(),
-                "dashboard: the day ledger did not write"
-            );
+        if let Some((path, bytes)) = write {
+            write_ledger(&path, &bytes);
         }
     }
 
@@ -926,6 +986,82 @@ fn apply_jobs(
             );
         }
     }
+}
+
+/// Write the day ledger's `bytes` to `path`, logging a failure at warn.
+fn write_ledger(path: &std::path::Path, bytes: &[u8]) {
+    if let Err(err) = crate::atomic_file::write_atomic(path, bytes) {
+        warn!(
+            ?err,
+            path = %path.display(),
+            "dashboard: the day ledger did not write"
+        );
+    }
+}
+
+/// The issue of one of `team_keys`' teams `session`'s facts last named.
+fn named_issue<'a>(state: &'a State, session: &Listed, team_keys: &[String]) -> Option<&'a str> {
+    let issue = state.entries.get(&session.id)?.facts.issue.as_deref()?;
+    of_a_team(issue, team_keys).then_some(issue)
+}
+
+/// The issues of `team_keys`' teams the listed sessions name, live or ended,
+/// whose copies the clients were last sent are Done for the session that
+/// names them: completed at or after the later of that session's start and
+/// local midnight starting `now`'s day, so an issue finished yesterday is not
+/// counted again today.
+fn done_issues(
+    state: &State,
+    listed: &[Listed],
+    team_keys: &[String],
+    linear: &LinearHub,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let named: BTreeSet<&str> = listed
+        .iter()
+        .filter_map(|session| named_issue(state, session, team_keys))
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let copies: HashMap<String, protocol::LinearIssue> = linear
+        .published_copies(named.iter().copied())
+        .into_iter()
+        .map(|copy| (copy.identifier.clone(), copy))
+        .collect();
+    let midnight = ledger::local_midnight_utc(ledger::local_date(now));
+    listed
+        .iter()
+        .filter_map(|session| {
+            let issue = named_issue(state, session, team_keys)?;
+            let copy = copies.get(issue)?;
+            is_done(copy, session.started_at.max(midnight)).then(|| issue.to_owned())
+        })
+        .collect()
+}
+
+/// The issues of `team_keys`' teams that listed sessions which ended, and
+/// started on `today`, name and that are not yet Done `today`. An issue
+/// leaves the set once recorded Done, once its session is no longer listed,
+/// and at local midnight.
+fn ended_issues(
+    state: &State,
+    listed: &[Listed],
+    team_keys: &[String],
+    today: chrono::NaiveDate,
+) -> BTreeSet<String> {
+    listed
+        .iter()
+        .filter(|session| {
+            matches!(
+                session.status,
+                SessionStatus::Stopped | SessionStatus::Error
+            ) && ledger::local_date(session.started_at) == today
+        })
+        .filter_map(|session| named_issue(state, session, team_keys))
+        .filter(|issue| !state.ledger.has_issue_done(today, issue))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Name each listed session's issue in its facts, from its branch, else from
@@ -1542,6 +1678,7 @@ mod tests {
             entries: BTreeMap::new(),
             ledger: ledger::Ledger::open(scratch.path().join("day-ledger.json"), at(0)),
             live_issues: BTreeSet::new(),
+            ended_issues: BTreeSet::new(),
         };
         let mut session = listed(SessionStatus::Idle);
         session.started_at = at(0) - Duration::days(3);

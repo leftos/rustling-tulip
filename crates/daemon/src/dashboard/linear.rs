@@ -5,6 +5,12 @@
 //! column without a Linear client: `rt-703`, `feat/rt-703-toast` and the like.
 //! A first prompt (`/nextup RT-443`) names one only through an identifier of
 //! one of the workspace's teams, so `UTF-8` in a prompt is never an issue.
+//!
+//! An issue counts as Done for a session once Linear reports it completed at
+//! or after the session started.
+
+use chrono::{DateTime, Utc};
+use protocol::{LinearIssue, LinearStateKind};
 
 /// Branch words that look like a key but never name an issue, lower-cased: the
 /// team list that would settle it needs a Linear client.
@@ -40,6 +46,16 @@ pub(crate) fn session_issue(
     team_keys: &[String],
 ) -> Option<String> {
     issue_from_branch(branch).or_else(|| issue_from_prompt(prompt?, team_keys))
+}
+
+/// Whether `copy` is an issue Done for a session that started at
+/// `started_at`: its state is a completed one and Linear reports it completed
+/// at or after that start. A copy without a completion time never is.
+pub(crate) fn is_done(copy: &LinearIssue, started_at: DateTime<Utc>) -> bool {
+    copy.state
+        .as_ref()
+        .is_some_and(|state| state.kind == LinearStateKind::Completed)
+        && copy.completed_at.is_some_and(|at| at >= started_at)
 }
 
 /// The first identifier of one of `team_keys`' teams in `prompt`; none with
@@ -103,10 +119,79 @@ fn ends_key(rest: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{issue_from_branch, session_issue};
+    use chrono::{DateTime, TimeDelta, Utc};
+    use protocol::{LinearIssue, LinearState, LinearStateKind};
+
+    use super::{is_done, issue_from_branch, session_issue};
 
     fn rt() -> Vec<String> {
         vec!["RT".to_owned()]
+    }
+
+    fn started() -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp(1_790_000_000, 0).unwrap_or_default()
+    }
+
+    /// A copy of RT-5 in a state of `kind`, completed at `completed_at`.
+    fn copy(kind: LinearStateKind, completed_at: Option<DateTime<Utc>>) -> LinearIssue {
+        LinearIssue {
+            identifier: "RT-5".to_owned(),
+            title: "A title".to_owned(),
+            url: "https://linear.app/acme/issue/RT-5".to_owned(),
+            state: Some(LinearState {
+                name: "Done".to_owned(),
+                kind,
+                color: "#5e6ad2".to_owned(),
+            }),
+            priority: 0,
+            priority_label: String::new(),
+            project: None,
+            releases: Vec::new(),
+            assignee: None,
+            updated_at: None,
+            completed_at,
+            fetched_at: started(),
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn a_completed_issue_after_the_session_started_is_done() {
+        let later = started() + TimeDelta::minutes(30);
+        assert!(is_done(
+            &copy(LinearStateKind::Completed, Some(later)),
+            started()
+        ));
+        assert!(
+            is_done(
+                &copy(LinearStateKind::Completed, Some(started())),
+                started()
+            ),
+            "completed at the very start counts"
+        );
+    }
+
+    #[test]
+    fn one_completed_before_the_session_started_is_not() {
+        let earlier = started() - TimeDelta::minutes(1);
+        assert!(!is_done(
+            &copy(LinearStateKind::Completed, Some(earlier)),
+            started()
+        ));
+    }
+
+    #[test]
+    fn a_completed_copy_without_completed_at_is_not() {
+        assert!(!is_done(&copy(LinearStateKind::Completed, None), started()));
+    }
+
+    #[test]
+    fn a_copy_not_completed_is_not_done() {
+        let later = Some(started() + TimeDelta::minutes(30));
+        assert!(!is_done(&copy(LinearStateKind::Started, later), started()));
+        let mut stateless = copy(LinearStateKind::Completed, later);
+        stateless.state = None;
+        assert!(!is_done(&stateless, started()), "a copy with no state");
     }
 
     #[test]

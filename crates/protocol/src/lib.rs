@@ -8514,6 +8514,10 @@ pub struct LinearIssue {
     /// When the issue last changed in Linear.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
+    /// When Linear reports the issue completed; `None` while it is not, or
+    /// when the copy predates the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<DateTime<Utc>>,
     /// When the daemon last fetched the issue.
     pub fetched_at: DateTime<Utc>,
     /// The last refresh of the issue failed, so this is the cached copy.
@@ -19831,6 +19835,7 @@ mod tests {
                     releases: vec!["v0.9.0-alpha".to_string()],
                     assignee: Some("Sam".to_string()),
                     updated_at: Some(updated_at),
+                    completed_at: None,
                     fetched_at,
                     stale: false,
                 },
@@ -19845,6 +19850,7 @@ mod tests {
                     releases: Vec::new(),
                     assignee: None,
                     updated_at: None,
+                    completed_at: None,
                     fetched_at,
                     stale: false,
                 },
@@ -19885,6 +19891,45 @@ mod tests {
             }
             other => panic!("unexpected variant: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_linear_issue_without_completed_at_still_reads() {
+        let completed_at = "2026-11-17T12:30:00Z"
+            .parse::<DateTime<Utc>>()
+            .expect("a valid time");
+        let issue = LinearIssue {
+            identifier: "RT-7".to_string(),
+            title: "Done issue".to_string(),
+            url: "https://linear.app/leftos/issue/RT-7".to_string(),
+            state: None,
+            priority: 0,
+            priority_label: String::new(),
+            project: None,
+            releases: Vec::new(),
+            assignee: None,
+            updated_at: None,
+            completed_at: Some(completed_at),
+            fetched_at: completed_at,
+            stale: false,
+        };
+        let json = serde_json::to_string(&issue).expect("serialize");
+        assert!(
+            json.contains(r#""completed_at":"2026-11-17T12:30:00Z""#),
+            "{json}"
+        );
+        let back: LinearIssue = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, issue);
+
+        let old = r#"{"identifier":"RT-7","title":"Done issue","url":"https://linear.app/leftos/issue/RT-7","fetched_at":"2026-11-17T12:30:00Z"}"#;
+        let read: LinearIssue = serde_json::from_str(old).expect("an older copy reads");
+        assert_eq!(read.completed_at, None);
+        let without = serde_json::to_string(&LinearIssue {
+            completed_at: None,
+            ..issue
+        })
+        .expect("serialize");
+        assert!(!without.contains("completed_at"), "{without}");
     }
 
     #[test]

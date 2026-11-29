@@ -436,7 +436,8 @@ async fn session_detail(
         (record.members.clone(), record.started_at, lines)
     };
     let prompt = hub.dashboard.prompt(&session_id);
-    let work = hub.dashboard.recent_work(&members, started_at).await;
+    let mut work = hub.dashboard.recent_work(&members, started_at).await;
+    work.issues_done = hub.dashboard.issues_done(&session_id, started_at);
     DaemonMessage::SessionDetail {
         prompt,
         session_id,
@@ -900,6 +901,7 @@ mod tests {
         send(&hub, &c1, ON).await;
         let mut ended = member_record("s2", "conv2", "rt-43-y", NOT_A_REPO);
         ended.status = SessionStatus::Stopped;
+        ended.started_at = Utc::now() - chrono::TimeDelta::days(2);
         hub.sessions.insert(ended);
         hub.dashboard.tick(Utc::now()).await;
 
@@ -1093,6 +1095,244 @@ mod tests {
         assert!(
             drain(&mut other.rx).is_empty(),
             "a connection that never watched gets nothing"
+        );
+    }
+
+    /// Have `hub`'s Linear hub fetch `identifier` through `fake` as an issue
+    /// Linear reports completed at `completed_at`, and wait for its copy.
+    async fn cache_done_issue(
+        hub: &Hub,
+        fake: &Fake,
+        identifier: &str,
+        completed_at: chrono::DateTime<Utc>,
+    ) {
+        let mut events = hub.state_events.subscribe();
+        fake.push(Ok(serde_json::json!({
+            "data": { "i0": crate::linear::test_support::done_issue_json(identifier, completed_at) }
+        })));
+        hub.linear
+            .request(&[identifier.to_owned()], &hub.state_events)
+            .await;
+        let _ = next_issues(&mut events).await;
+    }
+
+    /// The issues Done of a `SessionDetail` reply; `None` for another reply.
+    fn done_in_detail(reply: DaemonMessage) -> Option<Vec<protocol::WorkIssue>> {
+        match reply {
+            DaemonMessage::SessionDetail { work, .. } => Some(work.issues_done),
+            _ => None,
+        }
+    }
+
+    /// The day totals a new watcher on `hub` is sent first.
+    async fn first_totals(hub: &Hub, id: u64) -> DayTotals {
+        let mut watcher = conn(id);
+        send(hub, &watcher, ON).await;
+        let totals = day_totals(&mut watcher);
+        totals.first().cloned().expect("a first DashboardFacts")
+    }
+
+    #[tokio::test]
+    async fn the_day_totals_count_a_sessions_done_issue() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-issues-done").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-5-x");
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-6-y");
+        let after = Utc::now() + chrono::TimeDelta::seconds(1);
+        cache_done_issue(&hub, &fake, "RT-5", after).await;
+        cache_done_issue(&hub, &fake, "RT-6", after - chrono::TimeDelta::hours(1)).await;
+
+        let totals = first_totals(&hub, 1).await;
+
+        assert_eq!(
+            totals.issues_done, 1,
+            "RT-5 completed after s1 started; RT-6 before s2 did"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopened_issue_stays_counted() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-issues-reopened").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-5-x");
+        cache_done_issue(
+            &hub,
+            &fake,
+            "RT-5",
+            Utc::now() + chrono::TimeDelta::seconds(1),
+        )
+        .await;
+        assert_eq!(first_totals(&hub, 1).await.issues_done, 1);
+
+        let mut events = hub.state_events.subscribe();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(120)).await;
+        fake.push(Ok(batch_reply(&["RT-5".to_owned()])));
+        hub.linear
+            .request(&["RT-5".to_owned()], &hub.state_events)
+            .await;
+        let reopened = next_issues(&mut events).await;
+        tokio::time::resume();
+        assert_eq!(reopened[0].completed_at, None, "the copy is reopened");
+        hub.dashboard.tick(Utc::now()).await;
+
+        assert_eq!(
+            first_totals(&hub, 2).await.issues_done,
+            1,
+            "the figure only rises"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_drawer_lists_a_done_issue_in_recent_work() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-drawer-done").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-5-x");
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-6-y");
+        let after = Utc::now() + chrono::TimeDelta::seconds(1);
+        cache_done_issue(&hub, &fake, "RT-5", after).await;
+        cache_done_issue(&hub, &fake, "RT-6", after - chrono::TimeDelta::hours(1)).await;
+        let mut c1 = conn(1);
+        send(&hub, &c1, ON).await;
+        let _ = drain(&mut c1.rx);
+
+        let reply = ask_detail(&hub, &mut c1, "s1").await;
+        assert_eq!(
+            done_in_detail(reply),
+            Some(vec![protocol::WorkIssue {
+                key: "RT-5".to_owned(),
+                title: "Title of RT-5".to_owned(),
+            }])
+        );
+
+        let reply = ask_detail(&hub, &mut c1, "s2").await;
+        assert_eq!(
+            done_in_detail(reply),
+            Some(Vec::new()),
+            "RT-6 completed before s2 started"
+        );
+    }
+
+    /// Have `hub`'s Linear hub fetch `identifier` again past its copy's
+    /// freshness, as an issue completed at `completed_at`.
+    async fn recache_done_issue(
+        hub: &Hub,
+        fake: &Fake,
+        identifier: &str,
+        completed_at: chrono::DateTime<Utc>,
+    ) {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(120)).await;
+        cache_done_issue(hub, fake, identifier, completed_at).await;
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn a_stopped_sessions_completed_issue_counts() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-stopped-done").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-5-x");
+        let mut c1 = conn(1);
+        send(&hub, &c1, ON).await;
+        let _ = drain(&mut c1.rx);
+        add_ended_session(&hub, &script, "s1", "conv1", "rt-5-x");
+        hub.dashboard.tick(Utc::now()).await;
+        cache_done_issue(
+            &hub,
+            &fake,
+            "RT-5",
+            Utc::now() + chrono::TimeDelta::seconds(1),
+        )
+        .await;
+
+        hub.dashboard.tick(Utc::now()).await;
+
+        let totals = day_totals(&mut c1);
+        assert_eq!(
+            totals.last().map(|totals| totals.issues_done),
+            Some(1),
+            "a copy published after the stop still counts: {totals:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_sessions_issue_stays_in_the_refresh_share_until_done() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-stopped-share").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-42-x");
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-43-y");
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+        add_ended_session(&hub, &script, "s1", "conv1", "rt-42-x");
+        hub.dashboard.tick(Utc::now()).await;
+
+        one_refresh(&hub, &fake, &["RT-42", "RT-43"]).await;
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-42", "RT-43"],
+            "a session stopped today keeps its issue asked for"
+        );
+
+        recache_done_issue(
+            &hub,
+            &fake,
+            "RT-42",
+            Utc::now() + chrono::TimeDelta::seconds(1),
+        )
+        .await;
+        hub.dashboard.tick(Utc::now()).await;
+        one_refresh(&hub, &fake, &["RT-43"]).await;
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-43"],
+            "once recorded Done, the stopped session's issue leaves the share"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sync_age_ignores_a_stopped_sessions_issue() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-sync-stopped").await;
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-1-a");
+        add_ended_session(&hub, &script, "s2", "conv2", "rt-2-b");
+        let mut events = hub.state_events.subscribe();
+        tokio::time::pause();
+        cache_issue(&hub, &fake, &mut events, "RT-2").await;
+        tokio::time::advance(Duration::from_secs(120)).await;
+        let live = cache_issue(&hub, &fake, &mut events, "RT-1").await;
+        tokio::time::resume();
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        assert_eq!(
+            synced_ages(&mut c1),
+            [Some(live)],
+            "the stopped session's issue is refreshed but does not age the sync"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_last_unwatch_writes_a_dirty_ledger() {
+        let (hub, _scratch, script, fake) = scripted_linear_hub("dash-unwatch-write").await;
+        let path = crate::paths::day_ledger_file(&hub.dirs);
+        add_session_on_branch(&hub, &script, "s1", "conv1", "rt-5-x");
+        let after = Utc::now() + chrono::TimeDelta::seconds(1);
+        cache_done_issue(&hub, &fake, "RT-5", after).await;
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+        let written = std::fs::read_to_string(&path).expect("the first pass writes the ledger");
+        assert!(written.contains("RT-5"), "{written}");
+
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-6-y");
+        cache_done_issue(&hub, &fake, "RT-6", after).await;
+        hub.dashboard.tick(Utc::now()).await;
+        let written = std::fs::read_to_string(&path).expect("the ledger reads");
+        assert!(
+            !written.contains("RT-6"),
+            "the next write waits for its interval: {written}"
+        );
+
+        send(&hub, &c1, OFF).await;
+
+        let written = std::fs::read_to_string(&path).expect("the ledger reads");
+        assert!(
+            written.contains("RT-6"),
+            "the last unwatch writes it: {written}"
         );
     }
 

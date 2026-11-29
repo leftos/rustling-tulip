@@ -470,6 +470,19 @@ impl LinearHub {
         crate::sync::lock(&self.dashboard).iter().cloned().collect()
     }
 
+    /// The copies of `identifiers` the clients were last sent, in the order
+    /// asked; an identifier with no copy is left out.
+    pub(crate) fn published_copies<'a>(
+        &self,
+        identifiers: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<protocol::LinearIssue> {
+        let published = crate::sync::lock(&self.published);
+        identifiers
+            .into_iter()
+            .filter_map(|identifier| published.issues.get(identifier).cloned())
+            .collect()
+    }
+
     /// The oldest fetch among the copies of `identifiers` the clients were
     /// last sent; `None` when none of them was sent, and while the switch is
     /// off, the daemon is off Linear or no key Linear accepts is in use, when

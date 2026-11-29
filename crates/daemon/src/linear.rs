@@ -43,7 +43,7 @@ const TEST_QUERY: &str = "query Test { teams { nodes { key } } organization { na
 /// The GraphQL error code Linear answers a refused API key with.
 const AUTHENTICATION_ERROR: &str = "AUTHENTICATION_ERROR";
 /// The fields one issue query asks for, for each issue.
-const ISSUE_FIELDS: &str = "identifier title url priority priorityLabel updatedAt \
+const ISSUE_FIELDS: &str = "identifier title url priority priorityLabel updatedAt completedAt \
      state { name type color } project { name } assignee { name } releases { nodes { name } }";
 /// The text before the workspace in a Linear issue URL.
 const URL_HOST: &str = "linear.app/";
@@ -473,6 +473,8 @@ struct IssueNode {
     #[serde(default)]
     updated_at: Option<DateTime<Utc>>,
     #[serde(default)]
+    completed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     state: Option<StateNode>,
     #[serde(default)]
     project: Option<Named>,
@@ -509,6 +511,7 @@ impl IssueNode {
                 .unwrap_or_default(),
             assignee: self.assignee.map(|assignee| assignee.name),
             updated_at: self.updated_at,
+            completed_at: self.completed_at,
             fetched_at: now,
             stale: false,
         }
@@ -930,6 +933,17 @@ pub(crate) mod test_support {
         })
     }
 
+    /// [`issue_json`] for an issue Linear reports completed at `completed_at`.
+    pub(crate) fn done_issue_json(
+        identifier: &str,
+        completed_at: chrono::DateTime<chrono::Utc>,
+    ) -> Value {
+        let mut issue = issue_json(identifier);
+        issue["state"] = json!({ "name": "Done", "type": "completed", "color": "#5e6ad2" });
+        issue["completedAt"] = json!(completed_at.to_rfc3339());
+        issue
+    }
+
     /// A reply holding each identifier under its alias, in order.
     pub(crate) fn batch_reply(identifiers: &[String]) -> Value {
         let data: serde_json::Map<String, Value> = identifiers
@@ -968,7 +982,7 @@ mod tests {
     use protocol::{LinearState, LinearStateKind};
     use serde_json::json;
 
-    use super::test_support::{Fake, batch_reply, issue_json, keyed};
+    use super::test_support::{Fake, batch_reply, done_issue_json, issue_json, keyed};
     use super::*;
 
     fn t0() -> DateTime<Utc> {
@@ -1000,6 +1014,7 @@ mod tests {
             releases: Vec::new(),
             assignee: None,
             updated_at: None,
+            completed_at: None,
             fetched_at,
             stale: false,
         }
@@ -1183,6 +1198,7 @@ mod tests {
                     .single()
                     .expect("a valid time"),
             ),
+            completed_at: None,
             fetched_at: t0(),
             stale: false,
         };
@@ -1198,6 +1214,51 @@ mod tests {
         assert_eq!(second.updated_at, None);
         assert_eq!(second.releases, Vec::<String>::new());
         assert_eq!(client.cache().get("RT-1"), Some(&full));
+    }
+
+    #[tokio::test]
+    async fn an_issue_parses_completed_at() {
+        let completed_at = Utc
+            .with_ymd_and_hms(2026, 11, 17, 11, 0, 0)
+            .single()
+            .expect("a valid time");
+        let fake = Fake::with(vec![Ok(
+            json!({ "data": { "i0": done_issue_json("RT-1", completed_at) } }),
+        )]);
+        let mut client = keyed(&fake);
+
+        let issues = client.fetch_issues(&ids(&["RT-1"]), t0()).await.issues;
+
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].completed_at, Some(completed_at));
+        assert_eq!(
+            issues[0].state.as_ref().map(|state| &state.kind),
+            Some(&LinearStateKind::Completed)
+        );
+        let query = fake.requests()[0]["query"]
+            .as_str()
+            .expect("the request carries a query")
+            .to_owned();
+        assert!(query.contains("completedAt"), "{query}");
+    }
+
+    #[tokio::test]
+    async fn an_issue_without_completed_at_reads_none() {
+        let mut cleared = issue_json("RT-2");
+        cleared["completedAt"] = Value::Null;
+        let fake = Fake::with(vec![Ok(
+            json!({ "data": { "i0": issue_json("RT-1"), "i1": cleared } }),
+        )]);
+        let mut client = keyed(&fake);
+
+        let issues = client
+            .fetch_issues(&ids(&["RT-1", "RT-2"]), t0())
+            .await
+            .issues;
+
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].completed_at, None, "a reply without the field");
+        assert_eq!(issues[1].completed_at, None, "a null field");
     }
 
     #[tokio::test]

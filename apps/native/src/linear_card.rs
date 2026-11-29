@@ -407,6 +407,7 @@ mod tests {
             releases: vec!["vNext".to_owned(), "v1".to_owned()],
             assignee: Some("Ada".to_owned()),
             updated_at: Some(now() - TimeDelta::minutes(12)),
+            completed_at: None,
             fetched_at: now() - TimeDelta::minutes(1),
             stale: false,
         }

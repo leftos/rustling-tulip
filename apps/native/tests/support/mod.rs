@@ -220,6 +220,7 @@ pub fn linear_issue(identifier: &str, title: &str) -> protocol::LinearIssue {
         releases: vec!["vNext".to_owned()],
         assignee: Some("Ada".to_owned()),
         updated_at: Some(now),
+        completed_at: None,
         fetched_at: now,
         stale: false,
     }

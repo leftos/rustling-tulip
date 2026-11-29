@@ -902,8 +902,8 @@ pub struct HeaderFigures {
     /// `8.6M`, the day's tokens.
     pub tokens: String,
     pub commits: u32,
-    /// How many issues the day closed; always `None` for now, since the
-    /// daemon does not count them yet, so the figure stays hidden.
+    /// How many issues the day's sessions finished; `None` while it is zero
+    /// and the issue cache never synced.
     pub issues_done: Option<u32>,
     pub releases: Vec<ReleaseFigure>,
     /// `Linear · 1m ago`, once the issue cache has synced.
@@ -932,9 +932,9 @@ pub(crate) fn header_figures(store: &FactsStore, now: DateTime<Utc>) -> Option<H
         cost: format_cost(Some(totals.cost_usd)),
         tokens: format_tokens(totals.tokens),
         commits: totals.commits,
-        // The daemon does not count the issues Done yet, so the figure stays
-        // hidden rather than showing a 0 it never measured.
-        issues_done: None,
+        // A count above zero was confirmed by Linear when it was recorded, so
+        // it shows after the last session naming its issues has gone.
+        issues_done: (synced.is_some() || totals.issues_done > 0).then_some(totals.issues_done),
         releases: totals
             .releases
             .iter()
@@ -2298,7 +2298,6 @@ mod tests {
             totals: protocol::DayTotals {
                 cost_usd: 1.5,
                 tokens: 1_000,
-                issues_done: 5,
                 ..protocol::DayTotals::default()
             },
             linear_synced_at: None,
@@ -2306,9 +2305,26 @@ mod tests {
         let unsynced = header_figures(&store, at(0)).expect("measured figures are known");
         assert_eq!(
             unsynced.issues_done, None,
-            "the issues figure waits for the first Linear sync"
+            "no count and no Linear sync: the issues figure stays hidden"
         );
         assert_eq!(unsynced.cost, "$1.50");
+
+        store.apply(&protocol::DaemonMessage::DashboardFacts {
+            facts: Vec::new(),
+            totals: protocol::DayTotals {
+                cost_usd: 1.5,
+                tokens: 1_000,
+                issues_done: 2,
+                ..protocol::DayTotals::default()
+            },
+            linear_synced_at: None,
+        });
+        let counted = header_figures(&store, at(0)).expect("measured figures are known");
+        assert_eq!(
+            counted.issues_done,
+            Some(2),
+            "a count Linear confirmed when it was recorded shows without a sync"
+        );
 
         store.apply(&protocol::DaemonMessage::DashboardFacts {
             facts: Vec::new(),
@@ -2330,8 +2346,8 @@ mod tests {
         assert_eq!(figures.tokens, "8.6M");
         assert_eq!(
             (figures.commits, figures.issues_done),
-            (14, None),
-            "the issues figure stays hidden until the daemon counts it"
+            (14, Some(5)),
+            "the issues figure shows once Linear has synced"
         );
         assert_eq!(figures.releases[0].name, "vNext");
         assert!((figures.releases[0].share - 0.5).abs() < 1e-9);
