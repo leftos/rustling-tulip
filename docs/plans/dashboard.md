@@ -49,7 +49,7 @@ The Dashboard mock's sample data (`const S`) is a plausible 14:32 with eight ses
 
 ### Header strip
 
-One band at the top of both views: the title, count pills (`N need you` in the asking colour, then working, idle, done), the day's figures (`Today $X API-equiv`, tokens, commits, issues Done), one progress bar per Linear release the listed sessions' issues belong to (`vNext 11/18`), the Linear sync age (`Linear · 1m ago`, in the danger colour with its age when Linear is unreachable) and the view toggle, the three-way `Compact | By repo | By status` (selectors `dashboard-view-compact`, `dashboard-view-by-repo` and `dashboard-view-by-status`). In a narrow view the day figures drop first, then the pills clip, so the toggle stays visible. The toggle is one keyboard stop: Tab reaches it while no field or other control holds the keyboard, Left and Right move one choice and stop at the ends, Enter and Space step to the next choice and wrap, each once per press (a held key does nothing), Tab leaves it, and Escape leaves it too and clears the armed one-click actions.
+One band at the top of both views: the title, count pills (`N need you` in the asking colour, then working, idle, done), the day's figures (`Today $X API-equiv`, tokens, commits, issues Done), one progress bar per Linear release the listed sessions' issues belong to (`vNext 11/18`), the Linear sync age (`Linear · 1m ago`, in the danger colour with its age when Linear is unreachable) and the view toggle, the three-way `Compact | By repo | By status` (selectors `dashboard-view-compact`, `dashboard-view-by-repo` and `dashboard-view-by-status`). In a narrow view the day figures drop first, then the pills drop out of sight one whole pill at a time (selector `dashboard-pills`), so the toggle stays visible and no pill shows cut off. The toggle is one keyboard stop: Tab reaches it while no field or other control holds the keyboard, Left and Right move one choice and stop at the ends, Enter and Space step to the next choice and wrap, each once per press (a held key does nothing), Tab leaves it, and Escape leaves it too and clears the armed one-click actions.
 
 The figures, release bars and sync age stay hidden while the day's totals are zero and the Linear sync time is unset; the issues Done figure is shown once Linear has synced or when it is above zero.
 
@@ -121,6 +121,8 @@ A sticky column header, then one group heading per group (`Needs you 2`), then o
 | Last 2 h (arrives with DB.22, not DB.12) | the session's activity track | its short caption |
 | Run · last | the runtime since the session started | time since its last activity |
 | Cost | the session's cost in dollars | its input tokens |
+
+As the view narrows the columns drop, so it never scrolls sideways: the two-hour track below 1620 px, Summary below 1470, Linear below 1270, the 10 min bars below 1120, Agents below 1020, Context below 850 and Cost below 760. By repo's lane rows drop Context and Cost at the same widths. A nested row's stuck flag is drawn whole, its task text giving up the room.
 
 A waiting row is washed in the asking colour with an asking stripe on its left edge.
 

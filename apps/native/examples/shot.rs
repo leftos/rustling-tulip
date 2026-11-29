@@ -14,7 +14,8 @@
 //! over a small Rust file, scrolled to a line) and `viewer-md` (a viewer tab
 //! over a Markdown file, rendered), `dashboard`, `dashboard-repo` (the
 //! Dashboard's By repo lanes over the same sessions, a dispatch run's bar in
-//! its chart), `connections` (the host
+//! its chart), `dashboard-repo-narrow` (the same lanes in the `main` view's
+//! window), `connections` (the host
 //! picker with a saved tailnet host and a saved SSH host),
 //! `connections-ssh` (its add form switched to SSH, filled in, after a
 //! passing Test connection) and `connections-scan-error` (the host picker
@@ -206,6 +207,9 @@ const DASHBOARD_WINDOW_SIZE: (u16, u16) = (2000, 900);
 const TOAST_WINDOW_SIZE: (u16, u16) = (420, 760);
 /// The `dashboard-compact` shot's window: the 1080p the view must fit.
 const DASHBOARD_COMPACT_WINDOW_SIZE: (u16, u16) = (1920, 1080);
+/// The `dashboard-repo-narrow` shot's window: the `main` view's width, tall
+/// enough that the lane rows show below the Need you column.
+const DASHBOARD_REPO_NARROW_WINDOW_SIZE: (u16, u16) = (1000, 1120);
 /// The `summary` shot's window: tall enough for the split's top pane to
 /// hold the pinned card, all three lines with one open, the strip and the
 /// composer.
@@ -405,6 +409,7 @@ enum View {
     Dashboard,
     DashboardCompact,
     DashboardRepo,
+    DashboardRepoNarrow,
     Connections,
     ConnectionsSsh,
     ConnectionsScanError,
@@ -475,7 +480,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 81] = [
+    const ALL: [Self; 82] = [
         Self::Main,
         Self::MainCompact,
         Self::MainNarrow,
@@ -490,6 +495,7 @@ impl View {
         Self::Dashboard,
         Self::DashboardCompact,
         Self::DashboardRepo,
+        Self::DashboardRepoNarrow,
         Self::Connections,
         Self::ConnectionsSsh,
         Self::ConnectionsScanError,
@@ -665,6 +671,7 @@ impl View {
             Self::Dashboard => "dashboard",
             Self::DashboardCompact => "dashboard-compact",
             Self::DashboardRepo => "dashboard-repo",
+            Self::DashboardRepoNarrow => "dashboard-repo-narrow",
             Self::Connections => "connections",
             Self::ConnectionsSsh => "connections-ssh",
             Self::ConnectionsScanError => "connections-scan-error",
@@ -779,6 +786,7 @@ impl View {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
             Self::Toast => TOAST_WINDOW_SIZE,
             Self::DashboardCompact | Self::DashboardRepo => DASHBOARD_COMPACT_WINDOW_SIZE,
+            Self::DashboardRepoNarrow => DASHBOARD_REPO_NARROW_WINDOW_SIZE,
             Self::Summary => SUMMARY_WINDOW_SIZE,
             Self::Chat
             | Self::ChatCompact
@@ -951,7 +959,10 @@ impl View {
                         .viewer_tab(VIEWER_TAB)
                         .is_some_and(|tab| tab.load() == ViewerLoad::Loaded)
             }
-            Self::Dashboard | Self::DashboardCompact | Self::DashboardRepo => {
+            Self::Dashboard
+            | Self::DashboardCompact
+            | Self::DashboardRepo
+            | Self::DashboardRepoNarrow => {
                 root.active_tab_id() == Some(DASHBOARD_TAB)
                     && root
                         .dashboard_view_rows()
@@ -1129,6 +1140,7 @@ impl Shot {
             | View::Dashboard
             | View::DashboardCompact
             | View::DashboardRepo
+            | View::DashboardRepoNarrow
             | View::Connections
             | View::ConnectionsSsh
             | View::ConnectionsScanError
@@ -1230,7 +1242,9 @@ impl Shot {
             View::MainCompact => compact_ui_state(),
             View::Dashboard => json!({ "dashboard": { "view": "by_status" } }),
             View::DashboardCompact => json!({ "dashboard": { "view": "compact" } }),
-            View::DashboardRepo => json!({ "dashboard": { "view": "repo" } }),
+            View::DashboardRepo | View::DashboardRepoNarrow => {
+                json!({ "dashboard": { "view": "repo" } })
+            }
             View::Connections | View::ConnectionsSsh | View::ConnectionsScanError => {
                 connections_ui_state()
             }
@@ -3014,7 +3028,10 @@ fn drive(
             });
             Ok(())
         }
-        View::Dashboard | View::DashboardCompact | View::DashboardRepo => {
+        View::Dashboard
+        | View::DashboardCompact
+        | View::DashboardRepo
+        | View::DashboardRepoNarrow => {
             let y = (DASHBOARD_ITEM + 0.5) * RAIL_ITEM_HEIGHT;
             #[expect(
                 clippy::cast_possible_truncation,
@@ -3600,7 +3617,10 @@ impl Fixture {
         }
         if matches!(
             view,
-            View::Dashboard | View::DashboardCompact | View::DashboardRepo
+            View::Dashboard
+                | View::DashboardCompact
+                | View::DashboardRepo
+                | View::DashboardRepoNarrow
         ) {
             dashboard_rows(&mut rows);
         }
@@ -3643,7 +3663,10 @@ impl Fixture {
         check_reply_shapes(now)?;
         if matches!(
             view,
-            View::Dashboard | View::DashboardCompact | View::DashboardRepo
+            View::Dashboard
+                | View::DashboardCompact
+                | View::DashboardRepo
+                | View::DashboardRepoNarrow
         ) {
             dashboard_facts(now)?;
             dashboard_tracks(now, view)?;
@@ -4383,6 +4406,7 @@ fn shows_linear(view: View) -> bool {
             | View::Dashboard
             | View::DashboardCompact
             | View::DashboardRepo
+            | View::DashboardRepoNarrow
             | View::Subagents
             | View::Dispatch
     )
@@ -6411,7 +6435,7 @@ fn dashboard_tracks(now: DateTime<Utc>, view: View) -> Result<DaemonMessage> {
             stretch("s-metar", "idle", 15, None),
         ],
     }))?;
-    if view == View::DashboardRepo
+    if matches!(view, View::DashboardRepo | View::DashboardRepoNarrow)
         && let DaemonMessage::ActivityTracks { segments, .. } = &mut message
     {
         segments.push(parse_segment(json!({

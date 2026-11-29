@@ -243,7 +243,7 @@ fn on_dashboard(sessions: Vec<SessionSnapshot>) -> Fixture {
 
 /// Widens the window so every column fits, then opens the Dashboard tab.
 fn open_dashboard(h: &mut Harness<'_>) {
-    h.cx.simulate_resize(size(px(1920.0), px(1200.0)));
+    h.cx.simulate_resize(size(px(2000.0), px(1200.0)));
     h.click_on("tab-d1");
     assert_eq!(
         h.root(|root, _| root.active_tab_id().map(str::to_owned)),
@@ -417,6 +417,8 @@ fn each_column_shows_its_field(cx: &mut TestAppContext) {
             activity: true,
             agents: true,
             track: true,
+            context: true,
+            cost: true,
         },
         "a wide view draws every column"
     );
@@ -1637,7 +1639,7 @@ fn long_stuck_flags_stay_inside_the_now_cell(cx: &mut TestAppContext) {
     show_dashboard(&mut h);
     // Narrow enough that the Context column is the one drawn right after
     // Now, so its left edge is the Now cell's own right boundary.
-    h.cx.simulate_resize(size(px(1000.0), px(1200.0)));
+    h.cx.simulate_resize(size(px(1200.0), px(1200.0)));
     assert!(
         !h.root(|root, _| root.dashboard_columns()).agents,
         "the Context column follows Now at this width"
@@ -1673,7 +1675,7 @@ fn narrow_views_drop_columns_in_order(cx: &mut TestAppContext) {
     show_dashboard(&mut h);
     let mut seen = Vec::new();
     for window in [
-        2600.0, 1800.0, 1600.0, 1450.0, 1350.0, 1250.0, 1100.0, 900.0,
+        2600.0, 1900.0, 1700.0, 1500.0, 1400.0, 1300.0, 1150.0, 1050.0, 900.0,
     ] {
         h.cx.simulate_resize(size(px(window), px(1200.0)));
         let width = h.bounds("dashboard-body").size.width / px(1.0);
@@ -1681,11 +1683,13 @@ fn narrow_views_drop_columns_in_order(cx: &mut TestAppContext) {
         assert_eq!(
             columns,
             DashboardColumns {
-                summary: width >= 1400.0,
-                linear: width >= 1200.0,
-                activity: width >= 1050.0,
-                agents: width >= 950.0,
-                track: width >= 1550.0,
+                summary: width >= 1470.0,
+                linear: width >= 1270.0,
+                activity: width >= 1120.0,
+                agents: width >= 1020.0,
+                track: width >= 1620.0,
+                context: width >= 850.0,
+                cost: width >= 760.0,
             },
             "a view {width} px wide"
         );
@@ -1696,9 +1700,135 @@ fn narrow_views_drop_columns_in_order(cx: &mut TestAppContext) {
         "the widest view shows every column"
     );
     assert!(
-        seen.last().is_some_and(|narrow| !narrow.agents),
+        seen.last()
+            .is_some_and(|narrow| !narrow.agents && !narrow.context && !narrow.cost),
         "the narrowest drops them all"
     );
+}
+
+#[gpui::test]
+fn header_pills_wrap_out_of_sight_whole(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    let selectors = [
+        "dashboard-pill-need-you",
+        "dashboard-pill-working",
+        "dashboard-pill-idle",
+        "dashboard-pill-done",
+    ];
+    h.cx.simulate_resize(size(px(984.0), px(601.0)));
+    let pills: Vec<_> = selectors
+        .iter()
+        .map(|selector| h.bounds(selector))
+        .collect();
+    let boxed = h.bounds("dashboard-pills");
+    assert_eq!(
+        boxed.size.height, pills[0].size.height,
+        "the pills box is one pill high"
+    );
+    for (selector, pill) in selectors.iter().zip(&pills) {
+        if pill.top() == pills[0].top() {
+            assert!(
+                pill.right() <= boxed.right(),
+                "{selector} ends at {} inside the box's right edge {}",
+                pill.right(),
+                boxed.right()
+            );
+        } else {
+            assert!(
+                pill.top() >= boxed.bottom(),
+                "{selector} at {} wraps below the box's bottom {}",
+                pill.top(),
+                boxed.bottom()
+            );
+        }
+    }
+    assert!(
+        pills.iter().any(|pill| pill.top() >= boxed.bottom()),
+        "a 984 px window wraps a pill out of sight"
+    );
+    h.cx.simulate_resize(size(px(2600.0), px(1200.0)));
+    for selector in selectors {
+        assert_eq!(
+            h.bounds(selector).top(),
+            h.bounds(selectors[0]).top(),
+            "{selector} shares the first pill's line in a wide window"
+        );
+    }
+    h.root_update(|root, _, cx| root.set_ui_text_size(4, cx));
+    let boxed = h.bounds("dashboard-pills");
+    for selector in selectors {
+        let pill = h.bounds(selector);
+        assert!(
+            pill.bottom() <= boxed.bottom(),
+            "at a larger text size {selector} ends at {}, below the box's bottom {}",
+            pill.bottom(),
+            boxed.bottom()
+        );
+    }
+}
+
+#[gpui::test]
+fn the_now_cell_keeps_room_at_every_width(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    for window in [
+        2600.0, 2000.0, 1800.0, 1600.0, 1450.0, 1300.0, 1150.0, 1000.0, 984.0, 900.0,
+    ] {
+        h.cx.simulate_resize(size(px(window), px(1200.0)));
+        let now = h.bounds("dashboard-row-w1-now").size.width / px(1.0);
+        assert!(
+            now >= 160.0,
+            "the now cell is {now} px wide in a {window} px window"
+        );
+    }
+}
+
+#[gpui::test]
+fn heads_line_up_with_their_cells_at_every_width(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(facts_message(vec![
+        facts("w1").agents(agent_tree()).build(),
+    ]));
+    let sub = "dashboard-sub-w1-subagent:1";
+    for window in [2600.0, 1300.0, 1150.0, 1000.0, 900.0, 840.0] {
+        h.cx.simulate_resize(size(px(window), px(1200.0)));
+        for (head, cell) in [
+            ("dashboard-col-context", "dashboard-ctx-w1"),
+            ("dashboard-col-run", "dashboard-row-w1-run"),
+            ("dashboard-col-cost", "dashboard-row-w1-cost"),
+        ] {
+            let head_drawn = drawn(&mut h, head);
+            assert_eq!(
+                head_drawn,
+                drawn(&mut h, cell),
+                "{head} is drawn exactly when {cell} is, in a {window} px window"
+            );
+            if head_drawn {
+                assert_eq!(
+                    h.bounds(head).left(),
+                    h.bounds(cell).left(),
+                    "{head} lines up with {cell} in a {window} px window"
+                );
+            }
+        }
+        assert_eq!(
+            h.bounds(&format!("{sub}-age")).right(),
+            h.bounds("dashboard-col-run").right(),
+            "the nested age ends with the Run head in a {window} px window"
+        );
+        if !h.root(|root, _| root.dashboard_columns()).context {
+            assert_eq!(
+                h.bounds(&format!("{sub}-task")).right(),
+                h.bounds("dashboard-row-w1-now").right(),
+                "the nested task ends where Now ends in a {window} px window"
+            );
+        }
+    }
 }
 
 /// A session waiting since `since` on `pending`, as the wire spells it.

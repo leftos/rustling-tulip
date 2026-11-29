@@ -157,6 +157,7 @@ The views:
 - `settings-claude`: Settings on Claude's page scrolled to its end, the end of Launch command and then Hooks.
 - `dashboard-compact`: the Dashboard's Compact view over scripted agents in several repos, a workspace and a folder, at 1920x1080, with This PC's Linear context so the RT-139 titles show their chips and the agent-tree chips their dot and identifier.
 - `dashboard-repo`: the Dashboard's By repo view (reached through the saved view, as the Dashboard's default) over scripted agents: the Need you column, lanes with their two-hour bars, captions and a dispatch run nested under the working session, and the No live agent table.
+- `dashboard-repo-narrow`: the `dashboard-repo` fixture 984 px wide inside a window tall enough to show the lane rows below Need you, where the Dashboard drops its Context and Cost columns and the header's count pills that do not fit.
 - `main-compact`: the sidebar's Compact leaves.
 - `main-narrow`: the tulip tab split three ways, its narrow pane headers collapsed to the ⋯ overflow button.
 - `settings-dashboard`: Settings on its Dashboard tab with a keyed provider, a stored key, some spend and a Test result.

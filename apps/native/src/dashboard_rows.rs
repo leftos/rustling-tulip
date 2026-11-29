@@ -1080,8 +1080,8 @@ fn chip_prompt(input: &RowInput<'_>) -> String {
 }
 
 /// The columns a view `view_width_px` wide shows: they drop in the order
-/// the two-hour track, Summary, Linear, the ten-minute bars, Agents as the
-/// view narrows, so the view never scrolls sideways.
+/// the two-hour track, Summary, Linear, the ten-minute bars, Agents,
+/// Context, Cost as the view narrows, so the view never scrolls sideways.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -1093,16 +1093,20 @@ pub struct Columns {
     pub activity: bool,
     pub agents: bool,
     pub track: bool,
+    pub context: bool,
+    pub cost: bool,
 }
 
 /// Which columns fit a view `view_width_px` wide.
 pub(crate) fn visible_columns(view_width_px: f32) -> Columns {
     Columns {
-        track: view_width_px >= 1550.0,
-        summary: view_width_px >= 1400.0,
-        linear: view_width_px >= 1200.0,
-        activity: view_width_px >= 1050.0,
-        agents: view_width_px >= 950.0,
+        track: view_width_px >= 1620.0,
+        summary: view_width_px >= 1470.0,
+        linear: view_width_px >= 1270.0,
+        activity: view_width_px >= 1120.0,
+        agents: view_width_px >= 1020.0,
+        context: view_width_px >= 850.0,
+        cost: view_width_px >= 760.0,
     }
 }
 
@@ -2313,7 +2317,7 @@ mod tests {
 
     #[test]
     fn columns_drop_in_order_as_the_view_narrows() {
-        let wide = visible_columns(1600.0);
+        let wide = visible_columns(1620.0);
         assert_eq!(
             wide,
             Columns {
@@ -2321,23 +2325,37 @@ mod tests {
                 linear: true,
                 activity: true,
                 agents: true,
-                track: true
+                track: true,
+                context: true,
+                cost: true
             }
         );
-        let trackless = visible_columns(1549.0);
+        let trackless = visible_columns(1619.0);
         assert!(!trackless.track);
         assert!(trackless.summary);
-        let narrow = visible_columns(1399.0);
+        assert!(visible_columns(1470.0).summary);
+        let narrow = visible_columns(1469.0);
         assert!(!narrow.track && !narrow.summary);
         assert!(narrow.linear && narrow.activity && narrow.agents);
-        let narrower = visible_columns(1199.0);
+        assert!(visible_columns(1270.0).linear);
+        let narrower = visible_columns(1269.0);
         assert!(!narrower.summary && !narrower.linear);
         assert!(narrower.activity && narrower.agents);
-        let tight = visible_columns(1049.0);
+        assert!(visible_columns(1120.0).activity);
+        let tight = visible_columns(1119.0);
         assert!(!tight.summary && !tight.linear && !tight.activity);
         assert!(tight.agents);
-        let minimal = visible_columns(900.0);
+        assert!(visible_columns(1020.0).agents);
+        let minimal = visible_columns(1019.0);
         assert!(!minimal.summary && !minimal.linear && !minimal.activity && !minimal.agents);
+        assert!(minimal.context && minimal.cost);
+        assert!(visible_columns(850.0).context);
+        let contextless = visible_columns(849.0);
+        assert!(!contextless.agents && !contextless.context);
+        assert!(contextless.cost);
+        assert!(visible_columns(760.0).cost);
+        let bare = visible_columns(759.0);
+        assert!(!bare.context && !bare.cost);
     }
 
     #[test]

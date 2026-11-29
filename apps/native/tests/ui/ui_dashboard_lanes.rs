@@ -8,8 +8,9 @@
 use crate::support;
 
 use chrono::{DateTime, Duration, Utc};
-use gpui::{TestAppContext, px, size};
+use gpui::{Font, FontWeight, TestAppContext, TextRun, black, font, px, size};
 use protocol::{ActivitySegment, SegmentActivity, SegmentKind, SessionSnapshot, TabEntry};
+use rustling_tulip_native::fonts;
 use rustling_tulip_native::{ANSWER_IN_NEED_YOU, Lane, Lanes};
 use serde_json::json;
 use support::{
@@ -395,6 +396,86 @@ fn send_dispatch(h: &mut Harness<'_>, id: &str, state: &str) {
             10,
         )],
     ));
+}
+
+#[gpui::test]
+fn a_narrow_lane_row_drops_context_and_cost(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = on_lanes(vec![working("w1")]);
+    let mut h = Harness::with(cx, &dir, &fixture);
+    open_lanes(&mut h);
+    assert!(
+        drawn(&mut h, "dashboard-ctx-w1"),
+        "a wide lane row draws its context"
+    );
+    h.cx.simulate_resize(size(px(1000.0), px(1200.0)));
+    assert!(
+        !h.root(|root, _| root.dashboard_columns()).cost,
+        "the view is narrower than the Cost column needs"
+    );
+    assert!(
+        !drawn(&mut h, "dashboard-ctx-w1"),
+        "a narrow lane row drops its context"
+    );
+    let now = h.bounds("dashboard-lane-row-w1-now").size.width / px(1.0);
+    assert!(now >= 200.0, "the now cell is {now} px wide");
+}
+
+#[gpui::test]
+fn a_nested_rows_stuck_flag_is_drawn_whole(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = on_lanes(vec![working("w1")]);
+    let mut h = Harness::with(cx, &dir, &fixture);
+    open_lanes(&mut h);
+    let mut tree = dispatch_tree("running");
+    tree[0]["stuck"] = json!({ "kind": "tool_failures", "count": 3 });
+    h.send(facts_message(vec![facts("w1").agents(tree).build()]));
+
+    let name = "dashboard-sub-w1-dispatch:r1";
+    let flag = h.bounds(&format!("{name}-flag"));
+    let age = h.bounds(&format!("{name}-age"));
+    assert!(drawn(&mut h, &format!("{name}-flag")), "the flag is drawn");
+    assert!(drawn(&mut h, &format!("{name}-age")), "the age is drawn");
+    assert!(
+        flag.right() <= age.left(),
+        "the flag ends at {} left of the age at {}",
+        flag.right(),
+        age.left()
+    );
+    let whole = lane(&mut h, "repo:r1")
+        .rows
+        .into_iter()
+        .find(|row| row.session_id == "w1")
+        .and_then(|row| {
+            row.nested
+                .into_iter()
+                .find(|nested| nested.key == "dispatch:r1")
+        })
+        .and_then(|nested| nested.stuck);
+    let whole = whole.expect("the nested row carries a stuck flag");
+    let measured = h.root_update(|_, window, cx| {
+        let run = TextRun {
+            len: whole.len(),
+            font: Font {
+                weight: fonts::ui_weight(cx, FontWeight::SEMIBOLD),
+                ..font(fonts::ui_family(cx))
+            },
+            color: black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(whole.clone().into(), fonts::ui_px(cx, 11.0), &[run], None)
+            .width
+    });
+    // The tag's 5 px padding each side, around text at least its shaped width.
+    assert!(
+        flag.size.width >= measured + px(10.0),
+        "the flag is {} wide, its text {measured}",
+        flag.size.width
+    );
 }
 
 /// The keys of the bars of `key`'s lane and whether each holds a record.

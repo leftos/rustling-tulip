@@ -47,7 +47,7 @@ use crate::{RootView, UI_TEXT_SIZE, tooltip};
 pub(crate) const GLYPH_W: f32 = 30.0;
 pub(crate) const SESSION_W: f32 = 232.0;
 pub(crate) const LINEAR_W: f32 = 248.0;
-const AGENTS_W: f32 = 104.0;
+const AGENTS_W: f32 = 176.0;
 pub(crate) const CONTEXT_W: f32 = 74.0;
 const ACTIVITY_W: f32 = 70.0;
 const TRACK_W: f32 = 150.0;
@@ -59,6 +59,10 @@ const PAD_RIGHT: f32 = 18.0;
 pub(crate) const ROW_MIN_H: f32 = 46.0;
 const SUBROW_H: f32 = 23.0;
 const COLUMNS_H: f32 = 26.0;
+/// A header count pill's height and the pills box's, so a pill that does not
+/// fit whole wraps onto a hidden second line: the line height of 12 px text
+/// plus the pill's padding and border, measured at the default text size.
+const PILL_H: f32 = 27.5;
 /// A row's second line and the smaller figures.
 pub(crate) const SMALL_TEXT: f32 = 11.5;
 /// The column header's and the group headings' capitals.
@@ -446,15 +450,29 @@ impl RootView {
                         .child(line_text(&format!("{name}-agents"), &cells.agents)),
                 )
             })
-            .child(fixed(CONTEXT_W).child(context_cell(offset, cells, &t)))
+            .when(columns.context, |row| {
+                row.child(fixed(CONTEXT_W).child(context_cell(offset, cells, &t)))
+            })
             .when(columns.activity, |row| {
                 row.child(fixed(ACTIVITY_W).child(activity_cell(cells, &t)))
             })
             .when(columns.track, |row| {
                 row.child(track_cell(offset, cells, &t))
             })
-            .child(fixed(RUN_W).child(numbers(offset, &cells.run, &cells.last, &t)))
-            .child(fixed(COST_W).child(numbers(offset, &cells.cost, &cells.tokens, &t)))
+            .child(tagged_fixed(RUN_W, format!("{name}-run")).child(numbers(
+                offset,
+                &cells.run,
+                &cells.last,
+                &t,
+            )))
+            .when(columns.cost, |row| {
+                row.child(tagged_fixed(COST_W, format!("{name}-cost")).child(numbers(
+                    offset,
+                    &cells.cost,
+                    &cells.tokens,
+                    &t,
+                )))
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_dashboard_drawer(&id, cx);
             }))
@@ -1196,6 +1214,11 @@ pub(crate) fn fixed(width: f32) -> Div {
     div().flex_none().w(px(width)).min_w(px(0.0))
 }
 
+/// A fixed cell tagged `selector` for the specs.
+fn tagged_fixed(width: f32, selector: String) -> Div {
+    fixed(width).driver_id(move || selector)
+}
+
 pub(crate) fn flexible() -> Div {
     div().flex_1().min_w(px(0.0))
 }
@@ -1387,8 +1410,10 @@ fn summary_cell(offset: i8, cells: &RowCells, name: &str, t: &UiTheme) -> Div {
     )
 }
 
-/// One stuck flag: a tag that shrinks with its line and ends in `…` rather
-/// than spilling into the next column.
+/// One stuck flag: a tag that ends in `…` once its cell is narrower than it.
+/// In a row's Now cell it shrinks with its line rather than spilling into
+/// the next column; a nested row's stuck cell sizes to the whole flag and
+/// clips it only once the task beside it has given up all its room.
 pub(crate) fn stuck_flag(offset: i8, shift: i8, id: &str, text: &str, t: &UiTheme) -> Div {
     let selector = id.to_owned();
     truncating(id, StyledText::new(text.to_owned()))
@@ -1603,11 +1628,13 @@ fn dispatch_tracks(tracks: &HostTracks, nested: &mut [NestedRow], now: DateTime<
     }
 }
 
-/// A nested row's stuck cell spans every column from Context to the track,
-/// less the track when the row draws its own.
+/// The least width of a nested row's stuck cell: every column from Context
+/// to the track, less the track when the row draws its own; empty when none
+/// of them is drawn.
 fn nested_stuck_w(columns: Columns, own_track: bool) -> f32 {
     let track = if columns.track { GAP + TRACK_W } else { 0.0 };
-    let others = CONTEXT_W
+    let context = if columns.context { CONTEXT_W } else { 0.0 };
+    let others = context
         + if columns.agents { AGENTS_W + GAP } else { 0.0 }
         + if columns.activity {
             GAP + ACTIVITY_W
@@ -1615,6 +1642,21 @@ fn nested_stuck_w(columns: Columns, own_track: bool) -> f32 {
             0.0
         };
     others + if own_track { 0.0 } else { track }
+}
+
+/// A nested row's task across Now and Summary, tagged `<row>-task`; in the
+/// mono face for a shell's command.
+fn nested_task(offset: i8, name: &str, nested: &NestedRow, t: &UiTheme) -> Div {
+    let id = format!("{name}-task");
+    let task = line_text(&id, &nested.task).text_color(gpui::rgb(t.text_2));
+    let task = if nested.mono {
+        task.font_family(DEFAULT_FAMILY)
+            .font_weight(crate::fonts::mono_weight())
+            .text_size(crate::fonts::ui_px_at(offset, SMALL_TEXT))
+    } else {
+        task
+    };
+    flexible().driver_id(move || id).child(task)
 }
 
 /// A nested dispatch row's Last 2 h cell, tagged
@@ -1650,15 +1692,7 @@ pub(crate) fn nested_row(
     let drawn_track = nested.track.as_ref().filter(|_| columns.track);
     let stuck_w = nested_stuck_w(columns, drawn_track.is_some());
     let indent = 12.0 + if nested.depth > 0 { 18.0 } else { 0.0 };
-    let task = line_text(&format!("{name}-task"), &nested.task).text_color(gpui::rgb(t.text_2));
-    let task = if nested.mono {
-        task.font_family(DEFAULT_FAMILY)
-            .font_weight(crate::fonts::mono_weight())
-            .text_size(crate::fonts::ui_px_at(offset, SMALL_TEXT))
-    } else {
-        task
-    };
-    let selector = name.clone();
+    let (selector, age) = (name.clone(), format!("{name}-age"));
     grid_line(div())
         .flex_none()
         .h(crate::fonts::ui_px_at(offset, SUBROW_H))
@@ -1702,12 +1736,16 @@ pub(crate) fn nested_row(
                     }),
             ),
         )
-        .child(flexible().child(task))
-        .child(
-            fixed(stuck_w).when_some(nested.stuck.as_deref(), |cell, flag| {
-                cell.child(stuck_flag(offset, shift, &format!("{name}-flag"), flag, t))
-            }),
-        )
+        .child(nested_task(offset, &name, nested, t))
+        .when(stuck_w > 0.0 || nested.stuck.is_some(), |row| {
+            row.child(
+                div()
+                    .min_w(px(stuck_w))
+                    .when_some(nested.stuck.as_deref(), |cell, flag| {
+                        cell.child(stuck_flag(offset, shift, &format!("{name}-flag"), flag, t))
+                    }),
+            )
+        })
         .when_some(drawn_track, |row, track| {
             row.child(nested_track_cell(&name, track, t))
         })
@@ -1717,9 +1755,10 @@ pub(crate) fn nested_row(
                 .justify_end()
                 .text_size(crate::fonts::ui_px_at(offset, SMALL_TEXT))
                 .text_color(gpui::rgb(t.subtle))
+                .driver_id(move || age)
                 .child(nested.age.clone()),
         )
-        .child(fixed(COST_W))
+        .when(columns.cost, |row| row.child(fixed(COST_W)))
         .into_any_element()
 }
 
@@ -1793,18 +1832,35 @@ fn column_header(offset: i8, shift: i8, columns: Columns, t: &UiTheme) -> Div {
         .when(columns.agents, |line| {
             line.child(fixed(AGENTS_W).child(caps("AGENTS")))
         })
-        .child(fixed(CONTEXT_W).child(caps("CONTEXT")))
+        .when(columns.context, |line| {
+            line.child(
+                tagged_fixed(CONTEXT_W, "dashboard-col-context".to_owned()).child(caps("CONTEXT")),
+            )
+        })
         .when(columns.activity, |line| {
             line.child(fixed(ACTIVITY_W).child(caps("10 MIN")))
         })
         .when(columns.track, |line| {
             line.child(fixed(TRACK_W).child(caps("LAST 2 H")))
         })
-        .child(fixed(RUN_W).flex().justify_end().child(caps("RUN · LAST")))
-        .child(fixed(COST_W).flex().justify_end().child(caps("COST")))
+        .child(
+            tagged_fixed(RUN_W, "dashboard-col-run".to_owned())
+                .flex()
+                .justify_end()
+                .child(caps("RUN · LAST")),
+        )
+        .when(columns.cost, |line| {
+            line.child(
+                tagged_fixed(COST_W, "dashboard-col-cost".to_owned())
+                    .flex()
+                    .justify_end()
+                    .child(caps("COST")),
+            )
+        })
 }
 
-/// The header's four count pills, which clip once the day figures are gone.
+/// The header's four count pills, which wrap out of sight, a whole pill at a
+/// time, once the day figures are gone.
 fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> Div {
     let marks = [
         glyph(
@@ -1846,6 +1902,8 @@ fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> Div 
                 let name = format!("dashboard-pill-{}", pill.label.replace(' ', "-"));
                 div()
                     .flex()
+                    .flex_none()
+                    .h(crate::fonts::ui_px_at(offset, PILL_H))
                     .items_center()
                     .gap(px(6.0))
                     .px(px(9.0))
@@ -1875,10 +1933,13 @@ fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> Div 
             });
     div()
         .flex()
+        .flex_wrap()
+        .h(crate::fonts::ui_px_at(offset, PILL_H))
         .min_w(px(0.0))
         .overflow_hidden()
         .gap(px(4.0))
         .text_size(crate::fonts::ui_px_at(offset, 12.0))
+        .driver_id(|| "dashboard-pills".to_owned())
         .children(pills)
 }
 

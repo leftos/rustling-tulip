@@ -37,6 +37,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A slow update download now finishes instead of starting over at every check; only a download that receives nothing for a minute fails.
 - On a remote pane, the fetch toast now names the right file when its name has spaces.
 - Holding Ctrl over a selection Ctrl+click would open now underlines it and shows how to open it, as for a detected link.
+- In a narrow window, the Dashboard drops columns before it cuts a session's status, and header counts that don't fit drop out whole.
 
 ## v0.19.2-alpha
 

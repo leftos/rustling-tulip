@@ -163,12 +163,15 @@ impl RootView {
     /// the lanes, then the No live agent table while it has a row.
     pub(crate) fn dashboard_lanes_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let lanes = self.dashboard_lanes();
+        let all = self.dashboard_columns();
         let columns = Columns {
-            linear: self.dashboard_columns().linear,
+            linear: all.linear,
             summary: false,
             activity: false,
             agents: false,
             track: false,
+            context: all.context,
+            cost: all.cost,
         };
         let need_you = self.dashboard_need_you(cx);
         let heading = lanes_heading(&lanes, self.dashboard_lanes_all, cx);
@@ -281,9 +284,13 @@ impl RootView {
                 )
             })
             .child(flexible().child(now_cell(offset, shift, cells, mark.shape, &name, &t)))
-            .child(fixed(CONTEXT_W).child(context_cell(offset, cells, &t)))
+            .when(columns.context, |row| {
+                row.child(fixed(CONTEXT_W).child(context_cell(offset, cells, &t)))
+            })
             .child(fixed(RUN_W).child(numbers(offset, &cells.run, &cells.last, &t)))
-            .child(fixed(COST_W).child(numbers(offset, &cells.cost, &cells.tokens, &t)))
+            .when(columns.cost, |row| {
+                row.child(fixed(COST_W).child(numbers(offset, &cells.cost, &cells.tokens, &t)))
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.open_lane_row_drawer(&id, cx);
             }))
