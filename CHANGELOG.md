@@ -4,31 +4,39 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.20.0-alpha
+
+### Highlights
+
+- The Dashboard opens on By repo, a lane per repo with its sessions, their agents and two hours of activity.
+- Dashboard rows and drawers show each session's Linear issue, and the header counts the day's Done issues and each release's progress.
+- Dashboard rows and activity tracks show the gate runs each session holds or waits for.
+- Installing over a running app now closes and reopens it, keeping its sessions running.
+
 ### Added
 
-- The Dashboard now opens on By repo: a lane per repo with each session's last two hours, its sessions and their agents; clicking a session opens its drawer in By status.
+- The Dashboard opens on By repo, a lane per repo with its sessions, their agents and two hours of activity; the toggle remembers your choice.
 - A session's Dashboard row now lists the gate runs it holds or queues for, and a working session waiting on a gate says so.
 - A dispatch run's row on the Dashboard now shows its own two-hour activity bar.
 - The Dashboard's two-hour track now marks when each session's gate runs held a slot.
 - Opening a session's drawer on the Dashboard now lists its subagents, shells and gates under it, whatever the session is doing.
 - A Dashboard row now shows its Linear issue's state and title, finding the issue in the session's first prompt when its branch names none.
-- The Dashboard header now counts the day's issues Done and shows each open Linear release's progress, and a session's drawer lists the issue it finished.
+- The Dashboard header now counts the day's issues Done and shows each open Linear release's progress.
 - A session's drawer on the Dashboard now shows its Linear issue, worktree, tokens and start time, with a button to open the issue.
 
 ### Fixed
 
 - Installing over a running app no longer fails: setup now closes the app, keeping its sessions running, and opens it again afterwards.
 - Two setups started at once no longer delete each other's files; the second waits for the first to finish.
-- An update whose setup fails before it can install now brings the app back and says why it didn't install.
-- Pressing Restart to update while another update is already running now brings the app back and says why the update didn't install.
+- An update that fails before it installs, or meets another update already running, now brings the app back and says why it didn't install.
 - A question waiting for an answer no longer stops showing as Needs you when a subagent or another session sends its agent a message.
 - An update now always brings the daemon back, even if the app crashes as it restarts, and never opens a second copy of the app.
 - An update that finds another copy of the app still running now stops before touching anything, instead of after stopping the daemon.
 - An agent typed into a shell no longer reads as exited after /resume or /branch, and the shell keeps following it across /clear.
 - A session whose only work left runs in the background no longer reports Finished when a subagent asks for permission.
 - A slow update download now finishes instead of starting over at every check; only a download that receives nothing for a minute fails.
-- On a remote pane, the fetch toast for a file name with spaces names the file being fetched, and the host is asked about every reading at once.
-- Holding Ctrl over a selection that Ctrl+click would open now underlines it and shows how to open it, as it does for a detected link.
+- On a remote pane, the fetch toast now names the right file when its name has spaces.
+- Holding Ctrl over a selection Ctrl+click would open now underlines it and shows how to open it, as for a detected link.
 
 ## v0.19.2-alpha
 
