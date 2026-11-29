@@ -18,8 +18,10 @@ It is alpha software.
 - The Needs You panel lists every session waiting on you, longest wait first, with what each asks: its question, the tool it wants to run, or the plan to approve. A notification fires when a session needs you or finishes (skipped when you are already looking at it), after a wait you choose for Finished.
 - Notifications can be the app's own toasts, which answer a prompt or go to its pane without taking focus, at any of eight spots around the screen's edge; on macOS they always are. They show over a full-screen app or game too, held back only by Do Not Disturb and presentation mode. Each kind plays its own sound: a chime from the bundled list, your own .wav or .ogg, or none.
 - Turn on session summaries in Settings › Dashboard and each finished turn of a Claude session gets a one-line summary, kept across restarts, with a daily cap on what they spend.
-- The Dashboard tab, opened from the activity rail, opens on a Compact view of every running agent by repo, with its state, work and subagents (each with its model and effort level) and no scrolling. Its By status view adds context, recent work, cost, a two-hour activity bar and the Linear issue named in each session's branch, with a drawer per session.
-- Answer a session's question or permission prompt from the Dashboard with one click, or jump to its pane; the header counts today's cost, tokens and commits across every session.
+- The Dashboard tab, opened from the activity rail, opens on By repo: a lane per repo with its sessions, their agents and two hours of activity, and a click on a session opens its drawer. Compact shows every running agent by repo, with its state, work and subagents (each with its model and effort level) and no scrolling, and the Dashboard remembers the view you chose.
+- Its By status view adds context, recent work, cost, a two-hour activity bar and each session's Linear issue with its state and title. A session's drawer lists its subagents, shells and gates, its worktree, tokens and start time, and a button to open its issue.
+- Dashboard rows list the gate runs a session holds or queues for, its two-hour track marks when they held a slot, and a dispatch run's row has its own activity bar.
+- Answer a session's question or permission prompt from the Dashboard with one click, or jump to its pane; the header counts today's cost, tokens, commits and issues Done across every session, and each open Linear release's progress.
 - A session's dispatch runs (DS) and subagents (SA) nest under it in the sidebar, a run's own subagents under the run, and a chevron folds them away; a button beside the Sessions title folds or opens them all at once. Settings chooses whether finished subagents stay, how many and for how long, and whether all rows, only finished ones or none draw compact. Click one, or drag it onto a pane, to follow its transcript: replies, tool calls and their output, which a click expands. A run's pane adds its cost, tokens and a Stop button, and the Dashboard lists each run under the session that started it.
 - A subagent or run pane draws its transcript in the terminal's font and size; drag or double- or triple-click to select and Ctrl+C to copy, and Ctrl+click a path or URL to open it, or Ctrl+Shift+click for the link menu.
 - `rustling-tulipd` drives sessions from a shell or a script: `sessions`, `read`, `spawn`, `send`, `kill`, `wait` and `watch`, each with `--json`.
@@ -40,7 +42,7 @@ It is alpha software.
 - On macOS hosts, programs that ask the terminal for its colours, such as bat and delta, get your theme's.
 - Secret environment values you give a session are stored in Windows Credential Manager, or a Mac's login Keychain, never in a settings file.
 
-![The Dashboard tab's Compact view: a queue of the sessions waiting on you, then every session by repo with its state, what it is doing now and its running subagents and background work](docs/images/dashboard.png)
+![The Dashboard tab's By repo view: a queue and cards for the sessions waiting on you, then a lane per repo with each session's two-hour activity bar and its sessions, subagents and background work](docs/images/dashboard.png)
 
 ### Chat and summary views
 
