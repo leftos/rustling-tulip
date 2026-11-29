@@ -1527,7 +1527,10 @@ export type PullRequestChecks =
 export interface ActivitySegment {
   /** The repo or workspace name: the lane key. */
   repo: string;
-  /** `session-<id>`, `dispatch-<run id>` or a gate hold's key. */
+  /**
+   * `session-<id>` (a session's stretches and its gate holds) or
+   * `dispatch-<run id>`.
+   */
   key: string;
   kind: SegmentKind;
   label: string;
