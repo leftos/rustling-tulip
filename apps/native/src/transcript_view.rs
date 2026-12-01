@@ -292,6 +292,14 @@ pub(crate) fn call_text(call: &LogCall<'_>) -> String {
     }
 }
 
+/// The bytes of a call's line ([`call_text`]) its folded directory and the
+/// ` › ` after it take, when it folded one.
+pub(crate) fn call_cwd_range(call: &LogCall<'_>) -> Option<std::ops::Range<usize>> {
+    let cwd = call.cwd.as_ref()?;
+    let start = call.name.len() + 1;
+    Some(start..start + cwd.len() + " › ".len())
+}
+
 /// The line under a call's output: `+{n} lines` or `show less`.
 pub(crate) fn more_text(more: LogMore) -> Option<String> {
     match more {

@@ -5748,8 +5748,24 @@ fn tool_card(
     cx: &mut Context<RootView>,
 ) -> Div {
     let t = &look.theme;
-    let header = tool_header(look, tool);
     let (owner, id) = (look.owner.key(), tool.id.to_owned());
+    let click = cx.listener(move |this, event: &ClickEvent, _, cx| {
+        this.row_card_clicked(&owner, &id, event, cx);
+    });
+    // A transcript's card takes the click on its header line alone, so a
+    // click in its open body selects rather than closing it.
+    let (header_click, card_click) = if matches!(look.owner, RowOwner::Transcript(_)) {
+        (Some(click), None)
+    } else {
+        (None, Some(click))
+    };
+    let header_name = format!("chat-tool-header-{}-{}", look.pane_id, tool.id);
+    let header = tool_header(look, tool)
+        .id(ElementId::Name(SharedString::from(header_name.clone())))
+        .driver_id(|| header_name)
+        .when_some(header_click, |header, click| {
+            header.cursor_pointer().on_click(click)
+        });
     let card_id = format!("chat-card-{}-{}", look.pane_id, tool.id);
     let card = div()
         .id(ElementId::Name(SharedString::from(card_id)))
@@ -5765,10 +5781,9 @@ fn tool_card(
         .font_weight(crate::fonts::mono_weight())
         .text_size(ui_px_at(look.text_offset, CARD_TEXT_SIZE))
         .text_color(gpui::rgb(t.text_2))
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            this.row_card_clicked(&owner, &id, event, cx);
-        }))
+        .when_some(card_click, |card, click| {
+            card.cursor_pointer().on_click(click)
+        })
         .child(header)
         .when_some(
             look.owner

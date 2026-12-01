@@ -11,8 +11,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla, SharedString,
-    Stateful, div, prelude::*, px,
+    AnyElement, App, Context, Div, ElementId, Font, FontFeatures, FontStyle, FontWeight,
+    HighlightStyle, Hsla, SharedString, Stateful, div, prelude::*, px,
 };
 
 use crate::answer_docs::AnswerDocs;
@@ -23,7 +23,8 @@ use crate::driver_id::DriverId as _;
 use crate::fonts::{self, ui_px_at};
 use crate::text_select::{SelectDraw, select_text};
 use crate::transcript_view::{
-    CallStatus, LogCall, LogRow, Transcript, TranscriptView, call_text, log_rows, more_text,
+    CallStatus, LogCall, LogRow, Transcript, TranscriptView, call_cwd_range, call_text, log_rows,
+    more_text,
 };
 use crate::ui_theme::{UiTheme, theme};
 use crate::viewer_md_view::{LinkRoute, Painter, render_row};
@@ -87,7 +88,7 @@ impl RootView {
         cx: &App,
     ) -> Vec<AnyElement> {
         let t = theme(cx);
-        let ui = (fonts::ui_family(cx), fonts::ui_text_size(cx));
+        let ui = (ui_font(cx), fonts::ui_text_size(cx));
         let entries = log.rows.iter().map(|row| match row {
             LogRow::Note { key, text } => note_row(pane_id, (key, text), log.select, &t),
             LogRow::Answer { id, text } => {
@@ -118,10 +119,23 @@ impl RootView {
     }
 }
 
+/// The UI font as the root's text takes it: the UI family at the UI
+/// weight, with none of the features of the terminal face the log column
+/// around it sets.
+fn ui_font(cx: &App) -> Font {
+    Font {
+        family: fonts::ui_family(cx),
+        features: FontFeatures::default(),
+        fallbacks: None,
+        weight: fonts::ui_weight(cx, FontWeight::NORMAL),
+        style: FontStyle::Normal,
+    }
+}
+
 /// `transcript`'s rows as `look` draws a chat's, in a column tagged
-/// `chat-column-<pane>` laid out as the chat pane's, in the UI font at the
-/// UI text size with the chat's line height and text colour, since the log
-/// column around it sets the terminal's.
+/// `chat-column-<pane>` laid out as the chat pane's, in the UI font
+/// ([`ui_font`]) at the UI text size with the chat's line height and text
+/// colour, since the log column around it sets the terminal's.
 fn transcript_chat_column(
     look: &RowLook<'_>,
     transcript: &Transcript,
@@ -138,7 +152,7 @@ fn transcript_chat_column(
         .flex()
         .flex_col()
         .gap(px(ROW_GAP))
-        .font_family(fonts::ui_family(cx))
+        .font(ui_font(cx))
         .text_size(ui_px_at(look.text_offset, UI_TEXT_SIZE))
         .line_height(gpui::phi())
         .text_color(gpui::rgb(look.theme.text))
@@ -178,14 +192,14 @@ fn note_row(
 }
 
 /// Answer `id` as a row: a `●` in the text colour, then the answer in the
-/// UI `family` at UI text `offset`, drawn from its Markdown document as the
+/// UI `font` at UI text `offset`, drawn from its Markdown document as the
 /// chat draws an answer, its file links resolved as pane `pane_id`'s; its
 /// raw text without a document.
 fn answer_row(
     pane_id: &str,
     (id, text): (&str, &str),
     log: &TranscriptLog<'_>,
-    (family, offset, t): (SharedString, i8, &UiTheme),
+    (font, offset, t): (Font, i8, &UiTheme),
 ) -> AnyElement {
     let body = match log.docs.get(id) {
         Some(answer) => {
@@ -215,7 +229,7 @@ fn answer_row(
     let text_cell = div()
         .flex_1()
         .min_w(px(0.0))
-        .font_family(family)
+        .font(font)
         .text_size(ui_px_at(offset, UI_TEXT_SIZE))
         .line_height(gpui::phi())
         .text_color(gpui::rgb(t.text))
@@ -299,11 +313,9 @@ fn call_highlights(call: &LogCall<'_>, t: &UiTheme) -> Vec<(Range<usize>, Highli
             ..HighlightStyle::default()
         },
     )];
-    if let Some(cwd) = &call.cwd {
-        let start = name_end + 1;
-        let end = start + cwd.len() + " › ".len();
+    if let Some(cwd) = call_cwd_range(call) {
         highlights.push((
-            start..end,
+            cwd,
             HighlightStyle {
                 color: Some(Hsla::from(gpui::rgb(t.faint))),
                 ..HighlightStyle::default()

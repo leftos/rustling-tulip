@@ -1557,3 +1557,37 @@ fn ctrl_hover_underlines_a_path_in_an_answer(cx: &mut TestAppContext) {
         "the answer's text underlines the whole path"
     );
 }
+
+#[gpui::test]
+fn ctrl_click_on_a_folded_cwd_opens_nothing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (worktree, main) = (dir.path().join("wt"), dir.path().join("main"));
+    let file = write_file(&worktree, "src/x.rs");
+    write_file(&worktree, "b/c/kept.txt");
+    write_file(&main, "src/x.rs");
+    let summary = "cd X:/dev/a.wt/b/c && cat src/x.rs";
+    let entries = vec![tool("t1", summary, Some("ok"))];
+    let mut h = run_in(cx, &dir, (&worktree, &main), entries);
+    assert_eq!(lines(&mut h)[0], "Bash b/c › cat src/x.rs");
+    // `b/c` takes bytes 5 to 8 of the call's line, `src/x.rs` 17 to 25.
+    let (cwd, _) = on_line(&mut h, ("t1", 0), 6..7);
+
+    h.hover(cwd, ctrl());
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.root(|root, _| root.transcript_drawn_underline("f2")),
+        None,
+        "Ctrl+hover underlines nothing in the folded cwd"
+    );
+
+    h.click(cwd, ctrl());
+    assert_eq!(h.opened(), [], "Ctrl+click on the folded cwd opens nothing");
+
+    let (path, _) = on_line(&mut h, ("t1", 0), 19..22);
+    h.click(path, ctrl());
+    assert_eq!(
+        h.opened(),
+        [Opened::DefaultApp(file)],
+        "the rest of the line keeps its link, against the worktree"
+    );
+}

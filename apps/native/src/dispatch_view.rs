@@ -34,7 +34,9 @@ use crate::session_menu::{disabled_header_text_button, header_text_button, on_pr
 use crate::spawn_view::DISABLED_OPACITY;
 use crate::target::HostKey;
 use crate::text_select::{SelectDraw, TextRegistry, Underline, painted_mark};
-use crate::transcript_view::{Transcript, TranscriptKey, TranscriptView, log_lines, log_rows};
+use crate::transcript_view::{
+    LogRow, Transcript, TranscriptKey, TranscriptView, call_cwd_range, log_lines, log_rows,
+};
 use crate::ui_theme::theme;
 use crate::{RootView, UI_TEXT_SIZE, tabs};
 
@@ -287,9 +289,9 @@ pub(crate) struct TranscriptSelect {
     /// the button held widens from.
     picked: Option<(TextPos, TextPos)>,
     press: Option<Press>,
-    /// The tool call the last click's release toggled, and the unit it
-    /// clicked; the next press forgets it, undoing the toggle when that
-    /// press is the double or triple click the click began.
+    /// The row the last click toggled, and where it clicked; the next
+    /// press forgets it, undoing the toggle when that press is the double or
+    /// triple click the click began.
     toggled: Option<Toggled>,
     /// The link Ctrl+hover underlines, while Ctrl is held over one.
     hover: Option<HoveredLink>,
@@ -331,13 +333,25 @@ fn run_dirs(run: &DispatchRunSnapshot) -> Vec<String> {
     dirs
 }
 
-/// A tool call a click toggled, by its id and the (entry key, index) of
-/// the unit clicked.
+/// What a click toggled in a transcript: a tool call's card or log entry
+/// (a script's line toggles its call's card), or a Compact run by its
+/// first call's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToggledRow {
+    Card(String),
+    Run(String),
+}
+
+/// A row a click toggled, and the window point it clicked.
 #[derive(Debug, Clone)]
 struct Toggled {
-    call: String,
-    line: (String, u32),
+    row: ToggledRow,
+    at: Point<Pixels>,
 }
+
+/// How far, in pixels, the next press of a double or triple click may land
+/// from the click that toggled a row and still undo that toggle.
+const UNDO_SLOP: f32 = 4.0;
 
 impl std::fmt::Debug for TranscriptSelect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1153,11 +1167,11 @@ impl RootView {
     }
 
     /// A click on a tool card or a script's line among `owner`'s chat rows:
-    /// a session's chat opens or closes it. A transcript's does only on one
-    /// click whose press and release were at the same point, so a drag that
-    /// selects inside a card leaves it, and records the toggle against the
-    /// text unit under the click, which a double click's second press then
-    /// undoes, as in the log.
+    /// a session's chat opens or closes it. A transcript's (whose cards take
+    /// the click on their header line alone) does only on a plain click
+    /// ([`Self::plain_click_at`]), so a drag or a Shift+click that selects
+    /// leaves it, and records the toggle and where it clicked, which a double
+    /// click's second press then undoes, as in the log.
     pub(crate) fn row_card_clicked(
         &mut self,
         owner: &RowOwnerKey,
@@ -1169,22 +1183,17 @@ impl RootView {
             self.toggle_row_card(owner, id, cx);
             return;
         };
-        let Some(at) = still_click_at(event) else {
+        let Some(at) = self.plain_click_at(pane_id, event) else {
             return;
         };
         self.toggle_row_card(owner, id, cx);
-        if let Some((_, line)) = self.tool_unit_at(pane_id, at)
-            && let Some(scroll) = self.run_scrolls.get_mut(pane_id)
-        {
-            let call = id.to_owned();
-            scroll.select.get_mut().toggled = Some(Toggled { call, line });
-        }
+        self.record_toggle(pane_id, ToggledRow::Card(id.to_owned()), at);
     }
 
     /// A click on the line of the Compact run that starts at call
     /// `first_id` among `owner`'s chat rows opens or closes it; in a
-    /// transcript only one click whose press and release were at the same
-    /// point does.
+    /// transcript only a plain click ([`Self::plain_click_at`]) does, and
+    /// records the toggle as a card's click does.
     pub(crate) fn row_run_clicked(
         &mut self,
         owner: &RowOwnerKey,
@@ -1192,10 +1201,46 @@ impl RootView {
         event: &ClickEvent,
         cx: &mut Context<Self>,
     ) {
-        if matches!(owner, RowOwnerKey::Transcript(_)) && still_click_at(event).is_none() {
+        let RowOwnerKey::Transcript(pane_id) = owner else {
+            self.toggle_row_run(owner, first_id, cx);
             return;
-        }
+        };
+        let Some(at) = self.plain_click_at(pane_id, event) else {
+            return;
+        };
         self.toggle_row_run(owner, first_id, cx);
+        self.record_toggle(pane_id, ToggledRow::Run(first_id.to_owned()), at);
+    }
+
+    /// Where `event` clicked in pane `pane_id`, when it is a plain click:
+    /// one left click without Shift, released where it went down, whose
+    /// press the pane still holds as a click (not moved, not extending a
+    /// selection); `None` for any other.
+    fn plain_click_at(&self, pane_id: &str, event: &ClickEvent) -> Option<Point<Pixels>> {
+        let press = self.run_scrolls.get(pane_id)?.select.borrow().press;
+        let plain = press.is_some_and(|press| press.click) && !event.modifiers().shift;
+        still_click_at(event).filter(|_| plain)
+    }
+
+    /// Records that a click at window point `at` in pane `pane_id` toggled
+    /// `row`, which the double or triple click it begins undoes.
+    fn record_toggle(&mut self, pane_id: &str, row: ToggledRow, at: Point<Pixels>) {
+        if let Some(scroll) = self.run_scrolls.get_mut(pane_id) {
+            scroll.select.get_mut().toggled = Some(Toggled { row, at });
+        }
+    }
+
+    /// Toggles `row` of `key`'s transcript back, undoing a click's toggle.
+    fn untoggle(&mut self, key: &(HostKey, TranscriptKey), row: &ToggledRow) {
+        let Some(transcript) = self.transcripts.get_mut(key) else {
+            return;
+        };
+        match row {
+            ToggledRow::Card(id) => transcript.toggle(id),
+            ToggledRow::Run(first_id) => {
+                transcript.log.toggle_run(first_id);
+            }
+        }
     }
 
     /// The position in pane `pane_id`'s transcript text at window point
@@ -1224,25 +1269,31 @@ impl RootView {
         if self.press_on_link(pane_id, event, window, cx) {
             return;
         }
-        if let Some((key, call)) = self.toggle_to_undo(pane_id, event) {
-            self.toggle_transcript_entry(&key, &call);
+        if let Some((key, row)) = self.toggle_to_undo(pane_id, event) {
+            self.untoggle(&key, &row);
         }
-        let Some(units) = self.pane_transcript_units(pane_id) else {
-            return;
-        };
-        let Some(pos) = self.transcript_pos(pane_id, event.position) else {
-            return;
-        };
         let Some(scroll) = self.run_scrolls.get_mut(pane_id) else {
             return;
         };
         let select = scroll.select.get_mut();
         let single = event.click_count <= 1;
         let extend = event.modifiers.shift && single && select.selection.is_some();
+        // Held even off any text, so a click on a row with none (a Compact
+        // run's line) is still a click.
         select.press = Some(Press {
             at: event.position,
             click: single && !extend,
         });
+        let (Some(units), Some(pos)) = (
+            self.pane_transcript_units(pane_id),
+            self.transcript_pos(pane_id, event.position),
+        ) else {
+            return;
+        };
+        let Some(scroll) = self.run_scrolls.get_mut(pane_id) else {
+            return;
+        };
+        let select = scroll.select.get_mut();
         if extend {
             if let Some(selection) = select.selection.as_mut() {
                 selection.focus = pos;
@@ -1337,6 +1388,11 @@ impl RootView {
             .into_iter()
             .find(|link| link.start_index <= char_at && char_at < link.end_index)?;
         let bytes = char_bytes(text, link.start_index..link.end_index);
+        // A folded directory is short for the call's cwd, no path from here.
+        let folded = self.folded_cwd(pane_id, &line.0, line.1);
+        if folded.is_some_and(|cwd| bytes.start < cwd.end && cwd.start < bytes.end) {
+            return None;
+        }
         // The tip sits under the line, from the link's first character.
         let layout = &registry.inside(at, viewport)?.layout;
         let left = layout
@@ -1519,19 +1575,35 @@ impl RootView {
     }
 
     /// Forgets the toggle pane `pane_id`'s last click made, and gives it
-    /// back as (transcript, call) when `event` is the double or triple
-    /// click that click began, on the same unit: that toggle is undone, so
-    /// a double or triple click leaves the call as it was.
+    /// back as (transcript, row) when `event` is the double or triple click
+    /// that click began, within [`UNDO_SLOP`] of it whatever is under it
+    /// now: that toggle is undone, so a double or triple click leaves the
+    /// row as it was.
     fn toggle_to_undo(
         &mut self,
         pane_id: &str,
         event: &MouseDownEvent,
-    ) -> Option<((HostKey, TranscriptKey), String)> {
-        let under = self.tool_unit_at(pane_id, event.position);
+    ) -> Option<((HostKey, TranscriptKey), ToggledRow)> {
         let scroll = self.run_scrolls.get_mut(pane_id)?;
         let toggled = scroll.select.get_mut().toggled.take()?;
-        let same = under.is_some_and(|(_, line)| line == toggled.line);
-        (event.click_count >= 2 && same).then(|| (scroll.key.clone(), toggled.call))
+        let dx = f32::from(event.position.x - toggled.at.x);
+        let dy = f32::from(event.position.y - toggled.at.y);
+        let near = dx.hypot(dy) <= UNDO_SLOP;
+        (event.click_count >= 2 && near).then(|| (scroll.key.clone(), toggled.row))
+    }
+
+    /// The bytes the folded directory and the ` › ` after it take on tool
+    /// call `entry`'s line in pane `pane_id`'s log, when `unit` is that
+    /// line and the call folded a leading `cd`; `None` in Chat.
+    fn folded_cwd(&self, pane_id: &str, entry: &str, unit: u32) -> Option<Range<usize>> {
+        if unit != 0 || self.pane_transcript_view(pane_id) != TranscriptView::Log {
+            return None;
+        }
+        let transcript = self.pane_transcript(pane_id)?;
+        log_rows(transcript).into_iter().find_map(|row| match row {
+            LogRow::Call(call) if call.id == entry => call_cwd_range(&call),
+            _ => None,
+        })
     }
 
     /// The held left button moved to window point `at` over pane
@@ -1602,19 +1674,16 @@ impl RootView {
         select.picked = None;
         let key = scroll.key.clone();
         let log = self.pane_transcript_view(pane_id) == TranscriptView::Log;
-        if log && let Some((call, line)) = self.tool_unit_at(pane_id, at) {
+        if log && let Some(call) = self.tool_unit_at(pane_id, at) {
             self.toggle_transcript_entry(&key, &call);
-            if let Some(scroll) = self.run_scrolls.get_mut(pane_id) {
-                scroll.select.get_mut().toggled = Some(Toggled { call, line });
-            }
+            self.record_toggle(pane_id, ToggledRow::Card(call), at);
         }
         cx.notify();
     }
 
     /// The tool call whose text (its line, an output line or the line
-    /// under them) pane `pane_id` drew under window point `at`, with that
-    /// unit's (entry key, index), if any.
-    fn tool_unit_at(&self, pane_id: &str, at: Point<Pixels>) -> Option<(String, (String, u32))> {
+    /// under them) pane `pane_id` drew under window point `at`, if any.
+    fn tool_unit_at(&self, pane_id: &str, at: Point<Pixels>) -> Option<String> {
         let scroll = self.run_scrolls.get(pane_id)?;
         let transcript = self.transcripts.get(&scroll.key)?;
         let select = scroll.select.borrow();
@@ -1624,7 +1693,7 @@ impl RootView {
             transcript.log.get(&drawn.entry),
             Some(ChatEntry::Tool { .. })
         );
-        is_call.then(|| (drawn.entry.clone(), (drawn.entry.clone(), drawn.unit)))
+        is_call.then(|| drawn.entry.clone())
     }
 
     /// Ctrl+C in pane `pane_id` while its transcript holds a selection:

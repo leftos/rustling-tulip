@@ -450,7 +450,7 @@ fn a_chat_mode_card_opens_on_a_click_and_not_on_a_drag(cx: &mut TestAppContext) 
     h.click_on("chat-row-f2-t1");
     assert!(t1_open(&mut h), "a click opens it");
 
-    h.click_on("chat-row-f2-t1");
+    h.click_on("chat-tool-header-f2-t1");
     assert!(!t1_open(&mut h), "a second click closes it");
 }
 
@@ -464,6 +464,120 @@ fn a_double_click_on_a_chat_mode_card_leaves_it_as_it_was(cx: &mut TestAppContex
     clicks(&mut h, at, 2);
 
     assert!(!t1_open(&mut h), "the double click leaves the card closed");
+}
+
+/// Tool call `t1` whose Result's first line is [`RESULT_LINE`].
+const RESULT: &str = "alpha bravo charlie\ndelta echo";
+/// The first line of [`RESULT`].
+const RESULT_LINE: &str = "alpha bravo charlie";
+
+/// Whether call `t1`'s card is open: its Result section is drawn.
+fn t1_card_open(h: &mut Harness<'_>) -> bool {
+    drawn(h, "chat-tool-result-section-t1")
+}
+
+/// The first point in call `t1`'s open Result that pane `f2` maps to a
+/// byte in `bytes` of the Result's text, with that byte.
+fn on_result(h: &mut Harness<'_>, bytes: std::ops::Range<usize>) -> (Point<Pixels>, usize) {
+    h.cx.run_until_parked();
+    let bounds = h.bounds("chat-tool-result-section-t1");
+    let mut found = None;
+    let mut y = bounds.top() + px(1.0);
+    while found.is_none() && y < bounds.bottom() {
+        let mut x = bounds.left() + px(1.0);
+        while found.is_none() && x < bounds.right() {
+            let at = point(x, y);
+            if let Some((entry, unit, byte)) = h.root(|root, _| root.transcript_hit("f2", at))
+                && entry == "t1"
+                && unit > 0
+                && bytes.contains(&byte)
+            {
+                found = Some((at, byte));
+            }
+            x += px(1.0);
+        }
+        y += px(2.0);
+    }
+    found.expect("the Result draws those bytes")
+}
+
+#[gpui::test]
+fn a_double_click_in_an_open_cards_result_keeps_it_open_and_selects_a_word(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = held(cx, &dir, vec![tool("t1", "ls -la", Some(RESULT))]);
+    show_cards(&mut h);
+    h.click_on("chat-row-f2-t1");
+    assert!(t1_card_open(&mut h), "a click on the closed card opens it");
+    let (at, _) = on_result(&mut h, 6..11);
+
+    clicks(&mut h, at, 2);
+
+    assert!(
+        t1_card_open(&mut h),
+        "the double click leaves the card open"
+    );
+    assert_eq!(selected(&mut h), "bravo", "and selects the word under it");
+}
+
+#[gpui::test]
+fn shift_click_in_an_open_card_extends_the_selection_and_leaves_the_card(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = held(cx, &dir, vec![tool("t1", "ls -la", Some(RESULT))]);
+    show_cards(&mut h);
+    h.click_on("chat-row-f2-t1");
+    assert!(t1_card_open(&mut h), "a click on the closed card opens it");
+    let (from, start) = on_result(&mut h, 6..8);
+    let (to, _) = on_result(&mut h, 9..11);
+    let (far, end) = on_result(&mut h, 13..16);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::none()
+    };
+    h.drag(from, to, [Modifiers::none(); 2]);
+
+    h.click(far, shift);
+
+    assert!(
+        t1_card_open(&mut h),
+        "a Shift+click in the Result leaves the card"
+    );
+    assert_eq!(
+        selected(&mut h),
+        &RESULT_LINE[start..end],
+        "the selection runs to it"
+    );
+
+    let (header, _) = on_text(&mut h, "chat-row-f2-t1", ("t1", 0), 0..2);
+    h.click(header, shift);
+    assert!(
+        t1_card_open(&mut h),
+        "a Shift+click on the header leaves the card"
+    );
+}
+
+#[gpui::test]
+fn a_double_click_on_a_compact_run_line_leaves_it_as_it_was(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let calls = vec![
+        tool("t1", "ls", Some("a")),
+        tool("t2", "pwd", Some("b")),
+        tool("t3", "date", Some("c")),
+    ];
+    let mut h = held(cx, &dir, calls);
+    show_chat(&mut h);
+    assert_eq!(h.root(|root, _| root.chat_mode()), ChatMode::Compact);
+    let at = h.bounds("chat-run-f2-t1").center();
+
+    clicks(&mut h, at, 2);
+    assert!(
+        !drawn(&mut h, "chat-row-f2-t2"),
+        "the double click leaves the run closed"
+    );
+
+    h.click(at, Modifiers::none());
+    assert!(drawn(&mut h, "chat-row-f2-t2"), "a single click opens it");
 }
 
 #[gpui::test]
