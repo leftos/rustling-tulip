@@ -173,6 +173,7 @@ use protocol::{
     PathKind, ScriptFacts, SessionSnapshot, SplitDirection, StretchLine, SummarySource, ToolKind,
     ToolOutcome, WorkShell, WorkSubagent,
 };
+use rustling_tulip_native::TranscriptView;
 use rustling_tulip_native::builtin_themes::DRACULA;
 use rustling_tulip_native::chat::{ChatMode, PaneView, RowShape};
 use rustling_tulip_native::connection_picker::{PeerSource, SshTestCancel, SshTester};
@@ -444,6 +445,7 @@ enum View {
     UpdateHost,
     UpdateHostBreaks,
     Dispatch,
+    DispatchLog,
     Subagents,
     HostRebind,
     Perf,
@@ -480,7 +482,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 82] = [
+    const ALL: [Self; 83] = [
         Self::Main,
         Self::MainCompact,
         Self::MainNarrow,
@@ -530,6 +532,7 @@ impl View {
         Self::UpdateHost,
         Self::UpdateHostBreaks,
         Self::Dispatch,
+        Self::DispatchLog,
         Self::Subagents,
         Self::HostRebind,
         Self::Perf,
@@ -706,6 +709,7 @@ impl View {
             Self::UpdateHostBreaks => "update-host-breaks",
             Self::Toast => "toast",
             Self::Dispatch => "dispatch",
+            Self::DispatchLog => "dispatch-log",
             Self::Subagents => "subagents",
             Self::HostRebind => "host-rebind",
             Self::Perf => "perf",
@@ -890,20 +894,10 @@ impl View {
             Self::OpenShell => root.shell_dialog_open(),
             Self::SafeStart => root.start_prompt_open(),
             // The tulip tab's session pane beside the pane following a
-            // working dispatch run and drawing its transcript, the run listed
-            // under its repo.
-            Self::Dispatch => {
-                root.dispatch_view_header(SHOT_RUN_PANE).is_some()
-                    && root
-                        .dispatch_view_lines(SHOT_RUN_PANE)
-                        .iter()
-                        .any(|line| line.starts_with("I'll "))
-                    && root
-                        .sidebar_containers()
-                        .iter()
-                        .flat_map(|container| &container.leaves)
-                        .any(|leaf| leaf.id == SHOT_RUN)
-            }
+            // working dispatch run and drawing its transcript as chat rows,
+            // or as a log, the run listed under its repo.
+            Self::Dispatch => dispatch_reached(root, TranscriptView::Chat),
+            Self::DispatchLog => dispatch_reached(root, TranscriptView::Log),
             Self::Subagents => subagents_reached(root),
             // The rebind dialog over "box", its own layout and the laptop's
             // to follow.
@@ -1174,6 +1168,7 @@ impl Shot {
             | View::UpdateHost
             | View::UpdateHostBreaks
             | View::Dispatch
+            | View::DispatchLog
             | View::Subagents
             | View::HostRebind
             | View::Perf
@@ -2899,7 +2894,7 @@ fn local_features(view: View) -> Vec<String> {
     }
     // Only the dispatch and subagents shots list runs, so the other views
     // list none and no run leaf appears under their repos.
-    if matches!(view, View::Dispatch | View::Subagents) {
+    if matches!(view, View::Dispatch | View::DispatchLog | View::Subagents) {
         features.push(protocol::FEATURE_DISPATCH_RUNS.to_owned());
     }
     if view == View::SettingsLinear {
@@ -2925,6 +2920,18 @@ fn open_chat(window: &mut Window, cx: &mut App) -> Result<()> {
         .flatten()
         .context("the window has no root view")?;
     root.update(cx, |root, cx| root.toggle_pane_view("p1", window, cx));
+    Ok(())
+}
+
+/// Switches the pane following the `dispatch-log` shot's run to its log.
+fn show_run_log(window: &mut Window, cx: &mut App) -> Result<()> {
+    let root = window
+        .root::<RootView>()
+        .flatten()
+        .context("the window has no root view")?;
+    root.update(cx, |root, cx| {
+        root.set_pane_transcript_view(SHOT_RUN_PANE, TranscriptView::Log, cx);
+    });
     Ok(())
 }
 
@@ -2985,6 +2992,7 @@ fn drive(
         | View::PhoneLandscapeHome
         | View::PhoneLandscapeTerminal
         | View::PhonePairing => Ok(()),
+        View::DispatchLog => show_run_log(window, cx),
         View::PanesAccentChosen => drive_panes_accent_chosen(step, window, cx),
         View::Accounts => open_accounts(window, cx),
         View::Gates => show_gates(window, cx),
@@ -3753,7 +3761,7 @@ fn tulip_grid(view: View) -> GridNode {
             }),
         };
     }
-    if view == View::Dispatch {
+    if matches!(view, View::Dispatch | View::DispatchLog) {
         return GridNode::Split {
             direction: SplitDirection::Horizontal,
             ratio: 0.5,
@@ -3872,9 +3880,10 @@ fn shot_dispatch_runs() -> Result<DaemonMessage> {
     .context("the fixture's dispatch runs")
 }
 
-/// The followed run's transcript in the `dispatch` shot: an answer, a read,
-/// an edit, a test run whose eight output lines collapse to five and a count,
-/// and a lint still running.
+/// The followed run's transcript in the `dispatch` shots: an answer, a read,
+/// an edit, then four commands in a row (a format check run from a worktree,
+/// a test run whose eight output lines collapse to five and a count, a lint
+/// that failed and a status), and a final answer with a list and inline code.
 fn shot_run_transcript() -> Vec<ChatEntry> {
     let tests = [
         "    Starting 184 tests across 1 binary",
@@ -3911,17 +3920,48 @@ fn shot_run_transcript() -> Vec<ChatEntry> {
             "t4",
             "Bash",
             ToolKind::Run,
-            "cargo nextest run -p rustling-tulip-native --test ui ui_sidebar",
-            Some(&tests),
+            "cd X:/dev/tulip.wt/rt-139/tulip && cargo fmt --all --check",
+            Some(""),
         ),
         chat_tool(
             "t5",
             "Bash",
             ToolKind::Run,
-            "cargo clippy -p rustling-tulip-native",
-            None,
+            "cargo nextest run -p rustling-tulip-native --test ui ui_sidebar",
+            Some(&tests),
         ),
+        chat_failed_tool(
+            "t6",
+            "Bash",
+            "cargo clippy -p rustling-tulip-native -- -D warnings",
+            "error: this expression creates a reference which is immediately dereferenced\n  --> apps/native/src/sidebar.rs:412:31",
+        ),
+        chat_tool(
+            "t7",
+            "Bash",
+            ToolKind::Run,
+            "git status --short",
+            Some(" M apps/native/src/drag.rs\n M apps/native/src/sidebar.rs"),
+        ),
+        ChatEntry::Answer {
+            id: "t8".to_owned(),
+            text: "Runs now show under their repo:\n\n- `DragPayload::Run` carries the run id\n- `sidebar.rs` nests each run under its repo\n\nClippy still flags one `needless_borrow`, which I'll fix next.".to_owned(),
+            live: false,
+        },
     ]
+}
+
+/// [`chat_tool`] run as a command whose `result` is an error.
+fn chat_failed_tool(id: &str, name: &str, summary: &str, result: &str) -> ChatEntry {
+    let mut entry = chat_tool(id, name, ToolKind::Run, summary, Some(result));
+    if let ChatEntry::Tool {
+        result: Some(outcome),
+        ..
+    } = &mut entry
+    {
+        outcome.is_error = true;
+    }
+    entry
 }
 
 /// Gives `s-petal` the `subagents` shot's subagents, in tree order with the
@@ -3956,7 +3996,9 @@ fn subagent_rows(rows: &mut [Row], now: DateTime<Utc>) {
 }
 
 /// The followed subagent's transcript in the `subagents` shot: an answer, a
-/// read, a search, and a test run still going.
+/// read, a search, then three commands in a row (a search run from a
+/// worktree, a test run, and a doc test that failed), and a final answer
+/// with a list and inline code.
 fn shot_subagent_transcript() -> Vec<ChatEntry> {
     vec![
         ChatEntry::Answer {
@@ -3982,10 +4024,44 @@ fn shot_subagent_transcript() -> Vec<ChatEntry> {
             "t4",
             "Bash",
             ToolKind::Run,
-            "cargo nextest run -p rustling-tulip-native --lib sidebar::",
-            None,
+            "cd X:/dev/tulip.wt/rt-139/tulip && rg -n \"fn nest_after\" apps/native/src",
+            Some("apps/native/src/sidebar.rs:2210:fn nest_after(leaves: &mut Vec<Leaf>, parent: &str) {"),
         ),
+        chat_tool(
+            "t5",
+            "Bash",
+            ToolKind::Run,
+            "cargo nextest run -p rustling-tulip-native --lib sidebar::",
+            Some("     Summary [   3.1s] 212 tests run: 212 passed"),
+        ),
+        chat_failed_tool(
+            "t6",
+            "Bash",
+            "cargo test --doc -p rustling-tulip-native sidebar",
+            "error[E0425]: cannot find value `leaves` in this scope\n --> apps/native/src/sidebar.rs:2204:5",
+        ),
+        ChatEntry::Answer {
+            id: "t7".to_owned(),
+            text: "The sidebar nests rows in two passes:\n\n- `nest_after` puts each subagent under its parent\n- `Leaf::depth` sets its indent\n\nThe failing doc test predates this work.".to_owned(),
+            live: false,
+        },
     ]
+}
+
+/// Whether the `dispatch` shots are drawn: the pane following the run
+/// shows its header and transcript as `view`, and the sidebar lists the run.
+fn dispatch_reached(root: &RootView, view: TranscriptView) -> bool {
+    root.dispatch_view_header(SHOT_RUN_PANE).is_some()
+        && root.pane_transcript_view(SHOT_RUN_PANE) == view
+        && root
+            .dispatch_view_lines(SHOT_RUN_PANE)
+            .iter()
+            .any(|line| line.starts_with("I'll "))
+        && root
+            .sidebar_containers()
+            .iter()
+            .flat_map(|container| &container.leaves)
+            .any(|leaf| leaf.id == SHOT_RUN)
 }
 
 /// Whether the `subagents` shot is drawn: the pane following the running
@@ -4409,6 +4485,7 @@ fn shows_linear(view: View) -> bool {
             | View::DashboardRepoNarrow
             | View::Subagents
             | View::Dispatch
+            | View::DispatchLog
     )
 }
 
@@ -4646,7 +4723,10 @@ impl FakeDaemon {
         } else {
             self.send(fixture.tabs.clone())?;
         }
-        if matches!(self.view, View::Dispatch | View::Subagents) {
+        if matches!(
+            self.view,
+            View::Dispatch | View::DispatchLog | View::Subagents
+        ) {
             self.send(shot_dispatch_runs()?)?;
         }
         self.send(fixture.keep_awake.clone())?;

@@ -33,7 +33,7 @@ use rustling_tulip_native::{
     NoTaskbarBadge, NoToastPlacer, Notifier, NotifyKind, NotifyState, OpenFailure, OpenLocalFuture,
     Opener, PairingAction, PairingActionSink, PairingToast, PhysicalRect, QuitFn, RootDeps,
     RootShape, RootView, SavePicker, ScPanel, SilentNotifier, SilentSounder, Sounder, TaskbarBadge,
-    ToastPlacer, Transport, WorkArea, bind_keys, log_paths,
+    ToastPlacer, TranscriptView, Transport, WorkArea, bind_keys, log_paths,
     phone::PhoneRoot,
     phone::push::{FakePushPlatform, PushPlatform},
     remote_access::Autostart,
@@ -1860,6 +1860,18 @@ pub fn seed_ui(dir: &TestDir, ui: &Value) {
 pub fn saved_ui(dir: &TestDir) -> Value {
     let text = std::fs::read_to_string(dir.path().join("native-ui.json")).expect("a saved layout");
     serde_json::from_str(&text).expect("native-ui.json is JSON")
+}
+
+/// Switches pane `pane_id`, which follows a dispatch run or a subagent, to
+/// draw its transcript as a log, as its header's Log segment does.
+pub fn show_log(h: &mut Harness<'_>, pane_id: &str) {
+    let root = h.root.clone();
+    h.cx.update(|_, cx| {
+        root.update(cx, |root, cx| {
+            root.set_pane_transcript_view(pane_id, TranscriptView::Log, cx);
+        });
+    });
+    h.cx.run_until_parked();
 }
 
 /// The saved host [`REMOTE`] as launch dials it.

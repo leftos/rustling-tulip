@@ -50,6 +50,7 @@ fn r1() -> DispatchRunBuilder {
 /// The fixture on a connection with dispatch runs, `r1` listed.
 fn listed<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
     let mut h = Harness::with(cx, dir, &fixture());
+    support::show_log(&mut h, "f2");
     h.reconnect_with_features(&[protocol::FEATURE_DISPATCH_RUNS]);
     h.send(DaemonMessage::DispatchRuns {
         runs: vec![r1().build()],
@@ -346,6 +347,7 @@ fn with_appearance(appearance: impl FnOnce(&mut AppearanceOverrides)) -> Fixture
 /// and its one answer held.
 fn answered<'a>(cx: &'a mut TestAppContext, dir: &TestDir, fixture: &Fixture) -> Harness<'a> {
     let mut h = Harness::with(cx, dir, fixture);
+    support::show_log(&mut h, "f2");
     h.reconnect_with_features(&[protocol::FEATURE_DISPATCH_RUNS]);
     h.send(DaemonMessage::DispatchRuns {
         runs: vec![r1().session_id("s1").build()],
@@ -818,6 +820,7 @@ fn run_in<'a>(
     entries: Vec<ChatEntry>,
 ) -> Harness<'a> {
     let mut h = Harness::with(cx, dir, &fixture());
+    support::show_log(&mut h, "f2");
     h.reconnect_with_features(&[protocol::FEATURE_DISPATCH_RUNS]);
     let run = r1()
         .worktree(&worktree.to_string_lossy())
@@ -871,6 +874,7 @@ fn ctrl_click_on_a_path_in_a_subagent_transcript_opens_it_as_the_terminal_does(
         ..Fixture::default()
     };
     let mut h = Harness::with(cx, &dir, &fixture);
+    support::show_log(&mut h, "f2");
     h.sent();
     h.reconnect_with_features(&[]);
     let of = TranscriptSource::Subagent {
@@ -1136,6 +1140,7 @@ fn remote_pane_following<'a>(
         ..Fixture::default()
     };
     let mut h = Harness::with(cx, dir, &fixture);
+    support::show_log(&mut h, "f2");
     let mut listed = support::daemon_features();
     listed.extend(features.iter().map(|feature| (*feature).to_owned()));
     h.host(&remote_target()).connect_keeping_sent_with(listed);
@@ -1375,6 +1380,8 @@ fn ctrl_down_underlines_no_link_in_a_background_tab(cx: &mut TestAppContext) {
         ..Fixture::default()
     };
     let mut h = Harness::with(cx, &dir, &fixture);
+    support::show_log(&mut h, "f2");
+    support::show_log(&mut h, "f3");
     h.reconnect_with_features(&[protocol::FEATURE_DISPATCH_RUNS]);
     h.send(DaemonMessage::DispatchRuns {
         runs: vec![r1().build()],

@@ -335,6 +335,7 @@ fn a_subagent_pane_follows_its_transcript_on_the_panes_host(cx: &mut TestAppCont
 fn the_reply_draws_the_answer_and_tool_card(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = connected(cx, &dir, &fixture());
+    support::show_log(&mut h, "f2");
     let id = follow_id(&mut h);
 
     h.send(reply(
@@ -355,6 +356,7 @@ fn the_reply_draws_the_answer_and_tool_card(cx: &mut TestAppContext) {
 fn an_append_adds_a_row(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = connected(cx, &dir, &fixture());
+    support::show_log(&mut h, "f2");
     let id = follow_id(&mut h);
     h.send(reply(vec![tool("t1", "ls", None)], Some(id)));
     assert_eq!(lines(&mut h), ["Bash ls", "Running…"]);

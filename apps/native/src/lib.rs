@@ -422,6 +422,7 @@ pub use crate::toast_view::{
     CardText, TextMeasure, TextRole, ToastPresses, TypedRow, card_height, toast_card,
 };
 pub use crate::toast_window::{NoToastPlacer, PhysicalRect, SystemToastPlacer, ToastPlacer};
+pub use crate::transcript_view::TranscriptView;
 pub use crate::undo::{TabSnapshot, UndoEntry};
 pub use crate::viewer_tab::{
     MarkdownMode, OPEN_FAILED_TITLE as VIEWER_OPEN_FAILED_TITLE, ViewerLoad, ViewerOrigin,
@@ -1420,9 +1421,6 @@ pub struct RootView {
     /// The log scroll of each pane that follows a dispatch run or a
     /// subagent, by pane id.
     run_scrolls: HashMap<String, dispatch_view::RunScroll>,
-    /// How each pane that follows a dispatch run or a subagent draws its
-    /// transcript, by pane id; a pane not here draws the default.
-    transcript_views: HashMap<String, transcript_view::TranscriptView>,
     /// The transcript held of each followed dispatch run or subagent, by
     /// host and key.
     transcripts: HashMap<(HostKey, transcript_view::TranscriptKey), transcript_view::Transcript>,
@@ -2098,7 +2096,6 @@ impl RootView {
             kept_runs: dispatch_view::KeptRuns::default(),
             run_stop_armed: None,
             run_scrolls: HashMap::new(),
-            transcript_views: HashMap::new(),
             transcripts: HashMap::new(),
             transcript_follows: HashMap::new(),
             transcripts_unavailable: HashSet::new(),
@@ -3752,6 +3749,10 @@ impl RootView {
     /// Writes the layout now; the pop-outs closed before a write that
     /// lands stay forgotten.
     fn save_ui(&mut self) {
+        // Before This PC's layout arrives every pane looks closed.
+        if self.tabs.is_loaded() {
+            self.drop_closed_transcript_views();
+        }
         let Some(dir) = &self.ui_dir else {
             return;
         };
@@ -3784,6 +3785,20 @@ impl RootView {
             Ok(()) => self.sidebar.popouts_written(),
             Err(err) => tracing::warn!("saving the sidebar layout: {err:#}"),
         }
+    }
+
+    /// Forgets how each pane no tab holds draws its transcript.
+    fn drop_closed_transcript_views(&mut self) {
+        let open: HashSet<String> = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter_map(TabEntry::grid)
+            .flat_map(tabs::collect_panes)
+            .map(|pane| pane.id.to_owned())
+            .collect();
+        self.sidebar
+            .retain_transcript_views(|pane_id| open.contains(pane_id));
     }
 
     /// Whether Settings draws a look other than the saved one, which OK and

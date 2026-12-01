@@ -1,7 +1,9 @@
 //! A pane that follows a run or a subagent switches its transcript between
-//! Chat and Log from its header: Log is the restyled log it starts in, Chat
-//! draws the same transcript with the chat pane's rows, read-only, under
-//! the global Compact mode, and every transcript feature keeps working.
+//! Chat and Log from its header: Chat, which it opens in until switched,
+//! draws the transcript with the chat pane's rows, read-only, under the
+//! global Compact mode, Log is the restyled log, and every transcript
+//! feature keeps working. The choice is saved per pane and survives a
+//! restart.
 
 use crate::support;
 
@@ -14,11 +16,12 @@ use protocol::{
     ChatEntry, ClientMessage, DaemonMessage, GridNode, SplitDirection, ToolKind, ToolOutcome,
     TranscriptSource,
 };
-use rustling_tulip_native::RootView;
 use rustling_tulip_native::chat::ChatMode;
+use rustling_tulip_native::{RootView, TranscriptView};
+use serde_json::json;
 use support::{
     DispatchRunBuilder, Fixture, Harness, Opened, TestDir, dispatch_run, follow_pane,
-    follow_subagent_pane, pane, repo, session, split, subagent, tab,
+    follow_subagent_pane, pane, repo, saved_ui, seed_ui, session, show_log, split, subagent, tab,
 };
 
 /// Repo `r1`; tab `t1`: session `s1` in `p1` and a pane `f2` following run
@@ -313,7 +316,7 @@ fn subagent_held<'a>(
 }
 
 #[gpui::test]
-fn the_chat_log_switch_shows_on_run_and_subagent_panes_and_starts_in_log(cx: &mut TestAppContext) {
+fn the_chat_log_switch_shows_on_run_and_subagent_panes_and_starts_in_chat(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let s1 = session("s1")
         .in_repo("r1")
@@ -355,13 +358,14 @@ fn the_chat_log_switch_shows_on_run_and_subagent_panes_and_starts_in_log(cx: &mu
             assert!(drawn(&mut h, &selector), "{pane} offers {selector}");
         }
         let compact = format!("chat-compact-{pane}");
-        assert!(!drawn(&mut h, &compact), "{pane} offers no Compact in Log");
+        assert!(drawn(&mut h, &compact), "{pane} offers Compact in Chat");
     }
-    assert!(
-        drawn(&mut h, "transcript-call-f2-t1"),
-        "the run pane starts in Log"
+    assert_eq!(
+        h.root(|root, _| root.pane_transcript_view("f2")),
+        TranscriptView::Chat,
+        "the run pane starts in Chat"
     );
-    assert!(!drawn(&mut h, "chat-row-f2-t1"), "with no chat rows");
+    assert!(!drawn(&mut h, "transcript-call-f2-t1"), "with no log lines");
     assert!(
         !drawn(&mut h, "transcript-chat-p1"),
         "a session pane has no transcript switch"
@@ -405,6 +409,7 @@ fn compact_shows_only_in_chat_and_toggles_the_global_chat_mode(cx: &mut TestAppC
         tool("t3", "date", Some("c")),
     ];
     let mut h = held(cx, &dir, calls);
+    show_log(&mut h, "f2");
     assert!(!drawn(&mut h, "chat-compact-f2"), "Log offers no Compact");
     assert_eq!(h.root(|root, _| root.chat_mode()), ChatMode::Compact);
 
@@ -599,4 +604,86 @@ fn a_narrow_follow_pane_offers_chat_and_log_in_its_overflow_menu(cx: &mut TestAp
     h.click_on("pane-overflow-f2-transcript-chat");
 
     assert!(drawn(&mut h, "chat-row-f2-a1"), "the row shows Chat");
+}
+
+/// How pane `f2` draws its transcript.
+fn f2_view(h: &mut Harness<'_>) -> TranscriptView {
+    h.root(|root, _| root.pane_transcript_view("f2"))
+}
+
+/// The `transcript_views` the window last saved.
+fn saved_views(dir: &TestDir) -> serde_json::Value {
+    saved_ui(dir)["transcript_views"].clone()
+}
+
+#[gpui::test]
+fn a_follow_pane_opens_in_chat(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let entries = vec![answer("a1", "Looking."), tool("t1", "ls", Some("a.rs"))];
+    let mut h = held(cx, &dir, entries);
+
+    assert_eq!(f2_view(&mut h), TranscriptView::Chat);
+    assert!(
+        drawn(&mut h, "chat-row-f2-a1"),
+        "the answer draws as a chat row"
+    );
+    assert!(
+        !drawn(&mut h, "transcript-call-f2-t1"),
+        "and the call has no log line"
+    );
+}
+
+#[gpui::test]
+fn a_panes_log_choice_survives_a_restart(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = held(cx, &dir, vec![tool("t1", "ls", Some("a.rs"))]);
+    h.click_on("transcript-log-f2");
+    assert_eq!(saved_views(&dir), json!({ "f2": "log" }), "saved at once");
+    drop(h);
+
+    let mut h = held(cx, &dir, vec![tool("t1", "ls", Some("a.rs"))]);
+    assert_eq!(
+        f2_view(&mut h),
+        TranscriptView::Log,
+        "a fresh client opens f2 in Log"
+    );
+    assert!(drawn(&mut h, "transcript-call-f2-t1"), "drawing its log");
+
+    h.click_on("transcript-chat-f2");
+    assert_eq!(saved_views(&dir), json!({}), "Chat is never written");
+}
+
+#[gpui::test]
+fn a_save_before_the_layout_arrives_keeps_the_saved_choices(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(
+        &dir,
+        &json!({ "transcript_views": { "f2": "log", "f9": "log" } }),
+    );
+    let mut h = Harness::open(cx, &dir);
+
+    show_log(&mut h, "f8");
+    assert_eq!(
+        saved_views(&dir),
+        json!({ "f2": "log", "f8": "log", "f9": "log" }),
+        "no pane counts as closed before the layout arrives"
+    );
+
+    h.load(&fixture_at(0.5));
+    assert_eq!(f2_view(&mut h), TranscriptView::Log, "f2 opens in its Log");
+}
+
+#[gpui::test]
+fn a_closed_panes_choice_is_dropped_at_the_next_save(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = held(cx, &dir, vec![tool("t1", "ls", Some("a.rs"))]);
+    show_log(&mut h, "f2");
+    assert_eq!(saved_views(&dir), json!({ "f2": "log" }));
+
+    h.send(DaemonMessage::TabUpdated {
+        tab: tab("t1", &pane("p1", Some("s1"))),
+    });
+    h.click_on("sidebar-view-tabs");
+
+    assert_eq!(saved_views(&dir), json!({}), "f2 is in no tab");
 }

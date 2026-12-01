@@ -111,13 +111,13 @@ impl Transcript {
 }
 
 /// How a follow pane draws its transcript: as the chat draws a session's
-/// rows, or as a log.
+/// rows, which a pane opens in until switched, or as a log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum TranscriptView {
+pub enum TranscriptView {
     /// The chat pane's rows, read-only.
+    #[default]
     Chat,
     /// The log: a line per call, its output under it.
-    #[default]
     Log,
 }
 

@@ -28,6 +28,7 @@ use crate::tab_name;
 use crate::tabs::{SessionRef, collect_panes};
 use crate::target::{HostKey, Target};
 use crate::toast_stack::ToastAnchor;
+use crate::transcript_view::TranscriptView;
 use crate::window_state::WindowState;
 
 pub use crate::start_guard::UI_FILE;
@@ -698,6 +699,11 @@ pub struct UiState {
     /// a new pane showing the session opens in it.
     #[serde(default)]
     pub session_views: SessionViews,
+    /// How each pane that follows a dispatch run or a subagent was last
+    /// switched to draw its transcript, by pane id; a pane not named opens
+    /// in Chat. A file without it (every release before it) loads as none.
+    #[serde(default)]
+    pub transcript_views: TranscriptViews,
     /// How chat panes draw tool calls, which the chat pane header's Compact
     /// toggle switches; a file without it (v0.5.1-alpha and later releases
     /// before it) or with a value that names no mode loads as Compact.
@@ -978,6 +984,87 @@ fn decode_host_views(host: &str, views: serde_json::Value) -> Option<BTreeMap<St
             })
             .collect(),
     )
+}
+
+/// What a pane's entry under `transcript_views` holds when it draws its
+/// transcript as a log.
+const LOG_VIEW: &str = "log";
+
+/// How each pane that follows a dispatch run or a subagent was last switched
+/// to draw its transcript, saved under `transcript_views` as
+/// `{"<pane id>": "log"}`. Pane ids are the daemon's grid pane ids, unique
+/// across hosts. Chat, the default, is not written: a pane not named opens in
+/// Chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptViews {
+    panes: BTreeMap<String, TranscriptView>,
+}
+
+impl TranscriptViews {
+    /// How pane `pane_id` was last switched to draw its transcript.
+    #[must_use]
+    pub fn get(&self, pane_id: &str) -> TranscriptView {
+        self.panes.get(pane_id).copied().unwrap_or_default()
+    }
+
+    /// Remembers `view` as pane `pane_id`'s; returns whether that changed
+    /// what is remembered.
+    pub fn remember(&mut self, pane_id: &str, view: TranscriptView) -> bool {
+        if view == TranscriptView::default() {
+            return self.panes.remove(pane_id).is_some();
+        }
+        self.panes.insert(pane_id.to_owned(), view) != Some(view)
+    }
+
+    /// Forgets every pane `keep` refuses; returns whether one went.
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) -> bool {
+        let before = self.panes.len();
+        self.panes.retain(|pane_id, _| keep(pane_id));
+        self.panes.len() != before
+    }
+}
+
+impl Serialize for TranscriptViews {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            self.panes
+                .iter()
+                .filter(|(_, view)| **view == TranscriptView::Log)
+                .map(|(pane_id, _)| (pane_id, LOG_VIEW)),
+        )
+    }
+}
+
+/// Reads `transcript_views`, never failing the file: a value that is not a
+/// map remembers nothing, and an entry whose view is not `"log"` is dropped,
+/// each with a warning.
+impl<'de> Deserialize<'de> for TranscriptViews {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entries = match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Null => return Ok(Self::default()),
+            serde_json::Value::Object(entries) => entries,
+            other => {
+                tracing::warn!(
+                    "saved transcript views are {}, not a map; every follow pane opens in Chat",
+                    json_type(&other)
+                );
+                return Ok(Self::default());
+            }
+        };
+        let panes = entries
+            .into_iter()
+            .filter_map(|(pane_id, view)| {
+                if view.as_str() == Some(LOG_VIEW) {
+                    return Some((pane_id, TranscriptView::Log));
+                }
+                tracing::warn!(
+                    "saved transcript view {view} of pane {pane_id} is not a log; dropped"
+                );
+                None
+            })
+            .collect();
+        Ok(Self { panes })
+    }
 }
 
 /// Reads `ui_text_size`, never failing the file: a whole number clamps to
@@ -1632,6 +1719,7 @@ impl Default for UiState {
             saved_hosts: Vec::new(),
             host_session_counts: BTreeMap::new(),
             session_views: SessionViews::default(),
+            transcript_views: TranscriptViews::default(),
             chat_mode: ChatMode::default(),
             chat_max_width: DEFAULT_CHAT_MAX_WIDTH,
             dashboard: DashboardSettings::default(),
@@ -3304,6 +3392,24 @@ impl SidebarModel {
             .retain(&session_view_key(host), |session_id| {
                 live.contains(session_id)
             })
+    }
+
+    /// How pane `pane_id` was last switched to draw its transcript.
+    #[must_use]
+    pub fn transcript_view(&self, pane_id: &str) -> TranscriptView {
+        self.ui.transcript_views.get(pane_id)
+    }
+
+    /// Remembers `view` as pane `pane_id`'s; returns whether that changed
+    /// what is saved.
+    pub fn remember_transcript_view(&mut self, pane_id: &str, view: TranscriptView) -> bool {
+        self.ui.transcript_views.remember(pane_id, view)
+    }
+
+    /// Forgets the transcript view of every pane `keep` refuses; returns
+    /// whether one went.
+    pub fn retain_transcript_views(&mut self, keep: impl FnMut(&str) -> bool) -> bool {
+        self.ui.transcript_views.retain(keep)
     }
 
     /// Drops what restores views (the active tab, pop-outs, session views and
@@ -7721,6 +7827,9 @@ pub(crate) mod tests {
                     BTreeMap::from([("s1".to_owned(), PaneView::Summary)]),
                 )]),
             },
+            transcript_views: TranscriptViews {
+                panes: BTreeMap::from([("f2".to_owned(), TranscriptView::Log)]),
+            },
             chat_mode: ChatMode::Comfortable,
             chat_max_width: 720,
             last_installed_version: Some("0.8.1-alpha".to_owned()),
@@ -8302,6 +8411,95 @@ pub(crate) mod tests {
             serde_json::to_value(&model.ui_state().session_views).expect("serialize"),
             json!({ "local": { "s1": "chat" }, "ssh:dev": { "gone": "chat" } })
         );
+    }
+
+    #[test]
+    fn transcript_views_load_empty_from_a_file_without_them() {
+        let older: UiState = serde_json::from_value(json!({
+            "sidebar_collapsed": true,
+            "session_views": { "local": { "s1": "chat" } },
+        }))
+        .expect("a file from before transcript views were saved");
+        assert!(older.sidebar_collapsed, "the rest of the file loads");
+        assert_eq!(older.transcript_views, TranscriptViews::default());
+        assert_eq!(older.transcript_views.get("p1"), TranscriptView::Chat);
+    }
+
+    #[test]
+    fn a_malformed_transcript_views_value_or_entry_is_dropped() {
+        let dir = TestDir::new("bad-transcript-views");
+        for views in [
+            json!("x"),
+            json!([1]),
+            json!({ "p1": "chat" }),
+            json!({ "p1": 3 }),
+        ] {
+            let file = json!({ "sidebar_collapsed": true, "transcript_views": views });
+            std::fs::write(dir.0.join(UI_FILE), file.to_string()).expect("write");
+            let loaded = load_ui_state(&dir.0);
+            assert!(
+                loaded.sidebar_collapsed,
+                "{views}: the rest of the file loads"
+            );
+            assert_eq!(
+                loaded.transcript_views,
+                TranscriptViews::default(),
+                "{views}: no view is remembered"
+            );
+        }
+        let loaded: UiState = serde_json::from_value(json!({
+            "transcript_views": { "p1": "log", "p2": "Log", "p3": null },
+        }))
+        .expect("a layout");
+        assert_eq!(loaded.transcript_views.get("p1"), TranscriptView::Log);
+        assert_eq!(
+            serde_json::to_value(&loaded.transcript_views).expect("serialize"),
+            json!({ "p1": "log" })
+        );
+    }
+
+    #[test]
+    fn a_log_choice_round_trips_and_chat_is_never_written() {
+        let dir = TestDir::new("transcript-views");
+        let mut model = model_with(vec![session("s1")]);
+        assert!(model.remember_transcript_view("p1", TranscriptView::Log));
+        assert!(
+            !model.remember_transcript_view("p1", TranscriptView::Log),
+            "no change"
+        );
+        assert!(
+            !model.remember_transcript_view("p2", TranscriptView::Chat),
+            "Chat is what a pane not named opens in"
+        );
+        assert!(model.remember_transcript_view("p3", TranscriptView::Log));
+        assert!(model.remember_transcript_view("p3", TranscriptView::Chat));
+        save_ui_state(&dir.0, model.ui_state()).expect("save");
+        let text = std::fs::read_to_string(dir.0.join(UI_FILE)).expect("read");
+        let file: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(file["transcript_views"], json!({ "p1": "log" }));
+        let loaded = load_ui_state(&dir.0);
+        assert_eq!(loaded.transcript_views.get("p1"), TranscriptView::Log);
+        for pane in ["p2", "p3"] {
+            assert_eq!(
+                loaded.transcript_views.get(pane),
+                TranscriptView::Chat,
+                "{pane}"
+            );
+        }
+    }
+
+    #[test]
+    fn retain_transcript_views_drops_panes_it_refuses() {
+        let mut model = model_with(vec![session("s1")]);
+        model.remember_transcript_view("p1", TranscriptView::Log);
+        model.remember_transcript_view("p2", TranscriptView::Log);
+        assert!(model.retain_transcript_views(|pane| pane == "p1"));
+        assert!(
+            !model.retain_transcript_views(|pane| pane == "p1"),
+            "nothing more to drop"
+        );
+        assert_eq!(model.transcript_view("p1"), TranscriptView::Log);
+        assert_eq!(model.transcript_view("p2"), TranscriptView::Chat);
     }
 
     #[test]

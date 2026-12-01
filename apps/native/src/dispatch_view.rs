@@ -622,8 +622,6 @@ impl RootView {
         let followed = self.followed_transcripts();
         self.run_scrolls
             .retain(|pane_id, _| followed.iter().any(|f| f.pane_id == *pane_id));
-        self.transcript_views
-            .retain(|pane_id, _| followed.iter().any(|f| f.pane_id == *pane_id));
         for f in followed {
             let key = (f.host, f.key);
             let scroll = self
@@ -1106,24 +1104,25 @@ impl RootView {
         }
     }
 
-    /// How pane `pane_id` draws its transcript: the default until switched.
-    pub(crate) fn pane_transcript_view(&self, pane_id: &str) -> TranscriptView {
-        self.transcript_views
-            .get(pane_id)
-            .copied()
-            .unwrap_or_default()
+    /// How pane `pane_id` draws its transcript: as it was last switched to,
+    /// which a restart keeps, else Chat.
+    #[must_use]
+    pub fn pane_transcript_view(&self, pane_id: &str) -> TranscriptView {
+        self.sidebar.transcript_view(pane_id)
     }
 
-    /// Pane `pane_id` draws its transcript as `view` from now on. Its
-    /// selection, picked word or line, press, last toggle and hovered link
-    /// go, since the texts they name are drawn anew.
-    pub(crate) fn set_pane_transcript_view(
+    /// Pane `pane_id` draws its transcript as `view` from now on, which is
+    /// saved. Its selection, picked word or line, press, last toggle and
+    /// hovered link go, since the texts they name are drawn anew.
+    pub fn set_pane_transcript_view(
         &mut self,
         pane_id: &str,
         view: TranscriptView,
         cx: &mut Context<Self>,
     ) {
-        self.transcript_views.insert(pane_id.to_owned(), view);
+        if self.sidebar.remember_transcript_view(pane_id, view) {
+            self.save_ui();
+        }
         if let Some(scroll) = self.run_scrolls.get_mut(pane_id) {
             let select = scroll.select.get_mut();
             select.selection = None;
@@ -1143,8 +1142,13 @@ impl RootView {
 
     /// Pane `old`, now pane `new`, keeps how it draws its transcript.
     pub(crate) fn rekey_transcript_view(&mut self, old: &str, new: &str) {
-        if let Some(view) = self.transcript_views.remove(old) {
-            self.transcript_views.insert(new.to_owned(), view);
+        let view = self.sidebar.transcript_view(old);
+        let dropped = self
+            .sidebar
+            .remember_transcript_view(old, TranscriptView::default());
+        let moved = self.sidebar.remember_transcript_view(new, view);
+        if dropped || moved {
+            self.save_ui();
         }
     }
 

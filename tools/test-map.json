@@ -325,6 +325,12 @@
     },
     {
       "paths": [
+        "apps/native/src/answer_docs.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^(chat_view|transcript_view)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_chat|ui_summary|ui_transcript|ui_transcript_chat)::/))"
+    },
+    {
+      "paths": [
         "apps/native/src/cleanup_failed.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^cleanup_failed::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_remote|ui_worktree_cleanup)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_host_routing::/))"
@@ -514,26 +520,38 @@
         "apps/native/src/dispatch_view.rs",
         "apps/native/tests/ui/ui_dispatch.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^dispatch_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_dispatch|ui_subagents)::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^dispatch_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_dispatch|ui_subagents|ui_transcript_chat)::/))"
     },
     {
       "paths": [
         "apps/native/src/transcript_view.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^transcript_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_transcript|ui_dispatch|ui_subagents)::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^transcript_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_transcript|ui_transcript_chat|ui_dispatch|ui_subagents)::/))"
+    },
+    {
+      "paths": [
+        "apps/native/src/transcript_log_view.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^transcript_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_transcript|ui_transcript_chat|ui_dispatch|ui_subagents)::/))"
     },
     {
       "paths": [
         "apps/native/src/subagent_view.rs",
         "apps/native/tests/ui/ui_subagents.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^subagent_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_subagents::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^subagent_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_subagents|ui_transcript_chat)::/))"
     },
     {
       "paths": [
         "apps/native/tests/ui/ui_transcript.rs"
       ],
       "filter": "binary_id(rustling-tulip-native::ui) & test(/^ui_transcript::/)"
+    },
+    {
+      "paths": [
+        "apps/native/tests/ui/ui_transcript_chat.rs"
+      ],
+      "filter": "binary_id(rustling-tulip-native::ui) & test(/^ui_transcript_chat::/)"
     },
     {
       "paths": [
@@ -598,6 +616,7 @@
     },
     {
       "paths": [
+        "apps/native/src/update_quit.rs",
         "apps/native/src/update_view.rs",
         "apps/native/src/whats_new_view.rs"
       ],
