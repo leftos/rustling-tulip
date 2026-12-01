@@ -20,6 +20,7 @@ use crate::buttons::{
 use crate::chat::{
     PromptStack, allow_with_text, deny_with_text, reveal_answer, type_something_answer,
 };
+use crate::chat_view::RowOwnerKey;
 use crate::dashboard_rows::{AskOption, AskQuestion};
 use crate::driver_id::DriverId as _;
 use crate::fonts::ui_px_at;
@@ -909,7 +910,13 @@ pub(crate) struct CardLinks<'a> {
 impl CardLinks<'_> {
     /// `text` with its paths and web addresses drawn as links, named `id`.
     fn text(self, id: &str, text: &str, t: &UiTheme) -> AnyElement {
-        linked_text(id, text, self.route, self.session_id, t)
+        linked_text(
+            id,
+            text,
+            self.route,
+            &RowOwnerKey::Session(self.session_id.to_owned()),
+            t,
+        )
     }
 }
 

@@ -23,6 +23,7 @@ use crate::driver_id::DriverId as _;
 use crate::ellipsis::{ellipsized, truncating};
 use crate::fonts::{DEFAULT_FAMILY, ui_px_at, ui_text_size};
 use crate::grid_view::{LinkClick, LinkPick, PaneSlot, TipAt, header_tipped};
+use crate::link_menu_view::{ChatFileLink, chat_link_terminal};
 use crate::links::{self, LinkKind, TerminalLink};
 use crate::mouse::{self, CopyOnSelect};
 use crate::open::{self, LinkAction};
@@ -30,7 +31,9 @@ use crate::session_menu::{disabled_header_text_button, header_text_button, on_pr
 use crate::spawn_view::DISABLED_OPACITY;
 use crate::target::HostKey;
 use crate::text_select::{SelectDraw, TextRegistry, painted_mark, select_text};
-use crate::transcript_view::{LineKind, TranscriptKey, TranscriptLine, transcript_lines};
+use crate::transcript_view::{
+    LineKind, Transcript, TranscriptKey, TranscriptLine, transcript_lines,
+};
 use crate::ui_theme::theme;
 use crate::{RootView, UI_TEXT_SIZE, tabs};
 
@@ -1354,10 +1357,6 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((host, key)) = self.run_scrolls.get(pane_id).map(|s| s.key.clone()) else {
-            return;
-        };
-        let (base_dirs, session) = self.transcript_link_base(&host, &key);
         let pick = if matches!(link.kind, LinkKind::Path) && event.modifiers.shift {
             LinkPick::Menu(event.position)
         } else {
@@ -1366,6 +1365,52 @@ impl RootView {
                 at: None,
             }
         };
+        self.open_transcript_terminal_link(pane_id, link, pick, window, cx);
+    }
+
+    /// Opens a file link clicked in an answer of pane `pane_id`'s
+    /// transcript as a Ctrl+click on that path in the transcript opens it:
+    /// the link menu at the mouse when `link.menu` asks for it, else the
+    /// file in its default app.
+    pub(crate) fn transcript_file_link(
+        &mut self,
+        pane_id: &str,
+        link: ChatFileLink<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pick = if link.menu {
+            LinkPick::Menu(window.mouse_position())
+        } else {
+            LinkPick::Open {
+                action: LinkAction::DefaultApp,
+                at: None,
+            }
+        };
+        self.open_transcript_terminal_link(pane_id, chat_link_terminal(&link), pick, window, cx);
+    }
+
+    /// The transcript pane `pane_id` follows, as the client holds it.
+    pub(crate) fn pane_transcript_mut(&mut self, pane_id: &str) -> Option<&mut Transcript> {
+        let key = self.run_scrolls.get(pane_id)?.key.clone();
+        self.transcripts.get_mut(&key)
+    }
+
+    /// Opens `link`, in pane `pane_id`'s transcript, as `pick` asks,
+    /// resolving a path against the folders of the run or subagent the pane
+    /// follows.
+    fn open_transcript_terminal_link(
+        &mut self,
+        pane_id: &str,
+        link: TerminalLink,
+        pick: LinkPick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((host, key)) = self.run_scrolls.get(pane_id).map(|s| s.key.clone()) else {
+            return;
+        };
+        let (base_dirs, session) = self.transcript_link_base(&host, &key);
         let click = LinkClick {
             host: Some(host),
             link,

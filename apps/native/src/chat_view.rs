@@ -1261,7 +1261,8 @@ impl ChatPanes {
 /// What every row of one chat pane is drawn with.
 pub(crate) struct RowLook<'a> {
     pub(crate) pane_id: &'a str,
-    pub(crate) session_id: &'a str,
+    /// Whose rows the look draws.
+    pub(crate) owner: RowOwner<'a>,
     pub(crate) mono: SharedString,
     pub(crate) mono_family: Option<&'a str>,
     pub(crate) mono_size: f32,
@@ -1300,6 +1301,63 @@ pub(crate) struct RowLook<'a> {
     /// The links an answer follows: web, stretch and file links on the
     /// desktop, web and stretch links on the phone.
     pub(crate) link_route: LinkRoute,
+}
+
+/// Whose rows a look draws: a session's chat, or the transcript a follow
+/// pane holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowOwner<'a> {
+    /// Session `0`'s chat.
+    Session(&'a str),
+    /// The transcript follow pane `0` holds.
+    #[expect(dead_code, reason = "a transcript pane's rows construct it")]
+    Transcript(&'a str),
+}
+
+impl<'a> RowOwner<'a> {
+    /// The session whose chat the rows are; `None` for a transcript's.
+    pub(crate) fn session(self) -> Option<&'a str> {
+        match self {
+            Self::Session(session_id) => Some(session_id),
+            Self::Transcript(_) => None,
+        }
+    }
+
+    /// This owner kept past the frame, as a click handler holds it.
+    pub(crate) fn key(self) -> RowOwnerKey {
+        match self {
+            Self::Session(session_id) => RowOwnerKey::Session(session_id.to_owned()),
+            Self::Transcript(pane_id) => RowOwnerKey::Transcript(pane_id.to_owned()),
+        }
+    }
+}
+
+/// A row owner kept past the frame, as a click handler holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RowOwnerKey {
+    /// Session `0`'s chat.
+    Session(String),
+    /// The transcript follow pane `0` holds.
+    Transcript(String),
+}
+
+/// The rows a look draws and their answers' parsed documents, borrowed from
+/// a session's chat or a followed transcript.
+#[derive(Clone, Copy)]
+pub(crate) struct ChatRows<'a> {
+    pub(crate) log: &'a ChatLog,
+    pub(crate) docs: &'a AnswerDocs,
+}
+
+impl SessionChat {
+    /// The chat's rows and their answers' documents, as the row functions
+    /// draw them.
+    pub(crate) fn rows(&self) -> ChatRows<'_> {
+        ChatRows {
+            log: &self.log,
+            docs: &self.docs,
+        }
+    }
 }
 
 /// The parts of a tool call a card draws.
@@ -4001,6 +4059,70 @@ impl RootView {
         }
     }
 
+    /// A click on a tool card or a script's line among `owner`'s rows opens
+    /// or closes it.
+    pub(crate) fn toggle_row_card(
+        &mut self,
+        owner: &RowOwnerKey,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match owner {
+            RowOwnerKey::Session(session_id) => self.toggle_chat_card(session_id, id, cx),
+            RowOwnerKey::Transcript(pane_id) => {
+                if let Some(transcript) = self.pane_transcript_mut(pane_id) {
+                    transcript.log.toggle_expanded(id);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// A click on the line of the Compact run that starts at call
+    /// `first_id` among `owner`'s rows opens or closes it.
+    pub(crate) fn toggle_row_run(
+        &mut self,
+        owner: &RowOwnerKey,
+        first_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match owner {
+            RowOwnerKey::Session(session_id) => self.toggle_chat_run(session_id, first_id, cx),
+            RowOwnerKey::Transcript(pane_id) => {
+                if let Some(transcript) = self.pane_transcript_mut(pane_id) {
+                    transcript.log.toggle_run(first_id);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// A click on a stretch's short form or closer in answer `answer_id`
+    /// among `owner`'s rows opens it, or closes it and the stretches nested
+    /// in it.
+    pub(crate) fn toggle_row_stretch(
+        &mut self,
+        owner: &RowOwnerKey,
+        answer_id: &str,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match owner {
+            RowOwnerKey::Session(session_id) => {
+                self.toggle_stretchtext(session_id, answer_id, key, cx);
+            }
+            RowOwnerKey::Transcript(pane_id) => {
+                if let Some(transcript) = self.pane_transcript_mut(pane_id) {
+                    transcript.log.toggle_stretchtext(answer_id, key);
+                    transcript
+                        .docs
+                        .refresh(&transcript.log, &IssueContext::default());
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     /// The text answer `answer_id` of session `session_id`'s chat draws, a
     /// line per drawn row; none while its chat is not loaded.
     #[must_use]
@@ -4177,7 +4299,10 @@ impl RootView {
         look: &RowLook<'_>,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
-        let chat = self.chat.sessions.get(look.session_id);
+        let chat = look
+            .owner
+            .session()
+            .and_then(|session_id| self.chat.sessions.get(session_id));
         let strip = chat
             .and_then(|chat| chat.work.strip(self.wall_now()))
             .map(|strip| {
@@ -4185,7 +4310,7 @@ impl RootView {
             });
         let rows = chat.filter(|chat| !chat.log.is_empty() || chat.log.hidden() > 0);
         let main = if let Some(chat) = rows {
-            chat_column(look, chat, self.chat.scrolls.get(look.pane_id), cx)
+            chat_column(look, chat.rows(), self.chat.scrolls.get(look.pane_id), cx)
         } else {
             let loading = chat.is_none_or(|chat| chat.request.is_some());
             let note = if loading { LOADING_NOTE } else { EMPTY_NOTE };
@@ -4407,7 +4532,7 @@ impl RootView {
         let family = font.family.as_deref();
         RowLook {
             pane_id,
-            session_id,
+            owner: RowOwner::Session(session_id),
             mono: SharedString::from(family.unwrap_or(DEFAULT_FAMILY).to_owned()),
             mono_family: family,
             mono_size: font.size,
@@ -4937,24 +5062,24 @@ pub(crate) fn card_key(keystroke: &Keystroke) -> Option<CardKey> {
 /// bottom until scrolled up, with its scrollbar at the pane's edge.
 fn chat_column(
     look: &RowLook<'_>,
-    chat: &SessionChat,
+    rows: ChatRows<'_>,
     scroll: Option<&Scrollbar>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let mut rows: Vec<AnyElement> = Vec::with_capacity(chat.log.len() + 1);
-    if chat.log.hidden() > 0 {
-        rows.push(hidden_row(look, chat.log.hidden()));
+    let mut drawn_rows: Vec<AnyElement> = Vec::with_capacity(rows.log.len() + 1);
+    if rows.log.hidden() > 0 {
+        drawn_rows.push(hidden_row(look, rows.log.hidden()));
     }
-    for row in chat::display_rows_folding(chat.log.entries(), look.mode, look.min_run) {
+    for row in chat::display_rows_folding(rows.log.entries(), look.mode, look.min_run) {
         let drawn = match row {
-            DisplayRow::Single(entry) => chat_row(look, chat, entry, CHAT_ROW, cx),
-            DisplayRow::Script(script) => script_row(look, chat, &script, cx),
-            DisplayRow::Run { entries, summary } => run_row(look, chat, &entries, &summary, cx),
+            DisplayRow::Single(entry) => chat_row(look, rows, entry, CHAT_ROW, cx),
+            DisplayRow::Script(script) => script_row(look, rows, &script, cx),
+            DisplayRow::Run { entries, summary } => run_row(look, rows, &entries, &summary, cx),
         };
-        rows.push(drawn);
+        drawn_rows.push(drawn);
     }
     let name = format!("chat-column-{}", look.pane_id);
-    let rows = div()
+    let column_rows = div()
         .driver_id(|| name)
         .w_full()
         .when_some(look.max_width, |rows, cap| rows.max_w(px(cap)))
@@ -4964,7 +5089,7 @@ fn chat_column(
         .flex()
         .flex_col()
         .gap(px(ROW_GAP))
-        .children(rows);
+        .children(drawn_rows);
     let column = div()
         .id(ElementId::Name(SharedString::from(format!(
             "chat-scroll-{}",
@@ -4974,7 +5099,7 @@ fn chat_column(
         .overflow_y_scroll()
         .text_size(ui_px_at(look.text_offset, UI_TEXT_SIZE))
         .text_color(gpui::rgb(look.theme.text))
-        .child(rows);
+        .child(column_rows);
     let column = match scroll {
         Some(scroll) => {
             follow_bottom(scroll.handle());
@@ -5097,7 +5222,7 @@ pub(crate) fn compact_toggle(
 /// that tail files (`ScriptRow::shown_inner`).
 fn script_cards(
     look: &RowLook<'_>,
-    chat: &SessionChat,
+    rows: ChatRows<'_>,
     script: &ScriptRow<'_>,
     open: bool,
     cx: &mut Context<RootView>,
@@ -5105,7 +5230,7 @@ fn script_cards(
     open.then_some(script.call)
         .into_iter()
         .chain(script.shown_inner(open))
-        .map(|entry| chat_row(look, chat, entry, CHAT_ROW, cx))
+        .map(|entry| chat_row(look, rows, entry, CHAT_ROW, cx))
         .collect()
 }
 
@@ -5116,7 +5241,7 @@ fn script_cards(
 /// or closes it.
 fn script_row(
     look: &RowLook<'_>,
-    chat: &SessionChat,
+    rows: ChatRows<'_>,
     script: &ScriptRow<'_>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
@@ -5125,7 +5250,7 @@ fn script_row(
     };
     let mut line = chat::script_line(script);
     let error = line.error.take().map(|text| script_error(look, id, text));
-    let cards = script_cards(look, chat, script, chat.log.is_expanded(id), cx);
+    let cards = script_cards(look, rows, script, rows.log.is_expanded(id), cx);
     let name = format!("chat-script-row-{}-{id}", look.pane_id);
     div()
         .driver_id(|| name)
@@ -5169,7 +5294,7 @@ fn script_line_row(
         .enumerate()
         .map(|(n, chip)| script_chip(look, id, n, chip))
         .collect();
-    let (session_id, call_id) = (look.session_id.to_owned(), id.to_owned());
+    let (owner, call_id) = (look.owner.key(), id.to_owned());
     div()
         .id(ElementId::Name(SharedString::from(name.clone())))
         .driver_id(|| name)
@@ -5182,7 +5307,7 @@ fn script_line_row(
         .cursor_pointer()
         .hover(move |style| style.text_color(gpui::rgb(hover_text)))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_chat_card(&session_id, &call_id, cx);
+            this.toggle_row_card(&owner, &call_id, cx);
         }))
         .child(
             div()
@@ -5244,7 +5369,7 @@ fn script_error(look: &RowLook<'_>, id: &str, text: String) -> Div {
 /// Comfortable draws them (scripts as their lines), under the line.
 fn run_row(
     look: &RowLook<'_>,
-    chat: &SessionChat,
+    rows: ChatRows<'_>,
     entries: &[RunItem<'_>],
     summary: &RunSummary,
     cx: &mut Context<RootView>,
@@ -5254,7 +5379,7 @@ fn run_row(
     };
     let t = &look.theme;
     let hover_text = t.text;
-    let open = chat.log.is_run_open(first);
+    let open = rows.log.is_run_open(first);
     let name = format!("chat-run-{}-{first}", look.pane_id);
     let running = summary.running.then(|| {
         let mark = format!("chat-run-running-{}-{first}", look.pane_id);
@@ -5264,7 +5389,7 @@ fn run_row(
             .text_color(gpui::rgb(t.working))
             .child("running")
     });
-    let (session_id, id) = (look.session_id.to_owned(), first.to_owned());
+    let (owner, id) = (look.owner.key(), first.to_owned());
     let line = div()
         .id(ElementId::Name(SharedString::from(name.clone())))
         .driver_id(|| name)
@@ -5275,7 +5400,7 @@ fn run_row(
         .cursor_pointer()
         .hover(move |style| style.text_color(gpui::rgb(hover_text)))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_chat_run(&session_id, &id, cx);
+            this.toggle_row_run(&owner, &id, cx);
         }))
         .child(
             div()
@@ -5289,9 +5414,9 @@ fn run_row(
     let mut cards: Vec<AnyElement> = Vec::new();
     for item in entries {
         match item {
-            RunItem::Entry(entry) if open => cards.push(chat_row(look, chat, entry, CHAT_ROW, cx)),
+            RunItem::Entry(entry) if open => cards.push(chat_row(look, rows, entry, CHAT_ROW, cx)),
             RunItem::Entry(_) => {}
-            RunItem::Script(script) => cards.push(script_row(look, chat, script, cx)),
+            RunItem::Script(script) => cards.push(script_row(look, rows, script, cx)),
         }
     }
     div()
@@ -5320,7 +5445,7 @@ pub(crate) fn chat_note(offset: i8, text: impl Into<SharedString>, t: &UiTheme) 
 /// chat pane, `summary-row` in a summary pane.
 pub(crate) fn chat_row(
     look: &RowLook<'_>,
-    chat: &SessionChat,
+    rows: ChatRows<'_>,
     entry: &ChatEntry,
     prefix: &str,
     cx: &mut Context<RootView>,
@@ -5332,7 +5457,7 @@ pub(crate) fn chat_row(
     let row = match entry {
         ChatEntry::User { text, pending, .. } => user_row(look, id, text, *pending),
         ChatEntry::Answer { text, live, .. } => {
-            let answer = answer_row(look, id, text, *live, chat.docs.get(id));
+            let answer = answer_row(look, id, text, *live, rows.docs.get(id));
             if look.finals.contains(id) {
                 final_reply_box(look, id, answer)
             } else {
@@ -5356,7 +5481,7 @@ pub(crate) fn chat_row(
                 result: result.as_ref(),
                 tail_paths: if prefix == CHAT_ROW { tail_paths } else { &[] },
             };
-            tool_card(look, &tool, chat.log.is_expanded(id), cx)
+            tool_card(look, &tool, rows.log.is_expanded(id), cx)
         }
         ChatEntry::System { text, .. } => system_pill(look, text),
         ChatEntry::Agent { from, text, .. } => agent_row(look, id, from, text),
@@ -5383,7 +5508,7 @@ fn receipt_row(look: &RowLook<'_>, id: &str, text: &str) -> Div {
         &name,
         text,
         look.link_route,
-        look.session_id,
+        &look.owner.key(),
         &look.theme,
     );
     div()
@@ -5490,7 +5615,7 @@ fn answer_row(
                 (look.mono_family, look.mono_size),
                 &look.theme,
             )
-            .for_answer(look.session_id, id)
+            .for_answer(look.owner.key(), id)
             .selectable(id, look.select);
             div()
                 .flex()
@@ -5566,7 +5691,7 @@ fn tool_card(
 ) -> Div {
     let t = &look.theme;
     let header = tool_header(look, tool);
-    let (session_id, id) = (look.session_id.to_owned(), tool.id.to_owned());
+    let (owner, id) = (look.owner.key(), tool.id.to_owned());
     let card_id = format!("chat-card-{}-{}", look.pane_id, tool.id);
     let card = div()
         .id(ElementId::Name(SharedString::from(card_id)))
@@ -5584,12 +5709,15 @@ fn tool_card(
         .text_color(gpui::rgb(t.text_2))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_chat_card(&session_id, &id, cx);
+            this.toggle_row_card(&owner, &id, cx);
         }))
         .child(header)
-        .when(look.can_tail && !tool.tail_paths.is_empty(), |card| {
-            card.child(tail_buttons(look, tool, cx))
-        })
+        .when_some(
+            look.owner
+                .session()
+                .filter(|_| look.can_tail && !tool.tail_paths.is_empty()),
+            |card, session| card.child(tail_buttons(look, session, tool, cx)),
+        )
         .when(open, |card| {
             let statements = shell_lines::tool_statements(tool.name, tool.summary, tool.input);
             card.when(!statements.is_empty(), |card| {
@@ -5603,8 +5731,11 @@ fn tool_card(
             ))
             .when_some(drawn_outcome(tool.result), |card, outcome| {
                 let label = if outcome.is_error { "Error" } else { "Result" };
-                let text =
-                    drawn_tool_result(look.full_results.get(look.session_id, tool.id), outcome);
+                let full = look
+                    .owner
+                    .session()
+                    .and_then(|session| look.full_results.get(session, tool.id));
+                let text = drawn_tool_result(full, outcome);
                 let selector = format!("chat-tool-result-section-{}", tool.id);
                 card.child(
                     tool_detail(look, label, text, (tool.id, UnitSource::ToolResult))
@@ -5618,12 +5749,14 @@ fn tool_card(
         .iter()
         .enumerate()
         .filter_map(|(index, path)| {
-            let tail = look.tails.get(look.session_id, path)?;
+            let session = look.owner.session()?;
+            let tail = look.tails.get(session, path)?;
             let card = tail.card()?;
             (card.tool_id == tool.id && card.index == index).then(|| {
                 tail_box(
                     look,
                     &TailPlace {
+                        session,
                         tool: tool.id,
                         index,
                         path,
@@ -5676,11 +5809,14 @@ fn show_all_control(
     if !look.session_chat || !look.can_show_all || !chat_full_result::is_cut(&outcome.text) {
         return None;
     }
-    match look.full_results.get(look.session_id, tool.id) {
+    let session = look.owner.session()?;
+    match look.full_results.get(session, tool.id) {
         Some(FullResult::Ready { .. }) => None,
         Some(FullResult::Missing) => Some(missing_result_line(look, tool.id)),
-        Some(FullResult::Pending { .. }) => Some(show_all_button(look, tool.id, false, cx)),
-        None => Some(show_all_button(look, tool.id, true, cx)),
+        Some(FullResult::Pending { .. }) => {
+            Some(show_all_button(look, session, tool.id, false, cx))
+        }
+        None => Some(show_all_button(look, session, tool.id, true, cx)),
     }
 }
 
@@ -5689,13 +5825,14 @@ fn show_all_control(
 /// card; `enabled` false draws it loading and takes no press.
 fn show_all_button(
     look: &RowLook<'_>,
+    session_id: &str,
     tool_id: &str,
     enabled: bool,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     let shift = fonts::ui_weight_shift(cx);
     let selector = format!("chat-show-all-{tool_id}");
-    let (session_id, tool_id) = (look.session_id.to_owned(), tool_id.to_owned());
+    let (session_id, tool_id) = (session_id.to_owned(), tool_id.to_owned());
     let button = outlined_button(
         look.text_offset,
         shift,
@@ -5783,7 +5920,12 @@ pub(crate) fn file_name(path: &str) -> &str {
 /// A tool card's Tail buttons, one per file it names (each tagged
 /// `chat-tail-<id>-<n>`), each drawn selected while its box is open; a press
 /// opens or closes the box without opening the card.
-fn tail_buttons(look: &RowLook<'_>, tool: &ToolRow<'_>, cx: &mut Context<RootView>) -> Div {
+fn tail_buttons(
+    look: &RowLook<'_>,
+    session_id: &str,
+    tool: &ToolRow<'_>,
+    cx: &mut Context<RootView>,
+) -> Div {
     let shift = fonts::ui_weight_shift(cx);
     let buttons: Vec<AnyElement> = tool
         .tail_paths
@@ -5791,14 +5933,14 @@ fn tail_buttons(look: &RowLook<'_>, tool: &ToolRow<'_>, cx: &mut Context<RootVie
         .enumerate()
         .map(|(index, path)| {
             let selector = format!("chat-tail-{}-{index}", tool.id);
-            let open = look.tails.is_open(look.session_id, path);
+            let open = look.tails.is_open(session_id, path);
             let draw = if open {
                 primary_button
             } else {
                 outlined_button
             };
             let (session_id, tool_id, path) =
-                (look.session_id.to_owned(), tool.id.to_owned(), path.clone());
+                (session_id.to_owned(), tool.id.to_owned(), path.clone());
             draw(
                 look.text_offset,
                 shift,
@@ -5822,6 +5964,8 @@ fn tail_buttons(look: &RowLook<'_>, tool: &ToolRow<'_>, cx: &mut Context<RootVie
 /// Where a Tail box sits: under tool call `tool`'s card, for the `index`th
 /// file it names, `path`.
 struct TailPlace<'a> {
+    /// The session whose chat the card is in.
+    session: &'a str,
     tool: &'a str,
     index: usize,
     path: &'a str,
@@ -5874,7 +6018,7 @@ fn tail_box(
         .line_height(px(line))
         .text_color(gpui::rgb(t.text_2))
         .children(lines);
-    let key = (look.session_id.to_owned(), place.path.to_owned());
+    let key = (place.session.to_owned(), place.path.to_owned());
     let Some(handle) = look.tail_scrolls.get(&key).cloned() else {
         return column.into_any_element();
     };

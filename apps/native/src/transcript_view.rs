@@ -8,6 +8,7 @@ use protocol::{ChatEntry, TranscriptSource};
 
 use crate::answer_docs::AnswerDocs;
 use crate::chat::ChatLog;
+use crate::chat_view::ChatRows;
 use crate::links::IssueContext;
 
 /// What a followed transcript is of, as a client keys what it holds: the
@@ -90,6 +91,16 @@ impl Transcript {
         self.log.upsert(entries);
         self.docs.refresh(&self.log, &IssueContext::default());
         self.ended |= ended;
+    }
+
+    /// The transcript's rows and their answers' documents, as the chat's row
+    /// functions draw them.
+    #[expect(dead_code, reason = "a transcript pane's rows read it")]
+    pub(crate) fn rows(&self) -> ChatRows<'_> {
+        ChatRows {
+            log: &self.log,
+            docs: &self.docs,
+        }
     }
 
     /// Expands the output of tool call `id`, or collapses it again.

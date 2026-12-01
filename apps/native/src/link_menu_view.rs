@@ -50,6 +50,20 @@ pub struct ChatFileLink<'a> {
     pub menu: bool,
 }
 
+/// The terminal link chat file link `link` names: its path, at the line
+/// its `#L<n>` anchor names, else at its `:line:column` suffix's.
+pub(crate) fn chat_link_terminal(link: &ChatFileLink<'_>) -> links::TerminalLink {
+    let path = link.path.to_string_lossy();
+    let (path, suffix_line, column) = links::split_line_suffix(&path);
+    // An `#L<n>` anchor's line wins over a `:line:column` suffix, and
+    // takes no column from it.
+    let (line, column) = match link.anchor.and_then(links::anchor_line) {
+        Some(line) => (Some(line), None),
+        None => (suffix_line, column),
+    };
+    links::path_link(path, line, column)
+}
+
 impl RootView {
     /// Opens a file link clicked in session `session_id`'s chat: the link
     /// menu at the mouse when `link.menu` asks for it, else the file in its
@@ -75,15 +89,7 @@ impl RootView {
             return;
         };
         let base_dirs = open::base_dirs(snapshot);
-        let path = link.path.to_string_lossy();
-        let (path, suffix_line, column) = links::split_line_suffix(&path);
-        // An `#L<n>` anchor's line wins over a `:line:column` suffix, and
-        // takes no column from it.
-        let (line, column) = match link.anchor.and_then(links::anchor_line) {
-            Some(line) => (Some(line), None),
-            None => (suffix_line, column),
-        };
-        let terminal = links::path_link(path, line, column);
+        let terminal = chat_link_terminal(&link);
         if link.menu {
             let follow = self.link_menu_follows(&host, Some(session_id));
             let menu = LinkMenu {

@@ -20,6 +20,7 @@ use gpui::{
 
 use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
 use crate::chat_select::UnitSource;
+use crate::chat_view::RowOwnerKey;
 use crate::chat_view::SelectDraw;
 use crate::driver_id::DriverId as _;
 use crate::fonts::{self, ui_px_at};
@@ -227,7 +228,7 @@ impl LinkRoute {
 struct LinkClick {
     tab_id: String,
     route: LinkRoute,
-    stretchtext: Option<(String, String)>,
+    stretchtext: Option<(RowOwnerKey, String)>,
 }
 
 impl LinkClick {
@@ -241,8 +242,8 @@ impl LinkClick {
     ) {
         match (self.route, target) {
             (_, LinkTarget::Stretchtext { key }) => {
-                if let Some((session_id, answer_id)) = &self.stretchtext {
-                    root.toggle_stretchtext(session_id, answer_id, &key, cx);
+                if let Some((owner, answer_id)) = &self.stretchtext {
+                    root.toggle_row_stretch(owner, answer_id, &key, cx);
                 } else {
                     tracing::debug!("a stretchtext link outside a chat answer");
                 }
@@ -292,7 +293,7 @@ impl LinkClick {
         window: &mut Window,
         cx: &mut Context<RootView>,
     ) {
-        let Some((session_id, _)) = &self.stretchtext else {
+        let Some((owner, _)) = &self.stretchtext else {
             tracing::debug!("a file link outside a chat answer");
             return;
         };
@@ -301,7 +302,12 @@ impl LinkClick {
             anchor,
             menu: window.modifiers().shift,
         };
-        root.chat_file_link(session_id, link, window, cx);
+        match owner {
+            RowOwnerKey::Session(session_id) => root.chat_file_link(session_id, link, window, cx),
+            RowOwnerKey::Transcript(pane_id) => {
+                root.transcript_file_link(pane_id, link, window, cx);
+            }
+        }
     }
 
     /// Opens a phone chat answer's file link at `path` as a tapped path.
@@ -312,8 +318,12 @@ impl LinkClick {
         window: &mut Window,
         cx: &mut Context<RootView>,
     ) {
-        let Some((session_id, _)) = &self.stretchtext else {
+        let Some((owner, _)) = &self.stretchtext else {
             tracing::debug!("a file link outside a chat answer");
+            return;
+        };
+        let RowOwnerKey::Session(session_id) = owner else {
+            tracing::debug!("a phone file link in a transcript; not opened");
             return;
         };
         root.phone_chat_file_link(session_id, path, window, cx);
@@ -329,8 +339,12 @@ impl LinkClick {
         window: &mut Window,
         cx: &mut Context<RootView>,
     ) {
-        let Some((session_id, _)) = &self.stretchtext else {
+        let Some((owner, _)) = &self.stretchtext else {
             tracing::debug!("an issue link outside a chat answer");
+            return;
+        };
+        let RowOwnerKey::Session(session_id) = owner else {
+            tracing::debug!("a phone issue link in a transcript; not raised");
             return;
         };
         root.phone_chat_issue_link(session_id, identifier, web_url, window, cx);
@@ -763,7 +777,7 @@ fn link_color(target: &LinkTarget, route: LinkRoute, t: &UiTheme) -> u32 {
     }
 }
 
-/// `text`, a plain line of session `session_id`'s chat such as a card's
+/// `text`, a plain line of `owner`'s rows such as a card's
 /// question or a receipt, with each path and web address in it drawn as a
 /// link `route` follows and opened as a chat answer's link opens. A click
 /// on a link goes no further, so a link inside a card's option row opens
@@ -773,7 +787,7 @@ pub(crate) fn linked_text(
     id: &str,
     text: &str,
     route: LinkRoute,
-    session_id: &str,
+    owner: &RowOwnerKey,
     t: &UiTheme,
 ) -> AnyElement {
     let spans = md_blocks::linked_text_spans(text);
@@ -793,7 +807,7 @@ pub(crate) fn linked_text(
     let click = LinkClick {
         tab_id: id.to_owned(),
         route,
-        stretchtext: Some((session_id.to_owned(), String::new())),
+        stretchtext: Some((owner.clone(), String::new())),
     };
     InteractiveText::new(ElementId::Name(SharedString::from(id.to_owned())), styled)
         .on_click(bounds, move |index, window, cx| {
@@ -901,8 +915,9 @@ pub(crate) struct Painter {
     mono_size: f32,
     colors: [Hsla; 6],
     theme: UiTheme,
-    /// The session and answer a chat answer's stretchtext links toggle.
-    stretchtext: Option<(String, String)>,
+    /// The rows' owner and the answer a chat answer's stretchtext links
+    /// toggle.
+    stretchtext: Option<(RowOwnerKey, String)>,
     /// The chat entry the document is and how its selectable texts are
     /// drawn, in the phone's chat only.
     select: Option<(String, SelectDraw)>,
@@ -958,10 +973,10 @@ impl Painter {
         }
     }
 
-    /// This painter drawing answer `answer_id` of session `session_id`'s
-    /// chat, whose stretchtext links open and close its stretches.
-    pub(crate) fn for_answer(mut self, session_id: &str, answer_id: &str) -> Self {
-        self.stretchtext = Some((session_id.to_owned(), answer_id.to_owned()));
+    /// This painter drawing answer `answer_id` among `owner`'s rows, whose
+    /// stretchtext links open and close its stretches.
+    pub(crate) fn for_answer(mut self, owner: RowOwnerKey, answer_id: &str) -> Self {
+        self.stretchtext = Some((owner, answer_id.to_owned()));
         self
     }
 

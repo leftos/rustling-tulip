@@ -186,7 +186,7 @@ fn summary_column(
 /// or closes it.
 fn line_row(look: &RowLook<'_>, line: &StretchLine, cx: &mut Context<RootView>) -> AnyElement {
     let name = format!("summary-line-{}-{}", look.pane_id, line.id);
-    let session_id = look.session_id.to_owned();
+    let session_id = look.owner.session().map(str::to_owned);
     let line_id = line.id.clone();
     let hover = look.theme.hover;
     div()
@@ -199,9 +199,11 @@ fn line_row(look: &RowLook<'_>, line: &StretchLine, cx: &mut Context<RootView>) 
         .cursor_pointer()
         .hover(move |style| style.bg(gpui::rgb(hover)))
         .child(line.text.clone())
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_summary_line(&session_id, &line_id, cx);
-        }))
+        .when_some(session_id, |row, session_id| {
+            row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_summary_line(&session_id, &line_id, cx);
+            }))
+        })
         .into_any_element()
 }
 
@@ -253,7 +255,7 @@ fn entry_rows(
             slice
                 .entries
                 .into_iter()
-                .map(|entry| chat_row(look, chat, entry, SUMMARY_ROW, cx)),
+                .map(|entry| chat_row(look, chat.rows(), entry, SUMMARY_ROW, cx)),
         )
         .collect()
 }
