@@ -786,6 +786,7 @@
 ## No project
 
 - [ ] RT-2309 Type something answer leaves old text when the field's text cursor is mid-text · release vNext
+- [ ] RT-2314 Mark the shown view on the Chat and Log rows of a transcript pane's overflow menu
 
 ## Design files
 
