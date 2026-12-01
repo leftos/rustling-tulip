@@ -266,6 +266,7 @@
 - [ ] RT-1725 Remove the single-variant SidebarChrome enum and its always-true checks
 - [ ] RT-1762 Follow Markdown links and stretches in a popped-out pane window
 - [ ] RT-1929 Keep the daemon troubleshooting flyout on screen in a short window
+- [ ] RT-2312 Fix Undo and the toast after a tab close that discarded its sessions
 
 ## Terminal, panes and links
 
@@ -582,10 +583,10 @@
 - [ ] RT-1577 Polish found by the v0.13.0-alpha dispatch smoke run
   - [ ] RT-1578 Name a tab that follows a dispatch run after its repo or run, not Tab N
   - [ ] RT-1579 Show a nested dispatch run's cost in its Dashboard row
-- [ ] RT-1587 Keep a wrapped transcript line's indent in a followed run's pane
 - [ ] RT-1849 Fall back for an uninstalled terminal font in subagent and dispatch transcripts as the terminal does
 - [ ] RT-1857 Find why a terminal pane answering its scrollback stops a transcript hit in the same tab
 - [ ] RT-1860 Resolve a remote dispatch run's relative links when its worktree sits outside every registered repo
+- [ ] RT-2313 Keep a follow pane's Log choice across a tab close and Undo
 
 ## macOS and Unix
 
@@ -784,7 +785,7 @@
 
 ## No project
 
-- [ ] RT-2309 Type something answer leaves old text when the field's text cursor is mid-text
+- [ ] RT-2309 Type something answer leaves old text when the field's text cursor is mid-text · release vNext
 
 ## Design files
 
