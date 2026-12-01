@@ -56,6 +56,47 @@ fn command_in(input: &str) -> Option<String> {
     value.get("command")?.as_str().map(str::to_owned)
 }
 
+/// The directory and the rest of a command that opens by changing into a
+/// directory: `cd`, white space, a directory (a `'…'` or `"…"` quoted string,
+/// its quotes dropped, or a run of non-space characters), then `&&` and a
+/// command, its leading white space trimmed. `None` for any other command,
+/// or when nothing follows the `&&`.
+pub(crate) fn leading_cd(summary: &str) -> Option<(&str, &str)> {
+    let after = summary.trim_start().strip_prefix("cd")?;
+    if !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let (dir, tail) = cd_dir(after.trim_start())?;
+    let rest = tail.trim_start().strip_prefix("&&")?.trim_start();
+    (!dir.is_empty() && !rest.is_empty()).then_some((dir, rest))
+}
+
+/// The directory `text` starts with, quotes dropped, and the text after it;
+/// `None` for an unterminated quote or an empty `text`.
+fn cd_dir(text: &str) -> Option<(&str, &str)> {
+    let first = text.chars().next()?;
+    if first == '\'' || first == '"' {
+        let inner = text.get(1..)?;
+        let end = inner.find(first)?;
+        return Some((inner.get(..end)?, inner.get(end + 1..)?));
+    }
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    Some((text.get(..end)?, text.get(end..)?))
+}
+
+/// `dir` cut to its last two path components, split on `/` and `\\` and
+/// joined with `/`; a directory with fewer than two is returned as written.
+pub(crate) fn short_cwd(dir: &str) -> String {
+    let parts: Vec<&str> = dir
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [.., parent, last] => format!("{parent}/{last}"),
+        _ => dir.to_owned(),
+    }
+}
+
 /// `command` split into its statements, each trimmed, in order; blank
 /// statements are dropped. An unterminated quote or bracket holds the rest
 /// of the command in its statement.
@@ -436,7 +477,7 @@ impl Splitter {
 
 #[cfg(test)]
 mod tests {
-    use super::{ShellFamily, split_statements};
+    use super::{ShellFamily, leading_cd, short_cwd, split_statements};
 
     fn posix(command: &str) -> Vec<String> {
         split_statements(command, ShellFamily::Posix)
@@ -591,5 +632,45 @@ mod tests {
     #[test]
     fn an_unterminated_heredoc_does_not_swallow_the_rest() {
         assert_eq!(posix("cat <<EOF\na; b"), ["cat <<EOF", "a;", "b"]);
+    }
+
+    #[test]
+    fn leading_cd_folds_a_posix_cd_and_keeps_the_rest() {
+        assert_eq!(leading_cd("cd X:/a/b && ls"), Some(("X:/a/b", "ls")));
+        assert_eq!(
+            leading_cd("cd X:/dev/yaat.wt/yaat-3283/yaat && uv run x.py"),
+            Some(("X:/dev/yaat.wt/yaat-3283/yaat", "uv run x.py"))
+        );
+    }
+
+    #[test]
+    fn leading_cd_takes_a_quoted_dir() {
+        assert_eq!(
+            leading_cd(r#"  cd "C:\My Dir" && ls -l"#),
+            Some((r"C:\My Dir", "ls -l"))
+        );
+        assert_eq!(leading_cd("cd 'x y' &&ls"), Some(("x y", "ls")));
+    }
+
+    #[test]
+    fn leading_cd_refuses_a_cd_without_and() {
+        for summary in [
+            "cd x; y",
+            "cd x",
+            "cdx && y",
+            "cd && y",
+            r#"cd "x && y"#,
+            "cd x &&",
+            "echo cd x && y",
+        ] {
+            assert_eq!(leading_cd(summary), None, "{summary}");
+        }
+    }
+
+    #[test]
+    fn short_cwd_keeps_the_last_two_components() {
+        assert_eq!(short_cwd("X:/dev/yaat.wt/yaat-3283/yaat"), "yaat-3283/yaat");
+        assert_eq!(short_cwd(r"C:\a\b\c"), "b/c");
+        assert_eq!(short_cwd("src"), "src");
     }
 }

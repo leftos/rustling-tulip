@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     Bounds, HighlightStyle, Hsla, IntoElement, Pixels, Point, SharedString, Styled as _,
-    StyledText, TextAlign, TextLayout, WrappedLineLayout, canvas, point, px,
+    StyledText, TextAlign, TextLayout, UnderlineStyle, WrappedLineLayout, canvas, point, px,
 };
 
 use crate::chat_select::{self, SelectedSpan, TextPos, UnitSource, Units};
@@ -27,6 +27,9 @@ pub(crate) struct TextRegistry {
     pub(crate) painted: bool,
     /// Each unit's entry id, unit index and the bytes drawn selected.
     pub(crate) painted_ranges: Vec<(String, u32, Range<usize>)>,
+    /// The entry id, unit index and bytes of the link drawn underlined, if
+    /// one was.
+    pub(crate) painted_underline: Option<(String, u32, Range<usize>)>,
     /// Where the selection's handles go, as the latest frame measured them;
     /// the next frame draws its handles there. [`Self::forget`] keeps them.
     pub(crate) handles: Option<HandleSpots>,
@@ -39,6 +42,7 @@ impl TextRegistry {
         self.texts.clear();
         self.painted = false;
         self.painted_ranges.clear();
+        self.painted_underline = None;
     }
 
     /// The first text whose bounds hold window point `at`, while it is
@@ -239,13 +243,20 @@ pub(crate) struct SelectDraw {
     pub(crate) ends: Option<(TextPos, TextPos)>,
     pub(crate) background: Hsla,
     pub(crate) registry: Rc<RefCell<TextRegistry>>,
+    /// The bytes of the link Ctrl+hover is over, which the unit holding
+    /// them draws underlined.
+    pub(crate) underline: Option<Underline>,
 }
+
+/// The bytes a selectable text underlines, and the (entry id, unit index)
+/// of the unit they are in.
+pub(crate) type Underline = ((String, u32), Range<usize>);
 
 impl SelectDraw {
     /// `text`, entry `entry`'s text drawn from `source` and aligned by
     /// `align`, styled with `highlights` and the selected bytes on the
-    /// highlight colour; when it is a unit, its layout is registered and its
-    /// selected bytes recorded.
+    /// highlight colour, and the hovered link's bytes underlined; when it is
+    /// a unit, its layout is registered and its selected bytes recorded.
     pub(crate) fn text(
         &self,
         (entry, source): (&str, UnitSource),
@@ -260,12 +271,20 @@ impl SelectDraw {
             .selected
             .as_ref()
             .and_then(|span| self.units.range_at(span, at));
+        let underline = self.underline_of((entry, unit), &text);
         let mut registry = self.registry.borrow_mut();
         if let Some(range) = &selected {
             registry
                 .painted_ranges
                 .push((entry.to_owned(), unit, range.clone()));
         }
+        let highlights = match underline {
+            Some(bytes) => {
+                registry.painted_underline = Some((entry.to_owned(), unit, bytes.clone()));
+                overlay(highlights, bytes, link_underline)
+            }
+            None => highlights,
+        };
         let styled = styled_text(
             text,
             select_highlights(highlights, selected, self.background),
@@ -278,6 +297,69 @@ impl SelectDraw {
         });
         styled
     }
+
+    /// The bytes [`Self::underline`] underlines in unit `unit` of entry
+    /// `entry`, whose text is `text`: none for another unit, nor for bytes
+    /// that run past the text or off its character boundaries, as a hover
+    /// kept from before the text changed (a tool call collapsed under it)
+    /// may.
+    fn underline_of(&self, (entry, unit): (&str, u32), text: &str) -> Option<Range<usize>> {
+        let ((at_entry, at_unit), bytes) = self.underline.as_ref()?;
+        let here = at_entry == entry && *at_unit == unit;
+        let fits = bytes.start <= bytes.end
+            && text.is_char_boundary(bytes.start)
+            && text.is_char_boundary(bytes.end);
+        (here && fits).then(|| bytes.clone())
+    }
+}
+
+/// `style` with the underline of a link Ctrl+hover is over: a thin line in
+/// the text's own colour.
+fn link_underline(style: HighlightStyle) -> HighlightStyle {
+    HighlightStyle {
+        underline: Some(UnderlineStyle {
+            thickness: px(1.0),
+            ..UnderlineStyle::default()
+        }),
+        ..style
+    }
+}
+
+/// `highlights`, in order and not overlapping, with `apply` laid over
+/// `bytes`: a highlight split where `bytes` start and end, the part inside
+/// given `apply` of its style, and the bytes no highlight covers given
+/// `apply` of none.
+fn overlay(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    bytes: Range<usize>,
+    apply: fn(HighlightStyle) -> HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if bytes.is_empty() {
+        return highlights;
+    }
+    let mut out = Vec::with_capacity(highlights.len() + 3);
+    let mut push = |range: Range<usize>, style: HighlightStyle| {
+        if !range.is_empty() {
+            out.push((range, style));
+        }
+    };
+    // The first byte of `bytes` not yet given its style.
+    let mut uncovered = bytes.start;
+    for (range, style) in highlights {
+        push(
+            uncovered..range.start.min(bytes.end),
+            apply(HighlightStyle::default()),
+        );
+        push(range.start..range.end.min(bytes.start), style);
+        push(
+            range.start.max(bytes.start)..range.end.min(bytes.end),
+            apply(style),
+        );
+        push(range.start.max(bytes.end)..range.end, style);
+        uncovered = uncovered.max(range.end);
+    }
+    push(uncovered..bytes.end, apply(HighlightStyle::default()));
+    out
 }
 
 /// `text` styled with `highlights`, none set when there are none.

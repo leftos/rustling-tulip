@@ -342,10 +342,10 @@ fn the_reply_draws_the_answer_and_tool_card(cx: &mut TestAppContext) {
         Some(id),
     ));
 
-    assert_eq!(lines(&mut h), ["● Looking.", "● Bash(ls)", "  ⎿  a.rs"]);
+    assert_eq!(lines(&mut h), ["Looking.", "Bash ls", "a.rs"]);
     assert!(drawn(&mut h, "subagent-log-f2"), "the log is drawn");
     assert!(
-        drawn(&mut h, "subagent-line-f2-1"),
+        drawn(&mut h, "transcript-call-f2-t1"),
         "the tool card is drawn"
     );
     assert!(drawn(&mut h, "subagent-header-f2"), "the header is drawn");
@@ -357,7 +357,7 @@ fn an_append_adds_a_row(cx: &mut TestAppContext) {
     let mut h = connected(cx, &dir, &fixture());
     let id = follow_id(&mut h);
     h.send(reply(vec![tool("t1", "ls", None)], Some(id)));
-    assert_eq!(lines(&mut h), ["● Bash(ls)", "  ⎿  Running…"]);
+    assert_eq!(lines(&mut h), ["Bash ls", "Running…"]);
 
     h.send(append(
         source(),
@@ -365,8 +365,11 @@ fn an_append_adds_a_row(cx: &mut TestAppContext) {
         false,
     ));
 
-    assert_eq!(lines(&mut h), ["● Bash(ls)", "  ⎿  a.rs", "● Done."]);
-    assert!(drawn(&mut h, "subagent-line-f2-2"), "the new row is drawn");
+    assert_eq!(lines(&mut h), ["Bash ls", "a.rs", "Done."]);
+    assert!(
+        drawn(&mut h, "transcript-answer-f2-x2"),
+        "the new row is drawn"
+    );
 }
 
 #[gpui::test]
@@ -402,7 +405,7 @@ fn a_dropped_subagent_keeps_its_transcript_and_last_header(cx: &mut TestAppConte
         Some(a1_header("finished")),
         "the last header stays"
     );
-    assert_eq!(lines(&mut h), ["● Found it."], "the transcript stays");
+    assert_eq!(lines(&mut h), ["Found it."], "the transcript stays");
 
     h.send(DaemonMessage::SessionRemoved {
         session_id: "s1".to_owned(),
@@ -412,7 +415,7 @@ fn a_dropped_subagent_keeps_its_transcript_and_last_header(cx: &mut TestAppConte
         Some(a1_header("finished")),
         "a removed session keeps the header"
     );
-    assert_eq!(lines(&mut h), ["● Found it."]);
+    assert_eq!(lines(&mut h), ["Found it."]);
     assert_eq!(note(&mut h), None, "no note without an ended append");
 }
 
@@ -430,11 +433,7 @@ fn an_ended_session_shows_the_note(cx: &mut TestAppContext) {
 
     assert_eq!(note(&mut h).as_deref(), Some("Its session has ended"));
     assert!(drawn(&mut h, "subagent-note-f2"), "the note is drawn");
-    assert_eq!(
-        lines(&mut h),
-        ["● Working.", "● More."],
-        "the transcript stays"
-    );
+    assert_eq!(lines(&mut h), ["Working.", "More."], "the transcript stays");
 }
 
 #[gpui::test]
@@ -470,18 +469,18 @@ fn a_welcome_refollows_and_ignores_the_stale_reply(cx: &mut TestAppContext) {
     );
     assert_eq!(
         lines(&mut h),
-        ["● One."],
+        ["One."],
         "the held transcript draws until the reply"
     );
 
     h.send(reply(vec![answer("x1", "Stale.")], Some(first)));
-    assert_eq!(lines(&mut h), ["● One."], "the old follow's reply is stale");
+    assert_eq!(lines(&mut h), ["One."], "the old follow's reply is stale");
     h.send(reply(
         vec![answer("x1", "One."), answer("x2", "Two.")],
         Some(second),
     ));
 
-    assert_eq!(lines(&mut h), ["● One.", "● Two."], "replaced, not merged");
+    assert_eq!(lines(&mut h), ["One.", "Two."], "replaced, not merged");
 }
 
 #[gpui::test]
@@ -503,7 +502,7 @@ fn a_refusal_with_nothing_kept_reads_no_longer_available(cx: &mut TestAppContext
 
     h.send(reply(vec![answer("x1", "Back.")], None));
     assert_eq!(note(&mut h), None, "a later reply clears the note");
-    assert_eq!(lines(&mut h), ["● Back."]);
+    assert_eq!(lines(&mut h), ["Back."]);
 }
 
 #[gpui::test]
@@ -529,7 +528,7 @@ fn a_refusal_keeps_a_held_transcript(cx: &mut TestAppContext) {
 
     h.send(refusal(protocol::error_codes::NOT_FOUND, third));
 
-    assert_eq!(lines(&mut h), ["● Kept."], "the held transcript stays");
+    assert_eq!(lines(&mut h), ["Kept."], "the held transcript stays");
     assert_eq!(note(&mut h), None);
 }
 
@@ -544,7 +543,7 @@ fn a_non_not_found_refusal_keeps_a_held_transcript(cx: &mut TestAppContext) {
 
     h.send(refusal(protocol::error_codes::UNSUPPORTED_MESSAGE, second));
 
-    assert_eq!(lines(&mut h), ["● Kept."], "the held transcript stays");
+    assert_eq!(lines(&mut h), ["Kept."], "the held transcript stays");
     assert_eq!(note(&mut h), None);
 }
 
@@ -688,9 +687,9 @@ fn a_run_pane_beside_it_still_follows_its_run(cx: &mut TestAppContext) {
 
     assert_eq!(
         h.root(|root, _| root.dispatch_view_lines("f3")),
-        ["● Run says."]
+        ["Run says."]
     );
-    assert_eq!(lines(&mut h), ["● Subagent says."]);
+    assert_eq!(lines(&mut h), ["Subagent says."]);
     assert!(
         drawn(&mut h, "dispatch-log-f3"),
         "the run's log keeps its id"
@@ -709,7 +708,7 @@ fn a_run_subagent_pane_follows_its_transcript_on_the_panes_host(cx: &mut TestApp
 
     h.send(run_reply(vec![answer("x1", "Looking.")], Some(id)));
 
-    assert_eq!(run_lines(&mut h), ["● Looking."]);
+    assert_eq!(run_lines(&mut h), ["Looking."]);
     assert!(drawn(&mut h, "subagent-log-p2"), "the log is drawn");
     assert!(drawn(&mut h, "subagent-header-p2"), "the header is drawn");
 }
@@ -745,7 +744,7 @@ fn a_run_dropping_its_subagent_keeps_the_transcript_and_last_header(cx: &mut Tes
         Some(r1a_header("finished")),
         "the last header stays"
     );
-    assert_eq!(run_lines(&mut h), ["● Found it."], "the transcript stays");
+    assert_eq!(run_lines(&mut h), ["Found it."], "the transcript stays");
 
     h.send(DaemonMessage::DispatchRunRemoved {
         run_id: "d1".to_owned(),
@@ -755,7 +754,7 @@ fn a_run_dropping_its_subagent_keeps_the_transcript_and_last_header(cx: &mut Tes
         Some(r1a_header("finished")),
         "a removed run keeps the header"
     );
-    assert_eq!(run_lines(&mut h), ["● Found it."]);
+    assert_eq!(run_lines(&mut h), ["Found it."]);
     assert_eq!(run_note(&mut h), None, "no note without an ended append");
 }
 
@@ -779,7 +778,7 @@ fn an_ended_run_shows_its_run_has_ended(cx: &mut TestAppContext) {
     assert!(drawn(&mut h, "subagent-note-p2"), "the note is drawn");
     assert_eq!(
         run_lines(&mut h),
-        ["● Working.", "● More."],
+        ["Working.", "More."],
         "the transcript stays"
     );
 }
@@ -817,14 +816,14 @@ fn a_welcome_refollows_a_run_subagent(cx: &mut TestAppContext) {
     );
     assert_eq!(
         run_lines(&mut h),
-        ["● One."],
+        ["One."],
         "the held transcript draws until the reply"
     );
 
     h.send(run_reply(vec![answer("x1", "Stale.")], Some(first)));
     assert_eq!(
         run_lines(&mut h),
-        ["● One."],
+        ["One."],
         "the old follow's reply is stale"
     );
 }

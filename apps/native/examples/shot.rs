@@ -897,7 +897,7 @@ impl View {
                     && root
                         .dispatch_view_lines(SHOT_RUN_PANE)
                         .iter()
-                        .any(|line| line.starts_with("● "))
+                        .any(|line| line.starts_with("I'll "))
                     && root
                         .sidebar_containers()
                         .iter()
@@ -4002,7 +4002,7 @@ fn subagents_reached(root: &RootView) -> bool {
         && root
             .subagent_view_lines(SHOT_SUBAGENT_PANE)
             .iter()
-            .any(|line| line.starts_with("● "))
+            .any(|line| line.starts_with("I'll "))
         && leaves.iter().any(|id| id == SHOT_SUBAGENT)
         && leaves.iter().any(|id| id == SHOT_RUN)
 }

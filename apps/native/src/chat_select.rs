@@ -10,7 +10,7 @@ use protocol::ChatEntry;
 
 use crate::chat::{self, DisplayRow, RunItem, ScriptRow};
 use crate::shell_lines;
-use crate::transcript_view::TranscriptLine;
+use crate::transcript_view::{LogCall, LogRow, call_text, more_text};
 use crate::viewer_md_view::MdDoc;
 
 /// A position in the chat's selectable text: the entry it belongs to, the
@@ -42,9 +42,15 @@ pub(crate) enum UnitSource {
     ToolInput,
     /// An open tool card's result.
     ToolResult,
-    /// A followed run's or subagent's transcript line, by its index within
-    /// its entry ([`transcript_keys`]).
-    TranscriptLine { line: u32 },
+    /// A transcript log's note: the hidden-entries note or a system row.
+    LogNote,
+    /// A transcript log's tool call line.
+    LogCall,
+    /// Output line `line` of a transcript log's tool call.
+    LogOutput { line: usize },
+    /// The `+N lines` or `show less` line under a log call's output, which
+    /// a copy leaves out.
+    LogMore,
 }
 
 /// One selectable text of a chat.
@@ -128,20 +134,37 @@ impl Units {
         Units::indexed(units)
     }
 
-    /// The selectable texts of a transcript's `lines`, one unit per line in
-    /// drawing order, each keyed as [`transcript_keys`] gives it.
-    pub(crate) fn from_transcript(lines: &[TranscriptLine]) -> Units {
-        let units = transcript_keys(lines)
-            .into_iter()
-            .zip(lines)
-            .map(|((entry, index), line)| Unit {
-                entry,
-                index,
-                source: UnitSource::TranscriptLine { line: index },
-                text: line.text.clone(),
-            })
-            .collect();
+    /// The selectable texts of a transcript log's `rows`, in drawing order,
+    /// each numbered within its entry (a note within its key): a note's
+    /// text; an answer's Markdown rows (its raw text without a parsed
+    /// document), as a chat's answer makes them; a call's line, each output
+    /// line shown (empty ones kept), then the line under them. `doc_of`
+    /// takes an entry id.
+    pub(crate) fn from_log<'a>(
+        rows: &[LogRow<'_>],
+        doc_of: impl Fn(&str) -> Option<&'a MdDoc>,
+    ) -> Units {
+        let mut units = Vec::new();
+        for row in rows {
+            match row {
+                LogRow::Note { key, text } => {
+                    push_parts(&mut units, key, vec![(UnitSource::LogNote, text.clone())]);
+                }
+                LogRow::Answer { id, text } => {
+                    push_parts(&mut units, id, answer_parts(text, doc_of(id)));
+                }
+                LogRow::Call(call) => push_parts(&mut units, call.id, call_parts(call)),
+            }
+        }
         Units::indexed(units)
+    }
+
+    /// The text of unit `index` of entry `entry`, when a unit has it.
+    pub(crate) fn text_of(&self, entry: &str, index: u32) -> Option<&str> {
+        self.units
+            .iter()
+            .find(|unit| unit.entry == entry && unit.index == index)
+            .map(|unit| unit.text.as_str())
     }
 
     /// `units` with the lookup by entry and source built over them.
@@ -281,22 +304,6 @@ impl Units {
     }
 }
 
-/// The (entry key, index within that entry) of each of a transcript's
-/// `lines`, in drawing order: the id of the entry that drew the line (the
-/// hidden-entries note's fixed key), and the line's index among that
-/// entry's lines, so a line keeps its key while lines come or go above it.
-pub(crate) fn transcript_keys(lines: &[TranscriptLine]) -> Vec<(String, u32)> {
-    let mut counts: HashMap<String, u32> = HashMap::new();
-    let mut keys = Vec::with_capacity(lines.len());
-    for line in lines {
-        let entry = line.drawn_by.clone();
-        let count = counts.entry(entry.clone()).or_default();
-        keys.push((entry, *count));
-        *count = count.saturating_add(1);
-    }
-    keys
-}
-
 /// Pushes the units of the cards a script draws under its line, in drawing
 /// order, as each card gave them on its own: open, the script call's and
 /// each inner call's; closed, only the inner calls that tail files
@@ -331,17 +338,62 @@ fn push_entry<'a>(
         return;
     };
     let parts = entry_parts(entry, id, doc_of, is_open, result_of);
-    for (index, (source, text)) in parts
-        .into_iter()
-        .filter(|(source, text)| !text.is_empty() || matches!(source, UnitSource::AnswerRow { .. }))
-        .enumerate()
-    {
+    push_parts(units, id, parts);
+}
+
+/// Pushes onto `units` entry `id`'s texts `parts`, numbered within it,
+/// empty ones left out except an answer's rows and a log call's output
+/// lines.
+fn push_parts(units: &mut Vec<Unit>, id: &str, parts: Vec<(UnitSource, String)>) {
+    let kept = parts.into_iter().filter(|(source, text)| {
+        !text.is_empty()
+            || matches!(
+                source,
+                UnitSource::AnswerRow { .. } | UnitSource::LogOutput { .. }
+            )
+    });
+    for (index, (source, text)) in kept.enumerate() {
         units.push(Unit {
             entry: id.to_owned(),
             index: u32::try_from(index).unwrap_or(u32::MAX),
             source,
             text,
         });
+    }
+}
+
+/// The texts a log's tool call makes selectable: its line, each output
+/// line shown, then the line under them.
+fn call_parts(call: &LogCall<'_>) -> Vec<(UnitSource, String)> {
+    let mut parts = vec![(UnitSource::LogCall, call_text(call))];
+    parts.extend(
+        call.output
+            .iter()
+            .enumerate()
+            .map(|(line, text)| (UnitSource::LogOutput { line }, (*text).to_owned())),
+    );
+    parts.extend(more_text(call.more).map(|text| (UnitSource::LogMore, text)));
+    parts
+}
+
+/// The texts an answer with `text` makes selectable: each of its parsed
+/// document's rows and cells, or its raw text without one.
+fn answer_parts(text: &str, doc: Option<&MdDoc>) -> Vec<(UnitSource, String)> {
+    match doc {
+        Some(doc) => doc
+            .unit_texts()
+            .into_iter()
+            .map(|unit| {
+                (
+                    UnitSource::AnswerRow {
+                        row: unit.row,
+                        part: unit.part,
+                    },
+                    unit.text,
+                )
+            })
+            .collect(),
+        None => vec![(UnitSource::AnswerPlain, text.to_owned())],
     }
 }
 
@@ -357,22 +409,7 @@ fn entry_parts<'a>(
     match entry {
         ChatEntry::User { text, .. } => vec![(UnitSource::User, text.clone())],
         ChatEntry::Agent { text, .. } => vec![(UnitSource::Agent, text.clone())],
-        ChatEntry::Answer { text, .. } => match doc_of(id) {
-            Some(doc) => doc
-                .unit_texts()
-                .into_iter()
-                .map(|unit| {
-                    (
-                        UnitSource::AnswerRow {
-                            row: unit.row,
-                            part: unit.part,
-                        },
-                        unit.text,
-                    )
-                })
-                .collect(),
-            None => vec![(UnitSource::AnswerPlain, text.clone())],
-        },
+        ChatEntry::Answer { text, .. } => answer_parts(text, doc_of(id)),
         ChatEntry::Tool {
             name,
             summary,
@@ -540,9 +577,8 @@ pub(crate) fn char_floor(text: &str, byte: usize) -> usize {
 
 /// The text `selection` covers in `units`: each selected unit's part from
 /// its start byte to its end byte, units of one entry joined with a
-/// newline and entries by a blank line, a transcript's lines each by a
-/// newline whatever their entries; nothing for an empty or
-/// unresolvable selection.
+/// newline and entries by a blank line, a log call's `+N lines` line left
+/// out; nothing for an empty or unresolvable selection.
 pub(crate) fn selected_text(units: &Units, selection: &Selection) -> String {
     let Some((start, end)) = selection.ordered(units) else {
         return String::new();
@@ -564,9 +600,11 @@ pub(crate) fn selected_text(units: &Units, selection: &Selection) -> String {
         } else {
             unit.text.len()
         };
-        let line = matches!(unit.source, UnitSource::TranscriptLine { .. });
+        if unit.source == UnitSource::LogMore {
+            continue;
+        }
         match entry {
-            Some(id) if line || id == unit.entry.as_str() => text.push('\n'),
+            Some(id) if id == unit.entry.as_str() => text.push('\n'),
             Some(_) => text.push_str("\n\n"),
             None => {}
         }
@@ -589,6 +627,7 @@ mod tests {
     use crate::chat::RunSummary;
     use crate::links::IssueContext;
     use crate::stretchtext;
+    use crate::transcript_view::{CallStatus, HIDDEN_NOTE_KEY, LogMore};
     use crate::viewer_md_view::prepare_answer;
 
     fn user(id: &str, text: &str) -> ChatEntry {
@@ -1224,114 +1263,104 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("pha bravo"));
     }
 
-    fn line(text: &str, entry: Option<&str>, drawn_by: &str) -> TranscriptLine {
-        TranscriptLine {
-            text: text.to_owned(),
-            kind: crate::transcript_view::LineKind::Answer,
-            entry: entry.map(str::to_owned),
-            drawn_by: drawn_by.to_owned(),
-        }
-    }
-
-    /// A note, a two-line answer, a tool call with two output lines and a
-    /// system line, as a transcript draws them.
-    fn transcript() -> Vec<TranscriptLine> {
+    /// A note, an answer with no parsed document, a call with two shown
+    /// lines (the second empty) and three cut, and a running call.
+    fn log() -> Vec<LogRow<'static>> {
         vec![
-            line(
-                "… 3 earlier entries not shown",
-                None,
-                crate::transcript_view::HIDDEN_NOTE_KEY,
-            ),
-            line("● alpha bravo", None, "a1"),
-            line("  charlie delta", None, "a1"),
-            line("● Bash(ls)", Some("t1"), "t1"),
-            line("  ⎿  a.rs", Some("t1"), "t1"),
-            line("     b.rs", Some("t1"), "t1"),
-            line("cleared", None, "s1"),
+            LogRow::Note {
+                key: HIDDEN_NOTE_KEY.to_owned(),
+                text: "… 3 earlier entries not shown".to_owned(),
+            },
+            LogRow::Answer {
+                id: "a1",
+                text: "alpha bravo",
+            },
+            LogRow::Call(LogCall {
+                id: "t1",
+                status: CallStatus::Done,
+                name: "Bash",
+                cwd: None,
+                rest: "ls".to_owned(),
+                output: vec!["a.rs", ""],
+                more: LogMore::Collapsed(3),
+            }),
+            LogRow::Call(LogCall {
+                id: "t2",
+                status: CallStatus::Running,
+                name: "Read",
+                cwd: None,
+                rest: String::new(),
+                output: Vec::new(),
+                more: LogMore::None,
+            }),
         ]
     }
 
-    fn transcript_line(line: u32) -> UnitSource {
-        UnitSource::TranscriptLine { line }
-    }
-
     #[test]
-    fn transcript_units_key_entry_lines_by_id_and_the_rest_by_count() {
-        let units = Units::from_transcript(&transcript());
+    fn log_units_key_calls_outputs_and_more_by_entry() {
+        let units = Units::from_log(&log(), |_| None);
         let expected = vec![
             (
-                crate::transcript_view::HIDDEN_NOTE_KEY.to_owned(),
+                HIDDEN_NOTE_KEY.to_owned(),
                 0,
-                transcript_line(0),
+                UnitSource::LogNote,
                 "… 3 earlier entries not shown".to_owned(),
             ),
             (
                 "a1".to_owned(),
                 0,
-                transcript_line(0),
-                "● alpha bravo".to_owned(),
-            ),
-            (
-                "a1".to_owned(),
-                1,
-                transcript_line(1),
-                "  charlie delta".to_owned(),
+                UnitSource::AnswerPlain,
+                "alpha bravo".to_owned(),
             ),
             (
                 "t1".to_owned(),
                 0,
-                transcript_line(0),
-                "● Bash(ls)".to_owned(),
+                UnitSource::LogCall,
+                "Bash ls".to_owned(),
             ),
             (
                 "t1".to_owned(),
                 1,
-                transcript_line(1),
-                "  ⎿  a.rs".to_owned(),
+                UnitSource::LogOutput { line: 0 },
+                "a.rs".to_owned(),
             ),
             (
                 "t1".to_owned(),
                 2,
-                transcript_line(2),
-                "     b.rs".to_owned(),
+                UnitSource::LogOutput { line: 1 },
+                String::new(),
             ),
-            ("s1".to_owned(), 0, transcript_line(0), "cleared".to_owned()),
+            (
+                "t1".to_owned(),
+                3,
+                UnitSource::LogMore,
+                "+3 lines".to_owned(),
+            ),
+            ("t2".to_owned(), 0, UnitSource::LogCall, "Read".to_owned()),
         ];
         assert_eq!(shape(&units), expected);
-        assert_eq!(units.locate("t1", transcript_line(2)), Some((5, 2)));
+        assert_eq!(units.text_of("t1", 1), Some("a.rs"));
+        assert_eq!(units.text_of("t1", 9), None);
+        assert_eq!(units.locate("t1", UnitSource::LogMore), Some((5, 3)));
     }
 
     #[test]
-    fn selected_transcript_text_joins_lines_with_a_newline() {
-        let units = Units::from_transcript(&transcript());
+    fn selected_text_skips_the_more_unit() {
+        let units = Units::from_log(&log(), |_| None);
         let across = Selection {
-            anchor: pos("a1", 1, 10),
-            focus: pos("t1", 1, 7),
+            anchor: pos("a1", 0, 6),
+            focus: pos("t2", 0, 4),
         };
         assert_eq!(
             selected_text(&units, &across),
-            "delta\n● Bash(ls)\n  ⎿  ",
-            "prefixes included, one newline between lines of any entries"
+            "bravo\n\nBash ls\na.rs\n\n\nRead",
+            "entries apart by a blank line, a call's lines by a newline"
         );
-    }
-
-    #[test]
-    fn a_transcript_word_and_a_whole_line_select_their_text() {
-        let units = Units::from_transcript(&transcript());
-        let word = units
-            .word_around(&pos("a1", 0, 12))
-            .map(|(anchor, focus)| Selection { anchor, focus });
-        assert_eq!(
-            word.map(|word| selected_text(&units, &word)).as_deref(),
-            Some("bravo")
-        );
-        let whole = Selection {
-            anchor: pos("t1", 2, 0),
-            focus: units
-                .clamp(&pos("t1", 2, usize::MAX))
-                .unwrap_or_else(|| pos("t1", 2, 0)),
+        let to_more = Selection {
+            anchor: pos("t1", 0, 0),
+            focus: pos("t1", 3, 2),
         };
-        assert_eq!(selected_text(&units, &whole), "     b.rs");
+        assert_eq!(selected_text(&units, &to_more), "Bash ls\na.rs\n");
     }
 
     #[test]

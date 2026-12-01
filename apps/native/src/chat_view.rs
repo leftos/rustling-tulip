@@ -1310,7 +1310,6 @@ pub(crate) enum RowOwner<'a> {
     /// Session `0`'s chat.
     Session(&'a str),
     /// The transcript follow pane `0` holds.
-    #[expect(dead_code, reason = "a transcript pane's rows construct it")]
     Transcript(&'a str),
 }
 
@@ -4487,6 +4486,7 @@ impl RootView {
             ends,
             background: gpui::rgba(theme(cx).input_selection).into(),
             registry: self.chat.phone_text.clone(),
+            underline: None,
         })
     }
 

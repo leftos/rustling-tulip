@@ -16,7 +16,7 @@ use crate::fonts::{ui_px_at, ui_text_size};
 use crate::sidebar::SidebarModel;
 use crate::subagents;
 use crate::target::HostKey;
-use crate::transcript_view::{TranscriptKey, transcript_lines};
+use crate::transcript_view::{TranscriptKey, log_lines};
 use crate::ui_theme::{UiTheme, theme};
 use crate::{RootView, UI_TEXT_SIZE};
 
@@ -375,13 +375,7 @@ impl RootView {
                 .child(text)
         });
         let rows = match self.transcripts.get(&held) {
-            Some(transcript) => {
-                let line_ids = format!("subagent-line-{pane_id}");
-                let lines = transcript_lines(transcript);
-                let select = self.transcript_select_draw(pane_id, &lines, cx);
-                let underline = self.transcript_underline(pane_id);
-                Self::transcript_rows(&line_ids, lines, (select.as_ref(), underline), cx)
-            }
+            Some(transcript) => self.transcript_log(pane_id, transcript, &font, cx),
             None => Vec::new(),
         };
         let log = self.log_column(pane_id, format!("subagent-log-{pane_id}"), rows, font, cx);
@@ -421,12 +415,7 @@ impl RootView {
     pub fn subagent_view_lines(&self, pane_id: &str) -> Vec<String> {
         self.pane_subagent(pane_id)
             .and_then(|key| self.transcripts.get(&key))
-            .map(|transcript| {
-                transcript_lines(transcript)
-                    .into_iter()
-                    .map(|line| line.text)
-                    .collect()
-            })
+            .map(log_lines)
             .unwrap_or_default()
     }
 

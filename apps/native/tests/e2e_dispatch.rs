@@ -161,14 +161,14 @@ fn dispatch_lines(h: &mut Harness<'_>, pane: &str) -> Vec<String> {
     h.root(|root, _| root.dispatch_view_lines(pane))
 }
 
-/// The highest `n` of the `● step <n>` lines in `lines`; 0 before the
+/// The highest `n` of the `step <n>` lines in `lines`; 0 before the
 /// first. The transcript is capped and drops the oldest entries, so the
 /// step count, unlike the line count, keeps rising for as long as the child
 /// streams.
 fn newest_dispatch_step(lines: &[String]) -> u64 {
     lines
         .iter()
-        .filter_map(|line| line.strip_prefix("● step "))
+        .filter_map(|line| line.strip_prefix("step "))
         .filter_map(|n| n.parse().ok())
         .max()
         .unwrap_or(0)
@@ -207,7 +207,7 @@ fn follow_dispatch_run(h: &mut Harness<'_>, client: &LiveClient) -> String {
         };
         dispatch_lines(h, id)
             .iter()
-            .any(|line| line.starts_with("● Read"))
+            .any(|line| line.starts_with("Read "))
     });
     let pane = pane.expect("the wait just found the pane");
     let seen = newest_dispatch_step(&dispatch_lines(h, &pane));
@@ -297,12 +297,15 @@ fn live_dispatch_run_streams_follows_and_stops(cx: &mut TestAppContext) {
 
 /// A tool call's head line in a followed run's transcript.
 fn is_tool_call(line: &str) -> bool {
-    line.starts_with("● Read") || line.starts_with("● Edit")
+    line.starts_with("Read ") || line.starts_with("Edit ")
 }
 
-/// A tool's first output line, not the `Running…` of a call still waiting.
-fn is_tool_output(line: &str) -> bool {
-    line.starts_with("  ⎿  ") && line != "  ⎿  Running…"
+/// Whether `lines` hold a tool's first output line: a line under a call's
+/// line, not the `Running…` of a call still waiting.
+fn has_tool_output(lines: &[String]) -> bool {
+    lines
+        .windows(2)
+        .any(|pair| is_tool_call(&pair[0]) && pair[1] != "Running…")
 }
 
 #[gpui::test]
@@ -327,8 +330,7 @@ fn a_followed_run_shows_its_transcript(cx: &mut TestAppContext) {
                 return false;
             };
             lines = dispatch_lines(h, &pane);
-            lines.iter().any(|line| is_tool_call(line))
-                && lines.iter().any(|line| is_tool_output(line))
+            lines.iter().any(|line| is_tool_call(line)) && has_tool_output(&lines)
         },
     );
     assert!(
@@ -336,7 +338,7 @@ fn a_followed_run_shows_its_transcript(cx: &mut TestAppContext) {
         "a tool call names its tool: {lines:?}"
     );
     assert!(
-        lines.iter().any(|line| is_tool_output(line)),
+        has_tool_output(&lines),
         "a tool's output sits under its call: {lines:?}"
     );
     assert!(

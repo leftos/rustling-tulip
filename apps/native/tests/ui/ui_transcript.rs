@@ -159,7 +159,7 @@ fn the_reply_draws_the_transcript_in_place_of_recent_actions(cx: &mut TestAppCon
         Some(id),
     ));
 
-    assert_eq!(lines(&mut h), ["● Looking.", "● Bash(ls)", "  ⎿  a.rs"]);
+    assert_eq!(lines(&mut h), ["Looking.", "Bash ls", "a.rs"]);
     assert!(h.in_model("dispatch-log-f2"), "the log is drawn");
 }
 
@@ -177,7 +177,7 @@ fn an_append_adds_lines_and_a_result_fills_its_call(cx: &mut TestAppContext) {
     let mut h = listed(cx, &dir);
     let id = follow_id(&mut h);
     h.send(reply(vec![tool("t1", "ls", None)], Some(id)));
-    assert_eq!(lines(&mut h), ["● Bash(ls)", "  ⎿  Running…"]);
+    assert_eq!(lines(&mut h), ["Bash ls", "Running…"]);
 
     h.send(DaemonMessage::TranscriptAppend {
         source: source(),
@@ -185,7 +185,7 @@ fn an_append_adds_lines_and_a_result_fills_its_call(cx: &mut TestAppContext) {
         ended: false,
     });
 
-    assert_eq!(lines(&mut h), ["● Bash(ls)", "  ⎿  a.rs", "● Done."]);
+    assert_eq!(lines(&mut h), ["Bash ls", "a.rs", "Done."]);
 }
 
 #[gpui::test]
@@ -202,7 +202,7 @@ fn a_stale_reply_is_ignored(cx: &mut TestAppContext) {
     );
 
     h.send(reply(vec![answer("a1", "New.")], Some(id)));
-    assert_eq!(lines(&mut h), ["● New."]);
+    assert_eq!(lines(&mut h), ["New."]);
 }
 
 #[gpui::test]
@@ -214,7 +214,7 @@ fn an_unsolicited_transcript_replaces_what_is_shown(cx: &mut TestAppContext) {
 
     h.send(reply(vec![answer("a9", "After.")], None));
 
-    assert_eq!(lines(&mut h), ["● After."]);
+    assert_eq!(lines(&mut h), ["After."]);
 }
 
 #[gpui::test]
@@ -264,21 +264,21 @@ fn a_reconnect_follows_again_and_the_reply_replaces_the_lines(cx: &mut TestAppCo
     );
     assert_eq!(
         lines(&mut h),
-        ["● One."],
+        ["One."],
         "the held transcript draws until the reply"
     );
 
     h.send(reply(vec![answer("a1", "Stale.")], Some(first)));
-    assert_eq!(lines(&mut h), ["● One."], "the old follow's reply is stale");
+    assert_eq!(lines(&mut h), ["One."], "the old follow's reply is stale");
     h.send(reply(
         vec![answer("a1", "One."), answer("a2", "Two.")],
         Some(second),
     ));
 
-    assert_eq!(lines(&mut h), ["● One.", "● Two."], "replaced, not merged");
+    assert_eq!(lines(&mut h), ["One.", "Two."], "replaced, not merged");
 }
 
-/// The fixture holding `● One.` from a first follow, reconnected, with the
+/// The fixture holding `One.` from a first follow, reconnected, with the
 /// re-follow's request id.
 fn held_then_reconnected<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> (Harness<'a>, String) {
     let mut h = listed(cx, dir);
@@ -306,7 +306,7 @@ fn an_unsupported_follow_refusal_drops_the_transcript_and_shows_recent_actions(
 ) {
     let dir = TestDir::new();
     let (mut h, id) = held_then_reconnected(cx, &dir);
-    assert_eq!(lines(&mut h), ["● One."]);
+    assert_eq!(lines(&mut h), ["One."]);
 
     h.send(refusal(protocol::error_codes::UNSUPPORTED_MESSAGE, id));
 
@@ -320,7 +320,7 @@ fn a_not_found_refusal_keeps_the_last_transcript(cx: &mut TestAppContext) {
 
     h.send(refusal(protocol::error_codes::NOT_FOUND, id));
 
-    assert_eq!(lines(&mut h), ["● One."]);
+    assert_eq!(lines(&mut h), ["One."]);
 }
 
 /// [`fixture`] with session `s1`'s own appearance set by `appearance`.
@@ -361,12 +361,19 @@ fn a_run_transcript_draws_at_the_terminal_font_size_and_line_height(cx: &mut Tes
     let fixture = with_appearance(|appearance| appearance.terminal_font_size = Some(18));
     let mut h = answered(cx, &dir, &fixture);
 
+    // Answers draw in the UI font; a call line carries the terminal's.
+    h.send(DaemonMessage::TranscriptAppend {
+        source: source(),
+        entries: vec![tool("t1", "ls", None)],
+        ended: false,
+    });
+
     let (_, _, size, line_height) = h
         .root(|root, cx| root.transcript_font_of("f2", cx))
         .expect("the pane follows a run");
     assert_eq!(size, 18.0, "the terminal's size, not the UI text size");
     assert_eq!(
-        h.bounds("dispatch-line-f2-0").size.height,
+        h.bounds("transcript-call-f2-t1").size.height,
         px(line_height),
         "the column draws the line height as well as the size"
     );
@@ -411,11 +418,11 @@ fn clicking_a_tool_line_expands_and_collapses_its_output(cx: &mut TestAppContext
     ));
     assert_eq!(lines(&mut h).len(), 7, "five lines and a count");
 
-    h.click_on("dispatch-line-f2-0");
-    assert_eq!(lines(&mut h).len(), 8, "the whole output");
-    assert_eq!(lines(&mut h).last().map(String::as_str), Some("     l7"));
+    h.click_on("transcript-call-f2-t1");
+    assert_eq!(lines(&mut h).len(), 9, "the whole output and show less");
+    assert_eq!(lines(&mut h)[7], "l7");
 
-    h.click_on("dispatch-line-f2-3");
+    h.click_on("transcript-out-f2-t1");
     assert_eq!(
         lines(&mut h).len(),
         7,
@@ -425,16 +432,20 @@ fn clicking_a_tool_line_expands_and_collapses_its_output(cx: &mut TestAppContext
 
 // ── Selecting and copying ──────────────────────────────────────────────────
 
-/// The answer the selection specs draw over three lines.
-const THREE: &str = "alpha bravo\ncharlie delta\necho foxtrot";
+/// The answer the selection specs draw over three lines: a list, so each
+/// line is its own Markdown row and selectable unit.
+const THREE: &str = "- alpha bravo\n- charlie delta\n- echo foxtrot";
+
+/// The texts of [`THREE`]'s three units, `a1`'s units 0 to 2.
+const ROWS: [&str; 3] = ["alpha bravo", "charlie delta", "echo foxtrot"];
 
 /// The entries of [`selectable`]'s transcript.
 fn selectable_entries() -> Vec<ChatEntry> {
     vec![answer("a1", THREE), tool("t1", "ls", Some("a.rs"))]
 }
 
-/// [`listed`] with run `r1`'s transcript held: [`THREE`] (lines 0 to 2,
-/// units 0 to 2 of `a1`), then a tool call (lines 3 and 4, `t1`).
+/// [`listed`] with run `r1`'s transcript held: [`THREE`] (units 0 to 2
+/// of `a1`), then a tool call (`t1`: its call line, then its output).
 fn selectable<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
     let mut h = listed(cx, dir);
     let id = follow_id(&mut h);
@@ -454,44 +465,59 @@ fn with_tool<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
     h
 }
 
-/// The first point, from the left edge of line `n` at its middle height,
-/// that pane `f2` maps to a byte in `bytes` of unit `unit` of entry
-/// `entry`, with that byte.
+/// The first point that pane `f2` maps to a byte in `bytes` of unit
+/// `unit` of entry `entry`, with that byte: searched in the answer row of
+/// an `a…` entry, else the call line of a call's unit 0, else its output.
 fn on_line(
     h: &mut Harness<'_>,
-    n: usize,
-    unit: (&str, u32),
+    (entry, unit): (&str, u32),
     bytes: std::ops::Range<usize>,
 ) -> (Point<Pixels>, usize) {
-    on_text(h, &format!("dispatch-line-f2-{n}"), unit, bytes)
+    let row = if entry.starts_with('a') {
+        "answer"
+    } else if unit == 0 {
+        "call"
+    } else {
+        "out"
+    };
+    on_text(
+        h,
+        &format!("transcript-{row}-f2-{entry}"),
+        (entry, unit),
+        bytes,
+    )
 }
 
-/// [`on_line`] for the line tagged `line` in pane `f2`, a run's or a
-/// subagent's.
+/// [`on_line`] in the element tagged `row` in pane `f2`, a run's or a
+/// subagent's: scanned a line at a time from the top, each from past the
+/// row's `●`.
 fn on_text(
     h: &mut Harness<'_>,
-    line: &str,
+    row: &str,
     (entry, unit): (&str, u32),
     bytes: std::ops::Range<usize>,
 ) -> (Point<Pixels>, usize) {
     h.cx.run_until_parked();
-    let bounds = h.bounds(line);
-    let y = bounds.top() + bounds.size.height / 2.0;
-    let mut x = bounds.left();
+    let bounds = h.bounds(row);
     let mut found = None;
-    while found.is_none() && x < bounds.right() {
-        let at = point(x, y);
-        let hit = h.root(|root, _| root.transcript_hit("f2", at));
-        if let Some((hit_entry, hit_unit, byte)) = hit
-            && hit_entry == entry
-            && hit_unit == unit
-            && bytes.contains(&byte)
-        {
-            found = Some((at, byte));
+    let mut y = bounds.top() + px(2.0);
+    while found.is_none() && y < bounds.bottom() {
+        let mut x = bounds.left() + px(20.0);
+        while found.is_none() && x < bounds.right() {
+            let at = point(x, y);
+            let hit = h.root(|root, _| root.transcript_hit("f2", at));
+            if let Some((hit_entry, hit_unit, byte)) = hit
+                && hit_entry == entry
+                && hit_unit == unit
+                && bytes.contains(&byte)
+            {
+                found = Some((at, byte));
+            }
+            x += px(1.0);
         }
-        x += px(1.0);
+        y += px(4.0);
     }
-    found.expect("the line draws those bytes")
+    found.expect("the row draws those bytes")
 }
 
 /// The text pane `f2`'s transcript selection copies.
@@ -521,14 +547,19 @@ fn clicks(h: &mut Harness<'_>, at: Point<Pixels>, count: usize) {
     }
 }
 
-/// A drag from the middle of line 0 ("bravo") to the middle of line 2
+/// The text a selection from byte `start` of [`ROWS`]' first row to byte
+/// `end` of its last copies.
+fn across(start: usize, end: usize) -> String {
+    format!("{}\n{}\n{}", &ROWS[0][start..], ROWS[1], &ROWS[2][..end])
+}
+
+/// A drag from the middle of row 0 ("bravo") to the middle of row 2
 /// ("foxtrot"), and the text it selects.
 fn drag_across(h: &mut Harness<'_>) -> String {
-    let (from, start) = on_line(h, 0, ("a1", 0), 10..12);
-    let (to, end) = on_line(h, 2, ("a1", 2), 8..10);
+    let (from, start) = on_line(h, ("a1", 0), 8..10);
+    let (to, end) = on_line(h, ("a1", 2), 7..9);
     h.drag(from, to, [Modifiers::none(); 2]);
-    let lines = lines(h);
-    format!("{}\n{}\n{}", &lines[0][start..], lines[1], &lines[2][..end])
+    across(start, end)
 }
 
 /// Ctrl+C over a cleared clipboard, and what it then holds.
@@ -563,7 +594,7 @@ fn with_copy_on_select_on_the_mouse_up_copies(cx: &mut TestAppContext) {
 fn one_click_on_an_answer_line_selects_nothing(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
-    let (at, _) = on_line(&mut h, 1, ("a1", 1), 4..6);
+    let (at, _) = on_line(&mut h, ("a1", 1), 4..6);
 
     clicks(&mut h, at, 1);
 
@@ -575,7 +606,7 @@ fn one_click_on_an_answer_line_selects_nothing(cx: &mut TestAppContext) {
 fn a_double_click_selects_one_word(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
-    let (at, _) = on_line(&mut h, 1, ("a1", 1), 4..6);
+    let (at, _) = on_line(&mut h, ("a1", 1), 4..6);
 
     clicks(&mut h, at, 2);
 
@@ -586,29 +617,25 @@ fn a_double_click_selects_one_word(cx: &mut TestAppContext) {
 fn a_triple_click_selects_one_line(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
-    let (at, _) = on_line(&mut h, 2, ("a1", 2), 4..6);
+    let (at, _) = on_line(&mut h, ("a1", 2), 4..6);
 
     clicks(&mut h, at, 3);
 
-    assert_eq!(selected(&mut h), "  echo foxtrot");
+    assert_eq!(selected(&mut h), "echo foxtrot");
 }
 
 #[gpui::test]
 fn a_shift_click_extends_the_selection(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
-    let (from, start) = on_line(&mut h, 0, ("a1", 0), 10..12);
-    let (to, _) = on_line(&mut h, 1, ("a1", 1), 4..6);
+    let (from, start) = on_line(&mut h, ("a1", 0), 8..10);
+    let (to, _) = on_line(&mut h, ("a1", 1), 4..6);
     h.drag(from, to, [Modifiers::none(); 2]);
-    let (further, end) = on_line(&mut h, 2, ("a1", 2), 8..10);
+    let (further, end) = on_line(&mut h, ("a1", 2), 7..9);
 
     h.click(further, Modifiers::shift());
 
-    let lines = lines(&mut h);
-    assert_eq!(
-        selected(&mut h),
-        format!("{}\n{}\n{}", &lines[0][start..], lines[1], &lines[2][..end])
-    );
+    assert_eq!(selected(&mut h), across(start, end));
 }
 
 #[gpui::test]
@@ -616,7 +643,7 @@ fn a_plain_click_clears_the_selection(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
     drag_across(&mut h);
-    let (at, _) = on_line(&mut h, 1, ("a1", 1), 4..6);
+    let (at, _) = on_line(&mut h, ("a1", 1), 4..6);
 
     clicks(&mut h, at, 1);
 
@@ -627,11 +654,11 @@ fn a_plain_click_clears_the_selection(cx: &mut TestAppContext) {
 fn one_click_on_a_tool_line_toggles_it_and_selects_nothing(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = with_tool(cx, &dir);
-    let (at, _) = on_line(&mut h, 0, ("t1", 0), 4..6);
+    let (at, _) = on_line(&mut h, ("t1", 0), 0..3);
 
     clicks(&mut h, at, 1);
 
-    assert_eq!(lines(&mut h).len(), 8, "the whole output");
+    assert_eq!(lines(&mut h).len(), 9, "the whole output and show less");
     assert_eq!(selected(&mut h), "");
 }
 
@@ -639,7 +666,7 @@ fn one_click_on_a_tool_line_toggles_it_and_selects_nothing(cx: &mut TestAppConte
 fn a_double_click_on_a_tool_line_does_not_toggle_it(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = with_tool(cx, &dir);
-    let (at, _) = on_line(&mut h, 0, ("t1", 0), 4..6);
+    let (at, _) = on_line(&mut h, ("t1", 0), 0..3);
 
     clicks(&mut h, at, 2);
 
@@ -651,19 +678,19 @@ fn a_double_click_on_a_tool_line_does_not_toggle_it(cx: &mut TestAppContext) {
 fn a_triple_click_on_a_tool_line_does_not_toggle_it(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = with_tool(cx, &dir);
-    let (at, _) = on_line(&mut h, 0, ("t1", 0), 4..6);
+    let (at, _) = on_line(&mut h, ("t1", 0), 0..3);
 
     clicks(&mut h, at, 3);
 
     assert_eq!(lines(&mut h).len(), 7, "still five lines and a count");
-    assert_eq!(selected(&mut h), "● Bash(ls)");
+    assert_eq!(selected(&mut h), "Bash ls");
 }
 
 #[gpui::test]
 fn an_update_that_keeps_the_lines_keeps_the_selection(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
-    let (at, _) = on_line(&mut h, 1, ("a1", 1), 4..6);
+    let (at, _) = on_line(&mut h, ("a1", 1), 4..6);
     clicks(&mut h, at, 2);
 
     h.send(DaemonMessage::TranscriptAppend {
@@ -680,7 +707,7 @@ fn an_update_that_keeps_the_lines_keeps_the_selection(cx: &mut TestAppContext) {
 fn a_hidden_note_drawn_above_keeps_the_selection_on_its_word(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
-    let (at, _) = on_line(&mut h, 1, ("a1", 1), 4..6);
+    let (at, _) = on_line(&mut h, ("a1", 1), 4..6);
     clicks(&mut h, at, 2);
 
     h.send(DaemonMessage::Transcript {
@@ -702,7 +729,7 @@ fn dropping_the_oldest_answer_keeps_a_selection_on_a_later_one(cx: &mut TestAppC
     let mut entries = vec![answer("a0", "old\nfirst")];
     entries.extend((1..500).map(|n| answer(&format!("a{n}"), "zulu yankee")));
     h.send(reply(entries, Some(id)));
-    let (at, _) = on_line(&mut h, 500, ("a499", 0), 10..12);
+    let (at, _) = on_line(&mut h, ("a499", 0), 7..9);
     clicks(&mut h, at, 2);
     assert_eq!(selected(&mut h), "yankee");
 
@@ -726,22 +753,22 @@ fn a_drag_released_outside_the_log_copies_and_ends_the_press(cx: &mut TestAppCon
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
     h.set_clipboard("other");
-    let (from, start) = on_line(&mut h, 0, ("a1", 0), 10..12);
+    let (from, start) = on_line(&mut h, ("a1", 0), 8..10);
     let log = h.bounds("dispatch-log-f2");
-    let line = h.bounds("dispatch-line-f2-1");
+    let line = h.bounds("transcript-answer-f2-a1");
     let outside = point(log.left() - px(40.0), line.center().y);
 
     h.drag(from, outside, [Modifiers::none(); 2]);
 
     let copied = selected(&mut h);
     assert!(
-        copied.starts_with(&lines(&mut h)[0][start..]),
+        copied.starts_with(&ROWS[0][start..]),
         "the selection runs from the press: {copied:?}"
     );
     assert_eq!(h.clipboard(), Some(copied.clone()), "the release copied it");
     let elsewhere = point(
         log.left() - px(40.0),
-        h.bounds("dispatch-line-f2-4").center().y,
+        h.bounds("transcript-out-f2-t1").center().y,
     );
     h.cx.simulate_mouse_move(elsewhere, MouseButton::Left, Modifiers::none());
     assert_eq!(selected(&mut h), copied, "no press is left to move it");
@@ -816,7 +843,7 @@ fn run_with_notes<'a>(
     (run_in(cx, dir, (&worktree, &main), entries), file)
 }
 
-/// The answer line `● wrote docs/notes.md`, whose path takes bytes 10 to 23.
+/// The answer `wrote docs/notes.md`, whose path takes bytes 6 to 19.
 fn wrote_notes() -> ChatEntry {
     answer("a1", "wrote docs/notes.md")
 }
@@ -860,7 +887,7 @@ fn ctrl_click_on_a_path_in_a_subagent_transcript_opens_it_as_the_terminal_does(
         hidden: 0,
         request_id: id,
     });
-    let (at, _) = on_text(&mut h, "subagent-line-f2-0", ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
     h.click(at, ctrl());
 
     // A terminal's Ctrl+click on this path in `s1` opens the same
@@ -876,7 +903,7 @@ fn ctrl_click_on_a_path_in_a_subagent_transcript_opens_it_as_the_terminal_does(
 fn ctrl_shift_click_on_a_path_in_a_transcript_opens_the_link_menu(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, _) = run_with_notes(cx, &dir, vec![wrote_notes()]);
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
 
     h.click(at, ctrl_shift());
 
@@ -893,7 +920,7 @@ fn ctrl_click_on_a_url_in_a_transcript_opens_it(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let entries = vec![answer("a1", &format!("see {URL} here"))];
     let (mut h, _) = run_with_notes(cx, &dir, entries);
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..20);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..16);
 
     h.click(at, ctrl());
 
@@ -908,7 +935,7 @@ fn ctrl_click_on_a_url_in_a_transcript_opens_it(cx: &mut TestAppContext) {
 fn a_runs_relative_path_resolves_against_its_worktree(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, file) = run_with_notes(cx, &dir, vec![wrote_notes()]);
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
 
     h.click(at, ctrl());
 
@@ -923,16 +950,12 @@ fn a_runs_relative_path_resolves_against_its_worktree(cx: &mut TestAppContext) {
 fn a_ctrl_drag_off_any_link_selects_as_a_plain_drag_does(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = selectable(cx, &dir);
-    let (from, start) = on_line(&mut h, 0, ("a1", 0), 10..12);
-    let (to, end) = on_line(&mut h, 2, ("a1", 2), 8..10);
+    let (from, start) = on_line(&mut h, ("a1", 0), 8..10);
+    let (to, end) = on_line(&mut h, ("a1", 2), 7..9);
 
     h.drag(from, to, [ctrl(); 2]);
 
-    let lines = lines(&mut h);
-    assert_eq!(
-        selected(&mut h),
-        format!("{}\n{}\n{}", &lines[0][start..], lines[1], &lines[2][..end])
-    );
+    assert_eq!(selected(&mut h), across(start, end));
     assert_eq!(h.opened(), [], "nothing opens");
 }
 
@@ -944,8 +967,8 @@ fn ctrl_click_on_a_link_in_a_tool_line_opens_it_and_neither_selects_nor_toggles(
     let output = Some("l1\nl2\nl3\nl4\nl5\nl6\nl7");
     let entries = vec![tool("t1", "cat docs/notes.md", output)];
     let (mut h, file) = run_with_notes(cx, &dir, entries);
-    assert_eq!(lines(&mut h)[0], "● Bash(cat docs/notes.md)");
-    let (at, _) = on_line(&mut h, 0, ("t1", 0), 15..18);
+    assert_eq!(lines(&mut h)[0], "Bash cat docs/notes.md");
+    let (at, _) = on_line(&mut h, ("t1", 0), 12..15);
 
     h.click(at, ctrl());
 
@@ -958,7 +981,7 @@ fn ctrl_click_on_a_link_in_a_tool_line_opens_it_and_neither_selects_nor_toggles(
 fn ctrl_hover_over_a_link_in_a_transcript_shows_the_tip(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, _) = run_with_notes(cx, &dir, vec![wrote_notes()]);
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
 
     h.hover(at, Modifiers::none());
     assert!(!drawn(&mut h, BOTH_GESTURES), "no tip without Ctrl");
@@ -985,7 +1008,7 @@ fn viewer_opens(h: &mut Harness<'_>) -> Vec<PathBuf> {
 fn down_then_enter_in_a_transcripts_link_menu_picks_the_viewer(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, file) = run_with_notes(cx, &dir, vec![wrote_notes()]);
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
     h.click(at, ctrl_shift());
     h.sent();
 
@@ -1002,9 +1025,9 @@ fn releasing_ctrl_removes_a_transcript_links_tip(cx: &mut TestAppContext) {
     let (mut h, _) = run_with_notes(cx, &dir, vec![wrote_notes()]);
     // Modifier changes reach the window through its focus, so a click off
     // the link focuses the pane first, as `ui_links::attached` does.
-    let (off_link, _) = on_line(&mut h, 0, ("a1", 0), 4..8);
+    let (off_link, _) = on_line(&mut h, ("a1", 0), 0..4);
     clicks(&mut h, off_link, 1);
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
     h.hover(at, ctrl());
     assert!(drawn(&mut h, BOTH_GESTURES), "Ctrl+hover shows the tip");
 
@@ -1027,29 +1050,33 @@ fn collapsing_a_tool_call_under_a_ctrl_hovered_link_draws(cx: &mut TestAppContex
     let long = format!("docs/{}.md", "a".repeat(24));
     let output = format!("l1\nl2\nl3\nl4\nl5\n{long}\nl7");
     let (mut h, _) = run_with_notes(cx, &dir, vec![tool("t1", "ls", Some(&output))]);
-    h.click_on("dispatch-line-f2-0");
-    assert_eq!(lines(&mut h)[6], format!("     {long}"), "expanded");
-    let (on_link, _) = on_line(&mut h, 6, ("t1", 6), 10..14);
+    h.click_on("transcript-call-f2-t1");
+    assert_eq!(lines(&mut h)[6], long, "expanded");
+    let (on_link, _) = on_line(&mut h, ("t1", 6), 5..9);
     h.hover(on_link, ctrl());
     assert!(drawn(&mut h, BOTH_GESTURES), "the long path is hovered");
 
     // Ctrl stays down and the pointer does not move, so the hover still
     // names line 6, which collapsing makes the shorter count line.
-    let (head, _) = on_line(&mut h, 0, ("t1", 0), 0..3);
+    let (head, _) = on_line(&mut h, ("t1", 0), 0..3);
     h.click(head, ctrl());
 
     assert_eq!(lines(&mut h).len(), 7, "collapsed: five lines and a count");
-    assert_eq!(lines(&mut h)[6], "     … +2 lines");
-    assert!(drawn(&mut h, "dispatch-line-f2-6"), "the count line draws");
+    assert_eq!(lines(&mut h)[6], "+2 lines");
+    assert!(
+        drawn(&mut h, "transcript-more-f2-t1"),
+        "the count line draws"
+    );
 }
 
 #[gpui::test]
 fn ctrl_click_on_a_links_last_character_opens_it(cx: &mut TestAppContext) {
     let dir = TestDir::new();
-    let (mut h, file) = run_with_notes(cx, &dir, vec![wrote_notes()]);
+    let entries = vec![answer("a1", "● wrote docs/notes.md")];
+    let (mut h, file) = run_with_notes(cx, &dir, entries);
     // `●` takes three bytes, so the path's last character is byte 22 but
     // character 20.
-    let (at, byte) = on_line(&mut h, 0, ("a1", 0), 22..23);
+    let (at, byte) = on_line(&mut h, ("a1", 0), 22..23);
     assert_eq!(byte, 22);
 
     h.click(at, ctrl());
@@ -1142,7 +1169,7 @@ fn answer_remote_follow(h: &mut Harness<'_>, of: &TranscriptSource, entries: Vec
 
 /// Pane `f2` following `run` (as run `r1`) on [`REMOTE`] with `features`,
 /// that host listing `sessions`, and its transcript holding
-/// `● wrote docs/notes.md`.
+/// `wrote docs/notes.md`.
 fn remote_run_on<'a>(
     cx: &'a mut TestAppContext,
     dir: &TestDir,
@@ -1178,7 +1205,7 @@ fn remote_run<'a>(
 /// host paths sent to [`REMOTE`] to stat, and whether it was asked for a
 /// session's folders.
 fn ctrl_click_remote_notes(h: &mut Harness<'_>) -> (Vec<String>, bool) {
-    let (at, _) = on_line(h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(h, ("a1", 0), 8..10);
     h.click(at, ctrl());
     let sent = h.host(&Target::tailnet(REMOTE, None)).sent();
     let stats = sent
@@ -1249,7 +1276,7 @@ fn older_host_fetches(
     let dir = TestDir::new();
     let run = r1().worktree(worktree).main_checkout("/home/dev/repo");
     let mut h = remote_run_on(cx, &dir, (run, Vec::new()), &OLDER);
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
     h.click(at, ctrl());
     remote_file_fetches(&mut h)
 }
@@ -1294,7 +1321,7 @@ fn ctrl_click_on_a_transcript_link_drops_an_armed_stop(cx: &mut TestAppContext) 
         h.root(|root, _| root.dispatch_stop_armed("f2")),
         "Stop is armed"
     );
-    let (at, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
 
     h.click(at, ctrl());
 
@@ -1318,7 +1345,7 @@ fn a_gone_runs_subagent_still_fetches_an_absolute_path(cx: &mut TestAppContext) 
     };
     let entries = vec![answer("a1", "see /home/dev/build.log")];
     answer_remote_follow(&mut h, &of, entries);
-    let (at, _) = on_text(&mut h, "subagent-line-f2-0", ("a1", 0), 12..16);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..12);
 
     h.click(at, ctrl());
 
@@ -1354,12 +1381,12 @@ fn ctrl_down_underlines_no_link_in_a_background_tab(cx: &mut TestAppContext) {
     });
     let id = follows(&h.sent()).into_iter().flatten().last();
     h.send(reply(vec![wrote_notes()], id));
-    let (on_link, _) = on_line(&mut h, 0, ("a1", 0), 12..14);
-    let (off_link, _) = on_line(&mut h, 0, ("a1", 0), 4..8);
+    let (on_link, _) = on_line(&mut h, ("a1", 0), 8..10);
+    let (off_link, _) = on_line(&mut h, ("a1", 0), 0..4);
     // `f3` draws once, at the same place as `f2`, then its tab goes behind.
     h.click_on("tab-t2");
     assert!(
-        drawn(&mut h, "dispatch-line-f3-0"),
+        drawn(&mut h, "transcript-answer-f3-a1"),
         "f3 drew its transcript"
     );
     h.click_on("tab-t1");
@@ -1374,4 +1401,152 @@ fn ctrl_down_underlines_no_link_in_a_background_tab(cx: &mut TestAppContext) {
         "the background tab's pane does not"
     );
     assert!(!drawn(&mut h, F3_TIP));
+}
+
+// ── The log's look ─────────────────────────────────────────────────────────
+
+/// Tool call `id` of [`tool`] whose result failed with `text`.
+fn failed_tool(id: &str, summary: &str, text: &str) -> ChatEntry {
+    let mut entry = tool(id, summary, Some(text));
+    if let ChatEntry::Tool {
+        result: Some(outcome),
+        ..
+    } = &mut entry
+    {
+        outcome.is_error = true;
+    }
+    entry
+}
+
+/// Clicks down the left of the element tagged `selector` until something
+/// opens; what opened, nothing when no click did.
+fn click_until_opened(h: &mut Harness<'_>, selector: &str) -> Vec<Opened> {
+    let bounds = h.bounds(selector);
+    let bottom = bounds.bottom().min(bounds.top() + px(60.0));
+    let mut y = bounds.top() + px(2.0);
+    while y < bottom {
+        let mut x = bounds.left() + px(2.0);
+        while x < bounds.left() + px(160.0) {
+            h.click(point(x, y), Modifiers::none());
+            let opened = h.opened();
+            if !opened.is_empty() {
+                return opened;
+            }
+            x += px(4.0);
+        }
+        y += px(4.0);
+    }
+    Vec::new()
+}
+
+#[gpui::test]
+fn a_log_call_folds_its_cd_into_a_short_cwd(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = listed(cx, &dir);
+    let id = follow_id(&mut h);
+    let summary = "cd X:/dev/yaat.wt/yaat-3283/yaat && uv run x.py";
+
+    h.send(reply(vec![tool("t1", summary, Some("ok"))], Some(id)));
+
+    assert_eq!(lines(&mut h), ["Bash yaat-3283/yaat › uv run x.py", "ok"]);
+}
+
+#[gpui::test]
+fn plus_n_lines_expands_and_collapses_the_output(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = with_tool(cx, &dir);
+    let head = ["Bash ls", "l1", "l2", "l3", "l4", "l5"];
+    assert_eq!(lines(&mut h), [&head[..], &["+2 lines"]].concat());
+
+    h.click_on("transcript-more-f2-t1");
+    assert_eq!(
+        lines(&mut h),
+        [&head[..], &["l6", "l7", "show less"]].concat()
+    );
+
+    h.click_on("transcript-more-f2-t1");
+    assert_eq!(lines(&mut h), [&head[..], &["+2 lines"]].concat());
+}
+
+#[gpui::test]
+fn a_failed_call_draws_its_output_in_the_danger_colour(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = listed(cx, &dir);
+    let id = follow_id(&mut h);
+
+    h.send(reply(
+        vec![
+            failed_tool("t1", "ls", "no such file"),
+            tool("t2", "pwd", Some("C:/r1")),
+        ],
+        Some(id),
+    ));
+
+    assert!(drawn(&mut h, "transcript-out-f2-t1"), "the output draws");
+    let (danger, muted) = h.root(|_, cx| {
+        let t = rustling_tulip_native::ui_theme::theme(cx);
+        (t.danger, t.muted)
+    });
+    let colour = |h: &mut Harness<'_>, call: &str| {
+        h.root(|root, cx| root.transcript_output_colour("f2", call, cx))
+    };
+    assert_eq!(colour(&mut h, "t1"), Some(danger));
+    assert_eq!(colour(&mut h, "t2"), Some(muted), "a done call's is muted");
+}
+
+#[gpui::test]
+fn copy_leaves_out_the_glyphs_and_the_more_line(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = listed(cx, &dir);
+    let id = follow_id(&mut h);
+    let seven = "l1\nl2\nl3\nl4\nl5\nl6\nl7";
+    h.send(reply(
+        vec![tool("t1", "ls", Some(seven)), answer("a1", "hi")],
+        Some(id),
+    ));
+    h.cx.run_until_parked();
+    let answer_row = h.bounds("transcript-answer-f2-a1");
+    let call = h.bounds("transcript-call-f2-t1");
+    // From past the answer's end back to the start of the call's line.
+    let below = point(answer_row.left() + px(30.0), answer_row.bottom() + px(4.0));
+    let call_start = point(call.left() + px(2.0), call.center().y);
+
+    h.drag(below, call_start, [Modifiers::none(); 2]);
+
+    assert_eq!(
+        ctrl_c(&mut h).as_deref(),
+        Some("Bash ls\nl1\nl2\nl3\nl4\nl5\n\nhi")
+    );
+}
+
+#[gpui::test]
+fn a_log_answer_file_link_resolves_against_the_runs_worktree(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (worktree, main) = (dir.path().join("wt"), dir.path().join("main"));
+    let file = write_file(&worktree, "src/a.rs");
+    write_file(&main, "src/a.rs");
+    let entries = vec![answer("a1", "see [a](src/a.rs)")];
+    let mut h = run_in(cx, &dir, (&worktree, &main), entries);
+
+    assert_eq!(
+        click_until_opened(&mut h, "transcript-answer-f2-a1"),
+        [Opened::DefaultApp(file)],
+        "the worktree's file, not the main checkout's"
+    );
+}
+
+#[gpui::test]
+fn ctrl_hover_underlines_a_path_in_an_answer(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = run_with_notes(cx, &dir, vec![wrote_notes()]);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
+
+    h.hover(at, ctrl());
+    h.cx.run_until_parked();
+
+    assert_eq!(
+        h.root(|root, _| root.transcript_drawn_underline("f2")),
+        Some(("a1".to_owned(), 0, 6..19)),
+        "the answer's text underlines the whole path"
+    );
 }

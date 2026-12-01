@@ -10,13 +10,15 @@ use std::rc::Rc;
 
 use alacritty_terminal::selection::SelectionType;
 use gpui::{
-    AnyElement, Context, Div, ElementId, HighlightStyle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful,
-    StyledText, UnderlineStyle, Window, WindowId, div, point, prelude::*, px,
+    AnyElement, Context, Div, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText, Window, WindowId,
+    div, point, prelude::*, px,
 };
-use protocol::{ClientMessage, DaemonMessage, DispatchRunSnapshot, DispatchRunStatus, PaneFollow};
+use protocol::{
+    ChatEntry, ClientMessage, DaemonMessage, DispatchRunSnapshot, DispatchRunStatus, PaneFollow,
+};
 
-use crate::chat_select::{self, Selection, TextPos, UnitSource, Units, transcript_keys};
+use crate::chat_select::{self, Selection, TextPos, Units};
 use crate::dashboard_rows::{format_cost, format_tokens};
 use crate::dispatch_menu::stop_tip;
 use crate::driver_id::DriverId as _;
@@ -30,10 +32,8 @@ use crate::open::{self, LinkAction};
 use crate::session_menu::{disabled_header_text_button, header_text_button, on_press};
 use crate::spawn_view::DISABLED_OPACITY;
 use crate::target::HostKey;
-use crate::text_select::{SelectDraw, TextRegistry, painted_mark, select_text};
-use crate::transcript_view::{
-    LineKind, Transcript, TranscriptKey, TranscriptLine, transcript_lines,
-};
+use crate::text_select::{SelectDraw, TextRegistry, Underline, painted_mark};
+use crate::transcript_view::{Transcript, TranscriptKey, log_lines, log_rows};
 use crate::ui_theme::theme;
 use crate::{RootView, UI_TEXT_SIZE, tabs};
 
@@ -286,9 +286,9 @@ pub(crate) struct TranscriptSelect {
     /// the button held widens from.
     picked: Option<(TextPos, TextPos)>,
     press: Option<Press>,
-    /// The tool call the last click's release toggled, and its line; the
-    /// next press forgets it, undoing the toggle when that press is the
-    /// double or triple click the click began.
+    /// The tool call the last click's release toggled, and the unit it
+    /// clicked; the next press forgets it, undoing the toggle when that
+    /// press is the double or triple click the click began.
     toggled: Option<Toggled>,
     /// The link Ctrl+hover underlines, while Ctrl is held over one.
     hover: Option<HoveredLink>,
@@ -296,7 +296,7 @@ pub(crate) struct TranscriptSelect {
 }
 
 /// A link Ctrl+hover underlines in a transcript: the (entry key, index) of
-/// its line, its bytes there, its kind, and where its tip goes.
+/// its unit, its bytes there, its kind, and where its tip goes.
 #[derive(Debug, Clone, PartialEq)]
 struct HoveredLink {
     line: (String, u32),
@@ -305,11 +305,7 @@ struct HoveredLink {
     tip_at: Point<Pixels>,
 }
 
-/// The bytes a transcript underlines, and the (entry key, index) of their
-/// line.
-pub(crate) type Underline = ((String, u32), Range<usize>);
-
-/// The link of a transcript line under a point, and what a Ctrl+hover there
+/// The link of a transcript text under a point, and what a Ctrl+hover there
 /// underlines.
 struct LinkHit {
     link: TerminalLink,
@@ -320,41 +316,6 @@ struct LinkHit {
 fn char_bytes(text: &str, chars: Range<usize>) -> Range<usize> {
     let byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(at, _)| at);
     byte(chars.start)..byte(chars.end)
-}
-
-/// The style of a link Ctrl+hover underlines: a thin line in the text's
-/// own colour.
-fn link_underline() -> HighlightStyle {
-    HighlightStyle {
-        underline: Some(UnderlineStyle {
-            thickness: px(1.0),
-            ..UnderlineStyle::default()
-        }),
-        ..HighlightStyle::default()
-    }
-}
-
-/// The underline `underline` draws on the line (entry key, index) `line`
-/// whose text is `text`: none for another line, nor for bytes that run past
-/// the text or do not fall on its character boundaries, as a hover kept
-/// from before the line changed (a tool call collapsed under it) may.
-fn line_underline(
-    underline: Option<&Underline>,
-    line: (&str, u32),
-    text: &str,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let Some(((entry, index), bytes)) = underline else {
-        return Vec::new();
-    };
-    let here = entry == line.0 && *index == line.1;
-    let fits = bytes.start <= bytes.end
-        && text.is_char_boundary(bytes.start)
-        && text.is_char_boundary(bytes.end);
-    if here && fits {
-        vec![(bytes.clone(), link_underline())]
-    } else {
-        Vec::new()
-    }
 }
 
 /// The folders a run's relative link paths resolve against: its worktree,
@@ -370,7 +331,7 @@ fn run_dirs(run: &DispatchRunSnapshot) -> Vec<String> {
 }
 
 /// A tool call a click toggled, by its id and the (entry key, index) of
-/// the line clicked.
+/// the unit clicked.
 #[derive(Debug, Clone)]
 struct Toggled {
     call: String,
@@ -911,13 +872,7 @@ impl RootView {
     ) -> Stateful<Div> {
         let key = (host.clone(), TranscriptKey::Run(run.run_id.clone()));
         let rows: Vec<AnyElement> = match self.transcripts.get(&key) {
-            Some(transcript) => {
-                let line_ids = format!("dispatch-line-{pane_id}");
-                let lines = transcript_lines(transcript);
-                let select = self.transcript_select_draw(pane_id, &lines, cx);
-                let underline = self.transcript_underline(pane_id);
-                Self::transcript_rows(&line_ids, lines, (select.as_ref(), underline), cx)
-            }
+            Some(transcript) => self.transcript_log(pane_id, transcript, &font, cx),
             None => run
                 .recent_actions
                 .iter()
@@ -999,64 +954,25 @@ impl RootView {
         ))
     }
 
-    /// The rows of a transcript's `lines`, each tagged `{line_ids}-{n}`
-    /// and drawn through `select`, which registers each line's text and
-    /// paints its selected bytes, with `underline`'s bytes underlined on its
-    /// line (the link Ctrl+hover is over); a click on a row of a tool call
-    /// expands or collapses the call's output ([`Self::transcript_release`]).
-    pub(crate) fn transcript_rows(
-        line_ids: &str,
-        lines: Vec<TranscriptLine>,
-        (select, underline): (Option<&SelectDraw>, Option<Underline>),
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let t = theme(cx);
-        let keys = transcript_keys(&lines);
-        let mut rows = Vec::new();
-        for (at, (line, (entry, index))) in lines.into_iter().zip(keys).enumerate() {
-            let colour = match line.kind {
-                LineKind::Answer | LineKind::Tool => t.text,
-                LineKind::Output | LineKind::Muted => t.muted,
-                LineKind::Error => t.danger,
-            };
-            let name = format!("{line_ids}-{at}");
-            let highlights =
-                line_underline(underline.as_ref(), (entry.as_str(), index), &line.text);
-            let source = UnitSource::TranscriptLine { line: index };
-            let text = select_text(select, &entry, source, line.text, highlights);
-            let row = div()
-                .id(ElementId::Name(SharedString::from(name.clone())))
-                .driver_id(|| name)
-                .text_color(gpui::rgb(colour))
-                .child(text);
-            let row = if line.entry.is_some() {
-                row.cursor_pointer()
-            } else {
-                row
-            };
-            rows.push(row.into_any_element());
-        }
-        rows
-    }
-
-    /// What pane `pane_id` draws its transcript's `lines` with: their
-    /// units, its selection on them in the terminal's selection colour,
-    /// and its registry, emptied first for this frame's texts. A selection
-    /// whose ends no longer name a line is cleared.
+    /// What pane `pane_id` draws its transcript's `units` with: the units,
+    /// its selection on them in the terminal's selection colour, the link
+    /// Ctrl+hover underlines, and its registry, emptied first for this
+    /// frame's texts. A selection whose ends no longer name a unit is
+    /// cleared.
     pub(crate) fn transcript_select_draw(
         &self,
         pane_id: &str,
-        lines: &[TranscriptLine],
+        units: &Units,
         cx: &Context<Self>,
     ) -> Option<SelectDraw> {
+        let underline = self.transcript_underline(pane_id);
         let scroll = self.run_scrolls.get(pane_id)?;
         let mut select = scroll.select.borrow_mut();
         select.registry.borrow_mut().forget();
-        let units = Units::from_transcript(lines);
         let ends = select
             .selection
             .as_ref()
-            .and_then(|selection| selection.ordered(&units));
+            .and_then(|selection| selection.ordered(units));
         if ends.is_none() {
             select.selection = None;
             select.picked = None;
@@ -1071,20 +987,31 @@ impl RootView {
         let tint = gpui::rgb(crate::appearance::packed(palette.selection));
         let background = gpui::Hsla::from(tint).opacity(alpha);
         Some(SelectDraw {
-            units: Rc::new(units),
+            units: Rc::new(units.clone()),
             selected,
             ends,
             background,
             registry: select.registry.clone(),
+            underline,
         })
     }
 
     /// `column`, pane `pane_id`'s log, taking the presses, drags and
-    /// releases that select its transcript's text.
+    /// releases that select its transcript's text. A Ctrl press on a link
+    /// is taken before the texts under it see it, so an answer's own link
+    /// does not open it a second time.
     fn selecting(column: Stateful<Div>, pane_id: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let (down, up, out) = (pane_id.to_owned(), pane_id.to_owned(), pane_id.to_owned());
+        let link = pane_id.to_owned();
         column
             .child(Self::drag_follower(pane_id, cx))
+            .capture_any_mouse_down(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if event.button == MouseButton::Left {
+                        this.press_on_link(&link, event, window, cx);
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1138,9 +1065,12 @@ impl RootView {
     }
 
     /// The units of the transcript pane `pane_id` follows, when one is held.
-    fn pane_transcript_lines(&self, pane_id: &str) -> Option<Vec<TranscriptLine>> {
-        let scroll = self.run_scrolls.get(pane_id)?;
-        Some(transcript_lines(self.transcripts.get(&scroll.key)?))
+    fn pane_transcript_units(&self, pane_id: &str) -> Option<Units> {
+        let transcript = self.pane_transcript(pane_id)?;
+        let rows = log_rows(transcript);
+        Some(Units::from_log(&rows, |id| {
+            transcript.docs.get(id).map(|answer| answer.doc.as_ref())
+        }))
     }
 
     /// The position in pane `pane_id`'s transcript text at window point
@@ -1172,7 +1102,7 @@ impl RootView {
         if let Some((key, call)) = self.toggle_to_undo(pane_id, event) {
             self.toggle_transcript_entry(&key, &call);
         }
-        let Some(lines) = self.pane_transcript_lines(pane_id) else {
+        let Some(units) = self.pane_transcript_units(pane_id) else {
             return;
         };
         let Some(pos) = self.transcript_pos(pane_id, event.position) else {
@@ -1193,7 +1123,6 @@ impl RootView {
                 selection.focus = pos;
             }
         } else {
-            let units = Units::from_transcript(&lines);
             let (selection, picked) = pressed_selection(&units, pos, event.click_count);
             select.selection = Some(selection);
             select.picked = picked;
@@ -1267,20 +1196,17 @@ impl RootView {
         here == self.layouts.main() && tab.is_some() && tab == self.tabs.active_id()
     }
 
-    /// The link on the transcript line pane `pane_id` drew under window
+    /// The link in the transcript text pane `pane_id` drew under window
     /// point `at`, when the point is on one of the link's own characters.
     fn transcript_link_at(&self, pane_id: &str, at: Point<Pixels>) -> Option<LinkHit> {
         let scroll = self.run_scrolls.get(pane_id)?;
-        let lines = self.pane_transcript_lines(pane_id)?;
+        let units = self.pane_transcript_units(pane_id)?;
         let select = scroll.select.borrow();
         let registry = select.registry.borrow();
         let viewport = Some(scroll.handle.bounds());
         let (entry, unit, byte) = registry.hit_inside(at, viewport)?;
+        let text = units.text_of(&entry, unit)?;
         let line = (entry, unit);
-        let index = transcript_keys(&lines)
-            .iter()
-            .position(|key| *key == line)?;
-        let text = &lines.get(index)?.text;
         let char_at = text.get(..byte)?.chars().count();
         let link = links::detect_links(text)
             .into_iter()
@@ -1337,7 +1263,16 @@ impl RootView {
         self.transcript_underline(pane_id).is_some()
     }
 
-    /// The line and bytes of the link pane `pane_id` underlines, if any.
+    /// The (entry key, unit index, bytes) of the underline pane `pane_id`'s
+    /// latest frame drew under a Ctrl+hovered link, if it drew one.
+    #[must_use]
+    pub fn transcript_drawn_underline(&self, pane_id: &str) -> Option<(String, u32, Range<usize>)> {
+        let scroll = self.run_scrolls.get(pane_id)?;
+        let select = scroll.select.borrow();
+        select.registry.borrow().painted_underline.clone()
+    }
+
+    /// The unit and bytes of the link pane `pane_id` underlines, if any.
     pub(crate) fn transcript_underline(&self, pane_id: &str) -> Option<Underline> {
         let scroll = self.run_scrolls.get(pane_id)?;
         let select = scroll.select.borrow();
@@ -1388,6 +1323,11 @@ impl RootView {
             }
         };
         self.open_transcript_terminal_link(pane_id, chat_link_terminal(&link), pick, window, cx);
+    }
+
+    /// The transcript pane `pane_id` follows, as the client holds it.
+    pub(crate) fn pane_transcript(&self, pane_id: &str) -> Option<&Transcript> {
+        self.transcripts.get(&self.run_scrolls.get(pane_id)?.key)
     }
 
     /// The transcript pane `pane_id` follows, as the client holds it.
@@ -1455,14 +1395,14 @@ impl RootView {
 
     /// Forgets the toggle pane `pane_id`'s last click made, and gives it
     /// back as (transcript, call) when `event` is the double or triple
-    /// click that click began, on the same line: that toggle is undone, so
+    /// click that click began, on the same unit: that toggle is undone, so
     /// a double or triple click leaves the call as it was.
     fn toggle_to_undo(
         &mut self,
         pane_id: &str,
         event: &MouseDownEvent,
     ) -> Option<((HostKey, TranscriptKey), String)> {
-        let under = self.tool_line_at(pane_id, event.position);
+        let under = self.tool_unit_at(pane_id, event.position);
         let scroll = self.run_scrolls.get_mut(pane_id)?;
         let toggled = scroll.select.get_mut().toggled.take()?;
         let same = under.is_some_and(|(_, line)| line == toggled.line);
@@ -1480,8 +1420,8 @@ impl RootView {
         let Some(press) = pressed.filter(|press| press.at != at) else {
             return;
         };
-        let (Some(lines), Some(pos)) = (
-            self.pane_transcript_lines(pane_id),
+        let (Some(units), Some(pos)) = (
+            self.pane_transcript_units(pane_id),
             self.transcript_pos(pane_id, at),
         ) else {
             return;
@@ -1495,7 +1435,7 @@ impl RootView {
             ..press
         });
         let widened = match &select.picked {
-            Some(picked) => chat_select::widen(&Units::from_transcript(&lines), picked, pos),
+            Some(picked) => chat_select::widen(&units, picked, pos),
             None => select.selection.clone().map(|selection| Selection {
                 focus: pos,
                 ..selection
@@ -1535,7 +1475,7 @@ impl RootView {
         select.selection = None;
         select.picked = None;
         let key = scroll.key.clone();
-        if let Some((call, line)) = self.tool_line_at(pane_id, at) {
+        if let Some((call, line)) = self.tool_unit_at(pane_id, at) {
             self.toggle_transcript_entry(&key, &call);
             if let Some(scroll) = self.run_scrolls.get_mut(pane_id) {
                 scroll.select.get_mut().toggled = Some(Toggled { call, line });
@@ -1544,19 +1484,20 @@ impl RootView {
         cx.notify();
     }
 
-    /// The tool call whose line pane `pane_id` drew under window point
-    /// `at`, with that line's (entry key, index), if any.
-    fn tool_line_at(&self, pane_id: &str, at: Point<Pixels>) -> Option<(String, (String, u32))> {
+    /// The tool call whose text (its line, an output line or the line
+    /// under them) pane `pane_id` drew under window point `at`, with that
+    /// unit's (entry key, index), if any.
+    fn tool_unit_at(&self, pane_id: &str, at: Point<Pixels>) -> Option<(String, (String, u32))> {
         let scroll = self.run_scrolls.get(pane_id)?;
-        let lines = self.pane_transcript_lines(pane_id)?;
+        let transcript = self.transcripts.get(&scroll.key)?;
         let select = scroll.select.borrow();
         let registry = select.registry.borrow();
         let drawn = registry.inside(at, Some(scroll.handle.bounds()))?;
-        let line = (drawn.entry.clone(), drawn.unit);
-        let at = transcript_keys(&lines)
-            .iter()
-            .position(|key| *key == line)?;
-        Some((lines.into_iter().nth(at)?.entry?, line))
+        let is_call = matches!(
+            transcript.log.get(&drawn.entry),
+            Some(ChatEntry::Tool { .. })
+        );
+        is_call.then(|| (drawn.entry.clone(), (drawn.entry.clone(), drawn.unit)))
     }
 
     /// Ctrl+C in pane `pane_id` while its transcript holds a selection:
@@ -1595,17 +1536,17 @@ impl RootView {
     }
 
     /// The text pane `pane_id`'s transcript selection copies: the selected
-    /// part of each line, prefixes included, joined by newlines; empty with
+    /// part of each text, a call's line and output lines joined by newlines,
+    /// entries by a blank line, the `+N lines` line left out; empty with
     /// none.
     #[must_use]
     pub fn transcript_selected_text(&self, pane_id: &str) -> String {
-        let (Some(scroll), Some(lines)) = (
+        let (Some(scroll), Some(units)) = (
             self.run_scrolls.get(pane_id),
-            self.pane_transcript_lines(pane_id),
+            self.pane_transcript_units(pane_id),
         ) else {
             return String::new();
         };
-        let units = Units::from_transcript(&lines);
         let select = scroll.select.borrow();
         select
             .selection
@@ -1637,10 +1578,7 @@ impl RootView {
             .get(&(host.clone(), TranscriptKey::Run(run_id.clone())));
         match (self.run_shown(&host, &run_id), held) {
             (RunShown::Gone, _) => Vec::new(),
-            (_, Some(transcript)) => transcript_lines(transcript)
-                .into_iter()
-                .map(|line| line.text)
-                .collect(),
+            (_, Some(transcript)) => log_lines(transcript),
             (RunShown::Live(run) | RunShown::Ended(run), None) => run.recent_actions.clone(),
         }
     }

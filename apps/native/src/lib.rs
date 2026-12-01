@@ -222,6 +222,7 @@ mod toast_stack;
 mod toast_view;
 mod toast_window;
 mod touch_edit;
+mod transcript_log_view;
 mod transcript_view;
 pub mod ui_theme;
 mod undo;
