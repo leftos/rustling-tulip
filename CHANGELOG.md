@@ -4,6 +4,18 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- Subagent and dispatch-run panes now show their transcript as chat rows, with a Chat | Log switch in the header that each pane remembers.
+
+### Changed
+
+- A transcript's Log view now colours each call by how it ended, shortens its working folder, and folds long output behind +N lines.
+
+### Fixed
+
+- Stopping a tab's sessions as you close it now closes them, instead of leaving them stopped in the sidebar's Unbound list.
+
 ## v0.20.2-alpha
 
 ### Fixed

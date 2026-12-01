@@ -152,6 +152,7 @@ Both sides resolve the config dir via the `directories` crate as `ProjectDirs::f
 
   When the window moves a dropped duplicate host's panes to the host that owns their daemon, the moved sessions' `session_views` entries move to that host's key, an entry it already has winning.
 
+  Its `transcript_views` map holds each follow pane's remembered Chat | Log choice, `{"<pane id>": "log"}` (the daemon's grid pane ids, unique across hosts): Chat, the default, is never written, so a pane not named opens in Chat. A value that is not a map loads as empty and an entry whose value is not `"log"` is dropped, each with a warning; a save drops the entries of panes no tab holds, once This PC's tab layout has arrived. A file without the key loads empty.
   Its `chat_mode` field is the chat's density, `"compact"` or `"comfortable"`, app-level and not per session; a missing or unknown value loads as compact (an unknown one with a warning), and a click on the pane header's Compact button writes it at once; Settings > General's `Chat view` writes it on OK or Apply.
 
   Its `chat_max_width` field is the widest a chat pane's column draws, a whole number of logical px, `0` for no cap; a missing value or `null` loads as 960, and a value that is not a whole number logs `saved chat width {value} is not a whole number of px; chats cap at 960` and loads as 960 without failing the rest of the file. Settings > General's `Maximum chat width` writes it on OK or Apply.
