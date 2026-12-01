@@ -103,9 +103,9 @@ const TOGGLE_TO_TERMINAL_TIP: &str = "Show this session's terminal";
 const TOGGLE_TO_SUMMARY_TIP: &str = "Show this session's summary";
 
 /// The room between rows, and around the column.
-const ROW_GAP: f32 = 8.0;
+pub(crate) const ROW_GAP: f32 = 8.0;
 pub(crate) const BODY_PAD_X: f32 = 14.0;
-const BODY_PAD_Y: f32 = 12.0;
+pub(crate) const BODY_PAD_Y: f32 = 12.0;
 /// A user message's bubble: its corners, padding and widest share of the
 /// column.
 const BUBBLE_RADIUS: f32 = 10.0;
@@ -4245,10 +4245,9 @@ impl RootView {
     fn chat_body(&self, pane_id: &str, session_id: &str, cx: &mut Context<Self>) -> AnyElement {
         let name = format!("pane-chat-{pane_id}");
         let chat = self.chat.sessions.get(session_id);
-        let cap = self.sidebar.chat_max_width();
         let look = RowLook {
             session_chat: true,
-            max_width: (cap > 0).then(|| u16::try_from(cap).map_or(f32::from(u16::MAX), f32::from)),
+            max_width: self.chat_column_cap(),
             finals: chat
                 .map(|chat| chat::final_replies(chat.log.entries()))
                 .unwrap_or_default(),
@@ -4553,6 +4552,53 @@ impl RootView {
             finals: BTreeSet::new(),
             min_run: 1,
             select: None,
+            link_route: LinkRoute::Chat,
+        }
+    }
+
+    /// The widest a chat pane's column draws, from the chat width setting;
+    /// `None` while the setting caps nothing.
+    pub(crate) fn chat_column_cap(&self) -> Option<f32> {
+        let cap = self.sidebar.chat_max_width();
+        (cap > 0).then(|| u16::try_from(cap).map_or(f32::from(u16::MAX), f32::from))
+    }
+
+    /// What pane `pane_id` draws the rows of the transcript it follows with
+    /// in Chat: the chat pane's look, read-only (no Tail, no Show all, not a
+    /// session's chat), under the global chat mode, its final replies boxed,
+    /// each run of calls folded from one call, its texts drawn and
+    /// registered through `select`.
+    pub(crate) fn transcript_row_look<'a>(
+        &'a self,
+        pane_id: &'a str,
+        select: Option<&'a SelectDraw>,
+        cx: &App,
+    ) -> RowLook<'a> {
+        let font = &self.sidebar.ui_state().terminal_font;
+        let family = font.family.as_deref();
+        let finals = self
+            .pane_transcript(pane_id)
+            .map(|transcript| chat::final_replies(transcript.log.entries()))
+            .unwrap_or_default();
+        RowLook {
+            pane_id,
+            owner: RowOwner::Transcript(pane_id),
+            mono: SharedString::from(family.unwrap_or(DEFAULT_FAMILY).to_owned()),
+            mono_family: family,
+            mono_size: font.size,
+            text_offset: fonts::ui_text_size(cx),
+            theme: theme(cx),
+            can_tail: false,
+            session_chat: false,
+            can_show_all: false,
+            tails: &self.chat.tails,
+            full_results: &self.chat.full_results,
+            tail_scrolls: &self.chat.tail_scrolls,
+            mode: self.sidebar.chat_mode(),
+            max_width: self.chat_column_cap(),
+            finals,
+            min_run: 1,
+            select,
             link_route: LinkRoute::Chat,
         }
     }
@@ -5066,18 +5112,7 @@ fn chat_column(
     scroll: Option<&Scrollbar>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let mut drawn_rows: Vec<AnyElement> = Vec::with_capacity(rows.log.len() + 1);
-    if rows.log.hidden() > 0 {
-        drawn_rows.push(hidden_row(look, rows.log.hidden()));
-    }
-    for row in chat::display_rows_folding(rows.log.entries(), look.mode, look.min_run) {
-        let drawn = match row {
-            DisplayRow::Single(entry) => chat_row(look, rows, entry, CHAT_ROW, cx),
-            DisplayRow::Script(script) => script_row(look, rows, &script, cx),
-            DisplayRow::Run { entries, summary } => run_row(look, rows, &entries, &summary, cx),
-        };
-        drawn_rows.push(drawn);
-    }
+    let drawn_rows = chat_row_elements(look, rows, cx);
     let name = format!("chat-column-{}", look.pane_id);
     let column_rows = div()
         .driver_id(|| name)
@@ -5115,6 +5150,29 @@ fn chat_column(
         .child(column)
         .children(scroll.map(Scrollbar::overlay))
         .into_any_element()
+}
+
+/// Every row of `rows` as `look` draws it, in order: the hidden-entries row
+/// first when entries were dropped, then each row as the look's mode folds
+/// them.
+pub(crate) fn chat_row_elements(
+    look: &RowLook<'_>,
+    rows: ChatRows<'_>,
+    cx: &mut Context<RootView>,
+) -> Vec<AnyElement> {
+    let mut drawn_rows: Vec<AnyElement> = Vec::with_capacity(rows.log.len() + 1);
+    if rows.log.hidden() > 0 {
+        drawn_rows.push(hidden_row(look, rows.log.hidden()));
+    }
+    for row in chat::display_rows_folding(rows.log.entries(), look.mode, look.min_run) {
+        let drawn = match row {
+            DisplayRow::Single(entry) => chat_row(look, rows, entry, CHAT_ROW, cx),
+            DisplayRow::Script(script) => script_row(look, rows, &script, cx),
+            DisplayRow::Run { entries, summary } => run_row(look, rows, &entries, &summary, cx),
+        };
+        drawn_rows.push(drawn);
+    }
+    drawn_rows
 }
 
 /// Keeps a chat at its bottom while it was there at its last layout, so new
@@ -5306,8 +5364,8 @@ fn script_line_row(
         .text_color(gpui::rgb(t.muted))
         .cursor_pointer()
         .hover(move |style| style.text_color(gpui::rgb(hover_text)))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_row_card(&owner, &call_id, cx);
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            this.row_card_clicked(&owner, &call_id, event, cx);
         }))
         .child(
             div()
@@ -5399,8 +5457,8 @@ fn run_row(
         .text_color(gpui::rgb(t.muted))
         .cursor_pointer()
         .hover(move |style| style.text_color(gpui::rgb(hover_text)))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_row_run(&owner, &id, cx);
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            this.row_run_clicked(&owner, &id, event, cx);
         }))
         .child(
             div()
@@ -5708,8 +5766,8 @@ fn tool_card(
         .text_size(ui_px_at(look.text_offset, CARD_TEXT_SIZE))
         .text_color(gpui::rgb(t.text_2))
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_row_card(&owner, &id, cx);
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            this.row_card_clicked(&owner, &id, event, cx);
         }))
         .child(header)
         .when_some(

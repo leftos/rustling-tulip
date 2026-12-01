@@ -55,6 +55,7 @@ use crate::tabs::{self, PaneBinding, SessionRef, TabsModel};
 use crate::target::{HostKey, Target};
 use crate::term::prompt_nav::Dir;
 use crate::term_view::{PaneEvent, ScrollbackReply, TerminalPane};
+use crate::transcript_view::TranscriptView;
 use crate::ui_theme::{UiTheme, theme};
 use crate::{Drag, PANE_GUTTER, RootView, UI_TEXT_SIZE, new_request_id, tip_box, tooltip};
 
@@ -1397,6 +1398,7 @@ impl RootView {
         slot.attached = false;
         self.panes.insert(new_id.clone(), slot);
         self.chat.rekey_pane(&old_id, &new_id);
+        self.rekey_transcript_view(&old_id, &new_id);
         if self.popout_focused.as_deref() == Some(old_id.as_str()) {
             self.popout_focused = Some(new_id);
         }
@@ -2868,6 +2870,7 @@ impl RootView {
             .filter(|_| !shown.hides_terminal())
             .map(|_| self.pane_prompt_jumps(pane_id, cx));
         let mut buttons = Self::header_buttons(tab_id, pane_id, session_id, prompt_jumps, at, cx);
+        buttons.splice(0..0, self.transcript_buttons(pane_id, at, cx));
         if session.is_some_and(offers_chat) {
             let chat_up = session_id.is_some_and(|id| self.session_chat_available(id));
             buttons.insert(0, view_segments(pane_id, shown, chat_up, at, cx));
@@ -2875,6 +2878,27 @@ impl RootView {
                 let base = header_control(pane_id, "chat-compact", "Compact", COMPACT_TIP, at, cx);
                 buttons.insert(1, compact_toggle(base, self.sidebar.chat_mode(), cx));
             }
+        }
+        buttons
+    }
+
+    /// The Chat | Log switch of a pane that follows a dispatch run or a
+    /// subagent, then Compact while Chat shows, each tipping `at`; nothing
+    /// on any other pane.
+    fn transcript_buttons(
+        &self,
+        pane_id: &str,
+        at: TipAt,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.pane_follows_transcript(pane_id) {
+            return Vec::new();
+        }
+        let shown = self.pane_transcript_view(pane_id);
+        let mut buttons = vec![transcript_segments(pane_id, shown, at, cx)];
+        if shown == TranscriptView::Chat {
+            let base = header_control(pane_id, "chat-compact", "Compact", COMPACT_TIP, at, cx);
+            buttons.push(compact_toggle(base, self.sidebar.chat_mode(), cx));
         }
         buttons
     }
@@ -3259,9 +3283,12 @@ impl RootView {
             let chat_up = session_id.is_some_and(|id| self.session_chat_available(id));
             (shown, chat_up)
         });
-        let compact = views
-            .filter(|(shown, _)| *shown == PaneView::Chat)
-            .map(|_| self.sidebar.chat_mode());
+        let transcript = self
+            .pane_follows_transcript(pane_id)
+            .then(|| self.pane_transcript_view(pane_id));
+        let chat_shown = views.is_some_and(|(shown, _)| shown == PaneView::Chat)
+            || transcript == Some(TranscriptView::Chat);
+        let compact = chat_shown.then(|| self.sidebar.chat_mode());
         let prompts = session
             .filter(|session| {
                 matches!(
@@ -3275,6 +3302,7 @@ impl RootView {
             pop_out,
             stop,
             views,
+            transcript,
             compact,
             move_tab: session_id.is_some(),
             prompts,
@@ -4408,6 +4436,46 @@ fn view_segments(
         .into_any_element()
 }
 
+/// A follow pane header's Chat | Log switch, `shown` drawn on: each
+/// segment tagged `transcript-chat-<pane>` or `transcript-log-<pane>`,
+/// tipping `at`; a click on the other switches the pane to it.
+fn transcript_segments(
+    pane_id: &str,
+    shown: TranscriptView,
+    at: TipAt,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let t = theme(cx);
+    let segments: Vec<AnyElement> = [
+        (TranscriptView::Chat, "transcript-chat"),
+        (TranscriptView::Log, "transcript-log"),
+    ]
+    .into_iter()
+    .map(|(view, action)| {
+        let pane = pane_id.to_owned();
+        header_button(pane_id, action, view.label(), view.tip(), at, cx)
+            .w_auto()
+            .px(px(HEADER_SEGMENT_PAD))
+            .when(view == shown, |segment| {
+                segment.bg(gpui::rgb(t.chip)).text_color(gpui::rgb(t.text))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if this.pane_transcript_view(&pane) != view {
+                    this.set_pane_transcript_view(&pane, view, cx);
+                }
+            }))
+            .into_any_element()
+    })
+    .collect();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(HEADER_SEGMENT_GAP))
+        .children(segments)
+        .into_any_element()
+}
+
 /// A pane header's previous or next prompt button, drawn disabled when it
 /// has nowhere to scroll so the header's buttons never move. Its click asks
 /// the pane again, so a header drawn before new output still jumps.
@@ -4742,7 +4810,10 @@ pub(crate) struct HeaderCluster {
     /// The Terminal / Chat / Summary switch, when the session offers a
     /// chat: the view shown and whether the agent is up.
     pub(crate) views: Option<(PaneView, bool)>,
-    /// Compact, while the switch shows the chat: the chat mode.
+    /// The Chat | Log switch, on a pane that follows a dispatch run, a
+    /// subagent or a run's subagent: the view shown.
+    pub(crate) transcript: Option<TranscriptView>,
+    /// Compact, while either switch shows the chat: the chat mode.
     pub(crate) compact: Option<crate::chat::ChatMode>,
     /// Move to new tab, on a pane with a session.
     pub(crate) move_tab: bool,
@@ -4816,6 +4887,12 @@ fn cluster_item_widths(cluster: &HeaderCluster, cx: &App) -> Vec<f32> {
     items.extend(cluster.pop_out.is_some().then(|| text.button("Pop out")));
     items.extend(cluster.stop.as_ref().map(|stop| stop_width(stop, &text)));
     items.extend(cluster.views.is_some().then(|| view_segments_width(&text)));
+    items.extend(
+        cluster
+            .transcript
+            .is_some()
+            .then(|| transcript_segments_width(&text)),
+    );
     items.extend(cluster.compact.is_some().then(|| text.segment("Compact")));
     items.extend([HEADER_BUTTON_SIZE, HEADER_BUTTON_SIZE]);
     items.extend(cluster.move_tab.then_some(HEADER_BUTTON_SIZE));
@@ -4855,6 +4932,16 @@ fn view_segments_width(text: &HeaderText<'_>) -> f32 {
         .map(|view| text.segment(view_segment(*view).0))
         .sum();
     labels + 2.0 * HEADER_SEGMENT_GAP
+}
+
+/// The width of a follow pane's Chat | Log switch: its two segments and the
+/// gap between them.
+fn transcript_segments_width(text: &HeaderText<'_>) -> f32 {
+    let labels: f32 = [TranscriptView::Chat, TranscriptView::Log]
+        .iter()
+        .map(|view| text.segment(view.label()))
+        .sum();
+    labels + HEADER_SEGMENT_GAP
 }
 
 /// Where a header's ⋯ menu opens on card `card`: its top right corner just

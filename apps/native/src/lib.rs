@@ -1420,6 +1420,9 @@ pub struct RootView {
     /// The log scroll of each pane that follows a dispatch run or a
     /// subagent, by pane id.
     run_scrolls: HashMap<String, dispatch_view::RunScroll>,
+    /// How each pane that follows a dispatch run or a subagent draws its
+    /// transcript, by pane id; a pane not here draws the default.
+    transcript_views: HashMap<String, transcript_view::TranscriptView>,
     /// The transcript held of each followed dispatch run or subagent, by
     /// host and key.
     transcripts: HashMap<(HostKey, transcript_view::TranscriptKey), transcript_view::Transcript>,
@@ -2095,6 +2098,7 @@ impl RootView {
             kept_runs: dispatch_view::KeptRuns::default(),
             run_stop_armed: None,
             run_scrolls: HashMap::new(),
+            transcript_views: HashMap::new(),
             transcripts: HashMap::new(),
             transcript_follows: HashMap::new(),
             transcripts_unavailable: HashSet::new(),

@@ -5,7 +5,8 @@
 //! it; each answer after a `●` in the UI font, drawn from its Markdown as
 //! the chat draws an answer; notes muted. Every text is drawn through the
 //! pane's [`SelectDraw`], so it selects, copies and underlines a hovered
-//! link.
+//! link. A pane switched to Chat draws the same transcript with the chat
+//! pane's rows instead, read-only, in a column as the chat pane draws it.
 
 use std::ops::Range;
 
@@ -15,14 +16,14 @@ use gpui::{
 };
 
 use crate::answer_docs::AnswerDocs;
-use crate::chat_select::{UnitSource, Units};
-use crate::chat_view::RowOwner;
+use crate::chat_select::UnitSource;
+use crate::chat_view::{BODY_PAD_Y, ROW_GAP, RowLook, RowOwner, chat_row_elements};
 use crate::dispatch_view::TranscriptFont;
 use crate::driver_id::DriverId as _;
 use crate::fonts::{self, ui_px_at};
 use crate::text_select::{SelectDraw, select_text};
 use crate::transcript_view::{
-    CallStatus, LogCall, LogRow, Transcript, call_text, log_rows, more_text,
+    CallStatus, LogCall, LogRow, Transcript, TranscriptView, call_text, log_rows, more_text,
 };
 use crate::ui_theme::{UiTheme, theme};
 use crate::viewer_md_view::{LinkRoute, Painter, render_row};
@@ -52,20 +53,23 @@ pub(crate) struct TranscriptLog<'a> {
 }
 
 impl RootView {
-    /// Pane `pane_id`'s log of `transcript`, its code at `font`: its rows,
-    /// drawn through the pane's selection over this frame's units.
+    /// Pane `pane_id`'s rows of `transcript` as the pane's view draws them,
+    /// through the pane's selection over this frame's units: in Log the log,
+    /// its code at `font`; in Chat the chat's rows in their column.
     pub(crate) fn transcript_log(
         &self,
         pane_id: &str,
         transcript: &Transcript,
         font: &TranscriptFont,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let rows = log_rows(transcript);
-        let units = Units::from_log(&rows, |id| {
-            transcript.docs.get(id).map(|answer| answer.doc.as_ref())
-        });
+        let units = self.transcript_units(pane_id, transcript);
         let select = self.transcript_select_draw(pane_id, &units, cx);
+        if self.pane_transcript_view(pane_id) == TranscriptView::Chat {
+            let look = self.transcript_row_look(pane_id, select.as_ref(), cx);
+            return vec![transcript_chat_column(&look, transcript, cx)];
+        }
+        let rows = log_rows(transcript);
         let log = TranscriptLog {
             rows: &rows,
             docs: &transcript.docs,
@@ -112,6 +116,34 @@ impl RootView {
             _ => None,
         })
     }
+}
+
+/// `transcript`'s rows as `look` draws a chat's, in a column tagged
+/// `chat-column-<pane>` laid out as the chat pane's, in the UI font at the
+/// UI text size with the chat's line height and text colour, since the log
+/// column around it sets the terminal's.
+fn transcript_chat_column(
+    look: &RowLook<'_>,
+    transcript: &Transcript,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let rows = chat_row_elements(look, transcript.rows(), cx);
+    let name = format!("chat-column-{}", look.pane_id);
+    div()
+        .driver_id(|| name)
+        .w_full()
+        .when_some(look.max_width, |column, cap| column.max_w(px(cap)))
+        .mx_auto()
+        .py(px(BODY_PAD_Y))
+        .flex()
+        .flex_col()
+        .gap(px(ROW_GAP))
+        .font_family(fonts::ui_family(cx))
+        .text_size(ui_px_at(look.text_offset, UI_TEXT_SIZE))
+        .line_height(gpui::phi())
+        .text_color(gpui::rgb(look.theme.text))
+        .children(rows)
+        .into_any_element()
 }
 
 /// An element's id and driver id, `name`.

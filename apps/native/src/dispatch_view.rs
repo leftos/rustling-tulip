@@ -10,15 +10,16 @@ use std::rc::Rc;
 
 use alacritty_terminal::selection::SelectionType;
 use gpui::{
-    AnyElement, Context, Div, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText, Window, WindowId,
-    div, point, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText,
+    Window, WindowId, div, point, prelude::*, px,
 };
 use protocol::{
     ChatEntry, ClientMessage, DaemonMessage, DispatchRunSnapshot, DispatchRunStatus, PaneFollow,
 };
 
 use crate::chat_select::{self, Selection, TextPos, Units};
+use crate::chat_view::RowOwnerKey;
 use crate::dashboard_rows::{format_cost, format_tokens};
 use crate::dispatch_menu::stop_tip;
 use crate::driver_id::DriverId as _;
@@ -33,7 +34,7 @@ use crate::session_menu::{disabled_header_text_button, header_text_button, on_pr
 use crate::spawn_view::DISABLED_OPACITY;
 use crate::target::HostKey;
 use crate::text_select::{SelectDraw, TextRegistry, Underline, painted_mark};
-use crate::transcript_view::{Transcript, TranscriptKey, log_lines, log_rows};
+use crate::transcript_view::{Transcript, TranscriptKey, TranscriptView, log_lines, log_rows};
 use crate::ui_theme::theme;
 use crate::{RootView, UI_TEXT_SIZE, tabs};
 
@@ -358,6 +359,18 @@ struct Press {
     click: bool,
 }
 
+/// Where `event` clicked, when it is one left click whose press and release
+/// were at the same point; `None` for a drag, a double or triple click, or
+/// a click not made with the mouse.
+fn still_click_at(event: &ClickEvent) -> Option<Point<Pixels>> {
+    match event {
+        ClickEvent::Mouse(click) => (click.up.click_count <= 1
+            && click.down.position == click.up.position)
+            .then_some(click.up.position),
+        _ => None,
+    }
+}
+
 /// The whole line `pos` lies on, as its (start, end); `None` when no unit
 /// has it.
 fn line_around(units: &Units, pos: &TextPos) -> Option<(TextPos, TextPos)> {
@@ -608,6 +621,8 @@ impl RootView {
         });
         let followed = self.followed_transcripts();
         self.run_scrolls
+            .retain(|pane_id, _| followed.iter().any(|f| f.pane_id == *pane_id));
+        self.transcript_views
             .retain(|pane_id, _| followed.iter().any(|f| f.pane_id == *pane_id));
         for f in followed {
             let key = (f.host, f.key);
@@ -1067,10 +1082,116 @@ impl RootView {
     /// The units of the transcript pane `pane_id` follows, when one is held.
     fn pane_transcript_units(&self, pane_id: &str) -> Option<Units> {
         let transcript = self.pane_transcript(pane_id)?;
-        let rows = log_rows(transcript);
-        Some(Units::from_log(&rows, |id| {
-            transcript.docs.get(id).map(|answer| answer.doc.as_ref())
-        }))
+        Some(self.transcript_units(pane_id, transcript))
+    }
+
+    /// The units pane `pane_id` draws `transcript` as, which its hit tests
+    /// read too: the log's rows in Log; in Chat the chat's rows as the global
+    /// chat mode folds them, each run of calls from one call.
+    pub(crate) fn transcript_units(&self, pane_id: &str, transcript: &Transcript) -> Units {
+        let doc_of = |id: &str| transcript.docs.get(id).map(|answer| answer.doc.as_ref());
+        match self.pane_transcript_view(pane_id) {
+            TranscriptView::Log => Units::from_log(&log_rows(transcript), doc_of),
+            TranscriptView::Chat => {
+                let entries = transcript.log.entries();
+                let rows = crate::chat::display_rows_folding(entries, self.sidebar.chat_mode(), 1);
+                Units::build(
+                    &rows,
+                    doc_of,
+                    |id| transcript.log.is_expanded(id),
+                    |id| transcript.log.is_run_open(id),
+                    |_| None,
+                )
+            }
+        }
+    }
+
+    /// How pane `pane_id` draws its transcript: the default until switched.
+    pub(crate) fn pane_transcript_view(&self, pane_id: &str) -> TranscriptView {
+        self.transcript_views
+            .get(pane_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Pane `pane_id` draws its transcript as `view` from now on. Its
+    /// selection, picked word or line, press, last toggle and hovered link
+    /// go, since the texts they name are drawn anew.
+    pub(crate) fn set_pane_transcript_view(
+        &mut self,
+        pane_id: &str,
+        view: TranscriptView,
+        cx: &mut Context<Self>,
+    ) {
+        self.transcript_views.insert(pane_id.to_owned(), view);
+        if let Some(scroll) = self.run_scrolls.get_mut(pane_id) {
+            let select = scroll.select.get_mut();
+            select.selection = None;
+            select.picked = None;
+            select.press = None;
+            select.toggled = None;
+            select.hover = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether pane `pane_id` follows a dispatch run's or a subagent's
+    /// transcript.
+    pub(crate) fn pane_follows_transcript(&self, pane_id: &str) -> bool {
+        self.run_scrolls.contains_key(pane_id)
+    }
+
+    /// Pane `old`, now pane `new`, keeps how it draws its transcript.
+    pub(crate) fn rekey_transcript_view(&mut self, old: &str, new: &str) {
+        if let Some(view) = self.transcript_views.remove(old) {
+            self.transcript_views.insert(new.to_owned(), view);
+        }
+    }
+
+    /// A click on a tool card or a script's line among `owner`'s chat rows:
+    /// a session's chat opens or closes it. A transcript's does only on one
+    /// click whose press and release were at the same point, so a drag that
+    /// selects inside a card leaves it, and records the toggle against the
+    /// text unit under the click, which a double click's second press then
+    /// undoes, as in the log.
+    pub(crate) fn row_card_clicked(
+        &mut self,
+        owner: &RowOwnerKey,
+        id: &str,
+        event: &ClickEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let RowOwnerKey::Transcript(pane_id) = owner else {
+            self.toggle_row_card(owner, id, cx);
+            return;
+        };
+        let Some(at) = still_click_at(event) else {
+            return;
+        };
+        self.toggle_row_card(owner, id, cx);
+        if let Some((_, line)) = self.tool_unit_at(pane_id, at)
+            && let Some(scroll) = self.run_scrolls.get_mut(pane_id)
+        {
+            let call = id.to_owned();
+            scroll.select.get_mut().toggled = Some(Toggled { call, line });
+        }
+    }
+
+    /// A click on the line of the Compact run that starts at call
+    /// `first_id` among `owner`'s chat rows opens or closes it; in a
+    /// transcript only one click whose press and release were at the same
+    /// point does.
+    pub(crate) fn row_run_clicked(
+        &mut self,
+        owner: &RowOwnerKey,
+        first_id: &str,
+        event: &ClickEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(owner, RowOwnerKey::Transcript(_)) && still_click_at(event).is_none() {
+            return;
+        }
+        self.toggle_row_run(owner, first_id, cx);
     }
 
     /// The position in pane `pane_id`'s transcript text at window point
@@ -1449,8 +1570,9 @@ impl RootView {
 
     /// The left button came up at window point `at`, over pane `pane_id`'s
     /// log when `inside`, ending the press there: a click (inside, where it
-    /// went down) clears the selection and expands or collapses the tool
-    /// call under it, which a double click undoes; any other release copies
+    /// went down) clears the selection and, in Log, expands or collapses the
+    /// tool call under it, which a double click undoes (in Chat the card's
+    /// own click does); any other release copies
     /// the selection while the terminal's copy-on-select setting is on.
     fn transcript_release(
         &mut self,
@@ -1475,7 +1597,8 @@ impl RootView {
         select.selection = None;
         select.picked = None;
         let key = scroll.key.clone();
-        if let Some((call, line)) = self.tool_unit_at(pane_id, at) {
+        let log = self.pane_transcript_view(pane_id) == TranscriptView::Log;
+        if log && let Some((call, line)) = self.tool_unit_at(pane_id, at) {
             self.toggle_transcript_entry(&key, &call);
             if let Some(scroll) = self.run_scrolls.get_mut(pane_id) {
                 scroll.select.get_mut().toggled = Some(Toggled { call, line });

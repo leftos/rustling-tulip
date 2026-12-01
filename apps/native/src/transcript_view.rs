@@ -97,7 +97,6 @@ impl Transcript {
 
     /// The transcript's rows and their answers' documents, as the chat's row
     /// functions draw them.
-    #[expect(dead_code, reason = "a transcript pane's rows read it")]
     pub(crate) fn rows(&self) -> ChatRows<'_> {
         ChatRows {
             log: &self.log,
@@ -108,6 +107,35 @@ impl Transcript {
     /// Expands the output of tool call `id`, or collapses it again.
     pub(crate) fn toggle(&mut self, id: &str) {
         self.log.toggle_expanded(id);
+    }
+}
+
+/// How a follow pane draws its transcript: as the chat draws a session's
+/// rows, or as a log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TranscriptView {
+    /// The chat pane's rows, read-only.
+    Chat,
+    /// The log: a line per call, its output under it.
+    #[default]
+    Log,
+}
+
+impl TranscriptView {
+    /// The header switch's segment label.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Log => "Log",
+        }
+    }
+
+    /// The header switch's segment tooltip.
+    pub(crate) fn tip(self) -> &'static str {
+        match self {
+            Self::Chat => "Show the transcript as chat rows",
+            Self::Log => "Show the transcript as a log",
+        }
     }
 }
 

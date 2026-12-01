@@ -24,6 +24,7 @@ use crate::session_menu::{
 use crate::tabs::{collect_panes, pick_balanced_drop_target};
 use crate::target::HostKey;
 use crate::term::prompt_nav::Dir;
+use crate::transcript_view::TranscriptView;
 use crate::ui_theme::theme;
 use crate::undo;
 use crate::{RootView, tooltip};
@@ -119,6 +120,7 @@ enum OverflowAction {
     PopOut,
     Stop,
     View(PaneView),
+    TranscriptView(TranscriptView),
     Compact,
     Split(SplitDirection),
     MoveToNewTab,
@@ -134,6 +136,27 @@ struct OverflowRow {
     enabled: bool,
     checked: Option<bool>,
     action: OverflowAction,
+}
+
+/// The ⋯ menu's Chat and Log rows of a pane that follows a transcript
+/// `shown` as one of them, the one shown disabled; none on any other pane.
+fn transcript_view_rows(
+    shown: Option<TranscriptView>,
+    row: impl Fn(&str, &'static str, &'static str, bool, OverflowAction) -> OverflowRow,
+) -> Vec<OverflowRow> {
+    let Some(shown) = shown else {
+        return Vec::new();
+    };
+    [
+        (TranscriptView::Chat, "transcript-chat"),
+        (TranscriptView::Log, "transcript-log"),
+    ]
+    .into_iter()
+    .map(|(view, name)| {
+        let action = OverflowAction::TranscriptView(view);
+        row(name, view.label(), view.tip(), view != shown, action)
+    })
+    .collect()
 }
 
 /// What the ⋯ menu's Stop row does: the header's Stop has no tip.
@@ -451,6 +474,7 @@ impl RootView {
                 ));
             }
         }
+        rows.extend(transcript_view_rows(cluster.transcript, row));
         if let Some(mode) = cluster.compact {
             rows.push(OverflowRow {
                 checked: Some(mode == ChatMode::Compact),
@@ -546,6 +570,9 @@ impl RootView {
                 if self.pane_view(&pane_id) != view {
                     self.set_pane_view(&pane_id, view, window, cx);
                 }
+            }
+            OverflowAction::TranscriptView(view) => {
+                self.set_pane_transcript_view(&pane_id, view, cx);
             }
             OverflowAction::Compact => self.toggle_chat_mode(cx),
             OverflowAction::Split(direction) => {
