@@ -12,6 +12,7 @@ mod activity_bar;
 mod activity_track;
 mod agent_options;
 mod agent_options_view;
+mod answer_docs;
 pub mod appearance;
 mod appearance_stops;
 mod appearance_view;

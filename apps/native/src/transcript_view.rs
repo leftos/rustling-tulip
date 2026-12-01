@@ -4,9 +4,11 @@
 //! clicked. The model is plain Rust, so every rule is unit-tested;
 //! `RootView` keeps one per followed run or subagent and draws its lines.
 
-use std::collections::HashSet;
-
 use protocol::{ChatEntry, TranscriptSource};
+
+use crate::answer_docs::AnswerDocs;
+use crate::chat::ChatLog;
+use crate::links::IssueContext;
 
 /// What a followed transcript is of, as a client keys what it holds: the
 /// native twin of [`TranscriptSource`], without its `Unknown`.
@@ -64,76 +66,35 @@ impl TranscriptKey {
     }
 }
 
-/// The entries a client holds of one transcript, as the daemon's log keeps
-/// them.
-pub(crate) const TRANSCRIPT_CAP: usize = 500;
-
-/// The transcript a client holds of one followed run or subagent.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The transcript a client holds of one followed run or subagent: its rows
+/// under a chat log's rules, its answers' parsed documents, and whether the
+/// run ended.
+#[derive(Default)]
 pub(crate) struct Transcript {
-    pub entries: Vec<ChatEntry>,
-    /// Entries the daemon dropped from the front of its log.
-    pub hidden: u32,
+    pub log: ChatLog,
+    pub docs: AnswerDocs,
     pub ended: bool,
-    /// The ids of the tool calls whose whole output is drawn.
-    pub expanded: HashSet<String>,
 }
 
 impl Transcript {
-    /// Takes a whole log in place of the one held; the expanded calls stay.
+    /// Takes a whole log in place of the one held; an open tool output stays
+    /// open when its row survives.
     pub(crate) fn replace(&mut self, entries: Vec<ChatEntry>, hidden: u32) {
-        self.entries = entries;
-        self.hidden = hidden;
-        self.cap();
+        self.log.reset(entries, hidden);
+        self.docs.refresh(&self.log, &IssueContext::default());
     }
 
-    /// Folds in `entries`: one whose id is held replaces it in place, any
-    /// other goes at the end, and the oldest past [`TRANSCRIPT_CAP`] go
-    /// into `hidden`. Marks the run ended when `ended`.
+    /// Folds in `entries` as a chat log upserts them, and marks the run ended
+    /// when `ended`.
     pub(crate) fn append(&mut self, entries: Vec<ChatEntry>, ended: bool) {
-        for entry in entries {
-            let held = entry_id(&entry)
-                .and_then(|id| self.entries.iter().position(|e| entry_id(e) == Some(id)));
-            match held {
-                Some(at) => self.entries[at] = entry,
-                None => self.entries.push(entry),
-            }
-        }
+        self.log.upsert(entries);
+        self.docs.refresh(&self.log, &IssueContext::default());
         self.ended |= ended;
-        self.cap();
-    }
-
-    /// Drops the oldest entries past [`TRANSCRIPT_CAP`], counting them in
-    /// `hidden`.
-    fn cap(&mut self) {
-        let excess = self.entries.len().saturating_sub(TRANSCRIPT_CAP);
-        if excess > 0 {
-            self.entries.drain(..excess);
-            let dropped = u32::try_from(excess).unwrap_or(u32::MAX);
-            self.hidden = self.hidden.saturating_add(dropped);
-        }
     }
 
     /// Expands the output of tool call `id`, or collapses it again.
     pub(crate) fn toggle(&mut self, id: &str) {
-        if !self.expanded.remove(id) {
-            self.expanded.insert(id.to_owned());
-        }
-    }
-}
-
-/// The id of `entry`; `None` for a kind this build does not know.
-fn entry_id(entry: &ChatEntry) -> Option<&str> {
-    match entry {
-        ChatEntry::User { id, .. }
-        | ChatEntry::Answer { id, .. }
-        | ChatEntry::Thinking { id, .. }
-        | ChatEntry::Tool { id, .. }
-        | ChatEntry::System { id, .. }
-        | ChatEntry::Agent { id, .. }
-        | ChatEntry::Receipt { id, .. }
-        | ChatEntry::TurnEnd { id, .. } => Some(id),
-        ChatEntry::Unknown => None,
+        self.log.toggle_expanded(id);
     }
 }
 
@@ -168,11 +129,11 @@ pub(crate) struct TranscriptLine {
 /// The lines `transcript` draws, in entry order.
 pub(crate) fn transcript_lines(transcript: &Transcript) -> Vec<TranscriptLine> {
     let mut lines = Vec::new();
-    if transcript.hidden > 0 {
-        let note = format!("… {} earlier entries not shown", transcript.hidden);
+    if transcript.log.hidden() > 0 {
+        let note = format!("… {} earlier entries not shown", transcript.log.hidden());
         lines.push(plain(note, LineKind::Muted, HIDDEN_NOTE_KEY));
     }
-    for entry in &transcript.entries {
+    for entry in transcript.log.entries() {
         match entry {
             ChatEntry::Answer { id, text, .. } => answer_lines(id, text, &mut lines),
             ChatEntry::Tool {
@@ -187,7 +148,7 @@ pub(crate) fn transcript_lines(transcript: &Transcript) -> Vec<TranscriptLine> {
                     name,
                     summary,
                     result: result.as_ref(),
-                    expanded: transcript.expanded.contains(id),
+                    expanded: transcript.log.is_expanded(id),
                 };
                 tool_lines(&call, &mut lines);
             }
@@ -270,6 +231,7 @@ fn tool_lines(call: &ToolCall<'_>, lines: &mut Vec<TranscriptLine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::DISPLAY_CAP;
     use protocol::{ToolKind, ToolOutcome};
 
     fn answer(id: &str, text: &str) -> ChatEntry {
@@ -303,6 +265,10 @@ mod tests {
         transcript
     }
 
+    fn entries(transcript: &Transcript) -> Vec<ChatEntry> {
+        transcript.log.entries().cloned().collect::<Vec<_>>()
+    }
+
     fn texts(transcript: &Transcript) -> Vec<String> {
         transcript_lines(transcript)
             .into_iter()
@@ -322,15 +288,26 @@ mod tests {
     const SEVEN: &str = "l1\nl2\nl3\nl4\nl5\nl6\nl7";
 
     #[test]
-    fn replace_sets_entries_and_hidden_and_keeps_expanded() {
-        let mut transcript = held(vec![answer("a1", "old")]);
+    fn replace_sets_entries_and_hidden_and_keeps_a_surviving_open_output() {
+        let mut transcript = held(vec![
+            tool("t1", "ls", Some(("out", false))),
+            answer("a1", "old"),
+        ]);
         transcript.toggle("t1");
 
-        transcript.replace(vec![answer("a2", "new")], 7);
+        let kept = vec![tool("t1", "ls", Some(("out", false))), answer("a2", "new")];
+        transcript.replace(kept.clone(), 7);
 
-        assert_eq!(transcript.entries, vec![answer("a2", "new")]);
-        assert_eq!(transcript.hidden, 7);
-        assert!(transcript.expanded.contains("t1"), "expanded calls stay");
+        assert_eq!(entries(&transcript), kept);
+        assert_eq!(transcript.log.hidden(), 7);
+        assert!(
+            transcript.log.is_expanded("t1"),
+            "a surviving open output stays open"
+        );
+
+        transcript.replace(vec![answer("a3", "x")], 0);
+
+        assert!(!transcript.log.is_expanded("t1"), "a row that left closes");
     }
 
     #[test]
@@ -343,7 +320,7 @@ mod tests {
         );
 
         assert_eq!(
-            transcript.entries,
+            entries(&transcript),
             vec![
                 tool("t1", "ls", Some(("out", false))),
                 answer("a1", "hi"),
@@ -353,19 +330,51 @@ mod tests {
         assert!(!transcript.ended);
     }
 
-    #[test]
-    fn append_drops_the_oldest_past_the_cap_and_counts_them_hidden() {
+    /// A transcript that held four hidden entries and took three past the cap.
+    fn capped() -> Transcript {
         let mut transcript = Transcript::default();
         transcript.replace(Vec::new(), 4);
-        let entries = (0..TRANSCRIPT_CAP + 3)
+        let entries = (0..DISPLAY_CAP + 3)
             .map(|at| answer(&format!("a{at}"), "hi"))
             .collect();
-
         transcript.append(entries, false);
+        transcript
+    }
 
-        assert_eq!(transcript.entries.len(), TRANSCRIPT_CAP);
-        assert_eq!(transcript.entries.first(), Some(&answer("a3", "hi")));
-        assert_eq!(transcript.hidden, 7, "the three dropped add to the four");
+    #[test]
+    fn append_drops_the_oldest_past_the_cap_and_counts_them_hidden() {
+        let transcript = capped();
+
+        assert_eq!(transcript.log.len(), DISPLAY_CAP);
+        assert_eq!(transcript.log.entries().next(), Some(&answer("a3", "hi")));
+        assert_eq!(
+            transcript.log.hidden(),
+            7,
+            "the three dropped add to the four"
+        );
+    }
+
+    #[test]
+    fn append_skips_an_update_to_an_entry_trimmed_off_the_top() {
+        let mut transcript = capped();
+
+        transcript.append(vec![answer("a0", "late")], false);
+
+        assert_eq!(transcript.log.len(), DISPLAY_CAP);
+        assert!(
+            transcript.log.get("a0").is_none(),
+            "a trimmed id is not added again"
+        );
+    }
+
+    #[test]
+    fn an_answer_has_a_parsed_doc_after_replace_and_append() {
+        let mut transcript = held(vec![answer("a1", "**hi**")]);
+        assert!(transcript.docs.get("a1").is_some());
+
+        transcript.append(vec![answer("a2", "x")], false);
+
+        assert!(transcript.docs.get("a2").is_some());
     }
 
     #[test]

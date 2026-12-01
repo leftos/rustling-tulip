@@ -10,8 +10,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -34,6 +32,7 @@ use protocol::{
 };
 
 use crate::agent_options::descriptor_for;
+use crate::answer_docs::{AnswerDoc, AnswerDocs};
 use crate::buttons::{ButtonSize, Layer, field_frame, outlined_button, primary_button};
 use crate::chat::{
     self, COMMAND_TRIGGER, ChatLoads, ChatLog, ChatMode, CommandCatalog, ComposerLine,
@@ -59,14 +58,13 @@ use crate::scrollbar::Scrollbar;
 use crate::session_menu::{on_press, popover_frame};
 use crate::shell_lines;
 use crate::sidebar::{agent_up, runtime_label, session_view_key};
-use crate::stretchtext;
 use crate::summary::{SummaryLog, wanted_loads};
 use crate::target::HostKey;
 use crate::text_input::{CompletionEvent, ImagePasted, TextChanged, TextInput, TextInputEvent};
 pub(crate) use crate::text_select::{SelectDraw, select_text};
 use crate::text_select::{TextRegistry, align_shift, painted_mark};
 use crate::ui_theme::{UiTheme, theme};
-use crate::viewer_md_view::{LinkRoute, MdDoc, Painter, prepare_answer, render_row};
+use crate::viewer_md_view::{LinkRoute, MdDoc, Painter, render_row};
 use crate::work_strip::strip_row;
 use crate::{RootView, UI_TEXT_SIZE, new_request_id};
 
@@ -165,7 +163,7 @@ pub(crate) struct SessionChat {
     stack: PromptStack,
     request: Option<String>,
     /// By answer id, its parsed document and what it was parsed at.
-    docs: HashMap<String, AnswerDoc>,
+    docs: AnswerDocs,
     /// The Linear context its answers link issue identifiers against, as its
     /// host last gave it.
     issues: IssueContext,
@@ -239,17 +237,6 @@ impl ChatRefusal {
             || self.pull
             || self.clear
     }
-}
-
-/// An answer's parsed document, with the text length, live flag, open
-/// stretches and Linear issue context it was parsed at: a change to any of
-/// them parses it again.
-struct AnswerDoc {
-    len: usize,
-    live: bool,
-    open: BTreeSet<String>,
-    issues: IssueContext,
-    doc: Arc<MdDoc>,
 }
 
 /// A loaded chat's composer, its completion popup and its subscriptions.
@@ -589,35 +576,7 @@ impl SessionChat {
     /// flag changed, whose stretches opened or closed, or whose issue context
     /// changed since its last parse, and forgets the answers that left.
     fn refresh_docs(&mut self) {
-        let mut parsed = std::mem::take(&mut self.docs);
-        let cancel = AtomicBool::new(false);
-        let none = BTreeSet::new();
-        let issues = self.issues.clone();
-        for entry in self.log.entries() {
-            let ChatEntry::Answer { id, text, live } = entry else {
-                continue;
-            };
-            let open = self.log.open_stretchtext(id).unwrap_or(&none);
-            let doc = parsed
-                .remove(id)
-                .filter(|doc| {
-                    doc.len == text.len()
-                        && doc.live == *live
-                        && doc.open == *open
-                        && doc.issues == issues
-                })
-                .unwrap_or_else(|| {
-                    let composed = stretchtext::compose(text, open, *live);
-                    AnswerDoc {
-                        len: text.len(),
-                        live: *live,
-                        open: open.clone(),
-                        issues: issues.clone(),
-                        doc: Arc::new(prepare_answer(&composed, &issues, &cancel)),
-                    }
-                });
-            self.docs.insert(id.clone(), doc);
-        }
+        self.docs.refresh(&self.log, &self.issues);
     }
 }
 
@@ -6056,6 +6015,7 @@ fn span(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn box_drawing_text_wants_the_terminal_font() {
@@ -6083,17 +6043,20 @@ mod tests {
             0,
         );
         chat.refresh_docs();
-        let before = chat.docs["a1"].doc.clone();
+        let doc = |chat: &SessionChat| chat.docs.get("a1").map(|answer| Arc::clone(&answer.doc));
+        let same = |a: &Option<Arc<MdDoc>>, b: &Option<Arc<MdDoc>>| matches!((a, b), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+        let before = doc(&chat);
+        assert!(before.is_some(), "the answer is parsed");
         let context = IssueContext::new(&["RT".to_owned()], Some("ws"), true);
         chat.set_issue_context(context.clone());
+        let reparsed = doc(&chat);
         assert!(
-            !Arc::ptr_eq(&before, &chat.docs["a1"].doc),
+            reparsed.is_some() && !same(&before, &reparsed),
             "the answer parses again against the new context"
         );
-        let reparsed = chat.docs["a1"].doc.clone();
         chat.set_issue_context(context);
         assert!(
-            Arc::ptr_eq(&reparsed, &chat.docs["a1"].doc),
+            same(&reparsed, &doc(&chat)),
             "an unchanged context parses nothing"
         );
     }
