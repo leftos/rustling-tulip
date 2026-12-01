@@ -4,6 +4,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.20.3-alpha
+
 ### Added
 
 - Subagent and dispatch-run panes now show their transcript as chat rows, with a Chat | Log switch in the header that each pane remembers.
