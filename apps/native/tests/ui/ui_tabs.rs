@@ -261,6 +261,39 @@ fn stop_sessions_stops_each_live_session_once_then_closes(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn stop_in_the_tab_close_dialog_discards_the_session_keeping_its_worktree(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = Fixture::single(session("s1").worktree("r1").build());
+    fixture.tabs.push(tab("t2", &pane("p2", None)));
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.sent();
+    h.click_on("tab-close-t1");
+    assert!(tab_close_open(&mut h), "the dialog asks keep or stop");
+    press_tab_close(&mut h, "tab-close-stop");
+    let ends: Vec<serde_json::Value> = h
+        .sent()
+        .iter()
+        .filter_map(|msg| serde_json::to_value(msg).ok())
+        .filter(|wire| {
+            matches!(
+                wire["type"].as_str(),
+                Some("stop_session" | "discard_session")
+            )
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            json!({"type": "stop_session", "session_id": "s1", "cleanup": []}),
+            json!({"type": "discard_session", "session_id": "s1", "cleanup": [
+                {"repo_id": "r1", "remove_worktree": false, "branch": "auto"},
+            ]}),
+        ],
+        "stopped, then discarded with its worktree kept, so it leaves the sidebar"
+    );
+}
+
+#[gpui::test]
 fn one_live_session_is_named_in_the_dialog(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut fixture = Fixture::single(session("s1").label("fix login").build());

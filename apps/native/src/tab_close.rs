@@ -1,8 +1,8 @@
 //! The tab-close dialog as plain data: which tabs ask, the live sessions a
 //! tab shows, what the dialog says, its buttons in the keyboard's order, the
-//! keys it takes and the stops its Stop answer sends.
+//! keys it takes and the stops and discards its Stop answer sends.
 
-use protocol::{ClientMessage, SessionStatus, TabEntry};
+use protocol::{BranchCleanup, CleanupAction, ClientMessage, SessionStatus, TabEntry};
 
 use crate::tabs::collect_panes;
 use crate::target::HostKey;
@@ -15,7 +15,8 @@ pub(crate) enum Control {
     Cancel,
     /// Closes the tab and leaves its sessions running in the background.
     Keep,
-    /// Stops the tab's live sessions, then closes the tab.
+    /// Stops and discards the tab's live sessions, keeping their worktrees,
+    /// then closes the tab.
     Stop,
     /// The ✕ in the title row.
     Dismiss,
@@ -51,7 +52,14 @@ const CONTROLS: [Control; 4] = [
 pub(crate) struct LiveSession {
     pub(crate) host: HostKey,
     pub(crate) session_id: String,
+    /// The repo ids of the session's members, whose worktrees a discard
+    /// keeps.
+    pub(crate) repo_ids: Vec<String>,
 }
+
+/// What a lookup knows of a session on a host: its status and its members'
+/// repo ids.
+pub(crate) type SessionFacts = (SessionStatus, Vec<String>);
 
 /// What a key does to the open dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,24 +84,24 @@ pub(crate) enum Scope {
 }
 
 /// The distinct live sessions `tab` shows, in pane order: a pane's session
-/// counts when `status_of` knows it on the pane's host and it is neither
+/// counts when `session_of` knows it on the pane's host and it is neither
 /// Stopped nor in Error, and that host's connection is open by
 /// `host_open`. A session two panes show counts once. A tab with none, or
 /// with no grid, does not ask before it closes.
 #[cfg(test)]
 pub(crate) fn live_sessions(
     tab: &TabEntry,
-    status_of: &dyn Fn(&HostKey, &str) -> Option<SessionStatus>,
+    session_of: &dyn Fn(&HostKey, &str) -> Option<SessionFacts>,
     host_open: &dyn Fn(&HostKey) -> bool,
 ) -> Vec<LiveSession> {
-    live_sessions_in(&[tab], status_of, host_open)
+    live_sessions_in(&[tab], session_of, host_open)
 }
 
 /// The distinct live sessions across `tabs`, in tab then pane order, by
 /// the rule of [`live_sessions`]: a session two of them show counts once.
 pub(crate) fn live_sessions_in(
     tabs: &[&TabEntry],
-    status_of: &dyn Fn(&HostKey, &str) -> Option<SessionStatus>,
+    session_of: &dyn Fn(&HostKey, &str) -> Option<SessionFacts>,
     host_open: &dyn Fn(&HostKey) -> bool,
 ) -> Vec<LiveSession> {
     let panes = tabs
@@ -111,10 +119,13 @@ pub(crate) fn live_sessions_in(
         if counted || !host_open(&pane.host) {
             continue;
         }
-        if status_of(&pane.host, id).is_some_and(is_live) {
+        if let Some((status, repo_ids)) = session_of(&pane.host, id)
+            && is_live(status)
+        {
             live.push(LiveSession {
                 host: pane.host,
                 session_id: id.to_owned(),
+                repo_ids,
             });
         }
     }
@@ -252,19 +263,39 @@ impl TabClose {
         }
     }
 
-    /// The Stop answer's messages, each with the host it goes to: one
-    /// `StopSession` per live session, to that session's host.
+    /// The Stop answer's messages, each with the host it goes to: per live
+    /// session, in order, a `StopSession` then a `DiscardSession` keeping
+    /// every member's worktree, the branch left to the daemon's automatic
+    /// choice, both to that session's host.
     pub(crate) fn stop_messages(&self) -> Vec<(HostKey, ClientMessage)> {
         self.sessions
             .iter()
-            .map(|session| {
-                (
-                    session.host.clone(),
-                    ClientMessage::StopSession {
-                        session_id: session.session_id.clone(),
-                        cleanup: Vec::new(),
-                    },
-                )
+            .flat_map(|session| {
+                let cleanup = session
+                    .repo_ids
+                    .iter()
+                    .map(|repo_id| CleanupAction {
+                        repo_id: repo_id.clone(),
+                        remove_worktree: false,
+                        branch: BranchCleanup::Auto,
+                    })
+                    .collect();
+                [
+                    (
+                        session.host.clone(),
+                        ClientMessage::StopSession {
+                            session_id: session.session_id.clone(),
+                            cleanup: Vec::new(),
+                        },
+                    ),
+                    (
+                        session.host.clone(),
+                        ClientMessage::DiscardSession {
+                            session_id: session.session_id.clone(),
+                            cleanup,
+                        },
+                    ),
+                ]
             })
             .collect()
     }
@@ -288,14 +319,15 @@ mod tests {
     }
 
     /// Every session is Working but `s-stopped` (Stopped) and `s-error`
-    /// (Error); `s-gone` is unknown.
-    fn status_of(_: &HostKey, id: &str) -> Option<SessionStatus> {
-        match id {
-            "s-stopped" => Some(SessionStatus::Stopped),
-            "s-error" => Some(SessionStatus::Error),
-            "s-gone" => None,
-            _ => Some(SessionStatus::Working),
-        }
+    /// (Error); `s-gone` is unknown. Each known one is a member of `r1`.
+    fn status_of(_: &HostKey, id: &str) -> Option<SessionFacts> {
+        let status = match id {
+            "s-stopped" => SessionStatus::Stopped,
+            "s-error" => SessionStatus::Error,
+            "s-gone" => return None,
+            _ => SessionStatus::Working,
+        };
+        Some((status, vec!["r1".to_owned()]))
     }
 
     fn all_open(_: &HostKey) -> bool {
@@ -315,6 +347,7 @@ mod tests {
             .map(|i| LiveSession {
                 host: HostKey::Local,
                 session_id: format!("s{i}"),
+                repo_ids: Vec::new(),
             })
             .collect();
         TabClose::new(Scope::Tab, "t1", sessions, "work".to_owned())
@@ -359,11 +392,13 @@ mod tests {
             [
                 LiveSession {
                     host: HostKey::Local,
-                    session_id: "a".to_owned()
+                    session_id: "a".to_owned(),
+                    repo_ids: vec!["r1".to_owned()],
                 },
                 LiveSession {
                     host: remote(),
-                    session_id: "a".to_owned()
+                    session_id: "a".to_owned(),
+                    repo_ids: vec!["r1".to_owned()],
                 },
             ],
             "the same id on two hosts is two sessions"
@@ -429,6 +464,7 @@ mod tests {
         let left = vec![LiveSession {
             host: HostKey::Local,
             session_id: "s0".to_owned(),
+            repo_ids: Vec::new(),
         }];
         assert!(d.refresh(left, "only".to_owned()), "one is left");
         assert_eq!(d.body(), "This tab shows 1 session: only.");
@@ -444,7 +480,11 @@ mod tests {
                     .to_owned()
             })
             .collect();
-        assert_eq!(kinds, ["s0"], "Stop stops only what is live now");
+        assert_eq!(
+            kinds,
+            ["s0", "s0"],
+            "Stop stops and discards only what is live now"
+        );
 
         // A host gone offline drops its sessions from the recompute.
         let grid = horizontal(pane("p1", Some("a")), pane_on("p2", Some("b"), REMOTE));
@@ -488,6 +528,7 @@ mod tests {
         let one = vec![LiveSession {
             host: HostKey::Local,
             session_id: "b".to_owned(),
+            repo_ids: Vec::new(),
         }];
         let d = TabClose::new(Scope::OtherTabs, "t1", one, "work".to_owned()).expect("asks");
         assert_eq!(d.body(), "The other tabs show 1 session: work.");
@@ -515,10 +556,12 @@ mod tests {
             LiveSession {
                 host: HostKey::Local,
                 session_id: "a".to_owned(),
+                repo_ids: vec!["r1".to_owned()],
             },
             LiveSession {
                 host: remote(),
                 session_id: "b".to_owned(),
+                repo_ids: vec!["r1".to_owned(), "r2".to_owned()],
             },
         ];
         let d = TabClose::new(Scope::Tab, "t1", sessions, "a".to_owned()).expect("asks");
@@ -536,8 +579,21 @@ mod tests {
                     serde_json::json!({"type": "stop_session", "session_id": "a", "cleanup": []})
                 ),
                 (
+                    HostKey::Local,
+                    serde_json::json!({"type": "discard_session", "session_id": "a", "cleanup": [
+                        {"repo_id": "r1", "remove_worktree": false, "branch": "auto"},
+                    ]})
+                ),
+                (
                     remote(),
                     serde_json::json!({"type": "stop_session", "session_id": "b", "cleanup": []})
+                ),
+                (
+                    remote(),
+                    serde_json::json!({"type": "discard_session", "session_id": "b", "cleanup": [
+                        {"repo_id": "r1", "remove_worktree": false, "branch": "auto"},
+                        {"repo_id": "r2", "remove_worktree": false, "branch": "auto"},
+                    ]})
                 ),
             ]
         );

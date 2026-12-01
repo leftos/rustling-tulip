@@ -64,10 +64,14 @@ impl RootView {
             Scope::Tab => vec![tab],
             Scope::OtherTabs => self.tabs.tabs().iter().filter(|t| t.id != tab_id).collect(),
         };
-        let status_of =
-            |host: &HostKey, id: &str| self.sidebar.session_on(host, id).map(|s| s.status);
+        let session_of = |host: &HostKey, id: &str| {
+            self.sidebar.session_on(host, id).map(|s| {
+                let repo_ids = s.members.iter().map(|m| m.repo_id.clone()).collect();
+                (s.status, repo_ids)
+            })
+        };
         let host_open = |host: &HostKey| self.conn_of(host).is_some_and(Connection::is_open);
-        let sessions = live_sessions_in(&tabs, &status_of, &host_open);
+        let sessions = live_sessions_in(&tabs, &session_of, &host_open);
         let label = sessions
             .first()
             .map(|session| self.session_label(&session.session_id))
