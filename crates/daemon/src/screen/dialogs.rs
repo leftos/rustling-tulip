@@ -2906,7 +2906,8 @@ mod tests {
     )]
     fn recipes_per_answer() {
         use ScreenExpect::{
-            Any, DialogGone, NoticeAnswered, OptionSelected, OptionTicked, OptionsShown, SameDialog,
+            Any, DialogGone, NoticeAnswered, OptionSelected, OptionTicked, OptionsShown,
+            SameDialog, SameDialogMayStay,
         };
         let v31 = include_str!("fixtures/v31-ask-q1.txt");
         let preview3 = include_str!("fixtures/claude--v2330-ask-preview3-first.txt");
@@ -2948,15 +2949,6 @@ mod tests {
         let v53 = include_str!("fixtures/v53-plan-feedback-typed.txt");
         let typed = |value: &str| {
             Ok(vec![
-                (vec![Key::Text(text(value))], SameDialog),
-                (vec![Key::Enter], Any),
-            ])
-        };
-        // A Type something answer types `i` and Backspace first, for vim's NORMAL mode.
-        let typed_into_field = |value: &str| {
-            Ok(vec![
-                (vec![Key::Text(text("i"))], Any),
-                (vec![Key::Backspace], Any),
                 (vec![Key::Text(text(value))], SameDialog),
                 (vec![Key::Enter], Any),
             ])
@@ -3296,8 +3288,8 @@ mod tests {
                 type_x(),
                 Ok(vec![
                     (vec![Key::Down; 3], OptionSelected(4)),
-                    (vec![Key::Text(text("i"))], Any),
-                    (vec![Key::Backspace], Any),
+                    (vec![Key::Text(text("A"))], SameDialogMayStay),
+                    (vec![Key::Backspace], SameDialogMayStay),
                     (vec![Key::Text(text("x"))], SameDialog),
                     (vec![Key::Enter], Any),
                 ]),
@@ -3490,10 +3482,10 @@ mod tests {
                 },
                 Ok(vec![
                     (vec![Key::Down; 4], OptionSelected(5)),
-                    (vec![Key::Text(text("i"))], Any),
-                    (vec![Key::Backspace], Any),
-                    (vec![Key::Text(text("fuzz tests"))], SameDialog),
-                    (vec![Key::Enter], Any),
+                    (vec![Key::Text(text("A"))], SameDialogMayStay),
+                    (vec![Key::Backspace], SameDialogMayStay),
+                    (vec![Key::Text(text("fuzz tests"))], OptionTicked(5, true)),
+                    (vec![Key::Up], OptionSelected(4)),
                 ]),
             ),
             (
@@ -3502,7 +3494,12 @@ mod tests {
                 ChatAnswerKind::TypeSomething {
                     text: text("fuzz tests"),
                 },
-                typed_into_field("fuzz tests"),
+                Ok(vec![
+                    (vec![Key::Text(text("A"))], SameDialogMayStay),
+                    (vec![Key::Backspace], SameDialogMayStay),
+                    (vec![Key::Text(text("fuzz tests"))], OptionTicked(5, true)),
+                    (vec![Key::Up], OptionSelected(4)),
+                ]),
             ),
             ("v38-ask-q3", v38, type_x(), refused.clone()),
             ("v42-ask-review", v42, option(1), Ok(vec![digit(1)])),
@@ -3709,20 +3706,18 @@ mod tests {
     /// as a paste, whose Enter is a newline in the field.
     #[test]
     fn a_typed_answers_enter_waits_for_the_text_in_the_field() {
-        let v36 = include_str!("fixtures/v36-ask-other-cursor.txt");
+        let v2333_q1 = include_str!("fixtures/claude--v2333-ask-ts-q1-type-cursor.txt");
         let v52 = include_str!("fixtures/v52-plan-feedback-open.txt");
         let amend = "but print 6*8 instead";
         let feedback = "also test div(6, 3) == 2";
         let cases = [
             (
-                "v36-ask-other-cursor -> v37-ask-other-typed2",
-                v36,
-                ChatAnswerKind::TypeSomething {
-                    text: text("fuzz tests"),
-                },
-                "fuzz tests",
-                v36,
-                include_str!("fixtures/v37-ask-other-typed2.txt"),
+                "claude--v2333-ask-ts-q1-type-cursor -> q1-typed",
+                v2333_q1,
+                ChatAnswerKind::TypeSomething { text: text("Teal") },
+                "Teal",
+                v2333_q1,
+                include_str!("fixtures/claude--v2333-ask-ts-q1-typed.txt"),
             ),
             (
                 "v23-amend-open -> v24-amend-typed",
@@ -3772,6 +3767,153 @@ mod tests {
                 "{case}: {expect:?} holds with the prompt gone"
             );
         }
+    }
+
+    /// A `Type something` answer on each form of question Claude Code 2.1.333
+    /// draws, against its captures: a single-choice question and a
+    /// multi-select one, each fresh, revisited with an earlier answer in its
+    /// field, and holding two rows of text. A single-choice field's Enter
+    /// moves the card on. On a multi-select question the text ticks the box
+    /// and the answer ends there: an Enter on the field only flips the box
+    /// back, the same prompt staying up, so Up moves off the field and the
+    /// question's own Submit (Down to the `Submit` row, then Enter) moves on.
+    /// A field holding text is emptied first, one ctrl+u per drawn row, or
+    /// the answer would run on from that text.
+    #[test]
+    fn a_typed_answer_fits_every_question_form() {
+        use ScreenExpect::{Any, OptionSelected, OptionTicked, SameDialog, SameDialogMayStay};
+        type Steps = Vec<(Vec<Key>, ScreenExpect)>;
+        const Q1: &str = include_str!("fixtures/claude--v2333-ask-ts-q1-type-cursor.txt");
+        const Q1_REVISIT: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q1-revisit-type-cursor.txt");
+        const Q2: &str = include_str!("fixtures/claude--v2333-ask-ts-q2-type-cursor.txt");
+        const Q2_REVISIT: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q2-revisit-type-cursor.txt");
+        const Q2_WRAPPED: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q2-wrapped-type-cursor.txt");
+        let emptied = |rows: usize| -> Steps {
+            let mut steps = vec![
+                (vec![Key::Text(text("A"))], SameDialogMayStay),
+                (vec![Key::Backspace], SameDialogMayStay),
+            ];
+            steps.extend((0..rows).map(|_| (vec![Key::ClearLine], SameDialogMayStay)));
+            steps
+        };
+        let single = |rows: usize, value: &str| -> Steps {
+            let mut steps = emptied(rows);
+            steps.push((vec![Key::Text(text(value))], SameDialog));
+            steps.push((vec![Key::Enter], Any));
+            steps
+        };
+        let multi = |rows: usize, value: &str| -> Steps {
+            let mut steps = emptied(rows);
+            steps.push((vec![Key::Text(text(value))], OptionTicked(3, true)));
+            steps.push((vec![Key::Up], OptionSelected(2)));
+            steps
+        };
+        let cases = [
+            ("q1-type-cursor", Q1, "Teal", single(0, "Teal")),
+            (
+                "q1-revisit-type-cursor",
+                Q1_REVISIT,
+                "Cyan",
+                single(1, "Cyan"),
+            ),
+            ("q2-type-cursor", Q2, "Fish", multi(0, "Fish")),
+            (
+                "q2-revisit-type-cursor",
+                Q2_REVISIT,
+                "Bird",
+                multi(1, "Bird"),
+            ),
+            (
+                "q2-wrapped-type-cursor",
+                Q2_WRAPPED,
+                "Bird",
+                multi(2, "Bird"),
+            ),
+        ];
+        let agent = agent_registry::default_agent();
+        for (case, shown, value, want) in cases {
+            let answer = ChatAnswerKind::TypeSomething { text: text(value) };
+            let steps: Steps = recipe_for(&agent, &prompt_of(shown), &answer)
+                .expect("the answer has a recipe")
+                .steps
+                .into_iter()
+                .map(|step| (step.keys, step.expect))
+                .collect();
+            assert_eq!(steps, want, "{case}");
+        }
+    }
+
+    /// The captures behind [`a_typed_answer_fits_every_question_form`]'s
+    /// recipes: on a multi-select question the typed text ticks the box, an
+    /// Enter on the field flips it back with the same prompt up, and Enter on
+    /// the `Submit` row moves on to the review, that row being no option's
+    /// description; on a single-choice question Enter moves on.
+    #[test]
+    fn a_typed_answers_captures_hold_its_steps() {
+        use ScreenExpect::{OptionTicked, SameDialog};
+        const Q1: &str = include_str!("fixtures/claude--v2333-ask-ts-q1-type-cursor.txt");
+        const Q1_TYPED: &str = include_str!("fixtures/claude--v2333-ask-ts-q1-typed.txt");
+        const Q2_FIRST: &str = include_str!("fixtures/claude--v2333-ask-ts-q2-first.txt");
+        const Q2: &str = include_str!("fixtures/claude--v2333-ask-ts-q2-type-cursor.txt");
+        const Q2_TICKED: &str = include_str!("fixtures/claude--v2333-ask-ts-q2-typed-ticked.txt");
+        const Q2_UNTICKED: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q2-typed-enter-unticked.txt");
+        const Q2_SUBMIT_ROW: &str = include_str!("fixtures/claude--v2333-ask-ts-q2-submit-row.txt");
+        const REVIEW: &str = include_str!("fixtures/claude--v2333-ask-ts-review.txt");
+        let field = |screen: &ChatScreen| {
+            screen
+                .prompt
+                .as_ref()
+                .and_then(|prompt| prompt.options.last())
+                .cloned()
+                .expect("the question has options")
+        };
+        let identity = |screen: &ChatScreen| screen.prompt.as_ref().map(prompt_identity);
+        let q2 = read_capture(Q2);
+        assert_eq!(
+            field(&q2).description,
+            None,
+            "the Submit row under the last option is not its description"
+        );
+        let (ticked, unticked) = (read_capture(Q2_TICKED), read_capture(Q2_UNTICKED));
+        assert!(
+            holds(&OptionTicked(3, true), &q2, &ticked),
+            "the text ticks the field"
+        );
+        assert!(!field(&unticked).selected, "Enter on the field unticks it");
+        assert_eq!(
+            identity(&ticked),
+            identity(&unticked),
+            "Enter on the field leaves the same prompt up"
+        );
+        let submit_row = read_capture(Q2_SUBMIT_ROW);
+        assert!(
+            holds(&SameDialog, &ticked, &submit_row),
+            "Down reaches the Submit row"
+        );
+        assert_eq!(
+            submit_row.prompt.as_ref().and_then(|prompt| prompt.cursor),
+            None
+        );
+        let review = read_capture(REVIEW);
+        assert_eq!(
+            review.prompt.as_ref().map(|prompt| prompt.kind.clone()),
+            Some(ChatPromptKind::Review),
+            "Enter on the Submit row moves on to the review"
+        );
+        let (q1, q1_typed) = (read_capture(Q1), read_capture(Q1_TYPED));
+        assert!(
+            holds(&SameDialog, &q1, &q1_typed),
+            "the text shows in the field"
+        );
+        assert_ne!(
+            identity(&q1_typed),
+            identity(&read_capture(Q2_FIRST)),
+            "Enter on a single-choice field moves on to the next question"
+        );
     }
 
     #[test]

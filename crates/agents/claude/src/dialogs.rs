@@ -258,8 +258,9 @@ const TYPE_SOMETHING: &str = "Type something";
 /// The option that ends the turn instead of answering; terminal-only.
 const CHAT_ABOUT_THIS: &str = "Chat about this";
 
-/// The unnumbered row a multi-select question is submitted from.
-const NEXT_ROW: &str = "Next";
+/// The unnumbered rows a multi-select question is submitted from: `Next`,
+/// or `Submit` on a card's last question.
+const SUBMIT_ROWS: [&str; 2] = ["Next", "Submit"];
 
 /// The start of a question step's footer.
 const QUESTION_FOOTER: &str = "Enter to select";
@@ -2405,12 +2406,12 @@ fn question_options(rows: &[String], width: usize, column: Option<usize>) -> Que
 }
 
 /// The text of `row` as a line under the option whose number row is `indent`
-/// spaces in: `row` trimmed, while it is not blank, is not the `Next` row,
-/// and is drawn deeper than `indent`.
+/// spaces in: `row` trimmed, while it is not blank, is not a `Next` or
+/// `Submit` row ([`SUBMIT_ROWS`]), and is drawn deeper than `indent`.
 fn deeper_text(row: &str, indent: usize) -> Option<&str> {
     let text = row.trim();
     let unmarked = text.strip_prefix(CURSOR).unwrap_or(text).trim();
-    if text.is_empty() || unmarked == NEXT_ROW || indent_of(row) <= indent {
+    if text.is_empty() || SUBMIT_ROWS.contains(&unmarked) || indent_of(row) <= indent {
         return None;
     }
     Some(text)
@@ -3359,31 +3360,80 @@ fn submit_multi(prompt: &ChatPrompt) -> Result<AnswerRecipe, AnswerRefusal> {
 }
 
 /// Answering a question with text: the cursor moved to the `Type something`
-/// option, then `i` and Backspace, then the text and Enter ([`typed_text`]).
+/// option, the field emptied, then the text. A single-choice question takes
+/// it with Enter ([`typed_text`]). On a multi-select question the text ticks
+/// the option and the question stays up for more ticks and its `Submit`
+/// ([`submit_multi`]); an Enter on the field would only untick it. Up then
+/// moves the cursor off the field, where a digit would be typed as text, so
+/// the other options' digits tick them again.
 ///
-/// The `i` and Backspace go first because the vim editor mode reads raw keys
-/// as commands in NORMAL mode, so the text would arrive as vim commands and
-/// no letters at all: `i` enters INSERT. Without vim, or in vim's INSERT
-/// mode, `i` types the letter and the Backspace takes it back, so the pair
-/// leaves the field as it was.
+/// The field is emptied with `A`, Backspace and one ctrl+u per drawn row of
+/// text it already holds ([`field_rows`]): an earlier answer, shown again
+/// when the card comes back to the question, with the text cursor at its end.
+/// ctrl+u deletes one drawn row. `A` goes first because the vim editor mode
+/// reads raw keys as commands in NORMAL mode, and `A` enters INSERT at the
+/// end of the text; without vim, or in INSERT, `A` types the letter and the
+/// Backspace takes it back.
 ///
-/// The `i` and Backspace steps expect a settled reading only: in vim's
-/// NORMAL mode `i` changes the footer alone, which the parsed screen does
-/// not carry, so a same-dialog check would never see the step taken.
+/// The emptying steps hold on the same dialog, or on the screen as it stands
+/// when a key changed nothing: vim's `A` changes only the footer, which the
+/// parsed screen does not carry, and a Backspace in an empty field draws
+/// nothing.
 fn type_something(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, AnswerRefusal> {
-    let typed = typed_text(text, ScreenExpect::Any)?;
-    let option = type_something_option(prompt).ok_or(AnswerRefusal::NotThisDialog)?;
-    let mut steps: Vec<RecipeStep> = cursor_move(prompt, option)?.into_iter().collect();
-    steps.push(RecipeStep {
-        keys: vec![Key::Text("i".to_owned())],
-        expect: ScreenExpect::Any,
-    });
-    steps.push(RecipeStep {
-        keys: vec![Key::Backspace],
-        expect: ScreenExpect::Any,
-    });
-    steps.extend(typed);
+    check_field_text(text)?;
+    let field = prompt.options.last().ok_or(AnswerRefusal::NotThisDialog)?;
+    let mut steps: Vec<RecipeStep> = cursor_move(prompt, field.number)?.into_iter().collect();
+    let emptying = [Key::Text("A".to_owned()), Key::Backspace]
+        .into_iter()
+        .chain(std::iter::repeat_n(Key::ClearLine, field_rows(field)));
+    steps.extend(emptying.map(|key| RecipeStep {
+        keys: vec![key],
+        expect: ScreenExpect::SameDialogMayStay,
+    }));
+    if !prompt.multi {
+        steps.extend(typed_text(text, ScreenExpect::Any)?);
+        return Ok(AnswerRecipe { steps });
+    }
+    let above = prompt
+        .options
+        .iter()
+        .rev()
+        .nth(1)
+        .ok_or(AnswerRefusal::NotThisDialog)?;
+    steps.extend([
+        RecipeStep {
+            keys: vec![Key::Text(text.to_owned())],
+            expect: ScreenExpect::OptionTicked(field.number, true),
+        },
+        RecipeStep {
+            keys: vec![Key::Up],
+            expect: ScreenExpect::OptionSelected(above.number),
+        },
+    ]);
     Ok(AnswerRecipe { steps })
+}
+
+/// How many drawn rows the `Type something` option `field` holds text on:
+/// none while it shows its label; else its label's row and the rows the
+/// reader joined into its description, counted against the shortest a
+/// wrapped row can be, the label row's length less the longest word (a word
+/// that does not fit moves down whole), so the count is never short.
+fn field_rows(field: &ChatOption) -> usize {
+    if field.label == TYPE_SOMETHING {
+        return 0;
+    }
+    let Some(rest) = field.description.as_deref() else {
+        return 1;
+    };
+    let longest = field
+        .label
+        .split_whitespace()
+        .chain(rest.split_whitespace())
+        .map(|word| word.chars().count())
+        .max()
+        .unwrap_or(0);
+    let shortest_row = field.label.chars().count().saturating_sub(longest).max(1);
+    1 + rest.chars().count().div_ceil(shortest_row)
 }
 
 /// The review step's options: its digit submits or cancels the answers.
@@ -3739,8 +3789,9 @@ fn panel_step(cursor: Option<usize>, row: usize) -> ViewStep {
 )]
 mod tests {
     use super::{
-        clear_draft_recipe, is_path_token, next_view_key, options_and_preview, read, read_draft,
-        read_styled, read_view, read_view_styled, recipe, review_body, server_row, spinner_above,
+        TYPE_SOMETHING, clear_draft_recipe, field_rows, is_path_token, next_view_key,
+        options_and_preview, read, read_draft, read_styled, read_view, read_view_styled, recipe,
+        review_body, server_row, spinner_above,
     };
     use agent_api::{
         AnswerRefusal, DraftReading, Key, KeyHolder, RecipeStep, ScreenExpect, ViewGoal,
@@ -7034,12 +7085,12 @@ mod tests {
             steps,
             [
                 RecipeStep {
-                    keys: vec![Key::Text("i".to_owned())],
-                    expect: ScreenExpect::Any,
+                    keys: vec![Key::Text("A".to_owned())],
+                    expect: ScreenExpect::SameDialogMayStay,
                 },
                 RecipeStep {
                     keys: vec![Key::Backspace],
-                    expect: ScreenExpect::Any,
+                    expect: ScreenExpect::SameDialogMayStay,
                 },
                 RecipeStep {
                     keys: vec![Key::Text("x".to_owned())],
@@ -7054,7 +7105,7 @@ mod tests {
     }
 
     /// A vim editor mode reads raw keys as commands in NORMAL mode, so the
-    /// answer types `i` and a Backspace to enter INSERT before the text.
+    /// answer types `A` and a Backspace to enter INSERT before the text.
     #[test]
     fn a_typed_answer_enters_vims_insert_mode_first() {
         let prompt = question(&ask(&["❯ 1. sub", "  2. div", "  3. Type something."]));
@@ -7070,12 +7121,12 @@ mod tests {
                     expect: ScreenExpect::OptionSelected(3),
                 },
                 RecipeStep {
-                    keys: vec![Key::Text("i".to_owned())],
-                    expect: ScreenExpect::Any,
+                    keys: vec![Key::Text("A".to_owned())],
+                    expect: ScreenExpect::SameDialogMayStay,
                 },
                 RecipeStep {
                     keys: vec![Key::Backspace],
-                    expect: ScreenExpect::Any,
+                    expect: ScreenExpect::SameDialogMayStay,
                 },
                 RecipeStep {
                     keys: vec![Key::Text("x".to_owned())],
@@ -7087,6 +7138,76 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The rows a `Type something` field's text is drawn on: none for its
+    /// label, one for a short answer, and for a wrapped one its first row and
+    /// as many more as its continuation needs at the shortest a row can be.
+    #[test]
+    fn a_fields_rows_count_its_drawn_text() {
+        let field = |label: &str, description: Option<&str>| ChatOption {
+            number: 3,
+            label: label.to_owned(),
+            description: description.map(str::to_owned),
+            selected: false,
+        };
+        assert_eq!(field_rows(&field(TYPE_SOMETHING, None)), 0);
+        assert_eq!(field_rows(&field("Teal  ✔", None)), 1);
+        let row = "going a very long answer that keeps going";
+        assert_eq!(field_rows(&field(row, Some("going on"))), 2);
+        assert_eq!(field_rows(&field(row, Some(&format!("{row} {row}")))), 4);
+    }
+
+    /// On a multi-select question the text ticks the field and the answer
+    /// stops there, with no Enter, which would untick it: Up moves off the
+    /// field so the other options' digits tick them, and Submit moves on.
+    #[test]
+    fn a_typed_multi_select_answer_ticks_its_box_and_leaves_the_field() {
+        let prompt = question(&ask(&[
+            "❯ 1. [ ] add",
+            "  2. [ ] mul",
+            "  3. [ ] Type something",
+            "     Next",
+        ]));
+        assert!(prompt.multi);
+        let answer = ChatAnswerKind::TypeSomething {
+            text: "x".to_owned(),
+        };
+        let keys: Vec<(Vec<Key>, ScreenExpect)> = recipe(&prompt, &answer)
+            .expect("a recipe")
+            .steps
+            .into_iter()
+            .map(|step| (step.keys, step.expect))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (vec![Key::Down, Key::Down], ScreenExpect::OptionSelected(3)),
+                (
+                    vec![Key::Text("A".to_owned())],
+                    ScreenExpect::SameDialogMayStay
+                ),
+                (vec![Key::Backspace], ScreenExpect::SameDialogMayStay),
+                (
+                    vec![Key::Text("x".to_owned())],
+                    ScreenExpect::OptionTicked(3, true)
+                ),
+                (vec![Key::Up], ScreenExpect::OptionSelected(2)),
+            ]
+        );
+    }
+
+    /// The `Submit` row under a card's last multi-select question, like its
+    /// `Next` row, is no option's description.
+    #[test]
+    fn a_last_questions_submit_row_is_not_a_description() {
+        let prompt = question(&ask(&[
+            "❯ 1. [ ] add",
+            "  2. [✔] fuzz tests",
+            "     Submit",
+        ]));
+        assert_eq!(prompt.options[1].label, "fuzz tests");
+        assert_eq!(prompt.options[1].description, None);
     }
 
     #[test]

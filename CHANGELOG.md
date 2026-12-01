@@ -4,6 +4,11 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- Typing your own answer to a question that takes several picks now ticks it and waits for Submit, instead of sticking at Sending.
+- Answering a question again with your own text replaces your earlier answer instead of adding to it.
+
 ## v0.20.1-alpha
 
 ### Fixed

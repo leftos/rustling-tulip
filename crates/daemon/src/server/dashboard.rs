@@ -2909,11 +2909,11 @@ mod tests {
                 "❯ 3. Type something.",
             );
             w.term.show(&on_row).await;
-            assert_eq!(w.term.typed().await, b"i", "i enters vim's insert mode");
+            assert_eq!(w.term.typed().await, b"A", "A enters vim's insert mode");
             w.term
-                .show(&edited(&on_row, "❯ 3. Type something.", "❯ 3. i"))
+                .show(&edited(&on_row, "❯ 3. Type something.", "❯ 3. A"))
                 .await;
-            assert_eq!(w.term.typed().await, b"\x7f", "Backspace takes the i back");
+            assert_eq!(w.term.typed().await, b"\x7f", "Backspace takes the A back");
             w.term.show(&on_row).await;
             assert_eq!(w.term.typed().await, b"use mul", "the text, as typed");
             w.term
@@ -2923,11 +2923,11 @@ mod tests {
                 .await;
         }
 
-        /// A question in vim's NORMAL mode: `i` enters INSERT and changes
+        /// A question in vim's NORMAL mode: `A` enters INSERT and changes
         /// only the footer, which the parsed screen does not carry, so the
         /// screen the reader sees stays as it was; the answer is still taken.
         #[tokio::test]
-        async fn a_typed_answer_lands_when_i_changes_nothing_on_screen() {
+        async fn a_typed_answer_lands_when_a_changes_nothing_on_screen() {
             let mut w = waiting(
                 "dash-answer-typed-no-change",
                 ONE_QUESTION,
@@ -2945,9 +2945,9 @@ mod tests {
                 "❯ 3. Type something.",
             );
             w.term.show(&on_row).await;
-            assert_eq!(w.term.typed().await, b"i", "i enters vim's insert mode");
+            assert_eq!(w.term.typed().await, b"A", "A enters vim's insert mode");
             w.term.show(&on_row).await;
-            assert_eq!(w.term.typed().await, b"\x7f", "Backspace takes the i back");
+            assert_eq!(w.term.typed().await, b"\x7f", "Backspace takes the A back");
             w.term.show(&on_row).await;
             assert_eq!(w.term.typed().await, b"use mul", "the text, as typed");
             w.term

@@ -3412,7 +3412,7 @@ impl RootView {
         let request_id = new_request_id();
         let current = chat.stack.current().map(|current| current.id.clone());
         chat.cards
-            .clicked(&prompt.id, current.as_deref(), request_id.clone(), &answer);
+            .clicked(prompt, current.as_deref(), request_id.clone(), &answer);
         if let Some(text) = taken {
             chat.boxes.took(request_id.clone(), &prompt.id, text);
             chat.set_card_box_text("", cx);

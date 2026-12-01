@@ -1,0 +1,29 @@
+ ▐▛███▛█   Claude Code v2.1.333
+▝▜██████▀  Opus 5.5 with high effort · Claude Ultra
+ ▝▝   ▝▝   ~\AppData\Local\Temp\claude\7015a3f89eec4550\88ec0567-e936-4056-bc01-a2243837350e\scratchpad\qa-ts-work
+
+⚠ Code Mode (experimental) is on · this session can be resumed only with Code Mode on
+
+❯ /clear
+
+❯ Call AskUserQuestion exactly once with TWO questions: (1) header "Color", question "Pick a color?", multiSelect
+  false, options "Red","Blue"; (2) header "Pets", question "Which pets?", multiSelect true, options "Cat","Dog".
+  Nothing else; afterwards reply only with the raw answers.
+
+  Working · 17s…
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Color  ☒ Pets  ✔ Submit  →
+
+Review your answers
+
+ ● Pick a color?
+   → Teal
+ ● Which pets?
+   → Fish
+
+❯ 1. Submit answers
+  2. Cancel

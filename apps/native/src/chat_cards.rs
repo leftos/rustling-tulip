@@ -218,17 +218,23 @@ impl ButtonAnswer {
 
 /// What `prompt`'s card box says while empty, naming the session's agent
 /// as people read it (`agent`): on a permission card what to tell the agent
-/// instead, else the label of the option that takes typed text; none for a
+/// instead, on a question `Type something` (its option's label once it holds
+/// text), else the label of the option that takes typed text; none for a
 /// card without such an option, which draws no box.
 #[must_use]
 pub fn box_placeholder(prompt: &ChatPrompt, agent: &str) -> Option<String> {
     if prompt.kind == ChatPromptKind::Permission {
         return Some(format!("Tell {agent} what to do instead"));
     }
-    card_buttons(prompt, agent)
+    let label = card_buttons(prompt, agent)
         .into_iter()
         .find(|button| button.answer == ButtonAnswer::TypedText)
-        .map(|button| button.label)
+        .map(|button| button.label)?;
+    Some(if prompt.kind == ChatPromptKind::Question {
+        TYPE_SOMETHING.to_owned()
+    } else {
+        label
+    })
 }
 
 /// The buttons beside a permission card's box: Allow with text when the
@@ -544,13 +550,20 @@ fn server_buttons(prompt: &ChatPrompt) -> Vec<CardButton> {
 /// A question's options (picked, or toggled on a multi-select), its own
 /// text option, and with several questions Back and Skip (not on a step
 /// whose options carry previews, which answers neither); a multi-select
-/// ends with Next, or Submit on its last question.
+/// ends with Next, or Submit on its last question. The text option is the
+/// last one, labelled `Type something` until it holds text and with that
+/// text after; a step whose options carry previews has none.
 fn question_buttons(prompt: &ChatPrompt) -> Vec<CardButton> {
+    let field = prompt
+        .options
+        .last()
+        .filter(|_| prompt.preview.is_none())
+        .map(|choice| choice.number);
     let mut buttons: Vec<CardButton> = prompt
         .options
         .iter()
         .map(|choice| {
-            let answer = if choice.label == TYPE_SOMETHING {
+            let answer = if Some(choice.number) == field {
                 ButtonAnswer::TypedText
             } else if prompt.multi {
                 ButtonAnswer::Fixed(ChatAnswerKind::Toggle {
@@ -643,6 +656,20 @@ pub fn same_dialog(before: &ChatPrompt, after: &ChatPrompt) -> bool {
         && moved
 }
 
+/// Whether `answer` leaves `prompt`'s dialog up: a toggle or an effort
+/// step, and text typed into a multi-select question's own option, which
+/// ticks it and waits for the question's Submit.
+#[must_use]
+pub fn stays_up(prompt: &ChatPrompt, answer: &ChatAnswerKind) -> bool {
+    match answer {
+        ChatAnswerKind::Toggle { .. } | ChatAnswerKind::Adjust { .. } => true,
+        ChatAnswerKind::TypeSomething { .. } => {
+            prompt.kind == ChatPromptKind::Question && prompt.multi
+        }
+        _ => false,
+    }
+}
+
 /// A submitted answer the screen has not yet dropped the card of.
 #[derive(Debug, Clone)]
 struct Busy {
@@ -685,27 +712,23 @@ impl CardState {
         self.remember(prompt_id, request_id);
     }
 
-    /// `answer` to the card drawn for `prompt_id` went out under
-    /// `request_id` while the stack shows `current`. An answer other than a
-    /// toggle or an adjust (both leave the dialog up) to the current card
-    /// makes it busy; an answer to a card gone since is only remembered, so
-    /// its refusal is still recognised and the current card's busy mark
+    /// `answer` to the card drawn for `prompt` went out under `request_id`
+    /// while the stack shows `current`. An answer that leaves the dialog up
+    /// ([`stays_up`]) never makes the card busy, and any other answer to the
+    /// current card does; an answer to a card gone since is only remembered,
+    /// so its refusal is still recognised and the current card's busy mark
     /// stays where it is.
     pub fn clicked(
         &mut self,
-        prompt_id: &str,
+        prompt: &ChatPrompt,
         current: Option<&str>,
         request_id: String,
         answer: &ChatAnswerKind,
     ) {
-        let stays_up = matches!(
-            answer,
-            ChatAnswerKind::Toggle { .. } | ChatAnswerKind::Adjust { .. }
-        );
-        if current != Some(prompt_id) || stays_up {
-            self.toggled(prompt_id, &request_id);
+        if current != Some(prompt.id.as_str()) || stays_up(prompt, answer) {
+            self.toggled(&prompt.id, &request_id);
         } else {
-            self.answered(prompt_id, request_id);
+            self.answered(&prompt.id, request_id);
         }
     }
 
@@ -2147,10 +2170,15 @@ mod tests {
 
     #[test]
     fn a_preview_question_card_offers_no_back_or_skip() {
-        let mut plain = prompt_with(ChatPromptKind::Question, &[(1, "Grid"), (2, "List")]);
-        plain.questions = vec![tab("Layout", true), tab("Theme", false)];
-        let mut previewed = plain.clone();
+        let mut previewed = prompt_with(ChatPromptKind::Question, &[(1, "Grid"), (2, "List")]);
+        previewed.questions = vec![tab("Layout", true), tab("Theme", false)];
+        let mut plain = previewed.clone();
         previewed.preview = Some("+--+".to_owned());
+        plain.options = prompt_with(
+            ChatPromptKind::Question,
+            &[(1, "Grid"), (2, "List"), (3, "Type something")],
+        )
+        .options;
         assert_eq!(
             fixed(&card_buttons(&previewed, "Claude")),
             [row("1", "Grid", opt(1)), row("2", "List", opt(2))],
@@ -2161,6 +2189,7 @@ mod tests {
             [
                 row("1", "Grid", opt(1)),
                 row("2", "List", opt(2)),
+                row("3", "Type something", None),
                 row("back", "Back", Some(ChatAnswerKind::Back)),
                 row("skip", "Skip", Some(ChatAnswerKind::Skip)),
             ]
@@ -2665,6 +2694,75 @@ mod tests {
         assert_eq!(cards.refusal("p1"), Some("no"));
     }
 
+    /// A question's own-text option keeps its box once it holds text (an
+    /// answer typed, or one the card came back to), labelled with that text,
+    /// so a new answer can replace it; a step with previews has no such row.
+    #[test]
+    fn a_questions_text_option_keeps_its_box_once_it_holds_text() {
+        use super::box_placeholder;
+        let mut card = prompt_with(ChatPromptKind::Question, &[(1, "Cat"), (2, "Fish")]);
+        card.multi = true;
+        assert_eq!(
+            card_buttons(&card, "Claude")
+                .pop()
+                .map(|button| button.answer),
+            Some(ButtonAnswer::Fixed(ChatAnswerKind::Submit))
+        );
+        let typed: Vec<(String, ButtonAnswer)> = card_buttons(&card, "Claude")
+            .into_iter()
+            .map(|button| (button.label, button.answer))
+            .take(2)
+            .collect();
+        assert_eq!(
+            typed,
+            [
+                (
+                    "Cat".to_owned(),
+                    ButtonAnswer::Fixed(ChatAnswerKind::Toggle { number: 1 })
+                ),
+                ("Fish".to_owned(), ButtonAnswer::TypedText),
+            ]
+        );
+        assert_eq!(
+            box_placeholder(&card, "Claude").as_deref(),
+            Some("Type something")
+        );
+        card.preview = Some("+--+".to_owned());
+        assert!(
+            card_buttons(&card, "Claude")
+                .iter()
+                .all(|button| button.answer != ButtonAnswer::TypedText),
+            "a previews step has no text option"
+        );
+    }
+
+    /// Text typed into a multi-select question's own option ticks it and
+    /// leaves the question up for its Submit, so the card never reads
+    /// "Sending…" for it; on a single-choice question the text moves on.
+    #[test]
+    fn a_typed_multi_select_answer_never_holds_the_card_busy() {
+        let typed = ChatAnswerKind::TypeSomething {
+            text: "Fish".to_owned(),
+        };
+        let mut multi = prompt_with(
+            ChatPromptKind::Question,
+            &[(1, "Cat"), (2, "Type something")],
+        );
+        multi.id = "p1".to_owned();
+        multi.multi = true;
+        let mut cards = CardState::default();
+        cards.on_screen(None, Some("p1"), false);
+        cards.clicked(&multi, Some("p1"), "r1".to_owned(), &typed);
+        assert!(!cards.is_busy("p1"), "the question stays up for its Submit");
+        let mut single = multi.clone();
+        single.multi = false;
+        cards.clicked(&single, Some("p1"), "r2".to_owned(), &typed);
+        assert!(
+            cards.is_busy("p1"),
+            "a single-choice answer moves the card on"
+        );
+    }
+
     #[test]
     fn a_card_answer_uses_the_prompt_it_was_drawn_for_not_the_current_one() {
         let drawn = permission("p1");
@@ -2692,7 +2790,7 @@ mod tests {
         cards.on_screen(None, Some("p2"), false);
         cards.answered("p2", "r1".to_owned());
         cards.clicked(
-            "p1",
+            &permission("p1"),
             Some("p2"),
             "r2".to_owned(),
             &ChatAnswerKind::Option { number: 1 },

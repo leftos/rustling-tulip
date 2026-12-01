@@ -729,7 +729,11 @@ fn sheet_prompt(id: &str, kind: ChatPromptKind, list: &[(u32, &str)]) -> ChatPro
 
 /// A single-select question `id` with two numbered options.
 fn question_prompt(id: &str) -> ChatPrompt {
-    sheet_prompt(id, ChatPromptKind::Question, &[(1, "sub"), (2, "div")])
+    sheet_prompt(
+        id,
+        ChatPromptKind::Question,
+        &[(1, "sub"), (2, "div"), (3, "Type something")],
+    )
 }
 
 /// A permission prompt `id`: allow once, always allow and deny.
@@ -3258,7 +3262,8 @@ fn described_option(number: u32, label: &str, description: &str) -> ChatOption {
 }
 
 /// A question `q1` whose card overruns the room a phone leaves it: a
-/// subject and a body over several lines, and four described options.
+/// subject and a body over several lines, four described options and its
+/// Type something row.
 fn tall_question_prompt() -> ChatPrompt {
     ChatPrompt {
         subject: "Which of these functions should the new tests cover first, \
@@ -3295,6 +3300,12 @@ fn tall_question_prompt() -> ChatPrompt {
                 "Power: multiplies the base by itself, and raises when the exponent \
                  is negative or when the result would leave the integer's range.",
             ),
+            ChatOption {
+                number: 5,
+                label: "Type something".to_owned(),
+                description: None,
+                selected: false,
+            },
         ],
         ..sheet_prompt("q1", ChatPromptKind::Question, &[])
     }
