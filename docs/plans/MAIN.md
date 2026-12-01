@@ -782,6 +782,10 @@
 - [ ] RT-2302 Count an issue completed just before midnight on its own day
 - [ ] RT-2305 Count canceled issues consistently in a Dashboard release bar
 
+## No project
+
+- [ ] RT-2309 Type something answer leaves old text when the field's text cursor is mid-text
+
 ## Design files
 
 - [accounts-fleet.md](accounts-fleet.md) — RT-1106, RT-1107, RT-1108, RT-1109, RT-1110, RT-1111, RT-1112, RT-1113, RT-1114, RT-1115, RT-1117
