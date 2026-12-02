@@ -11,6 +11,7 @@
 //! agent is still writing. That goes to the session's live lines
 //! ([`crate::live_lines`]) and never touches the record.
 
+use crate::live_lines::LiveLines;
 use crate::server::Hub;
 use crate::session::{
     PendingInsert, PromptOwner, PromptRaise, SessionRecord, TurnAlert, TurnEnd, push_recent_action,
@@ -326,6 +327,16 @@ pub fn apply_signal(
         if let Some(message) = applied.turn_report.as_deref() {
             start_turns = hub.turns.add_report(session_id, message);
         }
+        // The kept-turn bookkeeping runs in the update that orders the
+        // event, so a `Stop` cannot close a turn a later submit began
+        // between its ordering check and its close.
+        note_turn(
+            &hub.live_lines,
+            session_id,
+            report,
+            applied.ordered,
+            event_time,
+        );
         applied
             .turn_alert
             .take()
@@ -379,8 +390,8 @@ pub fn apply_signal(
 /// session's live lines and nowhere else: it never stamps or orders the
 /// record, and never changes its status, `hook_driven`, `background` or
 /// pending input. Any other event the plugin maps is applied with
-/// [`apply_signal`], then begins or drops the session's kept live lines
-/// (`note_turn`); one it does not know changes nothing. An applied event
+/// [`apply_signal`], which also begins, closes or drops the session's kept
+/// live lines (`note_turn`); one it does not know changes nothing. An applied event
 /// whose conversation id the record now holds stops the session's discovery
 /// waiter, if it has one.
 ///
@@ -415,26 +426,52 @@ pub fn deliver(
     }
     let (line, report) = map_event(hub, record, body);
     if let Some(line) = line {
-        hub.live_lines.publish(session_id, line);
+        hub.live_lines.publish(session_id, line, headers.time);
     } else if let Some(report) = report {
-        let ordered = apply_signal(hub, session_id, headers.time, &report, event_name(body));
-        note_turn(hub, session_id, &report, ordered);
+        apply_signal(hub, session_id, headers.time, &report, event_name(body));
     }
 }
 
 /// What `report` means for `session_id`'s kept live lines: an agent end, or
 /// an agent start that is no compaction, drops them when the event passed
 /// the ordering check (`ordered`), and an owner-typed prompt begins keeping
-/// its turn's, tagged with the conversation its submit names. No record lock
-/// is held.
-fn note_turn(hub: &Hub, session_id: &str, report: &HookReport, ordered: bool) {
-    let ends = (report.agent_started && !report.conversation_kept) || report.agent_ended;
-    if ordered && ends {
-        hub.live_lines.forget(session_id);
+/// its turn's, tagged with the conversation its submit names; `time` is the
+/// event's hook time. Live delivery runs it inside [`apply_signal`]'s
+/// registry update, and the replay of held events at insert runs it after
+/// applying each report, so the two keep the same lines. The live-line lock
+/// is a leaf: none of its methods takes another lock.
+fn note_turn(
+    live_lines: &LiveLines,
+    session_id: &str,
+    report: &HookReport,
+    ordered: bool,
+    time: Option<u128>,
+) {
+    if ordered {
+        note_ordered_turn(live_lines, session_id, report, time);
     }
     if let Some(prompt) = report.turn_prompt.as_deref() {
-        hub.live_lines
-            .begin_turn(session_id, prompt, report.turn_conversation.clone());
+        live_lines.begin_turn(session_id, prompt, report.turn_conversation.clone());
+    }
+}
+
+/// What an event that passed the ordering check means for `session_id`'s
+/// kept turns: an agent end, or an agent start that is no compaction, drops
+/// them all, and the main agent's `Stop` (the one report that carries
+/// `background`; a subagent's carries none) closes the most recently begun
+/// open turn, the one being stopped, since a `Stop` names no prompt; `time`
+/// is the `Stop`'s hook time, which a later new message reopens it after.
+fn note_ordered_turn(
+    live_lines: &LiveLines,
+    session_id: &str,
+    report: &HookReport,
+    time: Option<u128>,
+) {
+    let ends = (report.agent_started && !report.conversation_kept) || report.agent_ended;
+    if ends {
+        live_lines.forget(session_id);
+    } else if report.background.is_some() {
+        live_lines.close_newest_turn(session_id, time);
     }
 }
 
@@ -446,14 +483,7 @@ fn map_event(
     body: &serde_json::Value,
 ) -> (Option<LiveLine>, Option<HookReport>) {
     let record = crate::sync::lock(record);
-    let Some(plugin) = hub.pending_hooks.plugin_for(&record) else {
-        return (None, None);
-    };
-    if let Some(line) = plugin.map_live_line(body) {
-        (Some(line), None)
-    } else {
-        (None, plugin.map_hook_event(body, hook_options(&record)))
-    }
+    hub.pending_hooks.map_for_record(&record, body)
 }
 
 /// What applying one hook event to a record did.
@@ -960,16 +990,23 @@ impl PendingHooks {
         }
     }
 
-    /// The report `record`'s hook plugin maps `body` to, with the options
-    /// [`hook_options`] gives it. A plain shell maps with its hook agent, so
-    /// one without a hook agent maps nothing.
+    /// The live line or, failing that, the report `record`'s hook plugin maps
+    /// `body` to, the report with the options [`hook_options`] gives it. A
+    /// plain shell maps with its hook agent, so one without a hook agent maps
+    /// nothing.
     pub(crate) fn map_for_record(
         &self,
         record: &SessionRecord,
         body: &serde_json::Value,
-    ) -> Option<HookReport> {
-        let plugin = self.plugin_for(record)?;
-        plugin.map_hook_event(body, hook_options(record))
+    ) -> (Option<LiveLine>, Option<HookReport>) {
+        let Some(plugin) = self.plugin_for(record) else {
+            return (None, None);
+        };
+        if let Some(line) = plugin.map_live_line(body) {
+            (Some(line), None)
+        } else {
+            (None, plugin.map_hook_event(body, hook_options(record)))
+        }
     }
 
     /// The plugin that reads `record`'s hook events: its hook agent's. A
@@ -1043,8 +1080,11 @@ impl PendingHooks {
     /// as the earlier events left it: one from another conversation is
     /// dropped, and a user-settings `SessionStart` promotes an unpromoted
     /// plain shell on the owned record; then it is mapped by the record's
-    /// hook plugin and applied. Nothing is broadcast or announced: the
-    /// publish's snapshot carries the result. When a replayed event named
+    /// hook plugin as live delivery maps it: a live line is kept and sent as
+    /// [`deliver`] does, and a report is applied and runs the same turn
+    /// bookkeeping (`note_turn`), so a held `UserPromptSubmit` begins its
+    /// kept turn and its held lines are kept, in held order. No status is
+    /// broadcast or announced: the publish's snapshot carries the result. When a replayed event named
     /// the conversation the record ends up holding, the session's discovery
     /// waiter is stopped once the buffer lock is released.
     ///
@@ -1061,7 +1101,7 @@ impl PendingHooks {
         let mut held = crate::sync::lock(&self.held);
         prune_expired(&mut held.sessions, Instant::now());
         let events = held.sessions.remove(&session_id).unwrap_or_default();
-        let holds_named = self.replay(&mut record, events);
+        let holds_named = self.replay(hub, &mut record, events);
         let awaiting =
             record.status == SessionStatus::AwaitingInput && record.pending_input.is_some();
         let pending = hub.sessions.insert_pending(record);
@@ -1072,9 +1112,10 @@ impl PendingHooks {
         (pending, awaiting)
     }
 
-    /// Apply `events`, in arrival order, to the owned `record`, and answer
-    /// whether one named a conversation the record holds once it was applied.
-    fn replay(&self, record: &mut SessionRecord, events: Vec<PendingHook>) -> bool {
+    /// Apply `events`, in arrival order, to the owned `record` and its
+    /// session's live lines in `hub`, and answer whether one named a
+    /// conversation the record holds once it was applied.
+    fn replay(&self, hub: &Hub, record: &mut SessionRecord, events: Vec<PendingHook>) -> bool {
         let mut holds_named = false;
         for event in events {
             match user_rule(record, event.source, event.event_time, &event.body) {
@@ -1085,7 +1126,12 @@ impl PendingHooks {
                 }
                 UserRule::Map => {}
             }
-            let Some(report) = self.map_for_record(record, &event.body) else {
+            let (line, report) = self.map_for_record(record, &event.body);
+            if let Some(line) = line {
+                hub.live_lines.publish(&record.id, line, event.event_time);
+                continue;
+            }
+            let Some(report) = report else {
                 continue;
             };
             // An agent's end held before its session was published has no
@@ -1093,6 +1139,13 @@ impl PendingHooks {
             let applied = apply_to_record(record, event.event_time, &report);
             log_mismatch(&record.id, applied.mismatch.as_ref());
             holds_named |= holds_named_conversation(record, &report);
+            note_turn(
+                &hub.live_lines,
+                &record.id,
+                &report,
+                applied.ordered,
+                event.event_time,
+            );
         }
         holds_named
     }
@@ -3359,6 +3412,154 @@ mod tests {
         assert!(
             hub.live_lines.kept("s1", Some("conv-b")).is_empty(),
             "the turn is tagged with the conversation its submit named"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_user_prompt_submit_begins_the_turn_its_held_lines_are_kept_in() {
+        let (hub, _scratch) = crate::server::test_support::test_hub("live-line-held");
+        let submit = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "conv-a",
+            "prompt_id": "p1",
+            "prompt": "go",
+        });
+        for (time, body) in [
+            (2, submit),
+            (3, message_display("Red\n", 0)),
+            (4, message_display("Blue\n", 1)),
+        ] {
+            let len = body.to_string().len();
+            hold(&hub, "s1", time, body, len);
+        }
+        insert(&hub, turn_record());
+        let kept: Vec<(u64, String, Option<usize>)> = hub
+            .live_lines
+            .kept("s1", Some("conv-a"))
+            .into_iter()
+            .map(|placed| (placed.line.index, placed.line.text, placed.place))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (0, "Red\n".to_owned(), Some(0)),
+                (1, "Blue\n".to_owned(), Some(0))
+            ],
+            "the held submit begins the turn and its held lines are kept in order"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_main_stop_closes_its_kept_turn_and_a_subagent_stop_does_not() {
+        let (hub, _scratch) = crate::server::test_support::test_hub("live-line-stop");
+        let arc = begun_turn_with_a_line(&hub);
+        deliver(
+            &hub,
+            "s1",
+            &arc,
+            HookHeaders::injected(Some(4)),
+            &message_display("Blue\n", 1),
+        );
+        let subagent_stop =
+            json!({"hook_event_name": "Stop", "agent_id": "a1", "background_tasks": []});
+        deliver(
+            &hub,
+            "s1",
+            &arc,
+            HookHeaders::injected(Some(5)),
+            &subagent_stop,
+        );
+        assert_eq!(
+            hub.live_lines.kept("s1", Some("conv-a")).len(),
+            2,
+            "a subagent's Stop leaves the turn open"
+        );
+        let stop = main_stop(&json!([]), &json!([]));
+        deliver(&hub, "s1", &arc, HookHeaders::injected(Some(6)), &stop);
+        assert_eq!(
+            hub.live_lines.kept("s1", Some("conv-a")),
+            Vec::<crate::live_lines::PlacedLine>::new(),
+            "the main Stop closes the turn"
+        );
+    }
+
+    /// A live line of `p2`'s message `m2`.
+    fn p2_line() -> Value {
+        json!({
+            "hook_event_name": "MessageDisplay",
+            "prompt_id": "p2",
+            "message_id": "m2",
+            "index": 0,
+            "final": false,
+            "delta": "Green\n",
+        })
+    }
+
+    /// An owner-typed submit of `p2` in `conv-a`.
+    fn p2_submit() -> Value {
+        json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "conv-a",
+            "prompt_id": "p2",
+            "prompt": "next",
+        })
+    }
+
+    #[tokio::test]
+    async fn apply_signal_begins_a_turn_in_the_update_that_orders_it() {
+        let (hub, _scratch) = crate::server::test_support::test_hub("live-line-apply");
+        hub.sessions.insert(turn_record());
+        let arc = hub.sessions.get("s1").expect("inserted");
+        let report = {
+            let record = crate::sync::lock(&arc);
+            hub.pending_hooks
+                .map_for_record(&record, &p2_submit())
+                .1
+                .expect("a report")
+        };
+        assert!(apply_signal(
+            &hub,
+            "s1",
+            Some(2),
+            &report,
+            "UserPromptSubmit"
+        ));
+        deliver(&hub, "s1", &arc, HookHeaders::injected(Some(3)), &p2_line());
+        assert_eq!(
+            hub.live_lines.kept("s1", Some("conv-a")).len(),
+            1,
+            "the ordering update itself began the turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_never_closes_a_turn_begun_after_it() {
+        let stop = main_stop(&json!([]), &json!([]));
+        let (hub, _scratch) = crate::server::test_support::test_hub("live-line-stop-first");
+        let arc = begun_turn_with_a_line(&hub);
+        for (time, body) in [(10, &stop), (11, &p2_submit()), (12, &p2_line())] {
+            deliver(&hub, "s1", &arc, HookHeaders::injected(Some(time)), body);
+        }
+        let prompts = |hub: &Hub| -> Vec<Option<String>> {
+            hub.live_lines
+                .kept("s1", Some("conv-a"))
+                .into_iter()
+                .map(|placed| placed.line.prompt_key)
+                .collect()
+        };
+        assert_eq!(
+            prompts(&hub),
+            [Some("p2".to_owned())],
+            "the Stop closed p1 only"
+        );
+        let (late, _late_scratch) = crate::server::test_support::test_hub("live-line-stop-last");
+        let arc = begun_turn_with_a_line(&late);
+        for (time, body) in [(11, &p2_submit()), (12, &p2_line()), (10, &stop)] {
+            deliver(&late, "s1", &arc, HookHeaders::injected(Some(time)), body);
+        }
+        assert!(
+            prompts(&late).contains(&Some("p2".to_owned())),
+            "a Stop older than the submit leaves p2 open"
         );
     }
 

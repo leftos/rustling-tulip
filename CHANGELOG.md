@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - A sidebar tab header holding many sessions keeps every colour slice visible instead of letting the gaps between them fill the stripe.
+- Chat opened late keeps a turn's live replies when a Stop hook or background task keeps the turn going, and drops a finished turn's extra live row.
 
 ## v0.20.4-alpha
 
