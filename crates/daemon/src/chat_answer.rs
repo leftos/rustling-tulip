@@ -513,8 +513,10 @@ fn step_holds(
 ) -> bool {
     match &step.expect {
         ScreenExpect::DialogGone => gone,
-        // A repaint of the dialog as it was is not the step taken.
-        ScreenExpect::SameDialog => {
+        // A repaint of the dialog as it was is not the step taken, and a
+        // stale repaint that already reads the answer is not the text step
+        // taken either.
+        ScreenExpect::SameDialog | ScreenExpect::FieldReads(..) => {
             before != Some(now) && expect_holds(&step.expect, before, Some(now))
         }
         // A key that may do nothing: the same prompt up is enough.
@@ -697,9 +699,12 @@ impl Answerer<'_> {
     reason = "tests assert preconditions with expect; failure messages aid debugging"
 )]
 mod tests {
-    use super::{restore_message, same_prompt};
+    use super::{restore_message, same_prompt, step_holds};
     use crate::screen::dialogs::recipe_for;
-    use protocol::{ChatAnswerKind, ChatOption, ChatPrompt, ChatPromptKind};
+    use agent_api::{Key, RecipeStep, ScreenExpect};
+    use protocol::{
+        ChatAnswerKind, ChatOption, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState,
+    };
     use std::time::Duration;
 
     /// The body of the 2.1.330 capture's choice screen for a message with
@@ -768,6 +773,41 @@ mod tests {
     }
 
     const OFFER: [&str; 3] = ["Learn more", "Knew this already", "Dismiss"];
+
+    /// A repaint of a screen that already reads the answer is not the text
+    /// step taken: the `Working · Ns` clock ticks the screen every second, and
+    /// a stale reading that already reads the answer would otherwise pass the
+    /// step and let its Enter send a mixed answer.
+    #[test]
+    fn a_repaint_that_already_reads_the_answer_is_not_the_step_taken() {
+        let screen = |label: &str| ChatScreen {
+            composer: ComposerState::Dialog,
+            prompt: Some(ChatPrompt {
+                options: vec![ChatOption {
+                    number: 3,
+                    label: label.to_owned(),
+                    description: None,
+                    selected: true,
+                }],
+                multi: true,
+                ..rewind_prompt("", &[])
+            }),
+        };
+        let step = RecipeStep {
+            keys: vec![Key::Text("yes".to_owned())],
+            expect: ScreenExpect::FieldReads(3, "yes".to_owned()),
+        };
+        let read = screen("yes");
+        assert!(
+            !step_holds(&step, Some(&read), &read, false),
+            "a repaint that already reads the answer is not the step taken"
+        );
+        let mixed = screen("yesyes");
+        assert!(
+            !step_holds(&step, Some(&read), &mixed, false),
+            "a field holding older text does not hold"
+        );
+    }
 
     #[test]
     fn a_clipped_notice_is_not_its_revealed_self() {

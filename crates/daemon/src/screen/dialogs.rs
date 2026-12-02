@@ -246,6 +246,7 @@ pub fn expect_holds(
                     .iter()
                     .any(|option| option.number == *number && option.selected == *ticked)
         }),
+        ScreenExpect::FieldReads(number, text) => field_reads(after, *number, text),
         ScreenExpect::NoticeAnswered => {
             let notice_holds_text = after.composer == ComposerState::Draft
                 && after
@@ -260,6 +261,37 @@ pub fn expect_holds(
         }),
         ScreenExpect::Any => true,
     }
+}
+
+/// Whether the field at `number` reads `text`: the option's label and the
+/// rows it wraps onto, with all whitespace removed; on a pick-several
+/// question it must be ticked too. A single-choice answer shown again
+/// carries a trailing `✔`, so there the text without it reads too. A field
+/// that kept older text reads more than the answer, and a field the reader
+/// clipped reads less, so neither holds.
+fn field_reads(after: &ChatScreen, number: u32, text: &str) -> bool {
+    let Some(prompt) = after.prompt.as_ref() else {
+        return false;
+    };
+    let Some(option) = prompt.options.iter().find(|option| option.number == number) else {
+        return false;
+    };
+    if prompt.multi && !option.selected {
+        return false;
+    }
+    let drawn = |label: &str| -> String {
+        std::iter::once(label)
+            .chain(option.description.as_deref())
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    let typed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let reads = |label: &str| drawn(label) == typed;
+    if prompt.multi {
+        return reads(&option.label);
+    }
+    reads(&option.label) || option.label.strip_suffix('✔').is_some_and(reads)
 }
 
 #[cfg(test)]
@@ -2906,8 +2938,8 @@ mod tests {
     )]
     fn recipes_per_answer() {
         use ScreenExpect::{
-            Any, DialogGone, NoticeAnswered, OptionSelected, OptionTicked, OptionsShown,
-            SameDialog, SameDialogMayStay,
+            Any, DialogGone, FieldReads, NoticeAnswered, OptionSelected, OptionTicked,
+            OptionsShown, SameDialog, SameDialogMayStay,
         };
         let v31 = include_str!("fixtures/v31-ask-q1.txt");
         let preview3 = include_str!("fixtures/claude--v2330-ask-preview3-first.txt");
@@ -3290,7 +3322,7 @@ mod tests {
                     (vec![Key::Down; 3], OptionSelected(4)),
                     (vec![Key::Text(text("A"))], SameDialogMayStay),
                     (vec![Key::Backspace], SameDialogMayStay),
-                    (vec![Key::Text(text("x"))], SameDialog),
+                    (vec![Key::Text(text("x"))], FieldReads(4, text("x"))),
                     (vec![Key::Enter], Any),
                 ]),
             ),
@@ -3484,7 +3516,10 @@ mod tests {
                     (vec![Key::Down; 4], OptionSelected(5)),
                     (vec![Key::Text(text("A"))], SameDialogMayStay),
                     (vec![Key::Backspace], SameDialogMayStay),
-                    (vec![Key::Text(text("fuzz tests"))], OptionTicked(5, true)),
+                    (
+                        vec![Key::Text(text("fuzz tests"))],
+                        FieldReads(5, text("fuzz tests")),
+                    ),
                     (vec![Key::Up], OptionSelected(4)),
                 ]),
             ),
@@ -3497,7 +3532,10 @@ mod tests {
                 Ok(vec![
                     (vec![Key::Text(text("A"))], SameDialogMayStay),
                     (vec![Key::Backspace], SameDialogMayStay),
-                    (vec![Key::Text(text("fuzz tests"))], OptionTicked(5, true)),
+                    (
+                        vec![Key::Text(text("fuzz tests"))],
+                        FieldReads(5, text("fuzz tests")),
+                    ),
                     (vec![Key::Up], OptionSelected(4)),
                 ]),
             ),
@@ -3781,7 +3819,7 @@ mod tests {
     /// the answer would run on from that text.
     #[test]
     fn a_typed_answer_fits_every_question_form() {
-        use ScreenExpect::{Any, OptionSelected, OptionTicked, SameDialog, SameDialogMayStay};
+        use ScreenExpect::{Any, FieldReads, OptionSelected, SameDialogMayStay};
         type Steps = Vec<(Vec<Key>, ScreenExpect)>;
         const Q1: &str = include_str!("fixtures/claude--v2333-ask-ts-q1-type-cursor.txt");
         const Q1_REVISIT: &str =
@@ -3801,13 +3839,13 @@ mod tests {
         };
         let single = |rows: usize, value: &str| -> Steps {
             let mut steps = emptied(rows);
-            steps.push((vec![Key::Text(text(value))], SameDialog));
+            steps.push((vec![Key::Text(text(value))], FieldReads(3, text(value))));
             steps.push((vec![Key::Enter], Any));
             steps
         };
         let multi = |rows: usize, value: &str| -> Steps {
             let mut steps = emptied(rows);
-            steps.push((vec![Key::Text(text(value))], OptionTicked(3, true)));
+            steps.push((vec![Key::Text(text(value))], FieldReads(3, text(value))));
             steps.push((vec![Key::Up], OptionSelected(2)));
             steps
         };
@@ -3913,6 +3951,154 @@ mod tests {
             identity(&q1_typed),
             identity(&read_capture(Q2_FIRST)),
             "Enter on a single-choice field moves on to the next question"
+        );
+    }
+
+    /// A typed answer's text step waits for the field to read exactly the
+    /// typed text: a field that kept older text past the cursor reads more
+    /// than the answer, so the step must not hold and the recipe stops
+    /// before its Enter or tick sends a mixed answer.
+    #[test]
+    fn a_typed_answer_stops_on_a_field_that_keeps_old_text() {
+        const Q1_REVISIT: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q1-revisit-type-cursor.txt");
+        const Q2_REVISIT: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q2-revisit-type-cursor.txt");
+        const Q2_WRAPPED: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q2-wrapped-type-cursor.txt");
+        const ROW1: &str = "going a very long answer that keeps going a very long answer that keeps going a very long answer that keeps";
+        const ROW2: &str = "going a very long answer that keeps going";
+        let agent = agent_registry::default_agent();
+        let text_step = |shown: &str, value: &str| -> ScreenExpect {
+            let answer = ChatAnswerKind::TypeSomething { text: text(value) };
+            let recipe = recipe_for(&agent, &prompt_of(shown), &answer).expect("a recipe");
+            recipe
+                .steps
+                .into_iter()
+                .find(|step| step.keys == [Key::Text(text(value))])
+                .expect("the text is a step of its own")
+                .expect
+        };
+        let single = text_step(Q1_REVISIT, "Bird");
+        let revisited = read_capture(&Q1_REVISIT.replace("Teal", "Bird"));
+        assert!(
+            holds(&single, &read_capture(Q1_REVISIT), &revisited),
+            "{single:?} does not hold on the revisited field's trailing ✔"
+        );
+        let multi = text_step(Q2_REVISIT, "Bird");
+        let shown = read_capture(Q2_REVISIT);
+        let mixed = read_capture(&Q2_REVISIT.replace("Fish", "BirdCyan"));
+        assert!(
+            !holds(&multi, &shown, &mixed),
+            "{multi:?} holds on a field still holding text past the answer"
+        );
+        let typed = read_capture(&Q2_REVISIT.replace("Fish", "Bird"));
+        assert!(
+            holds(&multi, &shown, &typed),
+            "{multi:?} does not hold on the field that reads the answer"
+        );
+        let wrapped = text_step(Q2_WRAPPED, &format!("{ROW1} {ROW2}"));
+        let shown = read_capture(Q2_WRAPPED);
+        assert!(
+            holds(&wrapped, &shown, &shown),
+            "{wrapped:?} does not hold on a field wrapped over two rows"
+        );
+        let extra = read_capture(&Q2_WRAPPED.replace(
+            "that keeps going\n     Submit",
+            "that keeps going extra\n     Submit",
+        ));
+        assert!(
+            !holds(&wrapped, &shown, &extra),
+            "{wrapped:?} holds on a wrapped field with a word the answer does not have"
+        );
+    }
+
+    /// The `FieldReads` expectation itself: the field's drawn rows with all
+    /// whitespace removed, a revisited answer's trailing ✔ dropped, a word
+    /// split across rows read whole, and a pick-several box that must be
+    /// ticked.
+    #[test]
+    fn field_reads_holds_on_the_typed_text() {
+        const Q1_REVISIT: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q1-revisit-type-cursor.txt");
+        const Q1_EMPTY: &str = include_str!("fixtures/claude--v2333-ask-ts-q1-type-cursor.txt");
+        const Q2_TICKED: &str = include_str!("fixtures/claude--v2333-ask-ts-q2-typed-ticked.txt");
+        const Q2_UNTICKED: &str =
+            include_str!("fixtures/claude--v2333-ask-ts-q2-typed-enter-unticked.txt");
+        let reads = |shown: &str, value: &str| {
+            let screen = read_capture(shown);
+            expect_holds(
+                &ScreenExpect::FieldReads(3, text(value)),
+                None,
+                Some(&screen),
+            )
+        };
+        let revisited = Q1_REVISIT.replace("Teal", "Bird");
+        assert!(
+            reads(&revisited, "Bird"),
+            "a revisited answer's ✔ is dropped"
+        );
+        assert!(!reads(&revisited, "Bir"), "a prefix is not the answer");
+        assert!(!reads(Q1_EMPTY, "Bird"), "the empty field reads its label");
+        assert!(
+            reads(Q2_TICKED, "Fish"),
+            "a ticked pick-several field holds"
+        );
+        assert!(
+            !reads(Q2_UNTICKED, "Fish"),
+            "an unticked pick-several field does not"
+        );
+        let mut split_word = read_capture(Q2_TICKED);
+        let field = split_word
+            .prompt
+            .as_mut()
+            .and_then(|prompt| prompt.options.last_mut())
+            .expect("the question has a field");
+        field.label = "averylongwor".to_owned();
+        field.description = Some("d".to_owned());
+        assert!(
+            expect_holds(
+                &ScreenExpect::FieldReads(3, text("averylongword")),
+                None,
+                Some(&split_word)
+            ),
+            "a word split across rows reads whole"
+        );
+    }
+
+    /// A `✔` that is the answer's own text is kept: only a revisited
+    /// single-choice answer's trailing tick is the marker, so a pick-several
+    /// field never loses it and a fresh single-choice field reads either way.
+    #[test]
+    fn field_reads_keeps_a_check_that_is_the_answers_own() {
+        const Q1_EMPTY: &str = include_str!("fixtures/claude--v2333-ask-ts-q1-type-cursor.txt");
+        const Q2_TICKED: &str = include_str!("fixtures/claude--v2333-ask-ts-q2-typed-ticked.txt");
+        let retitled = |shown: &str, label: &str| {
+            let mut screen = read_capture(shown);
+            screen
+                .prompt
+                .as_mut()
+                .and_then(|prompt| prompt.options.last_mut())
+                .expect("the question has a field")
+                .label = label.to_owned();
+            screen
+        };
+        let reads = |screen: &ChatScreen, value: &str| {
+            expect_holds(
+                &ScreenExpect::FieldReads(3, text(value)),
+                None,
+                Some(screen),
+            )
+        };
+        let single = retitled(Q1_EMPTY, "done ✔");
+        assert!(
+            reads(&single, "done ✔"),
+            "a fresh single-choice field keeps its own ✔"
+        );
+        let ticked = retitled(Q2_TICKED, "done ✔");
+        assert!(
+            reads(&ticked, "done ✔"),
+            "a ticked pick-several field keeps its own ✔"
         );
     }
 

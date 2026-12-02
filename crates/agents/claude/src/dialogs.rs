@@ -3361,11 +3361,11 @@ fn submit_multi(prompt: &ChatPrompt) -> Result<AnswerRecipe, AnswerRefusal> {
 
 /// Answering a question with text: the cursor moved to the `Type something`
 /// option, the field emptied, then the text. A single-choice question takes
-/// it with Enter ([`typed_text`]). On a multi-select question the text ticks
-/// the option and the question stays up for more ticks and its `Submit`
-/// ([`submit_multi`]); an Enter on the field would only untick it. Up then
-/// moves the cursor off the field, where a digit would be typed as text, so
-/// the other options' digits tick them again.
+/// it with Enter ([`typed_in_field`]). On a multi-select question the text
+/// ticks the option and the question stays up for more ticks and its
+/// `Submit` ([`submit_multi`]); an Enter on the field would only untick it.
+/// Up then moves the cursor off the field, where a digit would be typed as
+/// text, so the other options' digits tick them again.
 ///
 /// The field is emptied with `A`, Backspace and one ctrl+u per drawn row of
 /// text it already holds ([`field_rows`]): an earlier answer, shown again
@@ -3378,7 +3378,10 @@ fn submit_multi(prompt: &ChatPrompt) -> Result<AnswerRecipe, AnswerRefusal> {
 /// The emptying steps hold on the same dialog, or on the screen as it stands
 /// when a key changed nothing: vim's `A` changes only the footer, which the
 /// parsed screen does not carry, and a Backspace in an empty field draws
-/// nothing.
+/// nothing. The text step waits for the field to read exactly the typed text
+/// ([`ScreenExpect::FieldReads`]): text left past the cursor survives the
+/// emptying, and a field that reads more than the answer stops the recipe
+/// before its Enter or tick would send a mixed answer.
 fn type_something(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, AnswerRefusal> {
     check_field_text(text)?;
     let field = prompt.options.last().ok_or(AnswerRefusal::NotThisDialog)?;
@@ -3391,7 +3394,7 @@ fn type_something(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, Answe
         expect: ScreenExpect::SameDialogMayStay,
     }));
     if !prompt.multi {
-        steps.extend(typed_text(text, ScreenExpect::Any)?);
+        steps.extend(typed_in_field(field.number, text));
         return Ok(AnswerRecipe { steps });
     }
     let above = prompt
@@ -3403,7 +3406,7 @@ fn type_something(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, Answe
     steps.extend([
         RecipeStep {
             keys: vec![Key::Text(text.to_owned())],
-            expect: ScreenExpect::OptionTicked(field.number, true),
+            expect: ScreenExpect::FieldReads(field.number, text.to_owned()),
         },
         RecipeStep {
             keys: vec![Key::Up],
@@ -3411,6 +3414,22 @@ fn type_something(prompt: &ChatPrompt, text: &str) -> Result<AnswerRecipe, Answe
         },
     ]);
     Ok(AnswerRecipe { steps })
+}
+
+/// The text typed into `field`, and the Enter that sends a single-choice
+/// answer once the field reads it; a field that reads anything else stops
+/// the recipe before the Enter.
+fn typed_in_field(field: u32, text: &str) -> [RecipeStep; 2] {
+    [
+        RecipeStep {
+            keys: vec![Key::Text(text.to_owned())],
+            expect: ScreenExpect::FieldReads(field, text.to_owned()),
+        },
+        RecipeStep {
+            keys: vec![Key::Enter],
+            expect: ScreenExpect::Any,
+        },
+    ]
 }
 
 /// How many drawn rows the `Type something` option `field` holds text on:
@@ -7094,7 +7113,7 @@ mod tests {
                 },
                 RecipeStep {
                     keys: vec![Key::Text("x".to_owned())],
-                    expect: ScreenExpect::SameDialog,
+                    expect: ScreenExpect::FieldReads(3, "x".to_owned()),
                 },
                 RecipeStep {
                     keys: vec![Key::Enter],
@@ -7130,7 +7149,7 @@ mod tests {
                 },
                 RecipeStep {
                     keys: vec![Key::Text("x".to_owned())],
-                    expect: ScreenExpect::SameDialog,
+                    expect: ScreenExpect::FieldReads(3, "x".to_owned()),
                 },
                 RecipeStep {
                     keys: vec![Key::Enter],
@@ -7190,7 +7209,7 @@ mod tests {
                 (vec![Key::Backspace], ScreenExpect::SameDialogMayStay),
                 (
                     vec![Key::Text("x".to_owned())],
-                    ScreenExpect::OptionTicked(3, true)
+                    ScreenExpect::FieldReads(3, "x".to_owned())
                 ),
                 (vec![Key::Up], ScreenExpect::OptionSelected(2)),
             ]

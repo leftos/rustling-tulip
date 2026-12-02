@@ -13,6 +13,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Changed
 
 - The shown tab's line along its top is split into its sessions' colours, matching the tab's stripe in the sidebar.
+- Answering a question with your own text now stops instead of sending a mix of old and new text when the field held older text.
 
 ## v0.20.4-alpha
 

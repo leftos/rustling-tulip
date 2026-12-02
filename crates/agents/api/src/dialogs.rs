@@ -87,6 +87,11 @@ pub enum ScreenExpect {
     OptionSelected(u32),
     /// This option is ticked (`true`) or not.
     OptionTicked(u32, bool),
+    /// The option at this number reads exactly this text: its label, a
+    /// revisited answer's trailing `✔` dropped, and the rows it wraps onto,
+    /// with all whitespace removed; on a pick-several question it must be
+    /// ticked too.
+    FieldReads(u32, String),
     /// A Heads up notice now lists its choices.
     OptionsShown,
     /// A Heads up notice took its digit: the notice is gone or has moved on,
