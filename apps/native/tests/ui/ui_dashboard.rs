@@ -1770,6 +1770,47 @@ fn header_pills_wrap_out_of_sight_whole(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_toggle_stays_visible_and_the_need_you_pill_gives_way_last(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.cx.simulate_resize(size(px(2000.0), px(601.0)));
+    let whole = h.bounds("dashboard-pill-need-you").size.width;
+    // 840 px is wide enough for the title, the whole `need you` pill and the toggle.
+    h.cx.simulate_resize(size(px(840.0), px(601.0)));
+    let view = h.bounds("dashboard-view");
+    let pill = h.bounds("dashboard-pill-need-you");
+    let pills = h.bounds("dashboard-pills");
+    let toggle = h.bounds("dashboard-view-by-status");
+    assert_eq!(
+        pill.size.width, whole,
+        "the need-you pill is whole at 840 px: {pill:?}, {whole:?} at 2000 px"
+    );
+    assert!(
+        pill.right() <= pills.left(),
+        "the need-you pill {pill:?} runs into the other pills {pills:?}"
+    );
+    assert!(
+        toggle.right() <= view.right(),
+        "the view toggle {toggle:?} ends past the view's right edge {view:?}"
+    );
+    // At 780 px the other pills are gone, so the `need you` pill gives way
+    // and the toggle stays inside the view.
+    h.cx.simulate_resize(size(px(780.0), px(601.0)));
+    let view = h.bounds("dashboard-view");
+    let pill = h.bounds("dashboard-pill-need-you");
+    let toggle = h.bounds("dashboard-view-by-status");
+    assert!(
+        pill.size.width < whole,
+        "the need-you pill {pill:?} gives way, its whole width {whole:?}"
+    );
+    assert!(
+        toggle.right() <= view.right(),
+        "the view toggle {toggle:?} ends past the view's right edge {view:?}; pill {pill:?}"
+    );
+}
+
+#[gpui::test]
 fn the_now_cell_keeps_room_at_every_width(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));

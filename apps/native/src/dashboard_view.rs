@@ -28,8 +28,8 @@ use crate::dashboard_rows::{
     AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LINEAR, DRAWER_LOADING, DRAWER_PROMPT,
     DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, DrawerLinear, GO_TO_PANE, HeaderFigures,
     NO_LINEAR_ISSUE, NOTHING_YET, NestedRow, OPEN_DIFF, QUEUE_HINT, QueueChip, RowCells, RowInput,
-    agent_glyph, header_figures, header_pills, middle_ellipsis, queue_chips, row_cells,
-    visible_columns,
+    agent_glyph, count_label, header_figures, header_pills, middle_ellipsis, queue_chips,
+    row_cells, visible_columns,
 };
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::truncating;
@@ -1859,9 +1859,10 @@ fn column_header(offset: i8, shift: i8, columns: Columns, t: &UiTheme) -> Div {
         })
 }
 
-/// The header's four count pills, which wrap out of sight, a whole pill at a
-/// time, once the day figures are gone.
-fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> Div {
+/// The header's four count pills: the `need you` pill on its own, so the
+/// header keeps it whole, and the box of the other three, which wrap out of
+/// sight a whole pill at a time once the day figures are gone.
+fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> (Div, Div) {
     let marks = [
         glyph(
             SessionStatus::AwaitingInput,
@@ -1892,55 +1893,68 @@ fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> Div 
             t,
         ),
     ];
-    let pills =
-        header_pills(counts)
-            .into_iter()
-            .zip(marks)
-            .enumerate()
-            .map(|(index, (pill, mark))| {
-                let asking = index == 0;
-                let name = format!("dashboard-pill-{}", pill.label.replace(' ', "-"));
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(crate::fonts::ui_px_at(offset, PILL_H))
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(9.0))
-                    .py(px(3.0))
-                    .rounded(px(5.0))
-                    .text_color(gpui::rgb(if asking { t.asking } else { t.text_2 }))
-                    .when(asking, |pill| {
-                        pill.bg(gpui::rgba(t.ask_wash))
-                            .border_1()
-                            .border_color(gpui::rgba(t.ask_border))
-                    })
-                    .when(!asking, |pill| pill.bg(gpui::rgb(t.chip)))
-                    .child(glyph_view(
-                        mark,
-                        GlyphSize::Footer,
-                        &format!("{name}-glyph"),
-                        t,
-                    ))
-                    .child(
-                        div()
-                            .font_weight(crate::fonts::ui_weight_at(shift, FontWeight::SEMIBOLD))
-                            .text_color(gpui::rgb(if asking { t.asking } else { t.text }))
-                            .child(pill.count.to_string()),
-                    )
-                    .child(pill.label)
-                    .driver_id(move || name)
-            });
-    div()
+    let mut pills: Vec<Div> = header_pills(counts)
+        .into_iter()
+        .zip(marks)
+        .enumerate()
+        .map(|(index, (pill, mark))| {
+            let asking = index == 0;
+            let name = format!("dashboard-pill-{}", pill.label.replace(' ', "-"));
+            div()
+                .flex()
+                .flex_none()
+                .h(crate::fonts::ui_px_at(offset, PILL_H))
+                .items_center()
+                .gap(px(6.0))
+                .text_size(crate::fonts::ui_px_at(offset, 12.0))
+                .px(px(9.0))
+                .py(px(3.0))
+                .rounded(px(5.0))
+                .text_color(gpui::rgb(if asking { t.asking } else { t.text_2 }))
+                .when(asking, |pill| {
+                    pill.bg(gpui::rgba(t.ask_wash))
+                        .border_1()
+                        .border_color(gpui::rgba(t.ask_border))
+                })
+                .when(!asking, |pill| pill.bg(gpui::rgb(t.chip)))
+                .child(glyph_view(
+                    mark,
+                    GlyphSize::Footer,
+                    &format!("{name}-glyph"),
+                    t,
+                ))
+                .child(
+                    div()
+                        .font_weight(crate::fonts::ui_weight_at(shift, FontWeight::SEMIBOLD))
+                        .text_color(gpui::rgb(if asking { t.asking } else { t.text }))
+                        .child(pill.count.to_string()),
+                )
+                .child(pill.label)
+                .driver_id(move || name)
+        })
+        .collect();
+    // The `need you` pill gives way only once the box of the other three is
+    // empty: the box's shrink factor dwarfs the pill's, so it takes nearly
+    // every pixel of overflow first.
+    let first = pills
+        .remove(0)
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .overflow_hidden();
+    let others = div()
         .flex()
         .flex_wrap()
+        .flex_shrink(1000.0)
         .h(crate::fonts::ui_px_at(offset, PILL_H))
+        // The header's 14 px gap and the pills' own 4 px: the box starts
+        // 4 px after the `need you` pill.
+        .ml(px(-10.0))
         .min_w(px(0.0))
         .overflow_hidden()
         .gap(px(4.0))
-        .text_size(crate::fonts::ui_px_at(offset, 12.0))
         .driver_id(|| "dashboard-pills".to_owned())
-        .children(pills)
+        .children(pills);
+    (first, others)
 }
 
 /// The title, the count pills and, once known, the day's figures.
@@ -1951,6 +1965,7 @@ fn header_strip(
     figures: Option<HeaderFigures>,
     t: &UiTheme,
 ) -> Div {
+    let (need_you, pills) = count_pills(offset, shift, counts, t);
     div()
         .flex()
         .flex_none()
@@ -1969,7 +1984,8 @@ fn header_strip(
                 .font_weight(crate::fonts::ui_weight_at(shift, FontWeight::SEMIBOLD))
                 .child("Dashboard"),
         )
-        .child(count_pills(offset, shift, counts, t))
+        .child(need_you)
+        .child(pills)
         .child(
             // Grows from nothing, so the figures get only the room the pills
             // and the view toggle leave, and the pills shrink only once the
@@ -2040,9 +2056,19 @@ fn figures_view(offset: i8, shift: i8, figures: HeaderFigures, t: &UiTheme) -> D
             t,
         )))
         .child(figure(shift, figures.tokens, "tokens", t))
-        .child(figure(shift, figures.commits.to_string(), "commits", t))
+        .child(figure(
+            shift,
+            figures.commits.to_string(),
+            count_label(figures.commits, "commit", "commits"),
+            t,
+        ))
         .when_some(figures.issues_done, |strip, done| {
-            strip.child(figure(shift, done.to_string(), "issues Done", t))
+            strip.child(figure(
+                shift,
+                done.to_string(),
+                count_label(done, "issue Done", "issues Done"),
+                t,
+            ))
         })
         .children(releases)
         .when_some(figures.synced, |strip, synced| {

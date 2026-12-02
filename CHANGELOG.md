@@ -14,6 +14,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Changed
 
 - The shown tab's line along its top is split into its sessions' colours, matching the tab's stripe in the sidebar.
+- The Dashboard header says "1 commit" and "1 issue Done" for one, and in a narrow window keeps the "need you" count and the view switch visible.
 
 ## v0.20.4-alpha
 

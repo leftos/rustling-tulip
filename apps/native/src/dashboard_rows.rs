@@ -1025,6 +1025,11 @@ pub(crate) fn header_pills(counts: HeaderCounts) -> [HeaderPill; 4] {
     ]
 }
 
+/// The word after a day figure's count: `one` for exactly one of them.
+pub(crate) fn count_label(n: u32, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
+}
+
 /// One chip of the queue strip: a session waiting on the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueChip {
@@ -2313,6 +2318,16 @@ mod tests {
             pills.map(|pill| (pill.label, pill.count)),
             [("need you", 2), ("working", 3), ("idle", 1), ("done", 4)]
         );
+    }
+
+    #[test]
+    fn count_label_is_singular_only_for_one() {
+        assert_eq!(count_label(0, "commit", "commits"), "commits");
+        assert_eq!(count_label(1, "commit", "commits"), "commit");
+        assert_eq!(count_label(2, "commit", "commits"), "commits");
+        assert_eq!(count_label(0, "issue Done", "issues Done"), "issues Done");
+        assert_eq!(count_label(1, "issue Done", "issues Done"), "issue Done");
+        assert_eq!(count_label(2, "issue Done", "issues Done"), "issues Done");
     }
 
     #[test]
