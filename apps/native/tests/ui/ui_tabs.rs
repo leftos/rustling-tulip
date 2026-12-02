@@ -257,7 +257,58 @@ fn stop_sessions_stops_each_live_session_once_then_closes(cx: &mut TestAppContex
         .into_iter()
         .map(|(_, message)| message)
         .collect();
-    assert_eq!(messages, ["Closed tab \"t1\" and stopped 2 sessions"]);
+    assert_eq!(messages, ["Closed tab \"t1\" and closed 2 sessions"]);
+}
+
+#[gpui::test]
+fn undo_of_a_stop_close_brings_the_tab_back_with_its_pane_empty(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = Fixture::single(session("s1").build());
+    fixture.tabs.push(tab("t2", &pane("p2", None)));
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.sent();
+    h.click_on("tab-close-t1");
+    press_tab_close(&mut h, "tab-close-stop");
+    assert_eq!(closes_and_stops(&h.sent()), ["stop s1", "close t1"]);
+
+    let (id, message) = undo_entries(&mut h)
+        .first()
+        .cloned()
+        .expect("a stop close keeps its undo, the card that draws the toast");
+    assert_eq!(message, "Closed tab \"t1\" and closed 1 session");
+
+    h.send(DaemonMessage::SessionRemoved {
+        session_id: "s1".to_owned(),
+    });
+    h.send(DaemonMessage::TabRemoved {
+        tab_id: "t1".to_owned(),
+    });
+    h.sent();
+    h.click_on(&format!("undo-action-{id}"));
+    let restored = h
+        .sent()
+        .into_iter()
+        .find_map(|msg| match msg {
+            ClientMessage::RestoreTab { tab, index } if tab.id == "t1" && index == 0 => Some(tab),
+            _ => None,
+        })
+        .expect("the tab comes back at its index");
+    assert_eq!(
+        restored.grid(),
+        Some(&pane("p1", None)),
+        "the pane of the discarded session comes back empty"
+    );
+
+    h.send(DaemonMessage::TabUpdated { tab: restored });
+    assert_eq!(
+        active_tab(&mut h).as_deref(),
+        Some("t1"),
+        "the tab shows again"
+    );
+    assert!(
+        h.in_model("empty-pane-shell-p1"),
+        "the pane that held the session draws as empty"
+    );
 }
 
 #[gpui::test]
@@ -493,7 +544,7 @@ fn stop_after_a_session_ends_stops_only_the_live_ones(cx: &mut TestAppContext) {
         .into_iter()
         .map(|(_, message)| message)
         .collect();
-    assert_eq!(messages, ["Closed tab \"t1\" and stopped 1 session"]);
+    assert_eq!(messages, ["Closed tab \"t1\" and closed 1 session"]);
 }
 
 #[gpui::test]

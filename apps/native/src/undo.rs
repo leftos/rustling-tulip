@@ -29,12 +29,12 @@ pub fn closed_tab_message(name: &str) -> String {
 }
 
 /// What the shelf says of a closed tab named `name` whose `stopped` live
-/// sessions its close stopped. Undo puts the layout back, its panes on the
-/// stopped sessions.
+/// sessions its close stopped and discarded. Undo puts the layout back, its
+/// panes of the discarded sessions empty.
 #[must_use]
 pub fn stopped_tab_message(name: &str, stopped: usize) -> String {
     let sessions = if stopped == 1 { "session" } else { "sessions" };
-    format!("Closed tab \"{name}\" and stopped {stopped} {sessions}")
+    format!("Closed tab \"{name}\" and closed {stopped} {sessions}")
 }
 
 /// What the shelf says of a closed pane whose session shows as `label`.
@@ -323,11 +323,11 @@ mod tests {
     fn stopped_tab_message_counts_the_stopped_sessions() {
         assert_eq!(
             stopped_tab_message("work", 1),
-            "Closed tab \"work\" and stopped 1 session"
+            "Closed tab \"work\" and closed 1 session"
         );
         assert_eq!(
             stopped_tab_message("work", 3),
-            "Closed tab \"work\" and stopped 3 sessions"
+            "Closed tab \"work\" and closed 3 sessions"
         );
     }
 

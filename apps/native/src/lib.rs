@@ -3787,9 +3787,11 @@ impl RootView {
         }
     }
 
-    /// Forgets how each pane no tab holds draws its transcript.
+    /// Forgets how each pane neither an open tab nor an undo entry holds
+    /// draws its transcript: a tab an undo entry can put back keeps the
+    /// choices of its panes.
     fn drop_closed_transcript_views(&mut self) {
-        let open: HashSet<String> = self
+        let mut open: HashSet<String> = self
             .tabs
             .tabs()
             .iter()
@@ -3797,6 +3799,15 @@ impl RootView {
             .flat_map(tabs::collect_panes)
             .map(|pane| pane.id.to_owned())
             .collect();
+        let undo_panes: HashSet<String> = self
+            .undo_entries()
+            .iter()
+            .flat_map(|entry| &entry.snapshots)
+            .filter_map(|snapshot| snapshot.tab.grid())
+            .flat_map(tabs::collect_panes)
+            .map(|pane| pane.id.to_owned())
+            .collect();
+        open.extend(undo_panes);
         self.sidebar
             .retain_transcript_views(|pane_id| open.contains(pane_id));
     }

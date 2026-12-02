@@ -164,9 +164,9 @@ impl RootView {
         self.close_by_scope(dialog, Some(dialog.count()), cx);
     }
 
-    /// Closes `dialog`'s tab, its undo entry telling of the `stopped`
-    /// sessions, or every other tab, with no undo as Close other tabs has
-    /// none.
+    /// Closes `dialog`'s tab, its undo entry naming the `stopped` sessions
+    /// its close stopped and discarded, or every other tab, with no undo as
+    /// Close other tabs has none.
     fn close_by_scope(
         &mut self,
         dialog: &TabClose,

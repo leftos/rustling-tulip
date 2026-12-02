@@ -24,21 +24,24 @@ use support::{
     follow_subagent_pane, pane, repo, saved_ui, seed_ui, session, show_log, split, subagent, tab,
 };
 
+/// Tab `t1`: session `s1` in `p1` and a pane `f2` following run `r1`,
+/// split at `ratio`.
+fn t1_grid(ratio: f32) -> GridNode {
+    GridNode::Split {
+        direction: SplitDirection::Horizontal,
+        ratio,
+        first: Box::new(pane("p1", Some("s1"))),
+        second: Box::new(follow_pane("f2", "r1")),
+    }
+}
+
 /// Repo `r1`; tab `t1`: session `s1` in `p1` and a pane `f2` following run
 /// `r1`, split at `ratio`.
 fn fixture_at(ratio: f32) -> Fixture {
     Fixture {
         repos: vec![repo("r1", "C:/r1")],
         sessions: vec![session("s1").in_repo("r1").build()],
-        tabs: vec![tab(
-            "t1",
-            &GridNode::Split {
-                direction: SplitDirection::Horizontal,
-                ratio,
-                first: Box::new(pane("p1", Some("s1"))),
-                second: Box::new(follow_pane("f2", "r1")),
-            },
-        )],
+        tabs: vec![tab("t1", &t1_grid(ratio))],
         ..Fixture::default()
     }
 }
@@ -800,4 +803,47 @@ fn a_closed_panes_choice_is_dropped_at_the_next_save(cx: &mut TestAppContext) {
     h.click_on("sidebar-view-tabs");
 
     assert_eq!(saved_views(&dir), json!({}), "f2 is in no tab");
+}
+
+#[gpui::test]
+fn a_closed_tabs_follow_choice_survives_its_undo(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = held(cx, &dir, vec![tool("t1", "ls", Some("a.rs"))]);
+    h.send(DaemonMessage::TabUpdated {
+        tab: tab("t2", &pane("p9", None)),
+    });
+    h.click_on("tab-t1");
+    show_log(&mut h, "f2");
+    assert_eq!(saved_views(&dir), json!({ "f2": "log" }));
+    // A stopped session leaves the close no dialog: its first click arms
+    // and its second closes.
+    h.send(DaemonMessage::SessionUpdated {
+        session: session("s1").status("stopped").build(),
+        request_id: None,
+    });
+    h.click_on("tab-close-t1");
+    h.click_on("tab-close-t1");
+
+    let id = h
+        .root(|root, _| root.undo_entries().first().map(|entry| entry.id))
+        .expect("the close offers an undo");
+    h.send(DaemonMessage::TabRemoved {
+        tab_id: "t1".to_owned(),
+    });
+    h.click_on("sidebar-view-tabs");
+    assert_eq!(
+        saved_views(&dir),
+        json!({ "f2": "log" }),
+        "an undo entry still holds the tab, so f2's choice stays"
+    );
+
+    h.click_on(&format!("undo-action-{id}"));
+    h.send(DaemonMessage::TabUpdated {
+        tab: tab("t1", &t1_grid(0.5)),
+    });
+    assert_eq!(
+        f2_view(&mut h),
+        TranscriptView::Log,
+        "the follow pane comes back drawing its Log"
+    );
 }
