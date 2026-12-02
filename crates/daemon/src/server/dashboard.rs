@@ -1518,7 +1518,8 @@ mod tests {
         assert!(written.contains("RT-5"), "{written}");
 
         add_session_on_branch(&hub, &script, "s2", "conv2", "rt-6-y");
-        cache_done_issue(&hub, &fake, "RT-6", after).await;
+        let after_rt6 = Utc::now() + chrono::TimeDelta::seconds(1);
+        cache_done_issue(&hub, &fake, "RT-6", after_rt6).await;
         hub.dashboard.tick(Utc::now()).await;
         let written = std::fs::read_to_string(&path).expect("the ledger reads");
         assert!(
