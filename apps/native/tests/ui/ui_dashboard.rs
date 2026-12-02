@@ -1025,6 +1025,89 @@ fn drawer_naming_rt_444<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harnes
     h
 }
 
+#[gpui::test]
+fn a_drawer_with_linear_off_shows_no_linear_notice(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = drawer_naming_rt_444(cx, &dir);
+    h.send(DaemonMessage::LinearStatus {
+        enabled: false,
+        key: protocol::LinearKeyState::Stored,
+        workspace_name: Some("acme".to_owned()),
+        team_keys: vec!["RT".to_owned()],
+        last_error: None,
+        key_saved: true,
+    });
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+
+    let linear = drawer(&mut h, "w1").expect("the drawer is open").linear;
+    assert_eq!(
+        linear.notice, None,
+        "Linear off says nothing about Linear, as a title chip shows none"
+    );
+    assert_eq!(linear.key, None, "and it draws no issue line");
+    assert!(
+        !drawn(&mut h, "dashboard-drawer-w1-linear-none"),
+        "not even a 'No Linear issue' line"
+    );
+    assert_eq!(
+        linear.worktrees,
+        vec!["D:/src/r1.wt/rt-444-settings-height"],
+        "the column keeps its worktrees"
+    );
+    assert_eq!(linear.tokens, "Tokens 3.1M", "and its tokens");
+    assert!(!drawn(&mut h, "dashboard-drawer-w1-linear-notice"));
+    assert!(!drawn(&mut h, "dashboard-drawer-w1-open-issue"));
+}
+
+#[gpui::test]
+fn a_drawer_on_a_host_without_linear_links_shows_no_issue_lines(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(facts_message(vec![
+        facts("w1").issue("RT-444").tokens_in(3_100_000).build(),
+    ]));
+    let request_id = open_drawer(&mut h, "w1");
+    h.send(started_detail_reply("w1", &request_id));
+
+    let linear = drawer(&mut h, "w1").expect("the drawer is open").linear;
+    assert_eq!(
+        linear.notice, None,
+        "a host offering no Linear links says nothing"
+    );
+    assert_eq!(linear.key, None, "and it draws no issue line");
+    assert!(
+        !drawn(&mut h, "dashboard-drawer-w1-linear-none"),
+        "not even a 'No Linear issue' line"
+    );
+    assert!(
+        drawn(&mut h, "dashboard-drawer-w1-linear"),
+        "the column stays"
+    );
+    assert_eq!(linear.tokens, "Tokens 3.1M", "with its tokens");
+}
+
+#[gpui::test]
+fn a_drawer_before_its_hosts_linear_context_arrives_says_connecting(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    h.reconnect_with_features(&[protocol::FEATURE_LINEAR_LINKS]);
+    show_dashboard(&mut h);
+    h.send(facts_message(vec![facts("w1").issue("RT-444").build()]));
+    open_drawer(&mut h, "w1");
+
+    let linear = drawer(&mut h, "w1").expect("the drawer is open").linear;
+    assert_eq!(
+        linear.notice.as_deref(),
+        Some("Connecting to Linear on this host."),
+        "a host offering Linear links whose context has not arrived"
+    );
+    assert_eq!(linear.key.as_deref(), Some("RT-444"), "the key still shows");
+    assert_eq!(linear.open_url, None, "and no address to open yet");
+    assert!(drawn(&mut h, "dashboard-drawer-w1-linear-notice"));
+}
+
 /// The daemon's `SessionDetail` for `id`, answering `request_id`: a session
 /// that started 5 minutes ago in one worktree.
 fn started_detail_reply(id: &str, request_id: &str) -> DaemonMessage {
@@ -1221,6 +1304,11 @@ fn a_session_without_an_issue_has_no_open_button(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("s1")]));
     show_dashboard(&mut h);
+    h.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured: true,
+    });
     h.send(facts_message(vec![facts("s1").tokens_in(842_000).build()]));
     let request_id = open_drawer(&mut h, "s1");
     h.send(started_detail_reply("s1", &request_id));

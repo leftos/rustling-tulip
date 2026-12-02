@@ -19,6 +19,8 @@ pub(crate) const NO_KEY: &str =
     "Add a Linear API key in Settings › Linear to see this issue's details.";
 /// The loading notice.
 pub(crate) const LOADING: &str = "Fetching from Linear";
+/// The notice of a host whose Linear context has not arrived yet.
+pub(crate) const CONNECTING: &str = "Connecting to Linear on this host.";
 /// What the card's button says, and what it does.
 pub(crate) const OPEN_IN_LINEAR: &str = "Open in Linear";
 /// The foot of a session title chip's card: a plain click on the chip
@@ -49,6 +51,12 @@ impl LinearCache {
     /// `host`'s `LinearContext` said whether it has a key configured.
     pub(crate) fn set_key_configured(&mut self, host: &HostKey, configured: bool) {
         self.hosts.entry(host.clone()).or_default().key_configured = configured;
+    }
+
+    /// Whether `host`'s daemon says it has a Linear key; `None` before its
+    /// context arrived.
+    pub(crate) fn key_configured(&self, host: &HostKey) -> Option<bool> {
+        self.hosts.get(host).map(|entry| entry.key_configured)
     }
 
     /// `host`'s daemon sent `issues`: each replaces the copy of the same
@@ -232,8 +240,12 @@ pub(crate) struct CardState {
 /// The one-line notice a card carries when it cannot show a fresh copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Notice {
-    /// The host has no Linear key.
+    /// The host reports no Linear key, with Linear on and its context
+    /// arrived: a host whose Linear is off never reaches it, its daemon
+    /// sending an emptied context instead.
     NoKey,
+    /// The host offers Linear links and its context has not arrived yet.
+    Connecting,
     /// The issue was asked for and its answer has not come.
     Loading,
     /// The answer came without the issue.
@@ -247,6 +259,7 @@ impl Notice {
     pub(crate) fn text(&self, identifier: &str) -> String {
         match self {
             Self::NoKey => NO_KEY.to_owned(),
+            Self::Connecting => CONNECTING.to_owned(),
             Self::Loading => LOADING.to_owned(),
             Self::NotFound => format!("Linear has no issue {identifier}."),
             Self::Unreachable(age) => format!("Couldn't reach Linear · as of {age} ago"),
@@ -268,6 +281,13 @@ impl Card {
     /// The line at the card's foot, the Ctrl tip's.
     pub(crate) fn foot() -> &'static str {
         tip_text(LinkKind::Issue)
+    }
+
+    /// The card with its notice replaced by [`Notice::Connecting`]: the
+    /// drawer shows it before its host's Linear context arrives.
+    pub(crate) fn connecting(mut self) -> Self {
+        self.notice = Some(Notice::Connecting);
+        self
     }
 
     /// The card's text, top to bottom: the identifier, priority, state,

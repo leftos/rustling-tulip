@@ -21,8 +21,8 @@ use crate::connection::Connection;
 use crate::dashboard::{self, GroupKind};
 use crate::dashboard_facts::HeldTracks;
 use crate::dashboard_rows::{
-    ContextLabel, DrawerCells, DrawerDetail, context_label, diff_target, drawer_cells,
-    drawer_linear,
+    ContextLabel, DrawerCells, DrawerDetail, DrawerLinearState, context_label, diff_target,
+    drawer_cells, drawer_linear, drawer_linear_state,
 };
 use crate::diff_tab::PENDING_ACTIVATE_TTL;
 use crate::linear_card::Card;
@@ -363,11 +363,17 @@ impl RootView {
         } else {
             self.drawer_facts(&key).or(drawer.facts.as_ref())
         };
+        let state = self.drawer_state(&key.0);
         let card = facts
             .and_then(|facts| facts.issue.as_deref())
-            .map(|issue| self.drawer_card(&key.0, issue, now));
+            .and_then(|issue| self.drawer_linear_card(&key.0, issue, state, now));
+        let mut linear = drawer_linear(card.as_ref(), facts, drawer.detail.as_ref(), now);
+        linear.issue_hidden = matches!(
+            state,
+            DrawerLinearState::Off | DrawerLinearState::Unsupported
+        );
         Some(DrawerCells {
-            linear: drawer_linear(card.as_ref(), facts, drawer.detail.as_ref(), now),
+            linear,
             ..drawer_cells(
                 session_id,
                 drawer.detail.as_ref(),
@@ -381,6 +387,42 @@ impl RootView {
     /// The facts `key`'s host holds for its session now.
     fn drawer_facts(&self, key: &(HostKey, String)) -> Option<&SessionFacts> {
         self.dashboard_facts.store(&key.0)?.facts().get(&key.1)
+    }
+
+    /// What the drawer's Linear column may show for `host` now: its
+    /// switch, its context's arrival and key, and whether it lists Linear
+    /// links.
+    fn drawer_state(&self, host: &HostKey) -> DrawerLinearState {
+        let key = self
+            .linear_contexts
+            .contains_key(host)
+            .then(|| self.linear_issues.key_configured(host).unwrap_or_default());
+        drawer_linear_state(
+            self.linear_enabled(host),
+            key,
+            self.conn_of(host)
+                .is_some_and(|conn| conn.supports(protocol::FEATURE_LINEAR_LINKS)),
+        )
+    }
+
+    /// The card the Linear column shows on `host` for `issue` in `state`:
+    /// the host's card, a connecting one before its context arrives, and
+    /// none with Linear off or a host that offers no Linear links, as
+    /// neither draws a title chip.
+    fn drawer_linear_card(
+        &self,
+        host: &HostKey,
+        issue: &str,
+        state: DrawerLinearState,
+        now: DateTime<Utc>,
+    ) -> Option<Card> {
+        match state {
+            DrawerLinearState::Off | DrawerLinearState::Unsupported => None,
+            DrawerLinearState::Connecting => Some(self.drawer_card(host, issue, now).connecting()),
+            DrawerLinearState::Ready | DrawerLinearState::NoKey => {
+                Some(self.drawer_card(host, issue, now))
+            }
+        }
     }
 
     /// `host`'s card for `issue` at `now`, opening the address built

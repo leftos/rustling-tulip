@@ -692,9 +692,13 @@ fn drawer_linear_column(name: &str, linear: &DrawerLinear, path_chars: usize, cx
 /// The Linear column's issue lines: `{KEY} · {state}` (`-linear-issue`),
 /// the state in its colour, the title on at most two lines
 /// (`-linear-title`), `{project} · {releases}` (`-linear-project`) and the
-/// no-key notice (`-linear-notice`), each only when known; a session that
-/// names no issue reads `No Linear issue` (`-linear-none`).
+/// notice (`-linear-notice`), each only when known; a session that names
+/// no issue reads `No Linear issue` (`-linear-none`), and a host whose
+/// Linear is not shown draws none of them.
 fn drawer_issue_lines(name: &str, linear: &DrawerLinear, t: &UiTheme) -> Vec<AnyElement> {
+    if linear.issue_hidden {
+        return Vec::new();
+    }
     let Some(key) = linear.key.clone() else {
         let id = format!("{name}-linear-none");
         return vec![
@@ -2190,4 +2194,27 @@ fn queue_strip(chips: &[QueueChip], cx: &mut Context<RootView>) -> Div {
                 .text_color(gpui::rgb(t.subtle))
                 .child(QUEUE_HINT),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_linear_column_draws_no_issue_line() {
+        let hidden = DrawerLinear {
+            issue_hidden: true,
+            ..DrawerLinear::default()
+        };
+        assert!(
+            drawer_issue_lines("d", &hidden, &UiTheme::CONTRAST).is_empty(),
+            "Linear off or a host without links: no issue line at all"
+        );
+    }
+
+    #[test]
+    fn a_shown_linear_column_without_an_issue_says_no_linear_issue() {
+        let lines = drawer_issue_lines("d", &DrawerLinear::default(), &UiTheme::CONTRAST);
+        assert_eq!(lines.len(), 1, "the 'No Linear issue' line alone");
+    }
 }

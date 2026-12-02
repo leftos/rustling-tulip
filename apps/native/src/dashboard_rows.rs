@@ -1217,6 +1217,9 @@ pub struct DrawerCells {
 /// it, then the session's worktrees, tokens and start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DrawerLinear {
+    /// The column draws no issue lines at all: Linear is off on the host,
+    /// or it offers no Linear links.
+    pub issue_hidden: bool,
     /// The session's issue key; `None` when it names none, when the column
     /// reads `No Linear issue` and the drawer offers no `Open {key}`.
     pub key: Option<String>,
@@ -1229,7 +1232,8 @@ pub struct DrawerLinear {
     /// `{project} · {releases}`, each part left out when the copy has
     /// none; `None` when it has neither.
     pub project: Option<String>,
-    /// The Linear card's no-key notice, on a host with no Linear key.
+    /// The Linear column's notice: no key on the host, or its context not
+    /// arrived yet.
     pub notice: Option<String>,
     /// The address `Open {key}` opens: the copy's own, else the one the
     /// key was looked up with; `None` when neither is an http(s) address.
@@ -1286,11 +1290,47 @@ pub(crate) fn drawer_cells(
     }
 }
 
+/// What a host's Linear state lets the drawer's Linear column show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DrawerLinearState {
+    /// Linear is on, the host's context arrived and it has a key: the
+    /// issue's card.
+    Ready,
+    /// Linear is on and the context arrived, but the host reports no key.
+    NoKey,
+    /// Linear is off on the host: no Linear details, as its title chips
+    /// show none.
+    Off,
+    /// The host offers Linear links and its context has not arrived yet.
+    Connecting,
+    /// The host does not offer Linear links.
+    Unsupported,
+}
+
+/// The drawer's Linear state on a host that has Linear `enabled`, whose
+/// `context_key` is whether its context arrived and says it has a key
+/// (`None` when it has not arrived), and that `offers_links` whether it
+/// lists `linear_links`.
+pub(crate) fn drawer_linear_state(
+    enabled: bool,
+    context_key: Option<bool>,
+    offers_links: bool,
+) -> DrawerLinearState {
+    match (enabled, context_key, offers_links) {
+        (false, _, _) => DrawerLinearState::Off,
+        (true, Some(true), _) => DrawerLinearState::Ready,
+        (true, Some(false), _) => DrawerLinearState::NoKey,
+        (true, None, true) => DrawerLinearState::Connecting,
+        (true, None, false) => DrawerLinearState::Unsupported,
+    }
+}
+
 /// The drawer's Linear column at `now`: the issue from `card`, the
 /// host's card for the session's issue (`None` when it names none), the
 /// tokens from `facts` and the worktrees and start from `detail`. Only a
 /// card made from a copy fills the state, title and project; a card with
-/// no key keeps its notice.
+/// no key, or one built before the host's context arrived, keeps its
+/// notice.
 pub(crate) fn drawer_linear(
     card: Option<&Card>,
     facts: Option<&SessionFacts>,
@@ -1316,7 +1356,7 @@ pub(crate) fn drawer_linear(
     column.notice = card
         .notice
         .as_ref()
-        .filter(|notice| matches!(notice, Notice::NoKey))
+        .filter(|notice| matches!(notice, Notice::NoKey | Notice::Connecting))
         .map(|notice| notice.text(&card.identifier));
     if card.title.is_none() {
         return column;
@@ -3030,6 +3070,77 @@ mod tests {
         assert_eq!(column.notice.as_deref(), Some(crate::linear_card::NO_KEY));
         assert_eq!(column.title, None, "a host with no key shows no copy");
         assert_eq!(column.open_label().as_deref(), Some("Open RT-444"));
+    }
+
+    #[test]
+    fn a_host_with_linear_off_draws_no_linear_details() {
+        assert_eq!(
+            drawer_linear_state(false, Some(false), true),
+            DrawerLinearState::Off,
+            "a key saved on the host does not matter: its daemon emptied the context"
+        );
+        assert_eq!(
+            drawer_linear_state(false, None, true),
+            DrawerLinearState::Off,
+            "off before its context arrived"
+        );
+    }
+
+    #[test]
+    fn a_host_whose_context_has_not_arrived_is_connecting() {
+        assert_eq!(
+            drawer_linear_state(true, None, true),
+            DrawerLinearState::Connecting,
+            "Linear links offered, the context still to come"
+        );
+    }
+
+    #[test]
+    fn a_host_without_linear_links_draws_nothing() {
+        assert_eq!(
+            drawer_linear_state(true, None, false),
+            DrawerLinearState::Unsupported
+        );
+    }
+
+    #[test]
+    fn a_host_that_reports_no_key_shows_the_no_key_notice() {
+        assert_eq!(
+            drawer_linear_state(true, Some(false), true),
+            DrawerLinearState::NoKey
+        );
+    }
+
+    #[test]
+    fn a_host_with_a_key_is_ready() {
+        assert_eq!(
+            drawer_linear_state(true, Some(true), true),
+            DrawerLinearState::Ready
+        );
+        assert_eq!(
+            drawer_linear_state(true, Some(true), false),
+            DrawerLinearState::Ready,
+            "an arrived context wins over a connection listing no links"
+        );
+    }
+
+    #[test]
+    fn a_connecting_card_keeps_a_connecting_notice() {
+        let lookup = crate::linear_card::Lookup {
+            identifier: "RT-444",
+            web_url: "",
+            key_configured: false,
+            in_flight: false,
+        };
+        let card = crate::linear_card::card(None, &lookup, at(60)).connecting();
+        let column = drawer_linear(Some(&card), None, None, at(60));
+        assert_eq!(
+            column.notice.as_deref(),
+            Some(crate::linear_card::CONNECTING)
+        );
+        assert_eq!(column.key.as_deref(), Some("RT-444"), "the key shows");
+        assert_eq!(column.title, None, "no copy yet");
+        assert_eq!(column.open_label(), None, "no address to open yet");
     }
 
     #[test]
