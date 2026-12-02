@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- A sidebar tab header holding many sessions keeps every colour slice visible instead of letting the gaps between them fill the stripe.
+
 ## v0.20.4-alpha
 
 ### Changed

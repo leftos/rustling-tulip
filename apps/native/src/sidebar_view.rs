@@ -80,6 +80,10 @@ const LEAF_INSET: f32 = 8.0;
 const HEADER_STRIPE_INSET_Y: f32 = 3.0;
 /// The gap between a tab header's stripe slices.
 const STRIPE_SLICE_GAP: f32 = 2.0;
+/// The shortest a tab header's stripe slice may draw beside that gap.
+const STRIPE_SLICE_MIN_WITH_GAP: f32 = 3.0;
+/// The shortest a tab header's stripe slice may draw with no gap.
+const STRIPE_SLICE_MIN: f32 = 2.0;
 /// A Compact leaf's one line, in a pane that resizes.
 const COMPACT_LEAF_HEIGHT: f32 = 26.0;
 /// The subline's and chip row's indent under the label, past the glyph.
@@ -1656,14 +1660,17 @@ fn container_rows(
         .title_chips
         .container_chip(container.kind, &container.host, &container.name);
     let marks = RowMarks { focused, hovered };
-    let row = draggable_row(
-        container_row(container, issue.as_ref(), marks, ctx.chrome, cx)
-            .children(container_stripe(container, ctx, &t)),
-        payload,
-        &header,
-        &container.name,
-        cx,
-    );
+    let stripe_height = row_height(crate::fonts::ui_text_size(cx), container.summary.is_some())
+        - px(2.0 * HEADER_STRIPE_INSET_Y);
+    let row =
+        draggable_row(
+            container_row(container, issue.as_ref(), marks, ctx.chrome, cx)
+                .children(container_stripe(container, ctx, &t, stripe_height)),
+            payload,
+            &header,
+            &container.name,
+            cx,
+        );
     let dim = ctx.dimmed.containers.contains(&container.key);
     let mut rows = vec![dimmed(row, dim).into_any_element()];
     if !container.collapsed {
@@ -2927,11 +2934,43 @@ fn row_height(offset: i8, two_line: bool) -> Pixels {
     px(base + lines * f32::from(offset))
 }
 
-/// A header's stripe at its left edge: a repo or workspace's in its
-/// [`LeafRows::container_accents`] entry, a tab's sliced into one equal slice
-/// per top-level session ([`tab_slices`]). `None` for every other header
+/// A tab header's stripe `count` slices tall `height` px draw: how many
+/// slices show, and the gap between them. The gap stays [`STRIPE_SLICE_GAP`]
+/// while every slice stays at least [`STRIPE_SLICE_MIN_WITH_GAP`] tall; past
+/// that the slices are gapless while they stay at least [`STRIPE_SLICE_MIN`];
+/// past that only the first `floor(height / 2)` show, still with no gap.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a slice count far below f32's exact range and a small non-negative px height"
+)]
+fn stripe_layout(count: usize, height: f32) -> (usize, f32) {
+    if count == 0 {
+        return (0, STRIPE_SLICE_GAP);
+    }
+    let slices = count as f32;
+    let gapped = (height - STRIPE_SLICE_GAP * (slices - 1.0)) / slices;
+    if gapped >= STRIPE_SLICE_MIN_WITH_GAP {
+        return (count, STRIPE_SLICE_GAP);
+    }
+    if height / slices >= STRIPE_SLICE_MIN {
+        return (count, 0.0);
+    }
+    ((height / STRIPE_SLICE_MIN).floor().max(0.0) as usize, 0.0)
+}
+
+/// A header's stripe at its left edge, `height` px tall: a repo or
+/// workspace's in its [`LeafRows::container_accents`] entry, a tab's sliced
+/// into one equal slice per top-level session ([`tab_slices`]), drawing the
+/// slices and gap [`stripe_layout`] keeps. `None` for every other header
 /// and for a tab with no session.
-fn container_stripe(container: &Container, ctx: &LeafRows<'_>, t: &UiTheme) -> Option<Div> {
+fn container_stripe(
+    container: &Container,
+    ctx: &LeafRows<'_>,
+    t: &UiTheme,
+    height: Pixels,
+) -> Option<Div> {
     let slices = match container.kind {
         ContainerKind::Tab => tab_slices(&container.leaves, &ctx.accents, t.accent),
         ContainerKind::Repo | ContainerKind::Workspace => ctx
@@ -2948,6 +2987,7 @@ fn container_stripe(container: &Container, ctx: &LeafRows<'_>, t: &UiTheme) -> O
     if slices.is_empty() {
         return None;
     }
+    let (shown, gap) = stripe_layout(slices.len(), height / px(1.0));
     Some(
         div()
             .absolute()
@@ -2957,10 +2997,11 @@ fn container_stripe(container: &Container, ctx: &LeafRows<'_>, t: &UiTheme) -> O
             .w(px(ACCENT_STRIPE_WIDTH))
             .flex()
             .flex_col()
-            .gap(px(STRIPE_SLICE_GAP))
+            .gap(px(gap))
             .children(
                 slices
                     .into_iter()
+                    .take(shown)
                     .map(|accent| div().flex_1().rounded(px(2.0)).bg(gpui::rgb(accent))),
             ),
     )
@@ -3000,25 +3041,40 @@ fn container_row(
     chrome: SidebarChrome,
     cx: &mut Context<RootView>,
 ) -> Stateful<Div> {
-    let RowMarks { focused, hovered } = marks;
-    let t = theme(cx);
     let desktop = chrome == SidebarChrome::Desktop;
-    let key = container.key.clone();
-    let hover_key = key.clone();
-    let click_key = key.clone();
-    let click_id = container.id.clone();
-    let click_host = container.host.clone();
-    let name = format!("container-{}", container.key);
-    let container_menu = MenuContainer::of(container).filter(|_| desktop);
-    let launchable = desktop
+    let two_line = container.summary.is_some();
+    let row = container_frame(container, two_line, marks, cx);
+    let row = container_body(row, container, issue, cx);
+    let row = row.when(
+        container_launchable(container, desktop) && (marks.hovered || marks.focused),
+        |row| row.child(container_launch(container, two_line, cx)),
+    );
+    container_handlers(row, container, desktop, cx)
+}
+
+/// Whether container row `container` replays its last launch: a repo or
+/// workspace row in the desktop's panel.
+fn container_launchable(container: &Container, desktop: bool) -> bool {
+    desktop
         && matches!(
             container.kind,
             ContainerKind::Repo | ContainerKind::Workspace
-        );
-    let workspace = container.kind == ContainerKind::Workspace;
-    let summary = container.summary.clone();
-    let two_line = summary.is_some();
-    let row = div()
+        )
+}
+
+/// Container row `container`'s frame: its identity, height, padding and
+/// hover fill, and the focus ring and marker while `marks` says it is
+/// focused.
+fn container_frame(
+    container: &Container,
+    two_line: bool,
+    marks: RowMarks,
+    cx: &mut Context<RootView>,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    let key = container.key.clone();
+    let name = format!("container-{}", container.key);
+    div()
         .id(SharedString::from(name.clone()))
         .driver_id(|| name)
         .relative()
@@ -3030,44 +3086,72 @@ fn container_row(
         .pr(px(8.0))
         .cursor_pointer()
         .hover(move |style| style.bg(gpui::rgb(t.hover_bg)))
-        .when(focused, |row| {
+        .when(marks.focused, |row| {
             row.child(container_focus_ring(container, &theme(cx)))
                 .child(focused_row_marker(key.clone(), cx))
-        });
-    let row = if summary.is_some() {
+        })
+}
+
+/// Container row `container`'s body after its frame `row`: with a launch
+/// summary, its chevron, icon and summary lines; else its head and parts.
+/// `issue` is the row's Linear chip.
+fn container_body(
+    row: Stateful<Div>,
+    container: &Container,
+    issue: Option<&TitleChip>,
+    cx: &mut Context<RootView>,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    let row = if container.summary.is_some() {
         row.items_start().pt(px(5.0))
     } else {
         row.items_center()
     };
-    let row = if let Some(summary) = summary.as_deref() {
-        let row = row.child(div().mt(px(2.0)).child(chevron(container, &t)));
-        let row = if let Some(icon) = container_icon(container, &t) {
-            row.child(div().mt(px(2.0)).child(icon))
-        } else {
-            row
-        };
-        row.child(container_lines(
-            crate::fonts::ui_text_size(cx),
-            crate::fonts::ui_weight_shift(cx),
-            container,
-            summary,
-            &t,
-        ))
-    } else {
+    let Some(summary) = container.summary.as_deref() else {
         let head = container_head(container, issue, cx);
-        row.child(chevron(container, &t)).children(container_parts(
+        return row.child(chevron(container, &t)).children(container_parts(
             crate::fonts::ui_text_size(cx),
             crate::fonts::ui_weight_shift(cx),
             container,
             head,
             &t,
-        ))
+        ));
     };
-    let row = row.when(launchable && (hovered || focused), |row| {
-        row.child(container_launch(container, two_line, cx))
-    });
+    let row = row.child(div().mt(px(2.0)).child(chevron(container, &t)));
+    let row = if let Some(icon) = container_icon(container, &t) {
+        row.child(div().mt(px(2.0)).child(icon))
+    } else {
+        row
+    };
+    row.child(container_lines(
+        crate::fonts::ui_text_size(cx),
+        crate::fonts::ui_weight_shift(cx),
+        container,
+        summary,
+        &t,
+    ))
+}
+
+/// Container row `row`'s handlers: its tooltip, its menu on a right-click
+/// (`desktop` only), the hover the sidebar tracks, and its click.
+fn container_handlers(
+    row: Stateful<Div>,
+    container: &Container,
+    desktop: bool,
+    cx: &mut Context<RootView>,
+) -> Stateful<Div> {
+    let key = container.key.clone();
+    let hover_key = key.clone();
+    let click = ContainerClick {
+        key,
+        id: container.id.clone(),
+        host: container.host.clone(),
+        launchable: container_launchable(container, desktop),
+        workspace: container.kind == ContainerKind::Workspace,
+    };
+    let menu = MenuContainer::of(container).filter(|_| desktop);
     row.when_some(container.tooltip(), |row, tip| row.tooltip(tooltip(tip)))
-        .when_some(container_menu, |row, menu| {
+        .when_some(menu, |row, menu| {
             row.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -3080,25 +3164,48 @@ fn container_row(
             this.set_hovered_container(&hover_key, *over, cx);
         }))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if launchable && event.click_count() >= 2 {
-                let container = if workspace {
-                    launch_last::Container::Workspace(&click_id)
-                } else {
-                    launch_last::Container::Repo(&click_id)
-                };
-                this.launch_last_row(
-                    &click_host,
-                    container,
-                    launch_last::Placement::CurrentTab,
-                    window,
-                    cx,
-                );
-                return;
-            }
-            this.focus_container_row(&click_key, window, cx);
-            this.toggle_container(&click_key);
-            cx.notify();
+            container_click(this, &click, event, window, cx);
         }))
+}
+
+/// What a container row's click needs once the row is built: its key, id
+/// and host, and whether it launches.
+struct ContainerClick {
+    key: String,
+    id: String,
+    host: HostKey,
+    launchable: bool,
+    workspace: bool,
+}
+
+/// What click `event` on container row `click` does: a double-click on a
+/// launchable row replays its last launch into the current tab; any other
+/// click focuses and folds it.
+fn container_click(
+    this: &mut RootView,
+    click: &ContainerClick,
+    event: &ClickEvent,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) {
+    if click.launchable && event.click_count() >= 2 {
+        let container = if click.workspace {
+            launch_last::Container::Workspace(&click.id)
+        } else {
+            launch_last::Container::Repo(&click.id)
+        };
+        this.launch_last_row(
+            &click.host,
+            container,
+            launch_last::Placement::CurrentTab,
+            window,
+            cx,
+        );
+        return;
+    }
+    this.focus_container_row(&click.key, window, cx);
+    this.toggle_container(&click.key);
+    cx.notify();
 }
 
 /// Laid over the focused container row `key`: where it lands is where a key
@@ -3901,8 +4008,9 @@ impl RootView {
 #[cfg(test)]
 mod tests {
     use super::{
-        ADD_HOST_REPO_TIP, AddRepoGate, BodyChild, BodyNotes, body_children, body_rows, chip_texts,
-        leaf_accent, row_child_index, seen_idle, shown_leaves, tab_slices,
+        ADD_HOST_REPO_TIP, AddRepoGate, BodyChild, BodyNotes, STRIPE_SLICE_GAP, body_children,
+        body_rows, chip_texts, leaf_accent, row_child_index, seen_idle, shown_leaves,
+        stripe_layout, tab_slices,
     };
     use crate::grid_view::ADD_REPO_TIP;
     use crate::remote_mode::Capabilities;
@@ -4196,6 +4304,34 @@ mod tests {
     #[test]
     fn an_empty_tab_has_no_slices() {
         assert_eq!(tab_slices(&[], &accents(), APP_ACCENT), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_tab_stripe_keeps_its_gap_while_every_slice_stays_three_px() {
+        assert_eq!(stripe_layout(5, 24.0), (5, STRIPE_SLICE_GAP));
+        assert_eq!(stripe_layout(1, 24.0), (1, STRIPE_SLICE_GAP));
+        assert_eq!(
+            stripe_layout(8, 40.0),
+            (8, STRIPE_SLICE_GAP),
+            "a two-line header's stripe is taller"
+        );
+        assert_eq!(stripe_layout(0, 24.0), (0, STRIPE_SLICE_GAP), "no slices");
+    }
+
+    #[test]
+    fn a_tab_stripe_drops_its_gap_before_a_slice_goes_under_two_px() {
+        assert_eq!(stripe_layout(6, 24.0), (6, 0.0));
+        assert_eq!(stripe_layout(12, 24.0), (12, 0.0));
+    }
+
+    #[test]
+    fn a_tab_stripe_draws_only_the_first_slices_that_fit_two_px() {
+        assert_eq!(stripe_layout(13, 24.0), (12, 0.0));
+        assert_eq!(
+            stripe_layout(24, 24.0),
+            (12, 0.0),
+            "more slices change nothing"
+        );
     }
 
     #[test]
