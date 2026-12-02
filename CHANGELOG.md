@@ -4,6 +4,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.20.4-alpha
+
 ### Changed
 
 - Sidebar repo, workspace and tab headers carry a colour stripe, subagent and run rows take their session's colour, and sessions sit slightly further in.
