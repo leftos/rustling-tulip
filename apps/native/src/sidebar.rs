@@ -3582,6 +3582,41 @@ impl SidebarModel {
             .collect()
     }
 
+    /// The accent a repo or workspace header's stripe draws in, `0xRRGGBB`:
+    /// its own, else the app's, else the built-in one. `None` for every other
+    /// row, a plain folder, and a container its host no longer lists.
+    pub fn container_accent(&self, container: &Container) -> Option<u32> {
+        let slice = self.slice(&container.host)?;
+        let overrides = match container.kind {
+            ContainerKind::Repo if !container.plain => {
+                &slice
+                    .repos
+                    .iter()
+                    .find(|repo| repo.id == container.id)?
+                    .appearance
+            }
+            ContainerKind::Workspace => {
+                &slice
+                    .workspaces
+                    .iter()
+                    .find(|ws| ws.id == container.id)?
+                    .appearance
+            }
+            ContainerKind::Repo
+            | ContainerKind::Dir
+            | ContainerKind::Shell
+            | ContainerKind::Detached
+            | ContainerKind::Tab
+            | ContainerKind::Unbound => return None,
+        };
+        let app = AppLevel {
+            font: &self.ui.terminal_font,
+            theme: self.theme_base,
+            frame_width: self.app_frame_width(),
+        };
+        Some(appearance::resolve_container(overrides, app).accent.value)
+    }
+
     /// `session`'s appearance through the containers of the host that lists
     /// it (This PC's for none).
     fn resolve(&self, session: Option<&SessionSnapshot>) -> Resolved {
@@ -5740,6 +5775,104 @@ pub(crate) mod tests {
             "cwd:C:/x"
         );
         assert_eq!(host_container_key(&remote, "cwd:C:/x"), "box::cwd:C:/x");
+    }
+
+    /// A Repos-view header of `kind` for This PC's container `id`.
+    fn header(kind: ContainerKind, id: &str) -> Container {
+        Container {
+            key: format!("{kind:?}:{id}"),
+            id: id.to_owned(),
+            kind,
+            plain: false,
+            name: id.to_owned(),
+            summary: None,
+            hover: None,
+            path: None,
+            leaves: Vec::new(),
+            attention: false,
+            collapsed: false,
+            host: crate::target::HostKey::Local,
+        }
+    }
+
+    /// Repo `r1` tinted `#38bdf8`, plain repo `r2`, workspace `w1` tinted
+    /// `#f472b6`, and session `s1` in neither, which draws the app accent.
+    fn tinted_model() -> SidebarModel {
+        let tinted: RepoEntry = serde_json::from_value(json!({
+            "id": "r1", "name": "r1", "path": "D:/r1",
+            "appearance": { "accent_color": "#38bdf8" },
+        }))
+        .expect("repo fixture");
+        let tinted_workspace: WorkspaceEntry = serde_json::from_value(json!({
+            "id": "w1", "name": "w1", "member_repo_ids": ["r1"],
+            "appearance": { "accent_color": "#f472b6" },
+        }))
+        .expect("workspace fixture");
+        let local = crate::target::HostKey::Local;
+        let mut model = SidebarModel::default();
+        model.apply(
+            &local,
+            &DaemonMessage::Repos {
+                repos: vec![tinted, repo("r2", "D:/r2")],
+            },
+        );
+        model.apply(
+            &local,
+            &DaemonMessage::Workspaces {
+                workspaces: vec![tinted_workspace],
+            },
+        );
+        model.apply(
+            &local,
+            &DaemonMessage::Sessions {
+                sessions: vec![session("s1")],
+            },
+        );
+        model
+    }
+
+    #[test]
+    fn a_repo_header_takes_its_own_accent_else_the_apps() {
+        let model = tinted_model();
+        let app = model.session_accents()["s1"];
+        assert_eq!(
+            model.container_accent(&header(ContainerKind::Repo, "r1")),
+            Some(0x0038_bdf8)
+        );
+        assert_eq!(
+            model.container_accent(&header(ContainerKind::Repo, "r2")),
+            Some(app),
+            "a repo with no accent of its own takes the app's"
+        );
+    }
+
+    #[test]
+    fn a_workspace_header_takes_its_own_accent() {
+        let model = tinted_model();
+        assert_eq!(
+            model.container_accent(&header(ContainerKind::Workspace, "w1")),
+            Some(0x00f4_72b6)
+        );
+    }
+
+    #[test]
+    fn a_plain_folder_or_an_unlisted_container_has_no_header_accent() {
+        let model = tinted_model();
+        let plain = Container {
+            plain: true,
+            ..header(ContainerKind::Repo, "r2")
+        };
+        assert_eq!(model.container_accent(&plain), None, "a plain folder");
+        assert_eq!(
+            model.container_accent(&header(ContainerKind::Repo, "gone")),
+            None,
+            "a repo the registry does not list"
+        );
+        assert_eq!(
+            model.container_accent(&header(ContainerKind::Workspace, "gone")),
+            None,
+            "a workspace the registry does not list"
+        );
     }
 
     pub(crate) fn workspace(id: &str, members: &[&str]) -> WorkspaceEntry {

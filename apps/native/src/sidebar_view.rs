@@ -73,6 +73,13 @@ const LEAF_PAD_LEFT: f32 = 12.0;
 /// How far a nested leaf's card, stripe included, sits right of its host's
 /// per level of [`Leaf::depth`].
 const NEST_INDENT: f32 = 14.0;
+/// How far every leaf's card sits right of its container header, so the
+/// leaf's stripe does not sit under the header's.
+const LEAF_INSET: f32 = 8.0;
+/// How far a container header's stripe sits from the row's top and bottom.
+const HEADER_STRIPE_INSET_Y: f32 = 3.0;
+/// The gap between a tab header's stripe slices.
+const STRIPE_SLICE_GAP: f32 = 2.0;
 /// A Compact leaf's one line, in a pane that resizes.
 const COMPACT_LEAF_HEIGHT: f32 = 26.0;
 /// The subline's and chip row's indent under the label, past the glyph.
@@ -334,6 +341,13 @@ impl RootView {
         let rows = LeafRows {
             attached: attached.as_deref(),
             accents: self.sidebar.session_accents(),
+            container_accents: containers
+                .iter()
+                .filter_map(|container| {
+                    let accent = self.sidebar.container_accent(container)?;
+                    Some((container.key.clone(), accent))
+                })
+                .collect(),
             pills: self.tabs.is_loaded().then(|| self.leaf_pills()),
             view: self.sidebar.sidebar_view(),
             headless: self
@@ -367,7 +381,12 @@ impl RootView {
             highlighted: &self.launched_highlight,
             dragged: self.dragged_sidebar_row(cx),
             drop_mark: self.sidebar_drop_mark(cx),
-            subline_room: width - 2.0 * BODY_INSET_X - LEAF_PAD_LEFT - ROW_PADDING - SUBLINE_INDENT,
+            subline_room: width
+                - 2.0 * BODY_INSET_X
+                - LEAF_INSET
+                - LEAF_PAD_LEFT
+                - ROW_PADDING
+                - SUBLINE_INDENT,
             chrome,
             title_chips: self.title_chips(),
         };
@@ -1638,7 +1657,8 @@ fn container_rows(
         .container_chip(container.kind, &container.host, &container.name);
     let marks = RowMarks { focused, hovered };
     let row = draggable_row(
-        container_row(container, issue.as_ref(), marks, ctx.chrome, cx),
+        container_row(container, issue.as_ref(), marks, ctx.chrome, cx)
+            .children(container_stripe(container, ctx, &t)),
         payload,
         &header,
         &container.name,
@@ -2360,6 +2380,9 @@ struct LeafRows<'a> {
     /// The session the active pane shows.
     attached: Option<&'a str>,
     accents: HashMap<&'a str, u32>,
+    /// Each repo and workspace header's stripe accent, by container key
+    /// ([`crate::sidebar::SidebarModel::container_accent`]).
+    container_accents: HashMap<String, u32>,
     /// Each shown session's pill, by host and session id; `None` until the
     /// daemon's tab list is in, when every session would look unbound.
     pills: Option<HashMap<SessionRef, TabPill>>,
@@ -2904,6 +2927,68 @@ fn row_height(offset: i8, two_line: bool) -> Pixels {
     px(base + lines * f32::from(offset))
 }
 
+/// A header's stripe at its left edge: a repo or workspace's in its
+/// [`LeafRows::container_accents`] entry, a tab's sliced into one equal slice
+/// per top-level session ([`tab_slices`]). `None` for every other header
+/// and for a tab with no session.
+fn container_stripe(container: &Container, ctx: &LeafRows<'_>, t: &UiTheme) -> Option<Div> {
+    let slices = match container.kind {
+        ContainerKind::Tab => tab_slices(&container.leaves, &ctx.accents, t.accent),
+        ContainerKind::Repo | ContainerKind::Workspace => ctx
+            .container_accents
+            .get(&container.key)
+            .copied()
+            .into_iter()
+            .collect(),
+        ContainerKind::Dir
+        | ContainerKind::Shell
+        | ContainerKind::Detached
+        | ContainerKind::Unbound => Vec::new(),
+    };
+    if slices.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(HEADER_STRIPE_INSET_Y))
+            .bottom(px(HEADER_STRIPE_INSET_Y))
+            .w(px(ACCENT_STRIPE_WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(STRIPE_SLICE_GAP))
+            .children(
+                slices
+                    .into_iter()
+                    .map(|accent| div().flex_1().rounded(px(2.0)).bg(gpui::rgb(accent))),
+            ),
+    )
+}
+
+/// A tab header's stripe slices: the accent of each top-level session among
+/// `leaves`, in row order; subagent and run rows add none.
+fn tab_slices(leaves: &[Leaf], accents: &HashMap<&str, u32>, fallback: u32) -> Vec<u32> {
+    leaves
+        .iter()
+        .filter(|leaf| leaf.kind == LeafKind::Session && leaf.depth == 0)
+        .map(|leaf| leaf_accent(leaf, accents, fallback))
+        .collect()
+}
+
+/// The accent `leaf`'s stripe draws in: a session's own, a subagent or run's
+/// its parent session's, else `fallback`, the app accent.
+fn leaf_accent(leaf: &Leaf, accents: &HashMap<&str, u32>, fallback: u32) -> u32 {
+    let owner = match leaf.kind {
+        LeafKind::Session => Some(leaf.id.as_str()),
+        LeafKind::Subagent | LeafKind::Dispatch => leaf.host_session.as_deref(),
+    };
+    owner
+        .and_then(|id| accents.get(id))
+        .copied()
+        .unwrap_or(fallback)
+}
+
 /// A container row: a click focuses and folds it; a right-click on a repo
 /// or workspace opens its menu; a double-click there replays its last
 /// launch, and its ▶ replays into the current tab. A row with a launch
@@ -3140,7 +3225,7 @@ fn leaf_row(
     let t = theme(cx);
     let id = leaf.id.as_str();
     let selected = ctx.attached == Some(id);
-    let accent = ctx.accents.get(id).copied().unwrap_or(t.accent);
+    let accent = leaf_accent(leaf, &ctx.accents, t.accent);
     let ground = leaf_ground(selected, ctx.highlighted.contains(id), &t);
     let key = leaf_key(host, id);
     let density = crate::subagents::row_density(leaf, ctx.density, ctx.subagent_rows);
@@ -3242,7 +3327,7 @@ fn leaf_frame(
         .flex()
         .flex_none()
         .my(px(ROW_GAP))
-        .ml(px(NEST_INDENT * f32::from(leaf.depth)))
+        .ml(px(LEAF_INSET + NEST_INDENT * f32::from(leaf.depth)))
         .pl(px(LEAF_PAD_LEFT))
         .pr(px(ROW_PADDING))
         .rounded(px(6.0))
@@ -3817,7 +3902,7 @@ impl RootView {
 mod tests {
     use super::{
         ADD_HOST_REPO_TIP, AddRepoGate, BodyChild, BodyNotes, body_children, body_rows, chip_texts,
-        row_child_index, seen_idle, shown_leaves,
+        leaf_accent, row_child_index, seen_idle, shown_leaves, tab_slices,
     };
     use crate::grid_view::ADD_REPO_TIP;
     use crate::remote_mode::Capabilities;
@@ -3827,6 +3912,7 @@ mod tests {
     use crate::target::HostKey;
     use crate::target::Target;
     use protocol::{AgentId, SessionChip, SessionMode, SessionStatus};
+    use std::collections::HashMap;
 
     #[test]
     fn add_repo_is_offered_on_every_host() {
@@ -4034,6 +4120,82 @@ mod tests {
 
     fn ids(leaves: Vec<&Leaf>) -> Vec<&str> {
         leaves.into_iter().map(|leaf| leaf.id.as_str()).collect()
+    }
+
+    /// The app accent the accent tests fall back to.
+    const APP_ACCENT: u32 = 0x0000_00ff;
+
+    /// Sessions `s1` and `s2`'s accents, and one for subagent `a1` that no
+    /// row may draw.
+    fn accents() -> HashMap<&'static str, u32> {
+        HashMap::from([
+            ("s1", 0x0011_2233),
+            ("s2", 0x0044_5566),
+            ("a1", 0x0099_9999),
+        ])
+    }
+
+    /// Leaf `id` of `kind`, nested one level under `host` when given.
+    fn nested(id: &str, kind: LeafKind, host: Option<&str>) -> Leaf {
+        Leaf {
+            id: id.to_owned(),
+            kind,
+            depth: u8::from(host.is_some()),
+            host_session: host.map(str::to_owned),
+            ..leaf(None)
+        }
+    }
+
+    #[test]
+    fn a_subagent_leaf_takes_its_parent_sessions_accent() {
+        let subagent = nested("a1", LeafKind::Subagent, Some("s1"));
+        assert_eq!(leaf_accent(&subagent, &accents(), APP_ACCENT), 0x0011_2233);
+        let run = nested("d1", LeafKind::Dispatch, Some("s2"));
+        assert_eq!(
+            leaf_accent(&run, &accents(), APP_ACCENT),
+            0x0044_5566,
+            "a run with a parent takes its accent too"
+        );
+    }
+
+    #[test]
+    fn a_dispatch_run_without_a_parent_takes_the_app_accent() {
+        let run = nested("d1", LeafKind::Dispatch, None);
+        assert_eq!(leaf_accent(&run, &accents(), APP_ACCENT), APP_ACCENT);
+        let orphan = nested("a1", LeafKind::Subagent, Some("gone"));
+        assert_eq!(
+            leaf_accent(&orphan, &accents(), APP_ACCENT),
+            APP_ACCENT,
+            "a parent with no accent falls back to the app's"
+        );
+    }
+
+    #[test]
+    fn a_session_leaf_keeps_its_own_accent() {
+        assert_eq!(
+            leaf_accent(&leaf(None), &accents(), APP_ACCENT),
+            0x0011_2233
+        );
+    }
+
+    #[test]
+    fn a_tab_stripe_has_one_slice_per_top_level_session_in_row_order() {
+        let leaves = [
+            nested("s2", LeafKind::Session, None),
+            nested("a1", LeafKind::Subagent, Some("s2")),
+            nested("d1", LeafKind::Dispatch, Some("s2")),
+            nested("d2", LeafKind::Dispatch, None),
+            nested("s1", LeafKind::Session, None),
+        ];
+        assert_eq!(
+            tab_slices(&leaves, &accents(), APP_ACCENT),
+            [0x0044_5566, 0x0011_2233]
+        );
+    }
+
+    #[test]
+    fn an_empty_tab_has_no_slices() {
+        assert_eq!(tab_slices(&[], &accents(), APP_ACCENT), Vec::<u32>::new());
     }
 
     #[test]

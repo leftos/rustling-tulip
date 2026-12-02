@@ -1,0 +1,108 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{background:#16151b;color:#d8d6e0;font:13px "Segoe UI",system-ui,sans-serif;margin:24px}
+h2{margin:28px 0 6px;font-size:17px} h2 small{color:#8a8794;font-weight:400}
+.row{display:flex;gap:22px;align-items:flex-start}
+.lane{width:300px} .lane h3{margin:0 0 4px;font-size:14px} .lane p{margin:0 0 10px;color:#9a97a6;font-size:12px;min-height:48px}
+.side{background:#0d0c10;border:1px solid #2a2832;border-radius:8px;padding:10px 8px}
+.hdr{position:relative;display:flex;align-items:center;gap:7px;padding:7px 8px 7px 14px;color:#e6e4ee}
+.hdr .chev{color:#8a8794}.hdr .ic{color:#8a8794}.tagr{margin-left:auto;color:#8a8794;font-size:11px;letter-spacing:.5px}
+.hstripe{position:absolute;left:2px;top:3px;bottom:3px;width:3px;display:flex;flex-direction:column;border-radius:2px;overflow:hidden}
+.sw{width:9px;height:9px;border-radius:50%;display:inline-block}
+.leaf{position:relative;background:#18171d;border-radius:6px;margin:4px 0;padding:6px 8px 6px 14px}
+.leaf.sel{background:#3a2a2c}
+.leaf .stripe{position:absolute;left:4px;top:6px;bottom:6px;width:3px;border-radius:2px}
+.lt{display:flex;gap:7px;align-items:center}.lt b{font-weight:600}
+.dot{width:9px;height:9px;border:2px solid #8fa8d8;border-radius:50%;display:inline-block}
+.ls{color:#9a97a6;margin-left:18px;font-size:12px}
+.leaf.sub{display:flex;align-items:center;gap:7px;padding:4px 8px 4px 14px}
+.chip{background:#24222b;border-radius:4px;padding:1px 6px;color:#9a97a6;font-size:11px}
+.st{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.tag{color:#8a8794;font-size:11px}
+</style></head><body>
+<h1 style="font-size:19px;margin:0">Sidebar colours: mock</h1>
+<p style="color:#9a97a6;margin:4px 0 0">Coloured stripes stand in for each session's accent: blue = /nextup work session, green = buffer-live-reply-lines, amber = yaat's new-session default, violet = rustling-tulip's. The coral stripe is today's app accent, which subagent and run rows fall back to.</p>
+
+<h2>1 · Subagent and dispatch rows <small>(Tabs view shown)</small></h2>
+<div class="row">
+<section class="lane"><h3>Today</h3><p>Every subagent and run row takes the app accent (coral).</p><div class="side">
+  <div class="hdr"><span class="chev">⌄</span><span class="ic">▤</span><b>yaat, rustling-tulip</b><span class="tagr">TAB 7</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main · yaat-server:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#f07a62;opacity:1"></span><span class="chip">● YAAT-3241</span><span class="st">r0 scenario rac…</span><span class="tag">SA</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#f07a62;opacity:1"></span><span class="chip">● YAAT-2995</span><span class="st">YAAT-3345, Y…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#f07a62;opacity:1"></span><span class="chip">● YAAT-2965</span><span class="st">Route compose…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#f07a62;opacity:1"></span><span class="chip">● YAAT-3349</span><span class="st">Room checkpoi…</span><span class="tag">DS</span></div>
+  <div class="leaf sel" style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#f07a62;opacity:1"></span><span class="chip">● RT-2315</span><span class="st">kept live lines imp…</span><span class="tag">SA</span></div></div></section>
+<section class="lane"><h3>A · Parent colour, full strength</h3><p>Each row takes its parent session's accent exactly.</p><div class="side">
+  <div class="hdr"><span class="chev">⌄</span><span class="ic">▤</span><b>yaat, rustling-tulip</b><span class="tagr">TAB 7</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main · yaat-server:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3241</span><span class="st">r0 scenario rac…</span><span class="tag">SA</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2995</span><span class="st">YAAT-3345, Y…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2965</span><span class="st">Route compose…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3349</span><span class="st">Room checkpoi…</span><span class="tag">DS</span></div>
+  <div class="leaf sel" style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><span class="chip">● RT-2315</span><span class="st">kept live lines imp…</span><span class="tag">SA</span></div></div></section>
+<section class="lane"><h3>B · Parent colour, dimmed</h3><p>Each row takes its parent's accent at 55% opacity, so it reads as a child.</p><div class="side">
+  <div class="hdr"><span class="chev">⌄</span><span class="ic">▤</span><b>yaat, rustling-tulip</b><span class="tagr">TAB 7</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main · yaat-server:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe88c;opacity:0.55"></span><span class="chip">● YAAT-3241</span><span class="st">r0 scenario rac…</span><span class="tag">SA</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe88c;opacity:0.55"></span><span class="chip">● YAAT-2995</span><span class="st">YAAT-3345, Y…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe88c;opacity:0.55"></span><span class="chip">● YAAT-2965</span><span class="st">Route compose…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe88c;opacity:0.55"></span><span class="chip">● YAAT-3349</span><span class="st">Room checkpoi…</span><span class="tag">DS</span></div>
+  <div class="leaf sel" style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#3ecf6a8c;opacity:0.55"></span><span class="chip">● RT-2315</span><span class="st">kept live lines imp…</span><span class="tag">SA</span></div></div></section>
+</div>
+
+<h2>2 · Repo header in Repos view <small>(the repo's new-session default colour)</small></h2>
+<div class="row">
+<section class="lane"><h3>Today</h3><p>No colour on the repo header.</p><div class="side">
+  <div class="hdr"><span class="chev">⌄</span><span class="ic">⎇</span><b>yaat</b><span class="tagr">1</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main</div></div>
+  <div class="hdr"><span class="chev">⌄</span><span class="ic">⎇</span><b>rustling-tulip</b><span class="tagr">1</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div></div></section>
+<section class="lane"><h3>A · Stripe on the header</h3><p>The same 3 px stripe as a session row, in the repo's default accent, at the header's left edge.</p><div class="side">
+  <div class="hdr"><span class="hstripe"><span style="flex:1;background:#e0b13a"></span></span><span class="chev">⌄</span><span class="ic">⎇</span><b>yaat</b><span class="tagr">1</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main</div></div>
+  <div class="hdr"><span class="hstripe"><span style="flex:1;background:#b48ead"></span></span><span class="chev">⌄</span><span class="ic">⎇</span><b>rustling-tulip</b><span class="tagr">1</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div></div></section>
+<section class="lane"><h3>B · Swatch after the name</h3><p>A small dot in the repo's default accent after its name; no stripe.</p><div class="side">
+  <div class="hdr"><span class="hstripe"><span style="flex:1;background:#e0b13a"></span></span><span class="chev">⌄</span><span class="ic">⎇</span><b>yaat</b><span class="sw" style="background:#e0b13a"></span><span class="tagr">1</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main</div></div>
+  <div class="hdr"><span class="hstripe"><span style="flex:1;background:#b48ead"></span></span><span class="chev">⌄</span><span class="ic">⎇</span><b>rustling-tulip</b><span class="sw" style="background:#b48ead"></span><span class="tagr">1</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div></div></section>
+</div>
+
+<h2>3 · Tab header in Tabs view <small>(its sessions' colours as slices of one stripe)</small></h2>
+<div class="row">
+<section class="lane"><h3>Today</h3><p>No colour on the tab header.</p><div class="side">
+  <div class="hdr"><span class="chev">⌄</span><span class="ic">▤</span><b>yaat, rustling-tulip</b><span class="tagr">TAB 7</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main · yaat-server:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3241</span><span class="st">r0 scenario rac…</span><span class="tag">SA</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2995</span><span class="st">YAAT-3345, Y…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2965</span><span class="st">Route compose…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3349</span><span class="st">Room checkpoi…</span><span class="tag">DS</span></div>
+  <div class="leaf sel" style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><span class="chip">● RT-2315</span><span class="st">kept live lines imp…</span><span class="tag">SA</span></div><div class="hdr" style="margin-top:8px"><span class="chev">⌄</span><span class="ic">▤</span><b>yaat fixes</b><span class="tagr">TAB 3</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>YAAT-3345 sidecar edit</b></div><div class="ls">yaat:yaat-3345</div></div><div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>YAAT-3346 apply overwrite</b></div><div class="ls">yaat:yaat-3346</div></div><div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#b48ead;opacity:1"></span><div class="lt"><span class="dot "></span><b>RT-2320 split apply_report</b></div><div class="ls">rustling-tulip:rt-2320</div></div></div></section>
+<section class="lane"><h3>A · One slice per session</h3><p>One equal slice per top-level session, top to bottom in row order, with a 2 px gap between slices.</p><div class="side">
+  <div class="hdr"><span class="hstripe"><span style="flex:1;background:#6f9fe8"></span><span style="height:2px"></span><span style="flex:1;background:#3ecf6a"></span></span><span class="chev">⌄</span><span class="ic">▤</span><b>yaat, rustling-tulip</b><span class="tagr">TAB 7</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main · yaat-server:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3241</span><span class="st">r0 scenario rac…</span><span class="tag">SA</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2995</span><span class="st">YAAT-3345, Y…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2965</span><span class="st">Route compose…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3349</span><span class="st">Room checkpoi…</span><span class="tag">DS</span></div>
+  <div class="leaf sel" style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><span class="chip">● RT-2315</span><span class="st">kept live lines imp…</span><span class="tag">SA</span></div><div class="hdr" style="margin-top:8px"><span class="hstripe"><span style="flex:1;background:#6f9fe8"></span><span style="height:2px"></span><span style="flex:1;background:#6f9fe8"></span><span style="height:2px"></span><span style="flex:1;background:#b48ead"></span></span><span class="chev">⌄</span><span class="ic">▤</span><b>yaat fixes</b><span class="tagr">TAB 3</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>YAAT-3345 sidecar edit</b></div><div class="ls">yaat:yaat-3345</div></div><div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>YAAT-3346 apply overwrite</b></div><div class="ls">yaat:yaat-3346</div></div><div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#b48ead;opacity:1"></span><div class="lt"><span class="dot "></span><b>RT-2320 split apply_report</b></div><div class="ls">rustling-tulip:rt-2320</div></div></div></section>
+<section class="lane"><h3>B · One slice per colour</h3><p>Sessions that share a colour share one slice, in first-seen order. The second tab (blue, blue, violet) shows 2 slices here, against 3 in A.</p><div class="side">
+  <div class="hdr"><span class="hstripe"><span style="flex:1;background:#6f9fe8"></span><span style="height:2px"></span><span style="flex:1;background:#3ecf6a"></span></span><span class="chev">⌄</span><span class="ic">▤</span><b>yaat, rustling-tulip</b><span class="tagr">TAB 7</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>/nextup work session</b></div><div class="ls">yaat:main · yaat-server:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3241</span><span class="st">r0 scenario rac…</span><span class="tag">SA</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2995</span><span class="st">YAAT-3345, Y…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-2965</span><span class="st">Route compose…</span><span class="tag">DS</span></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><span class="chip">● YAAT-3349</span><span class="st">Room checkpoi…</span><span class="tag">DS</span></div>
+  <div class="leaf sel" style="margin-left:0px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><div class="lt"><span class="dot "></span><b>buffer-live-reply-lines</b></div><div class="ls">rustling-tulip:main</div></div>
+  <div class="leaf sub" style="margin-left:10px"><span class="stripe" style="background:#3ecf6a;opacity:1"></span><span class="chip">● RT-2315</span><span class="st">kept live lines imp…</span><span class="tag">SA</span></div><div class="hdr" style="margin-top:8px"><span class="hstripe"><span style="flex:1;background:#6f9fe8"></span><span style="height:2px"></span><span style="flex:1;background:#b48ead"></span></span><span class="chev">⌄</span><span class="ic">▤</span><b>yaat fixes</b><span class="tagr">TAB 3</span></div>
+  <div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>YAAT-3345 sidecar edit</b></div><div class="ls">yaat:yaat-3345</div></div><div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#6f9fe8;opacity:1"></span><div class="lt"><span class="dot "></span><b>YAAT-3346 apply overwrite</b></div><div class="ls">yaat:yaat-3346</div></div><div class="leaf " style="margin-left:0px"><span class="stripe" style="background:#b48ead;opacity:1"></span><div class="lt"><span class="dot "></span><b>RT-2320 split apply_report</b></div><div class="ls">rustling-tulip:rt-2320</div></div></div></section>
+</div>
+</body></html>

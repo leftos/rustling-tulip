@@ -7,7 +7,9 @@
 //! `cargo run -p rustling-tulip-native --example shot -- [<view>] [<out.png>]`
 //!
 //! Views: `main` (the default: the sidebar and a split tab), `main-compact`
-//! (the same window with the sidebar's leaves one line each), `main-narrow`
+//! (the same window with the sidebar's leaves one line each), `main-tabs`
+//! (the same window with the sidebar grouped by tab, `s-petal` running the
+//! `subagents` shot's subagents), `main-narrow`
 //! (the tulip tab split three ways, its narrow headers' buttons in their ⋯
 //! menus), `source-control`, `diff`, `settings`, `spawn` (the spawn dialog with its
 //! Target dropdown open), `viewer` (a viewer tab
@@ -398,6 +400,7 @@ fn main() -> Result<()> {
 enum View {
     Main,
     MainCompact,
+    MainTabs,
     MainNarrow,
     SourceControl,
     Diff,
@@ -482,9 +485,10 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 83] = [
+    const ALL: [Self; 84] = [
         Self::Main,
         Self::MainCompact,
+        Self::MainTabs,
         Self::MainNarrow,
         Self::SourceControl,
         Self::Diff,
@@ -662,6 +666,7 @@ impl View {
         match self {
             Self::Main => "main",
             Self::MainCompact => "main-compact",
+            Self::MainTabs => "main-tabs",
             Self::MainNarrow => "main-narrow",
             Self::SourceControl => "source-control",
             Self::Diff => "diff",
@@ -923,7 +928,7 @@ impl View {
             Self::UpdateHostBreaks => root
                 .host_update_dialog()
                 .is_some_and(|dialog| dialog.sessions.len() == 2 && dialog.warnings.len() == 2),
-            Self::Main | Self::MainCompact | Self::MainNarrow => {
+            Self::Main | Self::MainCompact | Self::MainTabs | Self::MainNarrow => {
                 !root.sidebar_containers().is_empty() && !root.tab_ids().is_empty()
             }
             // The four-pane grid with its Theme pane focused.
@@ -1124,6 +1129,7 @@ impl Shot {
             View::ViewerMd => Some(README_MD),
             View::Main
             | View::MainCompact
+            | View::MainTabs
             | View::MainNarrow
             | View::SourceControl
             | View::Diff
@@ -1235,6 +1241,7 @@ impl Shot {
         }
         let state = match self.view {
             View::MainCompact => compact_ui_state(),
+            View::MainTabs => json!({ "sidebar_view": "tabs" }),
             View::Dashboard => json!({ "dashboard": { "view": "by_status" } }),
             View::DashboardCompact => json!({ "dashboard": { "view": "compact" } }),
             View::DashboardRepo | View::DashboardRepoNarrow => {
@@ -2954,6 +2961,7 @@ fn drive(
     match view {
         View::Main
         | View::MainCompact
+        | View::MainTabs
         | View::MainNarrow
         | View::MultiHost
         | View::SafeStart
@@ -3635,11 +3643,11 @@ impl Fixture {
         if view == View::DashboardCompact {
             compact_rows(&mut rows);
         }
-        if view == View::Subagents {
+        if matches!(view, View::Subagents | View::MainTabs) {
             subagent_rows(&mut rows, now);
         }
         rows.extend(stopped_rows(view));
-        if view == View::Main {
+        if matches!(view, View::Main | View::MainTabs) {
             rows.push(issue_row());
         }
         let sessions = rows
@@ -4479,6 +4487,7 @@ fn shows_linear(view: View) -> bool {
     matches!(
         view,
         View::Main
+            | View::MainTabs
             | View::Dashboard
             | View::DashboardCompact
             | View::DashboardRepo

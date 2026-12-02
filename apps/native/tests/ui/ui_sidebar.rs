@@ -1483,6 +1483,58 @@ fn comfortable_leaf_shows_its_subline_and_a_chip_row_only_for_chips_that_do_not_
     );
 }
 
+/// A branch whose subline and pill share one line in a panel of about
+/// 300 px.
+const MID_BRANCH: &str = "feat/sidebar-stripes-and-slices";
+
+/// What a top-level leaf's subline room loses to the panel's insets: the
+/// body's 8 px each side, the leaf's 8 px inset, its 12 px left padding, its
+/// 8 px right padding and the subline's 20 px indent.
+const SUBLINE_FIXED: f32 = 2.0 * 8.0 + 8.0 + 12.0 + 8.0 + 20.0;
+
+#[gpui::test]
+fn comfortable_leaf_moves_its_chips_below_when_the_leaf_inset_leaves_no_room(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let fixture = Fixture {
+        repos: vec![repo("r1", "D:/src/r1")],
+        sessions: vec![session("mid").members(&[("r1", MID_BRANCH, "")]).build()],
+        tabs: vec![tab("t1", &pane("p1", Some("mid")))],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &fixture);
+    let set_width = |h: &mut Harness<'_>, width: f32| {
+        let from = h.center("sidebar-divider");
+        h.drag(
+            from,
+            point(px(RAIL_WIDTH + width), from.y),
+            [Modifiers::none(); 2],
+        );
+    };
+    set_width(&mut h, 600.0);
+    assert!(
+        !drawn(&mut h, "leaf-chips-mid"),
+        "the pill fits in a wide panel"
+    );
+    // The subline's text starts past its 20 px indent; its pill ends it.
+    let start = h.bounds("leaf-subline-mid").left() + px(20.0);
+    let needed = (h.bounds("leaf-pill-mid").right() - start) / px(1.0);
+
+    set_width(&mut h, needed + SUBLINE_FIXED - 4.0);
+    assert!(
+        drawn(&mut h, "leaf-chips-mid"),
+        "4 px short of room, the pill moves to the chip row"
+    );
+    assert!(within(&mut h, "leaf-pill-mid", "leaf-chips-mid"));
+
+    set_width(&mut h, needed + SUBLINE_FIXED + 4.0);
+    assert!(
+        !drawn(&mut h, "leaf-chips-mid"),
+        "with 4 px to spare, the pill stays at the subline's end"
+    );
+}
+
 #[gpui::test]
 fn compact_leaf_is_one_line_and_its_hover_holds_the_subline(cx: &mut TestAppContext) {
     let dir = TestDir::new();

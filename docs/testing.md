@@ -159,6 +159,7 @@ The views:
 - `dashboard-repo`: the Dashboard's By repo view (reached through the saved view, as the Dashboard's default) over scripted agents: the Need you column, lanes with their two-hour bars, captions and a dispatch run nested under the working session, and the No live agent table.
 - `dashboard-repo-narrow`: the `dashboard-repo` fixture 984 px wide inside a window tall enough to show the lane rows below Need you, where the Dashboard drops its Context and Cost columns and the header's count pills that do not fit.
 - `main-compact`: the sidebar's Compact leaves.
+- `main-tabs`: the `main` fixture with the sidebar in Tabs view and subagents under Petal, showing the tab headers' per-session stripes and the subagent rows in their parent's accent.
 - `main-narrow`: the tulip tab split three ways, its narrow pane headers collapsed to the ⋯ overflow button.
 - `settings-dashboard`: Settings on its Dashboard tab with a keyed provider, a stored key, some spend and a Test result.
 - `settings-linear`: Settings on its Linear tab with Linear on, a saved key, a workspace and its teams, and a Test result.

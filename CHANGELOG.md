@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Changed
+
+- Sidebar repo, workspace and tab headers carry a colour stripe, subagent and run rows take their session's colour, and sessions sit slightly further in.
+
 ### Fixed
 
 - Chat opened while a session is still working now shows the replies it has already written, instead of waiting until the turn's transcript catches up.
