@@ -334,18 +334,30 @@ pub async fn commits_since(repo: &Path, since: DateTime<Utc>) -> anyhow::Result<
     Ok(stdout.lines().filter_map(parse_work_commit_line).collect())
 }
 
-/// `repo`'s commit shas on `HEAD` whose commit time is at or after `since`,
-/// newest first, at most `limit`; the shas alone, with no subject or time. A
+/// One commit of the Dashboard's merged commit read: full sha, commit time,
+/// subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSummary {
+    pub sha: String,
+    pub at: DateTime<Utc>,
+    pub subject: String,
+}
+
+/// A commit's full sha, commit time and subject.
+const COMMIT_SUMMARY_FORMAT: &str = "%H%x1f%cI%x1f%s";
+
+/// `repo`'s commits on `HEAD` whose commit time is at or after `since`,
+/// newest first, at most `limit`: full sha, commit time and subject. A
 /// repository with no commit yet has none.
 ///
 /// # Errors
 ///
 /// git could not be run, or the log failed.
-pub async fn commit_shas_since(
+pub async fn commits_since_summary(
     repo: &Path,
     since: DateTime<Utc>,
     limit: usize,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<CommitSummary>> {
     if run_git_read_quiet(repo, &["rev-parse", "--verify", "--quiet", "HEAD"])
         .await?
         .is_none()
@@ -354,17 +366,32 @@ pub async fn commit_shas_since(
     }
     let since = since_arg(since);
     let limit = format!("-n{limit}");
+    let format_arg = format!("--format={COMMIT_SUMMARY_FORMAT}");
     let stdout = run_git_read(
         repo,
-        &["log", "HEAD", since.as_str(), limit.as_str(), "--format=%H"],
+        &[
+            "log",
+            "HEAD",
+            since.as_str(),
+            limit.as_str(),
+            format_arg.as_str(),
+        ],
     )
     .await?;
     Ok(stdout
         .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
+        .filter_map(parse_commit_summary_line)
         .collect())
+}
+
+fn parse_commit_summary_line(line: &str) -> Option<CommitSummary> {
+    let mut parts = line.splitn(3, '\u{1f}');
+    let sha = parts.next()?.to_owned();
+    let at = DateTime::parse_from_rfc3339(parts.next()?)
+        .ok()?
+        .with_timezone(&Utc);
+    let subject = parts.next()?.to_owned();
+    Some(CommitSummary { sha, at, subject })
 }
 
 /// The oldest commit on `HEAD` at or after `since`, or `None` when there is
@@ -1323,8 +1350,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commit_shas_since_reads_past_twenty() {
-        let dir = init_repo("commit-shas").await;
+    async fn commits_since_summary_reads_past_twenty() {
+        let dir = init_repo("commit-summary").await;
         let repo = dir.path();
         for minute in 0..25 {
             let date = format!("2026-10-01T10:{minute:02}:00+00:00");
@@ -1335,12 +1362,20 @@ mod tests {
             .parse::<DateTime<Utc>>()
             .expect("a valid time");
 
-        let shas = commit_shas_since(repo, since, 1000)
+        let commits = commits_since_summary(repo, since, 1000)
             .await
-            .expect("commit shas since");
+            .expect("commits since");
 
-        assert_eq!(shas.len(), 25, "every commit past the first twenty");
-        assert_eq!(shas[0], head_sha(repo).await, "newest first");
+        assert_eq!(commits.len(), 25, "every commit past the first twenty");
+        assert_eq!(commits[0].sha, head_sha(repo).await, "newest first");
+        assert_eq!(commits[0].subject, "add f.txt");
+        assert_eq!(
+            commits[24].at,
+            Utc.with_ymd_and_hms(2026, 10, 1, 10, 0, 0)
+                .single()
+                .expect("a valid time"),
+            "the oldest commit's time"
+        );
     }
 
     #[tokio::test]

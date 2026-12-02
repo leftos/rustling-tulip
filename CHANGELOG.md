@@ -16,6 +16,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Changed
 
 - The shown tab's line along its top is split into its sessions' colours, matching the tab's stripe in the sidebar.
+- The Dashboard's Issues Done now also counts the issues a session's commit messages name.
 
 ## v0.20.4-alpha
 

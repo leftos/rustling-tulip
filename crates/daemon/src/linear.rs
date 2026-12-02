@@ -942,6 +942,25 @@ async fn ask_aliased<T: Default>(
     Ok(T::default())
 }
 
+/// The issues of `team_keys`' teams that the commit `subjects` name, as
+/// [`identifiers_in`] matches a prompt, de-duplicated in first-seen order;
+/// none with no team keys.
+pub(crate) fn commit_issues(subjects: &[&str], team_keys: &[String]) -> Vec<String> {
+    if team_keys.is_empty() {
+        return Vec::new();
+    }
+    let mut issues: Vec<String> = Vec::new();
+    for issue in subjects
+        .iter()
+        .flat_map(|subject| identifiers_in(subject, team_keys))
+    {
+        if !issues.contains(&issue) {
+            issues.push(issue);
+        }
+    }
+    issues
+}
+
 /// The Linear issue identifiers in `text`, deduplicated, in first-seen
 /// order: every `KEY-123` that stands as a word of its own and whose key is
 /// one of `team_keys` (case-sensitive), and the identifier in every
@@ -1850,6 +1869,26 @@ mod tests {
             identifiers_in("RT-1", &[]).is_empty(),
             "no team keys, no bare identifiers"
         );
+    }
+
+    #[test]
+    fn commit_subjects_name_issues_of_known_teams() {
+        let keys = ids(&["RT", "OPS"]);
+        assert_eq!(
+            commit_issues(&["RT-5 fix", "merge OPS-1 and RT-6"], &keys),
+            ids(&["RT-5", "OPS-1", "RT-6"])
+        );
+        assert_eq!(
+            commit_issues(&["RT-5 wip, RT-5 again", "rework RT-5"], &keys),
+            ids(&["RT-5"]),
+            "a repeated key is named once, in first-seen order"
+        );
+    }
+
+    #[test]
+    fn no_team_keys_finds_nothing_in_commit_subjects() {
+        let subjects = ["RT-443 the work", "https://linear.app/acme/issue/RT-1"];
+        assert_eq!(commit_issues(&subjects, &[]), Vec::<String>::new());
     }
 
     #[test]

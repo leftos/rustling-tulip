@@ -1216,6 +1216,199 @@ mod tests {
         );
     }
 
+    /// Commit an empty change in `repo` with its author and committer dates
+    /// set to `date` (RFC 3339), so a test needs no sleep for a commit time.
+    fn git_commit_at(repo: &std::path::Path, message: &str, date: &str) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args([
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(["commit", "--allow-empty", "-m", message])
+            .env("GIT_COMMITTER_DATE", date)
+            .env("GIT_AUTHOR_DATE", date)
+            .output()
+            .expect("spawn git");
+        assert!(out.status.success(), "git commit: {out:?}");
+    }
+
+    #[tokio::test]
+    async fn an_issue_named_twenty_five_commits_back_is_still_counted() {
+        let (hub, scratch, script, fake) = scripted_linear_hub("dash-commit-deep").await;
+        let repo = add_git_session(&hub, &script, &scratch, "s1", chrono::TimeDelta::hours(1));
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "RT-77 the work"]);
+        for number in 0..24 {
+            let message = format!("filler {number}");
+            git_ok(&repo, &["commit", "--allow-empty", "-m", message.as_str()]);
+        }
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+
+        one_refresh(&hub, &fake, &["RT-77"]).await;
+
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-77"],
+            "a commit more than twenty back still names its issue"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_sessions_commit_after_its_status_since_is_ignored() {
+        let (hub, scratch, script, fake) = scripted_linear_hub("dash-commit-stopped").await;
+        let repo = add_git_session(&hub, &script, &scratch, "s1", chrono::TimeDelta::minutes(5));
+        let on_time = (Utc::now() - chrono::TimeDelta::minutes(4)).to_rfc3339();
+        let late = (Utc::now() - chrono::TimeDelta::minutes(1)).to_rfc3339();
+        git_commit_at(&repo, "RT-81 on time", &on_time);
+        git_commit_at(&repo, "RT-80 late", &late);
+        let status_since = Utc::now() - chrono::TimeDelta::minutes(2);
+        // A status change stamps `status_since` itself, so the stop and the
+        // time it happened are set in two updates.
+        hub.sessions
+            .update("s1", |record| record.status = SessionStatus::Stopped);
+        hub.sessions
+            .update("s1", |record| record.status_since = Some(status_since));
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-42-x");
+        {
+            let record = hub.sessions.get("s1").expect("s1 is registered");
+            let record = crate::sync::lock(&record);
+            assert_eq!(record.status, SessionStatus::Stopped);
+            assert_eq!(record.status_since, Some(status_since));
+        }
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+
+        one_refresh(&hub, &fake, &["RT-81"]).await;
+
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-42", "RT-81"],
+            "only the commit at or before the stop names its issue"
+        );
+    }
+
+    /// A fresh repository under `scratch`, with one seed commit, which `hub`
+    /// lists as session `id`'s one worktree on `main`, the session started
+    /// `started` ago; the repository's path.
+    fn add_git_session(
+        hub: &Hub,
+        script: &Script,
+        scratch: &ScratchDir,
+        id: &str,
+        started: chrono::TimeDelta,
+    ) -> std::path::PathBuf {
+        let repo = scratch.path().join(id);
+        std::fs::create_dir_all(&repo).expect("create repo dir");
+        git_init(&repo);
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "seed"]);
+        let conversation = format!("{id}-conv");
+        add_session(
+            hub,
+            script,
+            id,
+            &conversation,
+            1,
+            repo.to_string_lossy().as_ref(),
+        );
+        let started_at = Utc::now() - started;
+        hub.sessions
+            .update(id, |record| record.started_at = started_at);
+        repo
+    }
+
+    #[tokio::test]
+    async fn a_commit_subject_issue_joins_the_linear_refresh_set() {
+        let (hub, scratch, script, fake) = scripted_linear_hub("dash-commit-refresh").await;
+        let repo = add_git_session(&hub, &script, &scratch, "s1", chrono::TimeDelta::hours(1));
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "RT-77 wip"]);
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+
+        let issues = one_refresh(&hub, &fake, &["RT-77"]).await;
+
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-77"],
+            "the commit subject's issue is asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_commit_subject_issue_completed_after_start_counts_done() {
+        let (hub, scratch, script, fake) = scripted_linear_hub("dash-commit-done").await;
+        let repo = add_git_session(&hub, &script, &scratch, "s1", chrono::TimeDelta::hours(1));
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "RT-78 done"]);
+        cache_done_issue(
+            &hub,
+            &fake,
+            "RT-78",
+            Utc::now() + chrono::TimeDelta::seconds(1),
+        )
+        .await;
+        let mut c1 = conn(1);
+
+        send(&hub, &c1, ON).await;
+
+        let totals = day_totals(&mut c1);
+        assert_eq!(
+            totals.last().map(|totals| totals.issues_done),
+            Some(1),
+            "the commit subject's issue is Done: {totals:?}"
+        );
+        let reply = ask_detail(&hub, &mut c1, "s1").await;
+        assert_eq!(
+            done_in_detail(reply),
+            Some(vec![protocol::WorkIssue {
+                key: "RT-78".to_owned(),
+                title: "Title of RT-78".to_owned(),
+            }]),
+            "the drawer lists the commit subject's issue"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_commit_subject_issue_of_an_unknown_team_is_ignored() {
+        let (hub, scratch, script, fake) = scripted_linear_hub("dash-commit-unknown").await;
+        let repo = add_git_session(&hub, &script, &scratch, "s1", chrono::TimeDelta::hours(1));
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "ABC-77 wip"]);
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-42-x");
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+
+        one_refresh(&hub, &fake, &["RT-42"]).await;
+
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-42"],
+            "a key of no team of the workspace is not asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_commit_before_the_session_started_names_nothing() {
+        let (hub, scratch, script, fake) = scripted_linear_hub("dash-commit-before").await;
+        let repo = add_git_session(&hub, &script, &scratch, "s1", chrono::TimeDelta::hours(-1));
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "RT-79 early"]);
+        add_session_on_branch(&hub, &script, "s2", "conv2", "rt-42-x");
+        let c1 = conn(1);
+        send(&hub, &c1, ON).await;
+
+        one_refresh(&hub, &fake, &["RT-42"]).await;
+
+        assert_eq!(
+            last_asked(&fake),
+            ["RT-42"],
+            "a commit made before the session started names nothing"
+        );
+    }
+
     /// Have `hub`'s Linear hub fetch `identifier` again past its copy's
     /// freshness, as an issue completed at `completed_at`.
     async fn recache_done_issue(

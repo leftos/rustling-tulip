@@ -18,7 +18,7 @@ pub(crate) mod tracks;
 pub(crate) mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -126,6 +126,16 @@ struct State {
     /// refresh so a finish after the session's end still counts, but never
     /// age the sync.
     ended_issues: BTreeSet<String>,
+    /// Each worktree folder's commits, by folder, from the last merged read.
+    commits: HashMap<PathBuf, FolderCommits>,
+}
+
+/// One folder's commits as of the last merged read.
+struct FolderCommits {
+    /// When that read ran.
+    read_at: DateTime<Utc>,
+    /// The commits it returned, newest first.
+    commits: Vec<crate::git_inspect::CommitSummary>,
 }
 
 /// A connection that watches a Dashboard.
@@ -166,6 +176,12 @@ struct Entry {
     /// before it are no longer listed.
     turn_started_at: Option<DateTime<Utc>>,
     facts: SessionFacts,
+    /// The issues of the workspace's teams that the session's commits since
+    /// it started name, as of the folders' last read.
+    commit_issues: Vec<String>,
+    /// Whether those issues are final: every folder was read after a session
+    /// that ended, so no later commit can add one.
+    commit_issues_final: bool,
 }
 
 /// What a read pass needs of one listed session, copied out of its record.
@@ -244,6 +260,7 @@ impl Dashboard {
                     ledger: ledger::Ledger::open(ledger_path, Utc::now()),
                     live_issues: BTreeSet::new(),
                     ended_issues: BTreeSet::new(),
+                    commits: HashMap::new(),
                 }),
                 watcher_count: watch::Sender::new(0),
                 pass: tokio::sync::Mutex::new(()),
@@ -398,28 +415,29 @@ impl Dashboard {
         work::recent_work(&self.inner.work, &self.inner.pr, members, started_at).await
     }
 
-    /// The issues Done the drawer lists for `session_id`: its issue as last
-    /// named, when the copy the clients were last sent is Done for a session
-    /// started at `started_at`, with that copy's title. None while no
-    /// connection watches.
+    /// The issues Done the drawer lists for `session_id`: every issue it
+    /// names, as last read, when the copy the clients were last sent is Done
+    /// for a session started at `started_at`, with that copy's title. None
+    /// while no connection watches.
     pub(crate) fn issues_done(
         &self,
         session_id: &str,
         started_at: DateTime<Utc>,
     ) -> Vec<protocol::WorkIssue> {
-        let issue = {
+        let team_keys = self.inner.linear.team_keys();
+        let issues: Vec<String> = {
             let state = lock(&self.inner.state);
-            state
-                .entries
-                .get(session_id)
-                .and_then(|entry| entry.facts.issue.clone())
+            session_issues(&state, session_id, &team_keys)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
         };
-        let Some(issue) = issue else {
+        if issues.is_empty() {
             return Vec::new();
-        };
+        }
         self.inner
             .linear
-            .published_copies([issue.as_str()])
+            .published_copies(issues.iter().map(String::as_str))
             .into_iter()
             .filter(|copy| is_done(copy, started_at))
             .map(|copy| protocol::WorkIssue {
@@ -520,7 +538,7 @@ impl Dashboard {
                 return true;
             }
         };
-        self.read_commits(&listed, now).await;
+        let reads = self.read_commits(&listed, now).await;
         let mut state = lock(&self.inner.state);
         // The last watcher may have left while the pass read; its emptied
         // cache stays empty.
@@ -528,6 +546,7 @@ impl Dashboard {
             return false;
         }
         apply_jobs(&mut state, &listed, &placed, done, now);
+        apply_commits(&mut state, &listed, &team_keys, reads, now);
         // Set under the state lock, so a last watcher leaving meanwhile, which
         // empties the set, is never undone.
         state.live_issues = name_issues(&mut state, &listed, &team_keys);
@@ -560,45 +579,41 @@ impl Dashboard {
         gates::nodes(&state, &owners, now)
     }
 
-    /// Read each listed session's worktree folders' commits since local
-    /// midnight, at most once every [`ledger::COMMIT_TTL`] per folder, and
-    /// keep every sha in the day's set. The git processes run without the
-    /// state lock held.
-    async fn read_commits(&self, listed: &[Listed], now: DateTime<Utc>) {
+    /// Read each listed session's worktree folders' commits since the earlier
+    /// of local midnight and the earliest session start in that folder, at
+    /// most once every [`ledger::COMMIT_TTL`] per folder, for the day's
+    /// commits and the sessions' issues alike. The git processes run without
+    /// the state lock held.
+    async fn read_commits(
+        &self,
+        listed: &[Listed],
+        now: DateTime<Utc>,
+    ) -> Vec<(
+        PathBuf,
+        Result<Vec<crate::git_inspect::CommitSummary>, String>,
+    )> {
         let folders: BTreeSet<PathBuf> = listed
             .iter()
             .flat_map(|listed| listed.folders.iter().cloned())
             .collect();
         if folders.is_empty() {
-            return;
+            return Vec::new();
         }
         let due = {
             let state = lock(&self.inner.state);
             state.ledger.due_folders(&folders, Instant::now())
         };
-        if due.is_empty() {
-            return;
-        }
-        let today = ledger::local_date(now);
-        let since = ledger::local_midnight_utc(today);
+        let midnight = ledger::local_midnight_utc(ledger::local_date(now));
         let mut reads = Vec::with_capacity(due.len());
         for folder in due {
-            let read = crate::git_inspect::commit_shas_since(&folder, since, ledger::COMMIT_LIMIT)
-                .await
-                .map_err(|err| format!("{err:#}"));
+            let since = folder_since(listed, &folder, midnight);
+            let read =
+                crate::git_inspect::commits_since_summary(&folder, since, ledger::COMMIT_LIMIT)
+                    .await
+                    .map_err(|err| format!("{err:#}"));
             reads.push((folder, read));
         }
-        let mut state = lock(&self.inner.state);
-        let read_at = Instant::now();
-        for (folder, read) in reads {
-            state.ledger.note_commit_read(&folder, read_at);
-            match read {
-                Ok(shas) => {
-                    state.ledger.record_commits(today, shas);
-                }
-                Err(error) => state.ledger.record_failure(&folder, &error),
-            }
-        }
+        reads
     }
 
     /// Send each watcher the entries that changed since its last send, and a
@@ -953,14 +968,7 @@ fn apply_jobs(
         let entry = state
             .entries
             .entry(session.id.clone())
-            .or_insert_with(|| Entry {
-                key: None,
-                reader: None,
-                snapshot: None,
-                last_status: None,
-                turn_started_at: None,
-                facts: empty_facts(&session.id),
-            });
+            .or_insert_with(|| empty_entry(&session.id));
         if entry.key != job.key || job.reader.is_none() {
             entry.snapshot = None;
         }
@@ -1005,10 +1013,118 @@ fn write_ledger(path: &std::path::Path, bytes: &[u8]) {
     }
 }
 
-/// The issue of one of `team_keys`' teams `session`'s facts last named.
-fn named_issue<'a>(state: &'a State, session: &Listed, team_keys: &[String]) -> Option<&'a str> {
-    let issue = state.entries.get(&session.id)?.facts.issue.as_deref()?;
-    of_a_team(issue, team_keys).then_some(issue)
+/// The time `folder`'s commits are read from: the earlier of `midnight` and
+/// the earliest start of the listed sessions that name the folder.
+fn folder_since(listed: &[Listed], folder: &Path, midnight: DateTime<Utc>) -> DateTime<Utc> {
+    listed
+        .iter()
+        .filter(|session| session.folders.iter().any(|named| named == folder))
+        .map(|session| session.started_at)
+        .fold(midnight, std::cmp::min)
+}
+
+/// Keep each folder's read for the sessions' issues and record the day's
+/// commits from it, then set each listed session's commit issues. Runs under
+/// the state lock, once the pass knows a watcher remains.
+fn apply_commits(
+    state: &mut State,
+    listed: &[Listed],
+    team_keys: &[String],
+    reads: Vec<(
+        PathBuf,
+        Result<Vec<crate::git_inspect::CommitSummary>, String>,
+    )>,
+    now: DateTime<Utc>,
+) {
+    let today = ledger::local_date(now);
+    let midnight = ledger::local_midnight_utc(today);
+    let read_at = Instant::now();
+    for (folder, read) in reads {
+        state.ledger.note_commit_read(&folder, read_at);
+        match read {
+            Ok(commits) => {
+                let today_shas = commits
+                    .iter()
+                    .filter(|commit| commit.at >= midnight)
+                    .map(|commit| commit.sha.clone());
+                state.ledger.record_commits(today, today_shas);
+                state.commits.insert(
+                    folder,
+                    FolderCommits {
+                        read_at: now,
+                        commits,
+                    },
+                );
+            }
+            Err(error) => state.ledger.record_failure(&folder, &error),
+        }
+    }
+    if team_keys.is_empty() {
+        return;
+    }
+    for session in listed {
+        derive_commit_issues(state, session, team_keys);
+    }
+}
+
+/// Set `session`'s commit issues from its folders' last reads: the subjects of
+/// its commits since it started, and for a session that ended, only those at
+/// or before its `status_since`. A session whose folders were all read after
+/// it ended keeps that answer for good.
+fn derive_commit_issues(state: &mut State, session: &Listed, team_keys: &[String]) {
+    let ended_at = matches!(
+        session.status,
+        SessionStatus::Stopped | SessionStatus::Error
+    )
+    .then_some(session.status_since)
+    .flatten();
+    let State {
+        commits, entries, ..
+    } = state;
+    let Some(entry) = entries.get_mut(&session.id) else {
+        return;
+    };
+    if entry.commit_issues_final {
+        return;
+    }
+    let mut subjects: Vec<&str> = Vec::new();
+    let mut covered = !session.folders.is_empty();
+    for folder in &session.folders {
+        let Some(read) = commits.get(folder) else {
+            covered = false;
+            continue;
+        };
+        covered &= ended_at.is_none_or(|end| read.read_at >= end);
+        for commit in &read.commits {
+            if commit.at < session.started_at || ended_at.is_some_and(|end| commit.at > end) {
+                continue;
+            }
+            subjects.push(commit.subject.as_str());
+        }
+    }
+    entry.commit_issues = crate::linear::commit_issues(&subjects, team_keys);
+    entry.commit_issues_final = covered && ended_at.is_some();
+}
+
+/// Every issue of `team_keys`' teams that `id`'s entry names: the one its
+/// facts carry, and those its commits since it started name.
+fn session_issues<'a>(state: &'a State, id: &str, team_keys: &[String]) -> Vec<&'a str> {
+    let Some(entry) = state.entries.get(id) else {
+        return Vec::new();
+    };
+    let mut issues: Vec<&str> = Vec::new();
+    if let Some(issue) = entry.facts.issue.as_deref()
+        && of_a_team(issue, team_keys)
+    {
+        issues.push(issue);
+    }
+    for issue in &entry.commit_issues {
+        let issue = issue.as_str();
+        if of_a_team(issue, team_keys) && !issues.contains(&issue) {
+            issues.push(issue);
+        }
+    }
+    issues
 }
 
 /// The issues of `team_keys`' teams the listed sessions name, live or ended,
@@ -1025,7 +1141,7 @@ fn done_issues(
 ) -> Vec<String> {
     let named: BTreeSet<&str> = listed
         .iter()
-        .filter_map(|session| named_issue(state, session, team_keys))
+        .flat_map(|session| session_issues(state, &session.id, team_keys))
         .collect();
     if named.is_empty() {
         return Vec::new();
@@ -1036,14 +1152,19 @@ fn done_issues(
         .map(|copy| (copy.identifier.clone(), copy))
         .collect();
     let midnight = ledger::local_midnight_utc(ledger::local_date(now));
-    listed
-        .iter()
-        .filter_map(|session| {
-            let issue = named_issue(state, session, team_keys)?;
-            let copy = copies.get(issue)?;
-            is_done(copy, session.started_at.max(midnight)).then(|| issue.to_owned())
-        })
-        .collect()
+    let mut done: Vec<String> = Vec::new();
+    for session in listed {
+        let started_at = session.started_at.max(midnight);
+        for issue in session_issues(state, &session.id, team_keys) {
+            if copies
+                .get(issue)
+                .is_some_and(|copy| is_done(copy, started_at))
+            {
+                done.push(issue.to_owned());
+            }
+        }
+    }
+    done
 }
 
 /// The issues of `team_keys`' teams that listed sessions which ended, and
@@ -1064,7 +1185,7 @@ fn ended_issues(
                 SessionStatus::Stopped | SessionStatus::Error
             ) && ledger::local_date(session.started_at) == today
         })
-        .filter_map(|session| named_issue(state, session, team_keys))
+        .flat_map(|session| session_issues(state, &session.id, team_keys))
         .filter(|issue| !state.ledger.has_issue_done(today, issue))
         .map(str::to_owned)
         .collect()
@@ -1075,7 +1196,6 @@ fn ended_issues(
 /// teams the live sessions name, which join the Linear refresh. A branch key
 /// of no team still names its row's issue but is never asked for.
 fn name_issues(state: &mut State, listed: &[Listed], team_keys: &[String]) -> BTreeSet<String> {
-    let mut live = BTreeSet::new();
     for session in listed {
         let Some(entry) = state.entries.get_mut(&session.id) else {
             continue;
@@ -1085,18 +1205,18 @@ fn name_issues(state: &mut State, listed: &[Listed], team_keys: &[String]) -> BT
             .as_ref()
             .and_then(|snapshot| snapshot.first_prompt.as_deref());
         entry.facts.issue = session_issue(&session.branch, prompt, team_keys);
-        let ended = matches!(
-            session.status,
-            SessionStatus::Stopped | SessionStatus::Error
-        );
-        if !ended
-            && let Some(issue) = &entry.facts.issue
-            && of_a_team(issue, team_keys)
-        {
-            live.insert(issue.clone());
-        }
     }
-    live
+    listed
+        .iter()
+        .filter(|session| {
+            !matches!(
+                session.status,
+                SessionStatus::Stopped | SessionStatus::Error
+            )
+        })
+        .flat_map(|session| session_issues(state, &session.id, team_keys))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether `identifier`'s key is one of `team_keys`.
@@ -1120,6 +1240,20 @@ fn note_status(entry: &mut Entry, session: &Listed) {
         entry.turn_started_at = session.status_since;
     }
     entry.last_status = Some(session.status);
+}
+
+/// The empty cache entry of session `id`.
+fn empty_entry(id: &str) -> Entry {
+    Entry {
+        key: None,
+        reader: None,
+        snapshot: None,
+        last_status: None,
+        turn_started_at: None,
+        facts: empty_facts(id),
+        commit_issues: Vec::new(),
+        commit_issues_final: false,
+    }
 }
 
 fn empty_facts(session_id: &str) -> SessionFacts {
@@ -1503,6 +1637,7 @@ pub(crate) mod test_support {
 #[expect(clippy::expect_used, reason = "tests assert preconditions with expect")]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::sync::Arc;
 
     use agent_api::{
         ActivitySnapshot, BackgroundTask, ContextReading, EndedTask, OpenCall, SubagentNode,
@@ -1514,8 +1649,8 @@ mod tests {
     };
 
     use super::{
-        Job, Listed, State, TreeContext, agent_tree, apply_jobs, build_facts, ledger,
-        listed_sessions,
+        Dashboard, Handles, Job, Listed, ReaderFactory, State, TreeContext, Watcher, agent_tree,
+        apply_commits, apply_jobs, build_facts, empty_entry, ledger, listed_sessions, lock,
     };
     use crate::server::test_support::ScratchDir;
 
@@ -1685,6 +1820,7 @@ mod tests {
             ledger: ledger::Ledger::open(scratch.path().join("day-ledger.json"), at(0)),
             live_issues: BTreeSet::new(),
             ended_issues: BTreeSet::new(),
+            commits: HashMap::new(),
         };
         let mut session = listed(SessionStatus::Idle);
         session.started_at = at(0) - Duration::days(3);
@@ -1718,6 +1854,167 @@ mod tests {
             state.ledger.totals(today).tokens,
             0,
             "its base is the first figures the daemon saw"
+        );
+    }
+
+    /// The commit summary a folder read returns: `sha` at `moment`, subject
+    /// `subject`.
+    fn summary(
+        sha: &str,
+        moment: DateTime<Utc>,
+        subject: &str,
+    ) -> crate::git_inspect::CommitSummary {
+        crate::git_inspect::CommitSummary {
+            sha: sha.to_owned(),
+            at: moment,
+            subject: subject.to_owned(),
+        }
+    }
+
+    #[test]
+    fn no_team_keys_stamps_no_commit_read() {
+        let scratch = ScratchDir::new("dash-commit-no-keys");
+        let mut state = State {
+            watchers: HashMap::new(),
+            entries: BTreeMap::new(),
+            ledger: ledger::Ledger::open(scratch.path().join("day-ledger.json"), at(0)),
+            live_issues: BTreeSet::new(),
+            ended_issues: BTreeSet::new(),
+            commits: HashMap::new(),
+        };
+        let mut session = listed(SessionStatus::Stopped);
+        let folder = scratch.path().join("repo");
+        session.folders = vec![folder.clone()];
+        session.status_since = Some(at(2));
+        state.entries.insert("s1".to_owned(), empty_entry("s1"));
+        let reads = vec![(folder, Ok(vec![summary("sha1", at(1), "RT-77 work")]))];
+
+        apply_commits(
+            &mut state,
+            std::slice::from_ref(&session),
+            &[],
+            reads,
+            at(2),
+        );
+
+        let entry = state.entries.get("s1").expect("the session's entry");
+        assert!(entry.commit_issues.is_empty(), "no team keys name no issue");
+        assert!(
+            !entry.commit_issues_final,
+            "a pass without team keys stamps nothing"
+        );
+        assert!(
+            state.commits.contains_key(&session.folders[0]),
+            "the day's read is kept"
+        );
+
+        let keys = vec!["RT".to_owned()];
+        apply_commits(
+            &mut state,
+            std::slice::from_ref(&session),
+            &keys,
+            Vec::new(),
+            at(3),
+        );
+
+        let entry = state.entries.get("s1").expect("the session's entry");
+        assert_eq!(
+            entry.commit_issues,
+            ["RT-77"],
+            "the kept read names its issue once the keys arrive"
+        );
+        assert!(
+            entry.commit_issues_final,
+            "a read at or after the end makes the stopped session's issues final"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_finishing_after_the_last_watcher_left_fills_nothing() {
+        let (hub, _scratch) = crate::server::test_support::test_hub("dash-watcher-gone");
+        let dir = crate::git_inspect::test_support::init_repo("dash-watcher-gone").await;
+        let repo = dir.path().to_path_buf();
+        crate::git_inspect::test_support::commit_file(&repo, "a.txt", b"one\n").await;
+        let mut record = crate::server::test_support::idle_record("s1");
+        record.conversation_id = Some("conv1".to_owned());
+        record.members = vec![protocol::SessionMember {
+            repo_id: "r1".to_owned(),
+            repo_name: "repo".to_owned(),
+            branch: "main".to_owned(),
+            worktree_path: repo.to_string_lossy().into_owned(),
+        }];
+        hub.sessions.insert(record);
+        hub.sessions.update("s1", |record| {
+            record.started_at = Utc::now() - Duration::hours(1);
+        });
+
+        let started = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let factory: ReaderFactory = {
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            Arc::new(move |_agent, _source| {
+                started.wait();
+                release.wait();
+                None
+            })
+        };
+        let dashboard = Dashboard::with_reader_factory(
+            Arc::clone(&hub.sessions),
+            hub.dirs.activity_dir(),
+            crate::paths::day_ledger_file(&hub.dirs),
+            factory,
+            Handles {
+                runs: None,
+                linear: Arc::clone(&hub.linear),
+            },
+        );
+        let (out_tx, _out_rx) = tokio::sync::mpsc::unbounded_channel();
+        {
+            let mut state = lock(&dashboard.inner.state);
+            state.watchers.insert(
+                1,
+                Watcher {
+                    out_tx,
+                    sent: HashMap::new(),
+                    totals_sent: DayTotals::default(),
+                    tracks_sent: None,
+                    tracks_window_start: None,
+                    synced_sent: None,
+                    greeted: false,
+                },
+            );
+        }
+        let pass = tokio::spawn({
+            let dashboard = dashboard.clone();
+            async move { dashboard.read_pass(Utc::now()).await }
+        });
+
+        // The barriers are waited on a blocking thread of their own: waiting
+        // on the test's runtime thread would stall the pass that must reach
+        // the reader factory.
+        let arrived = {
+            let started = Arc::clone(&started);
+            tokio::task::spawn_blocking(move || started.wait())
+        };
+        arrived.await.expect("the read starts");
+        dashboard.unwatch(1);
+        let released = {
+            let release = Arc::clone(&release);
+            tokio::task::spawn_blocking(move || release.wait())
+        };
+        released.await.expect("the read is released");
+        pass.await.expect("the pass finishes");
+
+        let state = lock(&dashboard.inner.state);
+        assert_eq!(
+            state.entries.len(),
+            0,
+            "a pass that read while the last watcher left fills no entry"
+        );
+        assert!(
+            state.commits.is_empty(),
+            "nor keeps the folder read the watchers' leaving emptied the cache of"
         );
     }
 
