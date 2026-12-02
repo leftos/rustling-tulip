@@ -17,6 +17,7 @@
 - [ ] RT-2178 Feed the OSC title watcher and the login screen from the lossless output tap
 - [ ] RT-2232 Recapture cui screen fixtures for every surface since 2.1.307
 - [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
+- [ ] RT-2320 Split hook_status apply_report under the complexity limit
 
 ## Updates and installer
 
@@ -201,6 +202,9 @@
 - [ ] RT-2175 Settle a pasted image's pending send when its upload path is quoted
 - [ ] RT-2176 Leave no Answered elsewhere line when an overlay card closes in the terminal
 - [ ] RT-2265 Read a running script row whose chips follow its #number
+- [ ] RT-2317 Close a turn's kept live lines on its Stop so a late load shows no extra live row
+- [ ] RT-2318 Evict kept live turns by activity, not begin order, if side prompts begin turns
+- [ ] RT-2319 Begin a kept live turn from a UserPromptSubmit held before its session was published
 
 ## Settings and themes
 
@@ -267,6 +271,10 @@
 - [ ] RT-1762 Follow Markdown links and stretches in a popped-out pane window
 - [ ] RT-1929 Keep the daemon troubleshooting flyout on screen in a short window
 - [ ] RT-2312 Fix Undo and the toast after a tab close that discarded its sessions
+- [ ] RT-2322 Point architecture.md's native-shot view list at one source
+- [ ] RT-2323 Subtract a nested sidebar leaf's indent from its chip-fit room
+- [ ] RT-2324 Keep a tab header's colour slices visible in a tab with many sessions
+- [ ] RT-2325 Split sidebar container_row under 100 lines
 
 ## Terminal, panes and links
 
