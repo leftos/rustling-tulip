@@ -106,6 +106,104 @@ fn the_shown_tab_has_a_bar_along_its_top(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_shown_tabs_bar_splits_into_its_sessions_colours(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let accented = |id: &str, colour: &str| {
+        let mut s = session(id).build();
+        s.appearance.accent_color = Some(colour.to_owned());
+        s
+    };
+    let grid = split(
+        SplitDirection::Horizontal,
+        pane("p1", Some("s1")),
+        pane("p2", Some("s2")),
+    );
+    let fixture = Fixture {
+        sessions: vec![accented("s1", "#fb7185"), accented("s2", "#22c55e")],
+        tabs: vec![tab("t1", &grid)],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &fixture);
+    let pill = h.bounds("tab-t1");
+    let first = h.bounds("tab-shown-bar-t1-0");
+    let second = h.bounds("tab-shown-bar-t1-1");
+    assert_eq!(
+        first.top(),
+        pill.top(),
+        "the first slice sits on the pill's top edge"
+    );
+    assert_eq!(second.top(), pill.top(), "and so does the second");
+    assert_eq!(first.size.height, px(2.0), "two pixels tall");
+    assert_eq!(second.size.height, px(2.0), "two pixels tall");
+    assert!(
+        first.left() < second.left(),
+        "the slices sit side by side in pane order: {first:?} then {second:?}"
+    );
+    let gap = second.left() - first.right();
+    assert!(
+        gap >= px(1.0) && gap <= px(3.0),
+        "two slices keep the stripe's 2 px gap: {gap:?}"
+    );
+    assert!(
+        first.left() >= pill.left() && second.right() <= pill.right(),
+        "the slices span the pill: {first:?} and {second:?} in {pill:?}"
+    );
+    assert!(
+        h.bounds("tab-shown-bar-t1-2").origin.x < px(0.0),
+        "two sessions draw two slices"
+    );
+    let colours = h.root(|root, _| root.pill_bar_colours("t1"));
+    let s1 = h.root(|root, _| root.session_accent("s1"));
+    let s2 = h.root(|root, _| root.session_accent("s2"));
+    assert_eq!(
+        colours,
+        vec![
+            s1.expect("s1 has its own accent"),
+            s2.expect("s2 has its own accent")
+        ],
+        "the sessions' own accents, in pane order"
+    );
+    assert!(
+        h.root(|root, _| root.pill_bar_colours("t2")).is_empty(),
+        "a tab that is not shown draws no bar"
+    );
+}
+
+#[gpui::test]
+fn a_tab_with_no_session_keeps_one_slice_across_its_pill(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture {
+        sessions: vec![session("s1").build()],
+        tabs: vec![tab("t1", &pane("p1", None))],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &fixture);
+    let pill = h.bounds("tab-t1");
+    let bar = h.bounds("tab-shown-bar-t1");
+    let slice = h.bounds("tab-shown-bar-t1-0");
+    assert_eq!(slice.size.height, px(2.0), "two pixels tall");
+    assert_eq!(slice.top(), pill.top(), "on the pill's top edge");
+    assert!(
+        slice.left() >= pill.left() && slice.right() <= pill.right(),
+        "the one slice spans the pill: {slice:?} vs {pill:?}"
+    );
+    assert!(
+        slice.size.width >= pill.size.width - px(1.0),
+        "the bar it draws is the whole pill, less its 1 px border at most: {slice:?} vs {pill:?}"
+    );
+    assert_eq!(bar.size.height, px(2.0));
+    assert!(
+        h.bounds("tab-shown-bar-t1-1").origin.x < px(0.0),
+        "a tab with no session draws one slice"
+    );
+    assert_eq!(
+        h.root(|root, _| root.pill_bar_colours("t1")).len(),
+        1,
+        "the app accent alone"
+    );
+}
+
+#[gpui::test]
 fn split_right_sends_a_horizontal_split_and_shift_places_first(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));

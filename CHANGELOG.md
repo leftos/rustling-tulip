@@ -10,6 +10,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Chat opened late keeps a turn's live replies when a Stop hook or background task keeps the turn going, and drops a finished turn's extra live row.
 - Closing a tab with Stop now says its sessions were closed, and Undo of a closed tab brings a follow pane back in the Log view it showed.
 
+### Changed
+
+- The shown tab's line along its top is split into its sessions' colours, matching the tab's stripe in the sidebar.
+
 ## v0.20.4-alpha
 
 ### Changed

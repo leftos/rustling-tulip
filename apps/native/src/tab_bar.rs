@@ -24,6 +24,8 @@ use crate::grid_view::HostLabel;
 use crate::overlay_owner::Overlay;
 use crate::popouts::PopoutKey;
 use crate::session_menu::{MENU_MAX_SHARE, menu_frame, menu_item, menu_separator, muted_row};
+use crate::sidebar::ContainerKind;
+use crate::sidebar_view::{stripe_layout, tab_slices};
 use crate::status_glyph::{GlyphSize, glyph, glyph_view};
 use crate::tab_close::Scope;
 use crate::tab_menu::{MenuLine, TabAction, head_lines, merge_lines, rearrange_lines};
@@ -54,6 +56,9 @@ const NEW_TAB_ICON_SIZE: f32 = 15.0;
 const TAB_ICON_SIZE: f32 = 13.0;
 /// The alpha of the accent wash on a selected pill, about 14%.
 const SELECTED_WASH_ALPHA: u32 = 0x24;
+/// The width a pill's top bar measures its slices against, px: the bar is
+/// content-sized, so its slices follow the same rule wherever it is drawn.
+const PILL_BAR_REFERENCE_WIDTH: f32 = 48.0;
 
 /// A tab shortcut, before the check whether it has anything to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -678,6 +683,44 @@ impl RootView {
         ]
     }
 
+    /// The bar along `tab`'s pill top edge, if `look` draws one: one slice
+    /// per session the tab shows, in the sidebar stripe's colours, or
+    /// `accent` alone for a tab with no session.
+    fn pill_bar(&self, tab: &TabEntry, look: PillLook, accent: u32) -> Option<AnyElement> {
+        let _ = look.bar(accent)?;
+        let (slices, gap) = self.pill_bar_slices(tab, accent);
+        Some(shown_bar(&tab.id, &slices, gap).into_any_element())
+    }
+
+    /// The slices `tab`'s pill bar draws, in order, and the gap between
+    /// them: the accent of each session the tab shows, read the way the
+    /// sidebar's tab header reads its stripe ([`tab_slices`]), then
+    /// [`bar_slices`] applied with `fallback`, the app accent.
+    fn pill_bar_slices(&self, tab: &TabEntry, fallback: u32) -> (Vec<u32>, f32) {
+        let containers = self.sidebar.tab_containers(std::slice::from_ref(tab));
+        let leaves: &[crate::sidebar::Leaf] = containers
+            .iter()
+            .find(|container| container.kind == ContainerKind::Tab)
+            .map_or(&[], |container| container.leaves.as_slice());
+        let accents = self.sidebar.session_accents();
+        bar_slices(tab_slices(leaves, &accents, fallback), fallback)
+    }
+
+    /// The colours along `tab_id`'s pill top edge, in slice order, for the
+    /// specs; empty for a tab that is not open or draws no bar.
+    pub fn pill_bar_colours(&self, tab_id: &str) -> Vec<u32> {
+        let Some(tab) = self.tabs.tabs().iter().find(|tab| tab.id == tab_id) else {
+            return Vec::new();
+        };
+        let active = self.tabs.active_id() == Some(tab.id.as_str());
+        let look = PillLook::of(active, self.tabs.selection.contains(&tab.id));
+        let accent = self.sidebar.appearance(None).accent.value;
+        if look.bar(accent).is_none() {
+            return Vec::new();
+        }
+        self.pill_bar_slices(tab, accent).0
+    }
+
     /// `tab`'s pill; selection shows in `accent`, `0xRRGGBB`.
     fn tab_pill(&self, tab: &TabEntry, accent: u32, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
@@ -774,7 +817,7 @@ impl RootView {
             .children(need_badge)
             .children(popped)
             .child(close_button(&tab.id, armed, active, cx))
-            .children(look.bar(accent).map(|bar| shown_bar(&tab.id, bar)))
+            .children(self.pill_bar(tab, look, accent))
             .children(mark)
             .into_any_element()
     }
@@ -1591,9 +1634,21 @@ const GHOST_OPACITY: f32 = 0.85;
 const GHOST_BADGE_HEIGHT: f32 = 15.0;
 const GHOST_BADGE_TEXT_SIZE: f32 = 9.5;
 
-/// The accent bar along the top edge of `tab_id`'s pill, in `accent`
-/// `0xRRGGBB`; tagged `tab-shown-bar-<id>`.
-fn shown_bar(tab_id: &str, accent: u32) -> Div {
+/// `colours`, `0xRRGGBB` each, as a pill's bar draws them: `fallback` alone
+/// with no gap when there are none, else the slices and gap
+/// [`stripe_layout`] keeps at [`PILL_BAR_REFERENCE_WIDTH`].
+fn bar_slices(colours: Vec<u32>, fallback: u32) -> (Vec<u32>, f32) {
+    if colours.is_empty() {
+        return (vec![fallback], 0.0);
+    }
+    let (shown, gap) = stripe_layout(colours.len(), PILL_BAR_REFERENCE_WIDTH);
+    (colours.into_iter().take(shown).collect(), gap)
+}
+
+/// The bar along the top edge of `tab_id`'s pill: `slices` `0xRRGGBB` side
+/// by side across the pill, `gap` px apart; tagged `tab-shown-bar-<id>`,
+/// each slice `tab-shown-bar-<id>-<n>`.
+fn shown_bar(tab_id: &str, slices: &[u32], gap: f32) -> Div {
     let selector = format!("tab-shown-bar-{tab_id}");
     div()
         .driver_id(move || selector)
@@ -1602,7 +1657,16 @@ fn shown_bar(tab_id: &str, accent: u32) -> Div {
         .left_0()
         .right_0()
         .h(px(2.0))
-        .bg(gpui::rgb(accent))
+        .flex()
+        .gap(px(gap))
+        .children(slices.iter().enumerate().map(|(index, &accent)| {
+            let selector = format!("tab-shown-bar-{tab_id}-{index}");
+            div()
+                .driver_id(move || selector)
+                .flex_1()
+                .h_full()
+                .bg(gpui::rgb(accent))
+        }))
 }
 
 /// The accent bar at `side` of `tab_id`'s pill, where a dragged pill lands.
@@ -1786,6 +1850,26 @@ mod tests {
     use crate::palette::{ASKING, CHIP, ON_ASKING, SUBTLE, WORKING};
 
     const ACCENT: u32 = 0x005b_9bff;
+
+    #[test]
+    fn bar_slices_keeps_a_gap_while_its_slices_stay_wide() {
+        assert_eq!(bar_slices(Vec::new(), ACCENT), (vec![ACCENT], 0.0));
+        let three: Vec<u32> = (0..3).collect();
+        assert_eq!(bar_slices(three.clone(), ACCENT), (three, 2.0));
+        let ten: Vec<u32> = (0..10).collect();
+        assert_eq!(bar_slices(ten.clone(), ACCENT), (ten, 2.0));
+        let eleven: Vec<u32> = (0..11).collect();
+        assert_eq!(bar_slices(eleven.clone(), ACCENT), (eleven, 0.0));
+        let twentyfour: Vec<u32> = (0..24).collect();
+        assert_eq!(bar_slices(twentyfour.clone(), ACCENT), (twentyfour, 0.0));
+    }
+
+    #[test]
+    fn bar_slices_keeps_the_first_twentyfour_past_twentyfour() {
+        let twentyfive: Vec<u32> = (0..25).collect();
+        let shown: Vec<u32> = (0..24).collect();
+        assert_eq!(bar_slices(twentyfive, ACCENT), (shown, 0.0));
+    }
 
     #[test]
     fn shown_tab_fill_is_lighter_than_the_strip() {

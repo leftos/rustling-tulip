@@ -2945,7 +2945,7 @@ fn row_height(offset: i8, two_line: bool) -> Pixels {
     clippy::cast_sign_loss,
     reason = "a slice count far below f32's exact range and a small non-negative px height"
 )]
-fn stripe_layout(count: usize, height: f32) -> (usize, f32) {
+pub(crate) fn stripe_layout(count: usize, height: f32) -> (usize, f32) {
     if count == 0 {
         return (0, STRIPE_SLICE_GAP);
     }
@@ -3009,7 +3009,7 @@ fn container_stripe(
 
 /// A tab header's stripe slices: the accent of each top-level session among
 /// `leaves`, in row order; subagent and run rows add none.
-fn tab_slices(leaves: &[Leaf], accents: &HashMap<&str, u32>, fallback: u32) -> Vec<u32> {
+pub(crate) fn tab_slices(leaves: &[Leaf], accents: &HashMap<&str, u32>, fallback: u32) -> Vec<u32> {
     leaves
         .iter()
         .filter(|leaf| leaf.kind == LeafKind::Session && leaf.depth == 0)
