@@ -230,6 +230,9 @@ impl Agent for TestAgent {
             stop_work: None,
             weak_idle: false,
             delivered: false,
+            turn_prompt: None,
+            turn_conversation: None,
+            conversation_kept: false,
         })
     }
 

@@ -203,7 +203,7 @@ pub struct Hub {
     /// it; applied to the record at insertion (bounded by age and count).
     pub pending_hooks: crate::hook_status::PendingHooks,
     /// Each session's live-line channel, fed by the hook route.
-    pub live_lines: crate::hook_status::LiveLines,
+    pub live_lines: crate::live_lines::LiveLines,
     /// The chats loaded by connections, served from each session's transcript
     /// and screen.
     pub chat_mirror: crate::chat_mirror::ChatMirror,
@@ -1368,12 +1368,12 @@ fn chat_hub(
 ) -> (
     Arc<tokio::sync::watch::Sender<usize>>,
     tokio::sync::watch::Receiver<usize>,
-    crate::hook_status::LiveLines,
+    crate::live_lines::LiveLines,
     recovery::Outlets,
 ) {
     let (client_count_tx, client_count_rx) = tokio::sync::watch::channel(0usize);
     let client_count = Arc::new(client_count_tx);
-    let live_lines = crate::hook_status::LiveLines::default();
+    let live_lines = crate::live_lines::LiveLines::default();
     let chat = crate::chat_mirror::ChatMirror::new(
         Arc::clone(sessions),
         live_lines.clone(),

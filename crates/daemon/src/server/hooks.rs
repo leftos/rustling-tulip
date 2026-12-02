@@ -362,7 +362,7 @@ mod tests {
             .await
             .expect("router answers");
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        let line = lines.try_recv().expect("the route sent the live line");
+        let line = lines.try_recv().expect("the route sent the live line").line;
         assert_eq!(
             line,
             agent_api::LiveLine {

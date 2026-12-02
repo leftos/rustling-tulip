@@ -214,6 +214,19 @@ pub struct HookReport {
     /// or a prompt opening with a delivered task notice or poll event. It
     /// never ends a waiting prompt.
     pub delivered: bool,
+    /// The prompt an owner-typed `UserPromptSubmit` begins, by its non-empty
+    /// prompt id; `None` for a delivered result's submit, for a submit that
+    /// names no prompt and for every other event. The daemon keeps the live
+    /// lines of the turn it names.
+    pub turn_prompt: Option<String>,
+    /// The conversation the turn [`Self::turn_prompt`] begins is in: the
+    /// submit's own `session_id`, when it names one; `None` whenever
+    /// `turn_prompt` is.
+    pub turn_conversation: Option<String>,
+    /// The event is a `SessionStart` that goes on in the same conversation
+    /// (a compaction's), whose prompt ids survive it; false for every other
+    /// event, whatever [`Self::agent_started`] says.
+    pub conversation_kept: bool,
 }
 
 impl HookReport {

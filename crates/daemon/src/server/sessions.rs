@@ -1387,6 +1387,7 @@ pub(crate) async fn discard_session(
     hub.sessions.delete_sidecar(session_id);
     hub.sessions.delete_session_dir(session_id);
     hub.sessions.remove(session_id);
+    hub.live_lines.forget(session_id);
     close_session_panes(hub, session_id);
 
     if !failures.is_empty() {

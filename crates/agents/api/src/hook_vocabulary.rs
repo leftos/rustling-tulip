@@ -142,6 +142,8 @@ pub struct HookDetails {
     pub subagent: bool,
     /// The payload's non-empty `agent_id`: the subagent that fired the event.
     pub agent_id: Option<String>,
+    /// The payload's `prompt_id`: the prompt whose turn fired the event.
+    pub prompt_id: Option<String>,
     /// The work the payload reports running beside an idle turn: its
     /// `background_tasks` elements with `"status": "running"`, and its
     /// `session_crons` elements with `"recurring": false` (pending one-shot
@@ -176,6 +178,7 @@ pub fn details(body: &Value) -> HookDetails {
         reason: text("reason"),
         subagent: text("agent_id").is_some_and(|id| !id.is_empty()),
         agent_id: text("agent_id").filter(|id| !id.is_empty()),
+        prompt_id: text("prompt_id"),
         background_work: background_work(body),
         reports_background: reports_background_work(body),
     }
@@ -372,6 +375,8 @@ fn report(signal: Signal, details: &HookDetails, delivered: bool) -> HookReport 
     let is_stop = event == "Stop" && !details.subagent;
     let background = is_stop.then_some(details.reports_background);
     let stop_work = is_stop.then(|| details.background_work.clone());
+    let begun = turn_prompt(details, delivered);
+    let turn_conversation = begun.as_ref().and_then(|_| details.session_id.clone());
     HookReport {
         weak_idle: event == "Notification" && signal.status == Some(SessionStatus::Idle),
         delivered,
@@ -405,7 +410,26 @@ fn report(signal: Signal, details: &HookDetails, delivered: bool) -> HookReport 
         subagent_stopped: event == "SubagentStop",
         background,
         stop_work,
+        turn_prompt: begun,
+        turn_conversation,
+        conversation_kept: keeps_conversation(details),
     }
+}
+
+/// The prompt an owner-typed `UserPromptSubmit` begins: its non-empty prompt
+/// id. A delivered result's submit carries the prompt id of the turn it
+/// wakes, so it begins none, nor does any other event.
+fn turn_prompt(details: &HookDetails, delivered: bool) -> Option<String> {
+    if details.event != "UserPromptSubmit" || delivered {
+        return None;
+    }
+    details.prompt_id.clone().filter(|id| !id.is_empty())
+}
+
+/// Whether the event is a `SessionStart` that goes on in the same
+/// conversation: a compaction's, whose prompt ids survive it.
+fn keeps_conversation(details: &HookDetails) -> bool {
+    details.event == "SessionStart" && details.source.as_deref() == Some("compact")
 }
 
 /// What one hook event says about its session's status and pending input.
@@ -824,6 +848,88 @@ mod tests {
     #[test]
     fn message_display_reports_no_status() {
         assert_eq!(map(&message_display("Red\n", 0)), None);
+    }
+
+    #[test]
+    fn only_a_compact_session_start_keeps_the_conversation() {
+        for (source, kept) in [
+            ("startup", false),
+            ("resume", false),
+            ("clear", false),
+            ("fork", false),
+            ("compact", true),
+        ] {
+            let body = json!({"hook_event_name": "SessionStart", "source": source});
+            assert_eq!(signal(&body).conversation_kept, kept, "{source}");
+        }
+        let end = json!({"hook_event_name": "SessionEnd", "reason": "other"});
+        assert!(
+            !signal(&end).conversation_kept,
+            "an agent end keeps nothing"
+        );
+    }
+
+    #[test]
+    fn a_user_prompt_submit_tags_its_turn_with_its_conversation() {
+        let submit = |prompt: &str| {
+            json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "conv-a",
+                "prompt_id": "p1",
+                "prompt": prompt,
+            })
+        };
+        assert_eq!(
+            signal(&submit("go")).turn_conversation.as_deref(),
+            Some("conv-a")
+        );
+        let delivered = submit("<task-notification>done</task-notification>");
+        assert_eq!(
+            signal(&delivered).turn_conversation,
+            None,
+            "a delivered submit begins no turn"
+        );
+        let stop = json!({"hook_event_name": "Stop", "session_id": "conv-a"});
+        assert_eq!(signal(&stop).turn_conversation, None);
+    }
+
+    #[test]
+    fn a_user_prompt_submit_names_its_turn_prompt() {
+        let captured: Value = serde_json::from_str(include_str!(
+            "../../claude/tests/fixtures/hooks/user_prompt_submit.json"
+        ))
+        .expect("the fixture is JSON");
+        assert_eq!(
+            signal(&captured).turn_prompt.as_deref(),
+            Some("a98f1a1b-8568-4cd5-bf85-3f138376001d"),
+            "an owner-typed submit begins its prompt's turn"
+        );
+        let submit = |prompt_id: &str, prompt: &str| json!({"hook_event_name": "UserPromptSubmit", "prompt_id": prompt_id, "prompt": prompt});
+        assert_eq!(
+            signal(&submit("", "hello")).turn_prompt,
+            None,
+            "an empty id begins no turn"
+        );
+        let delivered = submit("p1", "<task-notification>done</task-notification>");
+        assert!(
+            signal(&delivered).delivered,
+            "the envelope is a delivered result"
+        );
+        assert_eq!(
+            signal(&delivered).turn_prompt,
+            None,
+            "a delivered submit begins no turn"
+        );
+        let sourced = json!({"hook_event_name": "UserPromptSubmit", "prompt_id": "p1", "source": "task", "prompt": "x"});
+        assert_eq!(
+            signal(&sourced).turn_prompt,
+            None,
+            "a sourced submit begins no turn"
+        );
+        for event in ["Stop", "PostToolUse", "SessionStart"] {
+            let other = json!({"hook_event_name": event, "prompt_id": "p1"});
+            assert_eq!(signal(&other).turn_prompt, None, "{event} begins no turn");
+        }
     }
 
     /// The report `body` maps to.
@@ -1471,6 +1577,7 @@ mod tests {
                 reason: Some("overloaded".to_owned()),
                 subagent: false,
                 agent_id: None,
+                prompt_id: None,
                 background_work: StopWork {
                     tasks: vec![StopTask {
                         id: "b1".to_owned(),
@@ -1500,6 +1607,7 @@ mod tests {
                 reason: None,
                 subagent: false,
                 agent_id: None,
+                prompt_id: None,
                 background_work: StopWork::default(),
                 reports_background: false,
             }

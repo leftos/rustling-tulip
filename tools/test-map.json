@@ -120,6 +120,12 @@
     },
     {
       "paths": [
+        "crates/daemon/src/live_lines.rs"
+      ],
+      "filter": "package(daemon) & (test(/^live_lines::/) | test(/^hook_status::/) | test(/^chat_mirror::/) | test(/^server::chat::/))"
+    },
+    {
+      "paths": [
         "crates/daemon/src/screen/dialogs.rs",
         "crates/daemon/src/screen/fixture_screen.rs"
       ],

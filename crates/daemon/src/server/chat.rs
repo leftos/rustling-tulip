@@ -2642,6 +2642,296 @@ mod tests {
         assert!(drain(&mut a_rx).is_empty(), "nothing follows m2");
     }
 
+    /// An owner-typed `UserPromptSubmit` beginning `prompt_id`'s turn.
+    fn submit_body(prompt_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "conv-a",
+            "prompt_id": prompt_id,
+            "prompt": "go",
+        })
+    }
+
+    /// The record of a turn's end, `uuid`, at second `n`.
+    fn turn_end(uuid: &str, n: usize) -> String {
+        serde_json::json!({
+            "type": "system", "subtype": "turn_duration", "uuid": uuid,
+            "timestamp": stamp(n), "durationMs": 4200,
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_reply_hooked_before_any_load_shows_live_until_its_answer() {
+        let fx = Fixture::new("chat-kept-first", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "Hel"));
+        fx.deliver(&live_body("P1", "m1", 1, "lo"));
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        let shown = ids_until(&mut a_rx, "live:m1").await;
+        assert_eq!(shown, ["u-1", "live:m1"]);
+        fx.append("conv-a", &[answer("a-1", 2, "Hello")]);
+        let (entries, removed) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["a-1"]);
+        assert_eq!(removed, ["live:m1"]);
+    }
+
+    #[tokio::test]
+    async fn a_load_after_some_answers_landed_shows_only_the_rest() {
+        let fx = Fixture::new("chat-kept-rest", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fx.deliver(&submit_body("P1"));
+        for message in ["m1", "m2", "m3"] {
+            fx.deliver(&live_body("P1", message, 0, message));
+        }
+        fx.append("conv-a", &[answer("a-1", 2, "m1, in full")]);
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        let shown = ids_until(&mut a_rx, "live:m3").await;
+        assert_eq!(
+            shown,
+            ["u-1", "a-1", "live:m2", "live:m3"],
+            "no duplicate of m1"
+        );
+        fx.append("conv-a", &[answer("a-2", 3, "m2, in full")]);
+        let (entries, removed) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["a-2"]);
+        assert_eq!(removed, ["live:m2"]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_ended_before_the_load_shows_no_live_row() {
+        let fx = Fixture::new("chat-kept-ended", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "one"));
+        fx.deliver(&live_body("P1", "m2", 0, "two"));
+        fx.append(
+            "conv-a",
+            &[
+                answer("a-1", 2, "one"),
+                answer("a-2", 3, "two"),
+                turn_end("e-1", 4),
+            ],
+        );
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        let shown = ids_until(&mut a_rx, "e-1").await;
+        assert_eq!(shown, ["u-1", "a-1", "a-2", "e-1"]);
+        assert!(drain(&mut a_rx).is_empty(), "no live row follows");
+    }
+
+    #[tokio::test]
+    async fn a_cleared_conversation_shows_no_kept_line_of_the_old_one() {
+        let fx = Fixture::new("chat-kept-cleared", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "old"));
+        fx.hub.sessions.update("s1", |record| {
+            record.conversation_id = Some("conv-b".to_owned());
+        });
+        fx.append("conv-b", &[user(3)]);
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        let shown = ids_until(&mut a_rx, "u-3").await;
+        assert_eq!(shown, ["u-3"]);
+        assert!(drain(&mut a_rx).is_empty(), "conv-a's kept line stays out");
+    }
+
+    #[tokio::test]
+    async fn a_restarted_transcript_keeps_the_kept_live_rows() {
+        let fx = Fixture::new("chat-kept-restart", Some("conv-a"));
+        fx.append(
+            "conv-a",
+            &[
+                prompt("u-1", 1, Some("P1"), "go"),
+                tool_call("c-2", 2, "t-2"),
+            ],
+        );
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        ids_until(&mut a_rx, "t-2").await;
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "Hel"));
+        ids_until(&mut a_rx, "live:m1").await;
+        // A shorter file: the tail starts over.
+        std::fs::write(
+            fx.transcript("conv-a"),
+            format!("{}\n", prompt("u-1", 1, Some("P1"), "go")),
+        )
+        .expect("rewrite the transcript");
+        let (entries, _, _, request_id) = next_chat(&mut a_rx).await;
+        assert_eq!(request_id, None, "a reset is not a reply");
+        assert_eq!(
+            entries.iter().map(id_of).collect::<Vec<_>>(),
+            ["u-1", "live:m1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lagging_follower_of_a_begun_turn_loses_no_piece() {
+        // More pieces than the live-line channel holds.
+        const BURST: u64 = 300;
+        let fx = Fixture::new("chat-kept-lag", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        ids_until(&mut a_rx, "u-1").await;
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "p0\n"));
+        let (entries, _) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["live:m1"]);
+        // On this one-thread runtime the follower runs only when the test
+        // awaits, so the whole burst lands before it reads any of it.
+        for index in 1..=BURST {
+            fx.deliver(&live_body("P1", "m1", index, &format!("p{index}\n")));
+        }
+        // The follower's first read is the lag, which reseeds from the kept
+        // lines and resends the answers.
+        let (entries, _) = next_append(&mut a_rx).await;
+        let m1_text = match entries.as_slice() {
+            [ChatEntry::Answer { id, text, .. }] if id == "live:m1" => text.clone(),
+            other => panic!("expected m1 resent, got {other:?}"),
+        };
+        let every = (0..=BURST)
+            .map(|index| format!("p{index}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        assert_eq!(m1_text, every, "the reseed carries every piece");
+    }
+
+    #[tokio::test]
+    async fn a_discarded_session_forgets_its_kept_lines() {
+        let fx = Fixture::new("chat-kept-discard", Some("conv-a"));
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "kept"));
+        assert_eq!(fx.hub.live_lines.kept("s1", Some("conv-a")).len(), 1);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        crate::server::sessions::discard_session(&fx.hub, "s1", &[], &tx).await;
+        assert_eq!(
+            fx.hub.live_lines.kept("s1", Some("conv-a")),
+            Vec::<crate::live_lines::PlacedLine>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_client_gets_the_kept_rows_from_the_running_mirror() {
+        let fx = Fixture::new("chat-kept-second", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "Hel"));
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        assert_eq!(ids_until(&mut a_rx, "live:m1").await, ["u-1", "live:m1"]);
+        let (b_tx, mut b_rx) = mpsc::unbounded_channel();
+        fx.load(2, &b_tx, "rb").await;
+        let (entries, _, _, request_id) = next_chat(&mut b_rx).await;
+        assert_eq!(request_id.as_deref(), Some("rb"));
+        assert_eq!(
+            entries.iter().map(id_of).collect::<Vec<_>>(),
+            ["u-1", "live:m1"]
+        );
+        assert!(
+            drain(&mut a_rx).is_empty(),
+            "the join sends the first client nothing"
+        );
+        assert!(drain(&mut b_rx).is_empty(), "nothing follows the reply");
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_keeps_today_s_live_rule_for_kept_lines() {
+        let fx = Fixture::new("chat-kept-interrupt", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "on its way"));
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        assert_eq!(ids_until(&mut a_rx, "live:m1").await, ["u-1", "live:m1"]);
+        let interrupt = serde_json::json!({
+            "type": "user", "uuid": "i-2", "timestamp": stamp(2),
+            "message": {"role": "user", "content": "[Request interrupted by user]"},
+        })
+        .to_string();
+        fx.append("conv-a", &[interrupt]);
+        let (entries, removed) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["i-2"]);
+        assert_eq!(
+            removed,
+            ["live:m1"],
+            "the interrupt ends the kept line's row"
+        );
+        // m1's late piece is dropped; m2, sent after it on the same channel,
+        // is the next thing A hears.
+        fx.deliver(&live_body("P1", "m1", 1, " late"));
+        fx.deliver(&live_body("P2", "m2", 0, "More"));
+        let (entries, removed) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["live:m2"]);
+        assert_eq!(removed, Vec::<String>::new());
+        // With A gone, B's load builds a new mirror seeded from the kept lines.
+        fx.unload(1, &a_tx).await;
+        let (b_tx, mut b_rx) = mpsc::unbounded_channel();
+        fx.load(2, &b_tx, "rb").await;
+        let shown = ids_until(&mut b_rx, "i-2").await;
+        assert_eq!(shown, ["u-1", "i-2"], "P1's kept line stays ended");
+        assert!(drain(&mut b_rx).is_empty(), "no kept row follows");
+    }
+
+    #[tokio::test]
+    async fn a_load_after_the_next_prompt_shows_only_its_rows() {
+        let fx = Fixture::new("chat-kept-next", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "one"));
+        fx.append("conv-a", &[prompt("u-2", 2, Some("P2"), "again")]);
+        fx.deliver(&submit_body("P2"));
+        fx.deliver(&live_body("P2", "m2", 0, "two"));
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        let shown = ids_until(&mut a_rx, "live:m2").await;
+        assert_eq!(shown, ["u-1", "u-2", "live:m2"], "P1's kept line stays out");
+        assert!(drain(&mut a_rx).is_empty(), "nothing follows");
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_session_forgets_its_kept_lines() {
+        let fx = Fixture::new("chat-kept-abandoned", Some("conv-a"));
+        fx.deliver(&submit_body("P1"));
+        fx.deliver(&live_body("P1", "m1", 0, "kept"));
+        assert_eq!(fx.hub.live_lines.kept("s1", Some("conv-a")).len(), 1);
+        crate::server::recovery::discard_abandoned(&fx.hub, "s1");
+        assert_eq!(
+            fx.hub.live_lines.kept("s1", Some("conv-a")),
+            Vec::<crate::live_lines::PlacedLine>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pathless_switch_seeds_and_sends_the_kept_rows() {
+        let fx = Fixture::new("chat-kept-pathless", Some("conv-a"));
+        fx.append("conv-a", &[prompt("u-1", 1, Some("P1"), "go")]);
+        // A submit naming no conversation begins an untagged turn.
+        fx.deliver(&serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt_id": "P9",
+            "prompt": "go",
+        }));
+        fx.deliver(&live_body("P9", "m9", 0, "untagged"));
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        assert_eq!(ids_until(&mut a_rx, "live:m9").await, ["u-1", "live:m9"]);
+        fx.hub
+            .sessions
+            .update("s1", |record| record.conversation_id = None);
+        let (entries, _, _, request_id) = next_chat(&mut a_rx).await;
+        assert_eq!(request_id, None, "a reset is not a reply");
+        assert_eq!(entries, Vec::<ChatEntry>::new());
+        let (entries, removed) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["live:m9"]);
+        assert_eq!(removed, Vec::<String>::new());
+    }
+
     #[tokio::test]
     async fn a_lagging_live_follower_keeps_the_lines_its_channel_kept() {
         // More pieces than the live-line channel holds.

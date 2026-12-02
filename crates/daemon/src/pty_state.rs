@@ -3109,7 +3109,7 @@ mod hysteresis_tests {
         registry.insert(record);
         let mirror = crate::chat_mirror::ChatMirror::new(
             Arc::clone(&registry),
-            crate::hook_status::LiveLines::default(),
+            crate::live_lines::LiveLines::default(),
             Arc::new(tokio::sync::watch::channel(0usize).0),
         );
         let chat = mirror.tap(SESSION, &agent_registry::default_agent());
@@ -4964,7 +4964,7 @@ mod hysteresis_tests {
             let events = registry.subscribe();
             let chat = crate::chat_mirror::ChatMirror::new(
                 Arc::clone(&registry),
-                crate::hook_status::LiveLines::default(),
+                crate::live_lines::LiveLines::default(),
                 Arc::new(tokio::sync::watch::channel(0usize).0),
             )
             .tap(SESSION, &agent_registry::default_agent());
@@ -8897,7 +8897,7 @@ mod hysteresis_tests {
         let agent = agent_registry::default_agent();
         let chat = crate::chat_mirror::ChatMirror::new(
             Arc::clone(&registry),
-            crate::hook_status::LiveLines::default(),
+            crate::live_lines::LiveLines::default(),
             Arc::new(tokio::sync::watch::channel(0usize).0),
         )
         .tap(SESSION, &agent);

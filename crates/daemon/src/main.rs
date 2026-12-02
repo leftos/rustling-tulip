@@ -52,6 +52,7 @@ mod integrity;
 mod keep_awake;
 mod linear;
 mod linear_key;
+mod live_lines;
 mod lock_finder;
 mod logging;
 mod login_path;

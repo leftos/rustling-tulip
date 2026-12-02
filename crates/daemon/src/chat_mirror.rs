@@ -11,6 +11,15 @@
 //! the session's removal drops the mirror; a session that ended stays
 //! mirrored, read-only.
 //!
+//! A session's live lines are kept ([`crate::live_lines`]) from the moment
+//! its owner types a prompt, mirrored or not. A mirror seeds its chat from
+//! them when it is made, switches conversation, restarts its read or lags,
+//! under the lock its follower merges under and after the follower
+//! subscribed, so a reply hooked before any load shows live until its answer
+//! lands. A kept line carries its place in its prompt's turn, which pairs it
+//! with the turn's transcript answer of that place; one whose answer already
+//! landed is not shown, and merging a line again changes nothing.
+//!
 //! One lock orders everything a loader is sent. A loader is registered and
 //! sent its `Chat` or `Summary` reply under it, and every append, live merge,
 //! screen change and conversation switch is applied and sent under it, so a
@@ -26,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use agent_api::{AgentPlugin, LiveLine, ScreenWork, TranscriptLineFacts};
+use agent_api::{AgentPlugin, ScreenWork, TranscriptLineFacts};
 use chrono::{DateTime, Utc};
 use protocol::{
     AgentId, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState, DaemonMessage,
@@ -39,7 +48,7 @@ use tracing::{debug, warn};
 
 use crate::background_work::BackgroundWork;
 use crate::chat_work::chat_work;
-use crate::hook_status::LiveLines;
+use crate::live_lines::{LiveLines, PlacedLine};
 use crate::screen::{Screen, SharedScreen, dialogs};
 use crate::session::{SessionEvent, SessionRecord, SessionRegistry};
 use crate::summarizer::prompt::Trigger;
@@ -281,17 +290,7 @@ impl ChatMirror {
         let grid = found.screen.as_ref().map(|screen| lock(screen));
         {
             let mut sessions = lock(&self.inner.sessions);
-            let mirror = match sessions.entry(session_id.to_owned()) {
-                Entry::Occupied(held) => held.into_mut(),
-                Entry::Vacant(slot) => slot.insert(SessionMirror::new(
-                    session_id,
-                    plugin,
-                    self.start_live(session_id),
-                )),
-            };
-            if mirror.conversation != conversation {
-                self.switch(session_id, mirror, conversation);
-            }
+            let mirror = self.mirror_on(&mut sessions, session_id, plugin, conversation);
             mirror.take_hook(session_id, found.plan.clone(), found.questions.clone());
             if let Some(screen) = grid.as_deref() {
                 if let Some(reading) = dialogs::read(&found.agent, screen) {
@@ -320,6 +319,35 @@ impl ChatMirror {
         // removal handled since found no mirror to act on.
         self.refresh(session_id);
         Ok(())
+    }
+
+    /// `session_id`'s mirror in `sessions`, made when there is none (its
+    /// follower subscribing first), on `conversation`: a mirror on another
+    /// conversation switches, and a new one that needs no switch seeds its
+    /// kept live lines.
+    fn mirror_on<'a>(
+        &self,
+        sessions: &'a mut HashMap<String, SessionMirror>,
+        session_id: &str,
+        plugin: &'static dyn AgentPlugin,
+        conversation: Option<Conversation>,
+    ) -> &'a mut SessionMirror {
+        let (mirror, created) = match sessions.entry(session_id.to_owned()) {
+            Entry::Occupied(held) => (held.into_mut(), false),
+            Entry::Vacant(slot) => {
+                let live_task = self.start_live(session_id);
+                (
+                    slot.insert(SessionMirror::new(session_id, plugin, live_task)),
+                    true,
+                )
+            }
+        };
+        if mirror.conversation != conversation {
+            self.switch(session_id, mirror, conversation);
+        } else if created {
+            self.seed_live(session_id, mirror);
+        }
+        mirror
     }
 
     /// Show `text`, which a chat send is about to submit in `session_id`'s
@@ -527,6 +555,10 @@ impl ChatMirror {
             mirror.reset(session_id);
             mirror.update_work(session_id);
         }
+        self.seed_live(session_id, mirror);
+        if !mirror.chat.catching_up {
+            mirror.flush_live(session_id);
+        }
     }
 
     /// Tail `path` for `session_id` from its start; each event is applied
@@ -570,6 +602,7 @@ impl ChatMirror {
             TailEvent::Line(line) => mirror.apply_line(session_id, plugin, &line, &facts),
             TailEvent::Restarted => {
                 mirror.chat.restart();
+                self.seed_live(session_id, mirror);
                 mirror.pending.drop_all();
                 mirror.pending_rewind.clear();
             }
@@ -583,7 +616,8 @@ impl ChatMirror {
         }
     }
 
-    /// Follow `session_id`'s live lines on a task of their own.
+    /// Follow `session_id`'s live lines on a task of their own. Called under
+    /// the `sessions` lock, before the new mirror seeds its kept lines.
     fn start_live(&self, session_id: &str) -> tokio::task::AbortHandle {
         let receiver = self.inner.live_lines.subscribe(session_id);
         let follower = LiveFollower {
@@ -599,7 +633,7 @@ impl ChatMirror {
 
     /// Merge `line` into `session_id`'s live answers, sending the changed
     /// ones now when `flush`.
-    fn merge_live(&self, session_id: &str, line: LiveLine, flush: bool) {
+    fn merge_live(&self, session_id: &str, line: PlacedLine, flush: bool) {
         let mut sessions = lock(&self.inner.sessions);
         if let Some(mirror) = sessions.get_mut(session_id) {
             mirror.chat.merge_live(line);
@@ -609,15 +643,28 @@ impl ChatMirror {
         }
     }
 
-    /// Send `session_id`'s changed live answers, or every one of them when
-    /// `all` (after its live lines lagged).
+    /// Send `session_id`'s changed live answers, or, when `all` (after its
+    /// live lines lagged), reseed its kept lines and send every live answer.
     fn flush_live(&self, session_id: &str, all: bool) {
         let mut sessions = lock(&self.inner.sessions);
         if let Some(mirror) = sessions.get_mut(session_id) {
             if all {
+                self.seed_live(session_id, mirror);
                 mirror.chat.mark_live_changed();
             }
             mirror.flush_live(session_id);
+        }
+    }
+
+    /// Merge `session_id`'s kept live lines of `mirror`'s conversation into
+    /// its chat, held while its read catches up. Called under the `sessions`
+    /// lock after the mirror's follower subscribed, so each line is in the
+    /// seed, the follower's receiver, or both; a line merged twice changes
+    /// nothing.
+    fn seed_live(&self, session_id: &str, mirror: &mut SessionMirror) {
+        let conversation = mirror.conversation.as_ref().map(|held| held.id.as_str());
+        for line in self.inner.live_lines.kept(session_id, conversation) {
+            mirror.chat.merge_live(line);
         }
     }
 
@@ -824,7 +871,7 @@ struct LiveFollower {
 }
 
 impl LiveFollower {
-    async fn run(mut self, mut receiver: broadcast::Receiver<LiveLine>) {
+    async fn run(mut self, mut receiver: broadcast::Receiver<PlacedLine>) {
         loop {
             let received = match self.flush_at {
                 Some(at) => tokio::select! {
@@ -860,7 +907,7 @@ impl LiveFollower {
 
     /// Merge `line`, sending it now unless a send went out within the gap;
     /// false once the mirror is gone.
-    fn merge(&mut self, line: LiveLine) -> bool {
+    fn merge(&mut self, line: PlacedLine) -> bool {
         let Some(mirror) = ChatMirror::upgrade(&self.mirror) else {
             return false;
         };
@@ -2179,8 +2226,9 @@ struct ChatState {
     /// lines wait in `held`, since their place in the turn is known only
     /// once that read's answers are counted.
     catching_up: bool,
-    /// The live lines that arrived while catching up, in arrival order.
-    held: Vec<LiveLine>,
+    /// The live lines that arrived while catching up, a seed's among them,
+    /// with their places, in arrival order.
+    held: Vec<PlacedLine>,
     /// Whether the loaders show a chat this one no longer extends, so the
     /// end of the read sends it whole.
     stale: bool,
@@ -2188,14 +2236,18 @@ struct ChatState {
     /// running before the transcript holds it, in the order each first
     /// came.
     live: Vec<LiveItem>,
-    /// The place the next live message of each prompt's turn takes: the
-    /// turn's answers already written when its first live message came, then
-    /// one more per live message.
+    /// The place the next live message of each prompt's turn takes when its
+    /// line has none (a turn the live lines did not see begin): the turn's
+    /// answers already written when its first such message came, then one
+    /// more per message. A placed line takes its own place and moves this
+    /// past it, so a later unplaced message never reuses a held place.
     live_next: HashMap<String, usize>,
     /// The keys of live messages whose transcript answer has landed.
     finished: HashSet<String>,
     /// The prompts whose turn a later prompt ended; their live pieces are
-    /// dropped.
+    /// dropped. A rewind's pruning keeps them, so a kept line of an ended
+    /// prompt never comes back; a restart or a switch clears them with the
+    /// rest of the chat.
     ended_prompts: HashSet<String>,
     /// The keys of live messages and cards changed since they were last
     /// sent.
@@ -2463,7 +2515,8 @@ impl ChatState {
 
     /// Rebuild `index` from the entries left, and keep only what still names
     /// them or the turn the chat is in: a dropped turn's answers, live
-    /// answers and times go with it.
+    /// answers and times go with it. The ended prompts stay, so a kept live
+    /// line of one never comes back.
     fn prune_turns(&mut self) {
         self.index = self
             .entries
@@ -2477,8 +2530,6 @@ impl ChatState {
         let turn = self.turn_prompt.clone();
         self.answered
             .retain(|prompt, _| Some(prompt) == turn.as_ref());
-        self.ended_prompts
-            .retain(|prompt| Some(prompt) == turn.as_ref());
         let (kept, dropped): (Vec<LiveItem>, Vec<LiveItem>) = std::mem::take(&mut self.live)
             .into_iter()
             .partition(|live| Some(&live.prompt) == turn.as_ref());
@@ -2754,8 +2805,10 @@ impl ChatState {
     /// Merge one live piece. A piece with no prompt key has no turn to be
     /// replaced in, so it is not shown, nor is one of a prompt whose turn
     /// ended; one arriving while catching up is held; one of a message whose
-    /// transcript answer landed is dropped.
-    fn merge_live(&mut self, line: LiveLine) {
+    /// transcript answer landed is dropped. A new message's ordinal comes
+    /// from [`Self::ordinal_for`]. Merging a piece again changes nothing.
+    fn merge_live(&mut self, placed: PlacedLine) {
+        let PlacedLine { line, place } = placed;
         let Some(prompt) = line.prompt_key.clone() else {
             return;
         };
@@ -2763,7 +2816,7 @@ impl ChatState {
             return;
         }
         if self.catching_up {
-            self.held.push(line);
+            self.held.push(PlacedLine { line, place });
             self.stale = true;
             return;
         }
@@ -2776,13 +2829,9 @@ impl ChatState {
                 pieces.insert(line.index, line.text);
             }
         } else {
-            let answered = &self.answered;
-            let next = self
-                .live_next
-                .entry(prompt.clone())
-                .or_insert_with(|| answered.get(&prompt).copied().unwrap_or(0));
-            let ordinal = *next;
-            *next += 1;
+            let Some(ordinal) = self.ordinal_for(&prompt, &key, place) else {
+                return;
+            };
             self.live.push(LiveItem {
                 key: key.clone(),
                 prompt,
@@ -2793,6 +2842,32 @@ impl ChatState {
             });
         }
         self.changed.insert(key);
+    }
+
+    /// The ordinal a new live message `key` of `prompt`'s turn takes: its
+    /// `place` when its line has one, or `None`, finishing it, when the
+    /// turn's answer at that place has landed; for a line with no place, the
+    /// next of the turn's places, counted on from its answers written when
+    /// its first such message came.
+    fn ordinal_for(&mut self, prompt: &str, key: &str, place: Option<usize>) -> Option<usize> {
+        let answered = self.answered.get(prompt).copied().unwrap_or(0);
+        match place {
+            Some(place) if place < answered => {
+                self.finished.insert(key.to_owned());
+                None
+            }
+            Some(place) => {
+                let next = self.live_next.entry(prompt.to_owned()).or_insert(answered);
+                *next = (*next).max(place + 1);
+                Some(place)
+            }
+            None => {
+                let next = self.live_next.entry(prompt.to_owned()).or_insert(answered);
+                let ordinal = *next;
+                *next += 1;
+                Some(ordinal)
+            }
+        }
     }
 
     /// Mark every live answer changed, so the next send carries them all.
@@ -3242,6 +3317,7 @@ pub(crate) mod test_lines {
 mod tests {
     use super::test_lines::{answer, prompt, queued, rewound, stamp};
     use super::*;
+    use agent_api::LiveLine;
 
     fn claude() -> &'static dyn AgentPlugin {
         agent_registry::plugin(&agent_registry::default_agent()).expect("Claude is registered")
@@ -3256,13 +3332,101 @@ mod tests {
         entries.iter().filter_map(entry_id).collect()
     }
 
-    fn live(prompt_id: &str, message_id: &str, index: u64, text: &str) -> LiveLine {
-        LiveLine {
-            text: text.to_owned(),
-            index,
-            message_key: Some(message_id.to_owned()),
-            prompt_key: Some(prompt_id.to_owned()),
+    /// A live piece of `prompt_id`'s message `message_id` with no place, as a
+    /// turn this run did not see begin sends it.
+    fn live(prompt_id: &str, message_id: &str, index: u64, text: &str) -> PlacedLine {
+        placed(prompt_id, message_id, index, text, None)
+    }
+
+    /// A live piece of `prompt_id`'s message `message_id` at `place`.
+    fn placed(
+        prompt_id: &str,
+        message_id: &str,
+        index: u64,
+        text: &str,
+        place: Option<usize>,
+    ) -> PlacedLine {
+        PlacedLine {
+            line: LiveLine {
+                text: text.to_owned(),
+                index,
+                message_key: Some(message_id.to_owned()),
+                prompt_key: Some(prompt_id.to_owned()),
+            },
+            place,
         }
+    }
+
+    #[test]
+    fn a_placed_line_whose_answer_landed_before_catch_up_is_not_shown() {
+        let mut chat = ChatState::starting_with(None, true);
+        chat.merge_live(placed("P1", "m1", 0, "one", Some(0)));
+        chat.merge_live(placed("P1", "m2", 0, "two", Some(1)));
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        assert!(chat.catch_up(), "the held pieces are sent with the chat");
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+        chat.merge_live(placed("P1", "m1", 1, " more", Some(0)));
+        assert!(
+            chat.take_changed_live().is_empty(),
+            "m1's later piece is dropped"
+        );
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+        let second = apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        assert_eq!(second.removed, ["live:m2"]);
+    }
+
+    #[test]
+    fn an_unplaced_line_after_placed_ones_takes_the_next_free_ordinal() {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        for (place, message) in ["m0", "m1", "m2"].into_iter().enumerate() {
+            chat.merge_live(placed("P1", message, 0, message, Some(place)));
+        }
+        // The turn's kept lines were forgotten: m3 comes with no place.
+        chat.merge_live(live("P1", "m3", 0, "m3"));
+        for (n, id) in ["a0", "a1", "a2", "a3"].into_iter().enumerate() {
+            let change = apply(&mut chat, &answer(id, n + 2, "in full"));
+            assert_eq!(change.removed, [format!("live:m{n}")], "{id}");
+        }
+        assert!(!has_live(&chat.reply().0), "no duplicate row remains");
+    }
+
+    #[test]
+    fn a_placed_line_pairs_by_its_place_not_by_the_answers_count() {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        apply(&mut chat, &answer("a-1", 2, "one"));
+        // m2, at place 1, was never seen here; m3 is the turn's third message.
+        chat.merge_live(placed("P1", "m3", 0, "three", Some(2)));
+        let second = apply(&mut chat, &answer("a-2", 3, "two"));
+        assert!(second.removed.is_empty(), "a-2 is m2's answer, not m3's");
+        let third = apply(&mut chat, &answer("a-3", 4, "three, in full"));
+        assert_eq!(third.removed, ["live:m3"]);
+    }
+
+    #[test]
+    fn merging_the_same_placed_lines_twice_changes_nothing() {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        let seed = [
+            placed("P1", "m1", 0, "one", Some(0)),
+            placed("P1", "m2", 0, "tw", Some(1)),
+            placed("P1", "m2", 1, "o", Some(1)),
+        ];
+        for line in seed.clone() {
+            chat.merge_live(line);
+        }
+        let once = chat.reply();
+        assert_eq!(ids(&once.0), ["u-1", "a-1", "live:m2"]);
+        chat.take_changed_live();
+        for line in seed {
+            chat.merge_live(line);
+        }
+        assert_eq!(chat.reply(), once);
+        let second = apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        assert_eq!(second.removed, ["live:m2"]);
     }
 
     #[tokio::test]
@@ -3798,11 +3962,14 @@ mod tests {
     fn a_live_line_without_a_prompt_key_is_not_shown() {
         let mut chat = ChatState::default();
         for message_key in [Some("m1".to_owned()), None] {
-            chat.merge_live(LiveLine {
-                text: "stray".to_owned(),
-                index: 0,
-                message_key,
-                prompt_key: None,
+            chat.merge_live(PlacedLine {
+                line: LiveLine {
+                    text: "stray".to_owned(),
+                    index: 0,
+                    message_key,
+                    prompt_key: None,
+                },
+                place: Some(0),
             });
         }
         assert_eq!(chat.take_changed_live(), Vec::new());
@@ -4617,6 +4784,21 @@ mod tests {
             for line in lines {
                 tail(mirror, line);
             }
+        }
+
+        #[tokio::test]
+        async fn a_rewind_in_the_first_read_keeps_the_ended_prompts() {
+            let (mut mirror, _sent) = loaded_mirror();
+            mirror.chat = ChatState::starting_with(None, true);
+            // Seeded before the read: P-u2's message, which its turn ended.
+            mirror
+                .chat
+                .merge_live(placed("P-u2", "m9", 0, "stale", Some(5)));
+            tail_all(&mut mirror, &three_linked_turns());
+            tail(&mut mirror, &user("u2b", 7, Some("a1"), "b"));
+            tail(&mut mirror, &rewound());
+            mirror.chat.catch_up();
+            assert_eq!(ids(&mirror.chat.reply().0), ["u1", "a1", "u2b"]);
         }
 
         #[tokio::test]

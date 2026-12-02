@@ -216,7 +216,7 @@ pub(super) fn build_test_hub(
     );
     let turns =
         crate::summarizer::turns::Turns::new(Arc::clone(&sessions), Arc::clone(&summarizer));
-    let live_lines = crate::hook_status::LiveLines::default();
+    let live_lines = crate::live_lines::LiveLines::default();
     let devices = Arc::new(std::sync::Mutex::new(devices));
     let live_devices = super::live_devices::LiveDevices::notifying(
         super::pairing::devices_notifier(&devices, &state_events),

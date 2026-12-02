@@ -3215,7 +3215,7 @@ mod tests {
         let turns =
             crate::summarizer::turns::Turns::new(Arc::clone(&sessions), Arc::clone(&summarizer));
         let client_count = Arc::new(client_count);
-        let live_lines = crate::hook_status::LiveLines::default();
+        let live_lines = crate::live_lines::LiveLines::default();
         let chat_mirror = crate::chat_mirror::ChatMirror::new(
             Arc::clone(&sessions),
             live_lines.clone(),

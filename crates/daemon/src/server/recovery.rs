@@ -1024,6 +1024,7 @@ pub(super) fn discard_abandoned(hub: &Hub, session_id: &str) {
     hub.sessions.delete_sidecar(session_id);
     hub.sessions.delete_session_dir(session_id);
     hub.sessions.remove(session_id);
+    hub.live_lines.forget(session_id);
 }
 
 #[cfg(test)]

@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- Chat opened while a session is still working now shows the replies it has already written, instead of waiting until the turn's transcript catches up.
+
 ## v0.20.3-alpha
 
 ### Added
