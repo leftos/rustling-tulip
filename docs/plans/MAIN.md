@@ -500,8 +500,6 @@
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
 - [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext+1
-  - [ ] RT-479 Add a Costs tab with ops-tower's subscription-share model · release vNext
-    - [ ] RT-2342 Sum every connected host in the Costs tab's All hosts switch · release vNext
   - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext+1
 - [ ] RT-721 Show whether LINEAR_API_KEY is found on the Dashboard settings tab
 - [ ] RT-742 Keep an ended session's activity track for its two hours
@@ -795,6 +793,7 @@
 - [ ] RT-2331 Leave a Dashboard row's Linear state and title out while Linear is off on its host
 - [ ] RT-2333 Prune the Dashboard's folder commits cache to the folders a pass lists
 - [ ] RT-2334 Keep a session's commit issues when its worktree folder is missing
+- [ ] RT-2358 Remove the dead This PC branches of the costs and dashboard target resets
 
 ## Design files
 
@@ -803,7 +802,7 @@
 - [agent-cli.md](agent-cli.md) — RT-53
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
-- [costs.md](costs.md) — RT-479, RT-2342, RT-2343, RT-2348, RT-2350
+- [costs.md](costs.md) — RT-2343, RT-2348, RT-2350
 - [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-739, RT-779, RT-1509, RT-1574, RT-2284
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
