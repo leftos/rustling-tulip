@@ -22,9 +22,9 @@ use crate::dashboard_lanes::{
 };
 use crate::dashboard_rows::{Columns, DASH, RowCells, row_cells};
 use crate::dashboard_view::{
-    CONTEXT_W, COST_W, DIMMED, GLYPH_W, LINEAR_W, ROW_MIN_H, RUN_W, SESSION_W, SMALL_TEXT,
-    context_cell, fixed, flexible, grid_line, hold_tick, line_text, nested_row, now_cell, numbers,
-    session_cell, track_bar, track_run,
+    CONTEXT_W, COST_W, DIMMED, GLYPH_W, LINEAR_W, NOW_SHARE, ROW_MIN_H, RUN_W, SESSION_W,
+    SMALL_TEXT, context_cell, fixed, flexible, flexible_weighted, grid_line, hold_tick, line_text,
+    nested_row, now_cell, numbers, row_columns, session_cell, track_bar, track_run,
 };
 use crate::driver_id::DriverId as _;
 use crate::fonts::DEFAULT_FAMILY;
@@ -163,8 +163,7 @@ impl RootView {
     /// the lanes, then the No live agent table while it has a row.
     pub(crate) fn dashboard_lanes_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let lanes = self.dashboard_lanes();
-        let all = self.dashboard_columns();
-        let columns = Columns {
+        let columns = row_columns(self.dashboard_width).map(|all| Columns {
             linear: all.linear,
             summary: false,
             activity: false,
@@ -172,14 +171,17 @@ impl RootView {
             track: false,
             context: all.context,
             cost: all.cost,
-        };
+        });
         let need_you = self.dashboard_need_you(cx);
         let heading = lanes_heading(&lanes, self.dashboard_lanes_all, cx);
-        let drawn: Vec<AnyElement> = lanes
-            .lanes
-            .iter()
-            .map(|lane| self.lane_element(lane, columns, cx))
-            .collect();
+        let drawn: Vec<AnyElement> = match columns {
+            Some(columns) => lanes
+                .lanes
+                .iter()
+                .map(|lane| self.lane_element(lane, columns, cx))
+                .collect(),
+            None => Vec::new(),
+        };
         div()
             .id("dashboard-lanes")
             .driver_id(|| "dashboard-lanes".to_owned())
@@ -283,7 +285,10 @@ impl RootView {
                     ),
                 )
             })
-            .child(flexible().child(now_cell(offset, shift, cells, mark.shape, &name, &t)))
+            .child(
+                flexible_weighted(NOW_SHARE)
+                    .child(now_cell(offset, shift, cells, mark.shape, &name, &t)),
+            )
             .when(columns.context, |row| {
                 row.child(fixed(CONTEXT_W).child(context_cell(offset, cells, &t)))
             })

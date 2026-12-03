@@ -25,7 +25,7 @@ use crate::dashboard_compact::{
     layout,
 };
 use crate::dashboard_rows::agent_glyph;
-use crate::dashboard_view::{state_colour, stuck_flag};
+use crate::dashboard_view::{row_columns, state_colour, stuck_flag};
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::truncating;
 use crate::fonts::{DEFAULT_FAMILY, ui_family, ui_px, ui_text_size, ui_weight};
@@ -129,12 +129,17 @@ impl RootView {
     pub(crate) fn dashboard_compact_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let layout = self.dashboard_compact_layout(cx);
         let blocks = self.dashboard_compact_blocks(cx);
-        let empty = blocks.is_empty();
+        let rows = row_columns(self.dashboard_width).is_some();
+        let empty = rows && blocks.is_empty();
         let state_w = state_column_w(cx);
-        let drawn: Vec<AnyElement> = blocks
-            .iter()
-            .map(|block| self.compact_block(block, layout, state_w, cx))
-            .collect();
+        let drawn: Vec<AnyElement> = if rows {
+            blocks
+                .iter()
+                .map(|block| self.compact_block(block, layout, state_w, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let t = theme(cx);
         div()
             .absolute()

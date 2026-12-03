@@ -6,7 +6,7 @@
 //! keeps the sessions a message leaves out. Its totals and its Linear sync
 //! stamp come with every message and simply replace the ones held.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use protocol::{ActivitySegment, DaemonMessage, DayTotals, SessionFacts};
@@ -63,14 +63,12 @@ impl FactsStore {
         self.linear_synced_at
     }
 
-    /// Drops the facts of every session `listed` does not name. The daemon
-    /// never resends an entry that did not change, so call this with the
-    /// sessions the Dashboard lists rather than with a listing that is not
-    /// known yet.
-    pub(crate) fn prune<'a>(&mut self, listed: impl IntoIterator<Item = &'a str>) {
-        let listed: HashSet<&str> = listed.into_iter().collect();
-        self.facts
-            .retain(|session_id, _| listed.contains(session_id.as_str()));
+    /// Drops the facts of every session `keep` refuses. The daemon never
+    /// resends an entry that did not change, so keep the facts of every
+    /// session the sidebar still holds: a parked session that comes back
+    /// keeps its figures.
+    pub(crate) fn prune(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.facts.retain(|session_id, _| keep(session_id));
     }
 
     /// Whether the header's day figures mean anything: false while the
@@ -135,10 +133,10 @@ impl HostFacts {
             .map(|(_, store)| store)
     }
 
-    /// Drops `host`'s facts of every session `listed` does not name.
-    pub(crate) fn prune<'a>(&mut self, host: &HostKey, listed: impl IntoIterator<Item = &'a str>) {
+    /// Drops `host`'s facts of every session `keep` refuses.
+    pub(crate) fn prune(&mut self, host: &HostKey, keep: impl FnMut(&str) -> bool) {
         if let Some((_, store)) = self.stores.iter_mut().find(|(key, _)| key == host) {
-            store.prune(listed);
+            store.prune(keep);
         }
     }
 
@@ -289,7 +287,7 @@ mod tests {
     fn an_entry_for_a_removed_session_is_pruned() {
         let mut store = FactsStore::default();
         store.apply(&message(vec![facts("s1", "RT-1"), facts("s2", "RT-2")]));
-        store.prune(["s1"]);
+        store.prune(|session_id| session_id == "s1");
         assert!(store.facts_for("s1").is_some());
         assert!(store.facts_for("s2").is_none());
     }

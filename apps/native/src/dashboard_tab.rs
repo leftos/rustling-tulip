@@ -18,7 +18,6 @@ use protocol::{
 
 use crate::RootView;
 use crate::connection::Connection;
-use crate::dashboard::{self, GroupKind};
 use crate::dashboard_facts::HeldTracks;
 use crate::dashboard_rows::{
     ContextLabel, DrawerCells, DrawerDetail, DrawerLinearState, context_label, diff_target,
@@ -829,20 +828,21 @@ impl RootView {
         }
     }
 
-    /// Drops the facts of every session the Dashboard no longer lists: the
+    /// Drops the facts of every session the sidebar no longer holds: the
     /// daemon never resends an entry that did not change, so a removed
-    /// session's would stay held for good.
+    /// session's would stay held for good. A parked session is still held,
+    /// so its figures are there when it comes back.
     fn prune_dashboard_facts(&mut self, host: &HostKey) {
-        let model = dashboard::model(&self.sidebar, &self.dashboard_facts.facts());
         // A shown chat's context label still reads its session's facts.
-        let listed: Vec<String> = GroupKind::ALL
+        let chat: HashSet<String> = self
+            .chat_fact_sessions()
             .into_iter()
-            .flat_map(|kind| model.rows(kind))
-            .map(|row| row.session_id.clone())
-            .chain(self.chat_fact_sessions().into_iter().map(|(_, id)| id))
+            .map(|(_, id)| id)
             .collect();
-        self.dashboard_facts
-            .prune(host, listed.iter().map(String::as_str));
+        let sidebar = &self.sidebar;
+        self.dashboard_facts.prune(host, |id| {
+            sidebar.session(id).is_some() || chat.contains(id)
+        });
     }
 
     /// Session `session_id`'s context label, from its host's Dashboard

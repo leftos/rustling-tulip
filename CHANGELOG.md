@@ -12,6 +12,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Answering a question with your own text now stops instead of sending a mix of old and new text when the field held older text.
 - The Dashboard header says "1 commit" and "1 issue Done" for one, and in a narrow window keeps the "need you" count and the view switch visible.
 - The Dashboard drawer no longer asks for a Linear key when Linear is switched off or still connecting; it says it is connecting, or leaves the issue out.
+- Dashboard rows give the Now column twice the room of Summary, show a stuck flag's full text on hover, keep a parked session's figures, and no longer flash every column on open.
 
 ### Changed
 

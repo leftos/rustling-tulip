@@ -1694,6 +1694,24 @@ fn facts_for_a_removed_session_are_pruned(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_parked_sessions_facts_survive_a_facts_message(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.send(facts_message(vec![facts("w1").context(90).build()]));
+    assert_eq!(cells(&mut h, "w1").context, "90%", "the facts are held");
+
+    update(&mut h, session("w1").in_repo("r1").inactive().build());
+    h.send(facts_message(Vec::new()));
+    update(&mut h, working("w1"));
+    assert_eq!(
+        cells(&mut h, "w1").context,
+        "90%",
+        "a parked session keeps its facts, so its row shows them when it comes back"
+    );
+}
+
+#[gpui::test]
 fn facts_arriving_after_unwatch_are_dropped(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
@@ -1913,6 +1931,40 @@ fn the_now_cell_keeps_room_at_every_width(cx: &mut TestAppContext) {
             "the now cell is {now} px wide in a {window} px window"
         );
     }
+}
+
+#[gpui::test]
+fn now_is_twice_summary_and_a_stuck_flag_names_its_text(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
+    show_dashboard(&mut h);
+    h.cx.simulate_resize(size(px(1900.0), px(1200.0)));
+    assert!(
+        h.root(|root, _| root.dashboard_columns()).summary,
+        "Summary is drawn at 1900 px"
+    );
+    let now = h.bounds("dashboard-row-w1-now-cell").size.width / px(1.0);
+    let summary = h.bounds("dashboard-row-w1-summary-cell").size.width / px(1.0);
+    assert!(
+        now >= 2.0 * summary - 2.0,
+        "Now is {now} px and Summary {summary} px at 1900 px"
+    );
+
+    h.send(facts_message(vec![
+        facts("w1")
+            .stuck(json!([{ "kind": "context_high" }]))
+            .build(),
+    ]));
+    let flag = cells(&mut h, "w1")
+        .stuck
+        .first()
+        .cloned()
+        .expect("a context-high flag");
+    assert_eq!(flag, "⚑ context high");
+    assert!(
+        tooltip_on(&mut h, "dashboard-row-w1-flag-0", &flag),
+        "the stuck flag's tooltip reads {flag:?}"
+    );
 }
 
 #[gpui::test]

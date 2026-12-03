@@ -54,6 +54,10 @@ const TRACK_W: f32 = 150.0;
 pub(crate) const RUN_W: f32 = 72.0;
 pub(crate) const COST_W: f32 = 66.0;
 const GAP: f32 = 12.0;
+/// Now takes two shares of the width left over and Summary one, so Now
+/// keeps room for its state word, age and stuck flags.
+pub(crate) const NOW_SHARE: f32 = 2.0;
+pub(crate) const SUMMARY_SHARE: f32 = 1.0;
 const PAD_LEFT: f32 = 14.0;
 const PAD_RIGHT: f32 = 18.0;
 pub(crate) const ROW_MIN_H: f32 = 46.0;
@@ -252,16 +256,50 @@ impl RootView {
     fn by_status_body(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let t = theme(cx);
         let columns = self.dashboard_columns();
+        let mut body: Vec<AnyElement> = Vec::new();
+        if let Some(rows) = row_columns(self.dashboard_width) {
+            self.status_rows(rows, &t, &mut body, cx);
+        }
+        let header = column_header(
+            crate::fonts::ui_text_size(cx),
+            crate::fonts::ui_weight_shift(cx),
+            columns,
+            &t,
+        )
+        .into_any_element();
+        let scrolled = div()
+            .id("dashboard-body")
+            .debug_selector(|| "dashboard-body".to_owned())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .pb(px(20.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.dashboard_scroll)
+            .children(body)
+            .into_any_element();
+        [header, scrolled, scroll_probe(cx).into_any_element()]
+    }
+
+    /// The groups, their rows, the drawers under them and their asks, in
+    /// `columns`' column set.
+    fn status_rows(
+        &self,
+        columns: Columns,
+        t: &UiTheme,
+        body: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
         let accents = self.sidebar.session_accents();
         let groups = self.dashboard_view_rows();
-        let mut body: Vec<AnyElement> = Vec::new();
         for (heading, rows) in groups {
             body.push(group_heading(
                 crate::fonts::ui_text_size(cx),
                 crate::fonts::ui_weight_shift(cx),
                 heading,
                 rows.len(),
-                &t,
+                t,
             ));
             for cells in &rows {
                 let accent = accents
@@ -287,26 +325,6 @@ impl RootView {
                 }));
             }
         }
-        let header = column_header(
-            crate::fonts::ui_text_size(cx),
-            crate::fonts::ui_weight_shift(cx),
-            columns,
-            &t,
-        )
-        .into_any_element();
-        let scrolled = div()
-            .id("dashboard-body")
-            .debug_selector(|| "dashboard-body".to_owned())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .pb(px(20.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.dashboard_scroll)
-            .children(body)
-            .into_any_element();
-        [header, scrolled, scroll_probe(cx).into_any_element()]
     }
 
     /// The Dashboard tab's body.
@@ -432,16 +450,21 @@ impl RootView {
             .when(columns.linear, |row| {
                 row.child(fixed(LINEAR_W).child(linear_cell(cells, &name, &t)))
             })
-            .child(flexible().child(now_cell(
-                offset,
-                crate::fonts::ui_weight_shift(cx),
-                cells,
-                mark.shape,
-                &name,
-                &t,
-            )))
+            .child(
+                tagged_flexible(NOW_SHARE, format!("{name}-now-cell")).child(now_cell(
+                    offset,
+                    crate::fonts::ui_weight_shift(cx),
+                    cells,
+                    mark.shape,
+                    &name,
+                    &t,
+                )),
+            )
             .when(columns.summary, |row| {
-                row.child(flexible().child(summary_cell(offset, cells, &name, &t)))
+                row.child(
+                    tagged_flexible(SUMMARY_SHARE, format!("{name}-summary-cell"))
+                        .child(summary_cell(offset, cells, &name, &t)),
+                )
             })
             .when(columns.agents, |row| {
                 row.child(
@@ -1223,8 +1246,24 @@ fn tagged_fixed(width: f32, selector: String) -> Div {
     fixed(width).driver_id(move || selector)
 }
 
+/// The columns the rows draw in: `None` until the view's width has been
+/// measured, so no frame draws a row in a column set it is about to change.
+pub(crate) fn row_columns(width: Option<f32>) -> Option<Columns> {
+    width.map(visible_columns)
+}
+
 pub(crate) fn flexible() -> Div {
     div().flex_1().min_w(px(0.0))
+}
+
+/// A flexible cell taking `weight` shares of the width left over.
+pub(crate) fn flexible_weighted(weight: f32) -> Div {
+    flexible().flex_grow(weight)
+}
+
+/// A flexible cell tagged `selector` for the specs.
+fn tagged_flexible(weight: f32, selector: String) -> Div {
+    flexible_weighted(weight).driver_id(move || selector)
 }
 
 /// One line of text that ends in `…` when its cell is too narrow.
@@ -1414,13 +1453,22 @@ fn summary_cell(offset: i8, cells: &RowCells, name: &str, t: &UiTheme) -> Div {
     )
 }
 
-/// One stuck flag: a tag that ends in `…` once its cell is narrower than it.
-/// In a row's Now cell it shrinks with its line rather than spilling into
-/// the next column; a nested row's stuck cell sizes to the whole flag and
-/// clips it only once the task beside it has given up all its room.
-pub(crate) fn stuck_flag(offset: i8, shift: i8, id: &str, text: &str, t: &UiTheme) -> Div {
+/// One stuck flag: a tag that ends in `…` once its cell is narrower than it,
+/// with its whole text in a tooltip. In a row's Now cell it shrinks with its
+/// line rather than spilling into the next column; a nested row's stuck cell
+/// sizes to the whole flag and clips it only once the task beside it has
+/// given up all its room.
+pub(crate) fn stuck_flag(
+    offset: i8,
+    shift: i8,
+    id: &str,
+    text: &str,
+    t: &UiTheme,
+) -> impl IntoElement + use<> {
     let selector = id.to_owned();
     truncating(id, StyledText::new(text.to_owned()))
+        .id(SharedString::from(id.to_owned()))
+        .tooltip(tooltip(text.to_owned()))
         .driver_id(move || selector.clone())
         .flex_shrink(1.0)
         .min_w(px(0.0))
@@ -1829,9 +1877,9 @@ fn column_header(offset: i8, shift: i8, columns: Columns, t: &UiTheme) -> Div {
         .when(columns.linear, |line| {
             line.child(fixed(LINEAR_W).child(caps("LINEAR")))
         })
-        .child(flexible().child(caps("NOW")))
+        .child(flexible_weighted(NOW_SHARE).child(caps("NOW")))
         .when(columns.summary, |line| {
-            line.child(flexible().child(caps("SUMMARY")))
+            line.child(flexible_weighted(SUMMARY_SHARE).child(caps("SUMMARY")))
         })
         .when(columns.agents, |line| {
             line.child(fixed(AGENTS_W).child(caps("AGENTS")))
@@ -2216,5 +2264,18 @@ mod tests {
     fn a_shown_linear_column_without_an_issue_says_no_linear_issue() {
         let lines = drawer_issue_lines("d", &DrawerLinear::default(), &UiTheme::CONTRAST);
         assert_eq!(lines.len(), 1, "the 'No Linear issue' line alone");
+    }
+
+    #[test]
+    fn dashboard_rows_wait_for_the_measured_width() {
+        assert!(
+            row_columns(None).is_none(),
+            "no rows before the width is measured: a frame would draw the wrong column set"
+        );
+        assert_eq!(
+            row_columns(Some(1000.0)),
+            Some(visible_columns(1000.0)),
+            "once measured, the rows draw in the columns its width fits"
+        );
     }
 }
