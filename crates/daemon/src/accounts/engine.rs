@@ -167,6 +167,7 @@ async fn tick(
 mod tests {
     use super::*;
     use crate::accounts::driver::Watches;
+    use crate::accounts::snapshot::wire;
     use agent_api::{AccountsService, AccountsSnapshot, AutoState, PollReport, PollScope};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -276,7 +277,9 @@ mod tests {
     }
 
     /// The engine task over the queued `ticks`, beside a poll driver (which
-    /// serves the refreshes) with no client connected.
+    /// serves the refreshes) with no client connected. The cache already
+    /// holds the fake's store, which has no account, so the driver's first
+    /// background poll finds nothing changed, broadcasts nothing and parks.
     fn rig(
         ticks: Vec<Result<EngineTick, AccountsError>>,
         gate: Option<std::sync::mpsc::Receiver<()>>,
@@ -290,6 +293,7 @@ mod tests {
             snapshot: Mutex::default(),
         });
         let accounts = Accounts::new(Arc::clone(&fake) as Arc<dyn AccountsService>);
+        accounts.store_if_changed(wire(&fake.snapshot().expect("the fake's store reads")));
         let (events_tx, events) = broadcast::channel(16);
         let (clients, clients_rx) = watch::channel(0_usize);
         let (shutdown, shutdown_rx) = watch::channel(false);
