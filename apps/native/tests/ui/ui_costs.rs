@@ -56,6 +56,7 @@ fn tile(share_usd: f64, subscriptions_usd: Option<f64>) -> CostsTile {
     CostsTile {
         share_usd,
         api_usd: share_usd * 3.0,
+        dispatch_usd: 0.0,
         subscriptions_usd,
         partly_counted: false,
     }
@@ -65,6 +66,7 @@ fn figures(share_usd: f64) -> CostsFigures {
     CostsFigures {
         share_usd,
         api_usd: share_usd * 2.0,
+        dispatch_usd: 0.0,
     }
 }
 
@@ -90,6 +92,7 @@ fn report() -> CostsReport {
             day: today - chrono::Days::new(29 - back),
             share_usd: 2.0,
             api_usd: 5.0,
+            dispatch_usd: 0.0,
         })
         .collect();
     let by_day = (0..30_u64)
@@ -97,6 +100,7 @@ fn report() -> CostsReport {
             day: today - chrono::Days::new(back),
             share_usd: 1.5,
             api_usd: 6.0,
+            dispatch_usd: 0.0,
             sessions: 3,
         })
         .collect();
@@ -127,7 +131,27 @@ fn report() -> CostsReport {
             price_usd: 200.0,
         }],
         since: None,
+        dispatch_label: None,
     }
+}
+
+/// `report()` with dispatched runs' spend at "Provider": $2.50 today, $4
+/// over 7 and 30 days, all of it in tulip, and today's bar and day.
+fn spent_report() -> CostsReport {
+    let mut report = report();
+    report.dispatch_label = Some("Provider".to_owned());
+    report.tiles.today.dispatch_usd = 2.5;
+    report.tiles.week.dispatch_usd = 4.0;
+    report.tiles.month.dispatch_usd = 4.0;
+    report.tiles.all.dispatch_usd = 4.0;
+    if let Some(bar) = report.bars.last_mut() {
+        bar.dispatch_usd = 2.5;
+    }
+    report.by_day[0].dispatch_usd = 2.5;
+    report.by_repository[0].today.dispatch_usd = 2.5;
+    report.by_repository[0].week.dispatch_usd = 4.0;
+    report.by_repository[0].month.dispatch_usd = 4.0;
+    report
 }
 
 /// The request ids of the `GetCosts` the client sent since the last read.
@@ -311,6 +335,65 @@ fn the_tiles_show_share_api_and_subscriptions(cx: &mut TestAppContext) {
         assert!(drawn(&mut h, selector), "{selector} is drawn");
     }
     assert!(!drawn(&mut h, "costs-partly"), "nothing is partly counted");
+}
+
+#[gpui::test]
+fn the_tiles_add_dispatch_spend_to_the_share(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_shown(&mut h, spent_report());
+    assert_eq!(
+        h.root(|root, _| root.costs_tile_texts()),
+        [
+            "Today | $12.00 | share $9.50 | Provider $2.50 | API $28.50 | 50% of the subscriptions' day ($19)",
+            "7 days | $71.50 | share $67.50 | Provider $4.00 | API $202.50 | 50% of the subscriptions' week ($135)",
+            "30 days | $294.50 | share $290.50 | Provider $4.00 | API $871.50 | 50% of the subscriptions' 30 days ($581)",
+            "All | $404.00 | share $400.00 | Provider $4.00 | API $1200.00 | ",
+        ]
+    );
+    assert_eq!(
+        h.root(|root, _| root.dashboard_costs_figure()),
+        Some(("$9.50".to_owned(), "$28.50".to_owned())),
+        "the header's Today stays the share"
+    );
+}
+
+#[gpui::test]
+fn the_dispatch_column_shows_only_with_spend(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    let heads = |h: &mut Harness<'_>| {
+        let repo = h.root(|root, _| root.costs_repo_heads());
+        let day = h.root(|root, _| root.costs_day_heads());
+        [repo.join(" | "), day.join(" | ")]
+    };
+    let plain = [
+        "Today | 7 d | 30 d".to_owned(),
+        "Share | API | Sessions".to_owned(),
+    ];
+    costs_shown(&mut h, report());
+    assert_eq!(heads(&mut h), plain, "no label");
+
+    let mut unspent = report();
+    unspent.dispatch_label = Some("Provider".to_owned());
+    h.advance(Duration::from_secs(60));
+    let id = one_costs(&mut h);
+    answer(&mut h, id, Some(unspent));
+    assert_eq!(heads(&mut h), plain, "a label with no spend");
+
+    h.advance(Duration::from_secs(60));
+    let id = one_costs(&mut h);
+    answer(&mut h, id, Some(spent_report()));
+    assert_eq!(
+        heads(&mut h),
+        [
+            "Today | 7 d | 30 d | Provider 30 d".to_owned(),
+            "Share | Provider | Total | API | Sessions".to_owned(),
+        ],
+        "a label with spend"
+    );
+    assert!(drawn(&mut h, "costs-by-repo"));
+    assert!(drawn(&mut h, "costs-by-day"));
 }
 
 #[gpui::test]

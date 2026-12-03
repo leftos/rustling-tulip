@@ -62,6 +62,7 @@ fn wire_report(report: report::CostsReport) -> CostsReport {
             })
             .collect(),
         since: report.since,
+        dispatch_label: report.dispatch_label,
     }
 }
 
@@ -78,6 +79,7 @@ fn wire_tile(tile: Tile) -> CostsTile {
     CostsTile {
         share_usd: tile.share_usd,
         api_usd: tile.api_usd,
+        dispatch_usd: tile.dispatch_usd,
         subscriptions_usd: tile.subscriptions_usd,
         partly_counted: tile.partly_counted,
     }
@@ -87,6 +89,7 @@ fn wire_figures(figures: Figures) -> CostsFigures {
     CostsFigures {
         share_usd: figures.share_usd,
         api_usd: figures.api_usd,
+        dispatch_usd: figures.dispatch_usd,
     }
 }
 
@@ -95,6 +98,7 @@ fn wire_bar(bar: Bar) -> CostsBar {
         day: bar.day,
         share_usd: bar.share_usd,
         api_usd: bar.api_usd,
+        dispatch_usd: bar.dispatch_usd,
     }
 }
 
@@ -114,6 +118,7 @@ fn wire_day_row(row: DayRow) -> CostsDayRow {
         day: row.day,
         share_usd: row.share_usd,
         api_usd: row.api_usd,
+        dispatch_usd: row.dispatch_usd,
         sessions: u32::try_from(row.sessions).unwrap_or(u32::MAX),
     }
 }

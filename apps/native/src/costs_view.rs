@@ -34,6 +34,9 @@ const LINE_OPACITY: f32 = 0.7;
 const DASH: f32 = 4.0;
 /// A figure column's width, in px.
 const FIGURE_WIDTH: f32 = 72.0;
+/// The By repository dispatched runs' column's width, in px: its heading
+/// names the provider.
+const DISPATCH_WIDTH: f32 = 104.0;
 /// The By session Repository column's width, in px.
 const REPO_WIDTH: f32 = 150.0;
 /// A caps heading's text, in px.
@@ -271,8 +274,8 @@ impl RootView {
         self.costs_body().text()
     }
 
-    /// Each tile's texts: label, figure, share, API and foot, joined by
-    /// ` | `.
+    /// Each tile's texts: label, figure, share, the dispatched runs' spend
+    /// when shown, API and foot, joined by ` | `.
     #[must_use]
     pub fn costs_tile_texts(&self) -> Vec<String> {
         let Some(report) = self.local_report() else {
@@ -283,12 +286,32 @@ impl RootView {
             .map(|tile| {
                 let foot = tile.foot.map(|foot| foot.text).unwrap_or_default();
                 let label = tile.kind.label();
+                let dispatch = tile
+                    .dispatch
+                    .map(|dispatch| format!("{dispatch} | "))
+                    .unwrap_or_default();
                 format!(
-                    "{label} | {} | {} | {} | {foot}",
+                    "{label} | {} | {} | {dispatch}{} | {foot}",
                     tile.value, tile.share, tile.api
                 )
             })
             .collect()
+    }
+
+    /// The By repository figure columns' headings.
+    #[must_use]
+    pub fn costs_repo_heads(&self) -> Vec<String> {
+        self.local_report()
+            .map(costs::repo_heads)
+            .unwrap_or_default()
+    }
+
+    /// The By day figure columns' headings.
+    #[must_use]
+    pub fn costs_day_heads(&self) -> Vec<String> {
+        self.local_report()
+            .map(costs::day_heads)
+            .unwrap_or_default()
     }
 
     /// The Partly counted banner's sentence, while it shows.
@@ -442,7 +465,7 @@ impl RootView {
             .font_weight(ui_weight(cx, FontWeight::SEMIBOLD));
         frame
             .text_size(size)
-            .child(head_row("Repository", ["Today", "7 d", "30 d"], t))
+            .child(head_row("Repository", costs::repo_heads(report), 3, t))
             .children(lines)
             .child(total)
     }
@@ -485,7 +508,7 @@ impl RootView {
         let bold = ui_weight(cx, FontWeight::SEMIBOLD);
         frame
             .text_size(ui_px(cx, TABLE_TEXT))
-            .child(head_row("Day", ["Share", "API", "Sessions"], t))
+            .child(head_row("Day", costs::day_heads(report), usize::MAX, t))
             .children(rows.into_iter().map(|row| day_line(row, bold, t)))
     }
 
@@ -674,9 +697,14 @@ fn tile_view(tile: Tile, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
         .child(
             div()
                 .flex()
-                .gap(px(8.0))
+                .flex_wrap()
+                .gap_x(px(8.0))
                 .text_size(ui_px(cx, 11.5))
                 .child(div().text_color(gpui::rgb(t.text_2)).child(tile.share))
+                .children(
+                    tile.dispatch
+                        .map(|dispatch| div().text_color(gpui::rgb(t.ochre)).child(dispatch)),
+                )
                 .child(div().text_color(gpui::rgb(t.faint)).child(tile.api)),
         )
         .child(div().text_size(ui_px(cx, 11.5)).children(foot))
@@ -684,11 +712,16 @@ fn tile_view(tile: Tile, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
 
 fn chart_box(chart: Option<Chart>, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
     let legend = chart.as_ref().and_then(|chart| chart.legend.clone());
+    let provider = chart
+        .as_ref()
+        .and_then(|chart| chart.dispatch_legend.clone());
     let heading = div()
         .flex()
         .items_center()
+        .gap(px(14.0))
         .child(caps(costs::CHART_TITLE, t, cx))
         .child(div().flex_1())
+        .children(provider.map(|provider| swatch_legend(provider, t, cx)))
         .children(legend.map(|legend| legend_view(legend, t, cx)));
     let body = match chart {
         None => note(costs::NO_SPEND_TEXT, t),
@@ -716,6 +749,24 @@ fn legend_view(legend: String, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
                 .border_color(line_colour(t)),
         )
         .child(legend)
+}
+
+/// The provider's legend: an ochre swatch and its name.
+fn swatch_legend(label: String, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(ui_px(cx, 11.0))
+        .text_color(gpui::rgb(t.text_2))
+        .child(
+            div()
+                .flex_none()
+                .size(px(8.0))
+                .rounded(px(2.0))
+                .bg(gpui::rgb(t.ochre)),
+        )
+        .child(label)
 }
 
 /// The subscriptions line's colour: the asking colour at 70%.
@@ -764,13 +815,25 @@ fn plot(chart: &Chart, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
 
 fn bars_area(chart: &Chart, t: &UiTheme) -> Div {
     let last = chart.bars.len().saturating_sub(1);
-    let bars = chart.bars.iter().enumerate().map(|(index, part)| {
+    let bars = chart.bars.iter().enumerate().map(|(index, share)| {
+        let dispatch = chart.dispatch.get(index).copied().unwrap_or_default();
+        let total = share + dispatch;
+        let top = if total > 0.0 { dispatch / total } else { 0.0 };
         div()
             .flex_1()
-            .h(relative(fraction(*part)))
+            .h(relative(fraction(total)))
+            .flex()
+            .flex_col()
             .rounded_t(px(2.0))
-            .bg(gpui::rgb(t.periwinkle))
+            .overflow_hidden()
             .opacity(if index == last { 1.0 } else { BAR_OPACITY })
+            .child(
+                div()
+                    .flex_none()
+                    .h(relative(fraction(top)))
+                    .bg(gpui::rgb(t.ochre)),
+            )
+            .child(div().flex_1().bg(gpui::rgb(t.periwinkle)))
     });
     let colour = line_colour(t);
     div()
@@ -845,9 +908,14 @@ fn x_labels(chart: &Chart, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
 
 /// A figure cell, right-aligned.
 fn figure_cell(text: String, colour: u32) -> Div {
+    sized_figure_cell(text, colour, FIGURE_WIDTH)
+}
+
+/// A figure cell `width` px wide, right-aligned.
+fn sized_figure_cell(text: String, colour: u32, width: f32) -> Div {
     div()
         .flex_none()
-        .w(px(FIGURE_WIDTH))
+        .w(px(width))
         .flex()
         .justify_end()
         .text_color(gpui::rgb(colour))
@@ -864,17 +932,22 @@ fn name_cell(text: String) -> Div {
         .child(text)
 }
 
-fn head_row(first: &'static str, figures: [&'static str; 3], t: &UiTheme) -> Div {
+/// A table's heading row; the figure columns from `wide_from` on are the
+/// dispatched runs' wider ones.
+fn head_row(first: &'static str, figures: Vec<String>, wide_from: usize, t: &UiTheme) -> Div {
     div()
         .flex()
         .gap(px(6.0))
         .text_color(gpui::rgb(t.text_2))
         .child(name_cell(first.to_owned()))
-        .children(
-            figures
-                .into_iter()
-                .map(|label| figure_cell(label.to_owned(), t.text_2)),
-        )
+        .children(figures.into_iter().enumerate().map(|(index, label)| {
+            let width = if index < wide_from {
+                FIGURE_WIDTH
+            } else {
+                DISPATCH_WIDTH
+            };
+            sized_figure_cell(label, t.text_2, width)
+        }))
 }
 
 fn repo_line(row: RepoRow, accent: Option<u32>, t: &UiTheme) -> Div {
@@ -903,6 +976,14 @@ fn repo_line(row: RepoRow, accent: Option<u32>, t: &UiTheme) -> Div {
             let colour = if cell == costs::DASH { t.faint } else { base };
             figure_cell(cell, colour)
         }))
+        .children(row.dispatch.map(|cell| {
+            let colour = if cell == costs::DASH {
+                t.faint
+            } else {
+                t.ochre
+            };
+            sized_figure_cell(cell, colour, DISPATCH_WIDTH)
+        }))
 }
 
 fn day_line(row: DayRow, bold: FontWeight, t: &UiTheme) -> Div {
@@ -911,6 +992,14 @@ fn day_line(row: DayRow, bold: FontWeight, t: &UiTheme) -> Div {
         .gap(px(6.0))
         .child(name_cell(row.label).when(row.today, |cell| cell.font_weight(bold)))
         .child(figure_cell(row.share, t.text))
+        .children(row.dispatch.into_iter().flat_map(|(dispatch, total)| {
+            let colour = if dispatch == costs::DASH {
+                t.faint
+            } else {
+                t.ochre
+            };
+            [figure_cell(dispatch, colour), figure_cell(total, t.text)]
+        }))
         .child(figure_cell(row.api, t.faint))
         .child(figure_cell(row.sessions, t.text_2))
 }

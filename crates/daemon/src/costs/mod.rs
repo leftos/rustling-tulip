@@ -1,7 +1,8 @@
 //! The costs report: the subscription share split by the usage weights into
 //! repos, local days and sessions ([`report`]), assembled from the hub: the
-//! account service's share ledger and weights, the registered repos, and the
-//! live and ended sessions that name each conversation.
+//! account service's share ledger, weights and dispatched runs' spend, the
+//! registered repos, and the live and ended sessions that name each
+//! conversation.
 
 mod repo_of;
 pub(crate) mod report;
@@ -10,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use agent_api::AccountsService;
+use agent_api::accounts::DispatchSpend;
 use anyhow::Context as _;
 use chrono::Local;
 use protocol::{HistoryEntry, SessionSnapshot};
@@ -22,7 +24,8 @@ use crate::server::Hub;
 /// The costs report for today on this host; `None` when the hub has no
 /// account service (no plugin keeps accounts, or the daemon is elevated).
 /// The service's files, the folders' repos and the history are read, and
-/// the report built, on a blocking thread.
+/// the report built, on a blocking thread; the dispatched runs' spend is read
+/// beside the live-run folder the daemon follows, none when it follows none.
 pub(crate) async fn report(hub: &Hub) -> anyhow::Result<Option<CostsReport>> {
     let Some(accounts) = hub.accounts.as_ref() else {
         return Ok(None);
@@ -38,8 +41,18 @@ pub(crate) async fn report(hub: &Hub) -> anyhow::Result<Option<CostsReport>> {
     });
     let live = hub.sessions.snapshots();
     let dirs = hub.dirs.clone();
+    let dispatch_live = hub
+        .dispatch_runs
+        .as_ref()
+        .map(|dispatch| dispatch.folder.clone());
     let report = tokio::task::spawn_blocking(move || {
-        let input = gather(service.as_ref(), &repos, &live, &dirs)?;
+        let input = gather(
+            service.as_ref(),
+            &repos,
+            &live,
+            &dirs,
+            dispatch_live.as_deref(),
+        )?;
         anyhow::Ok(report::build(&input, Local::now().date_naive(), &Local))
     })
     .await
@@ -47,14 +60,17 @@ pub(crate) async fn report(hub: &Hub) -> anyhow::Result<Option<CostsReport>> {
     Ok(Some(report))
 }
 
-/// What a report is built from: the service's ledger and weights, each
-/// weight's folder resolved to its repo, and each conversation a live or
-/// ended session names.
+/// What a report is built from: the service's ledger, weights and
+/// dispatched runs' spend, each weight's folder resolved to its repo, and
+/// each conversation a live or ended session names. The spend is read beside
+/// `dispatch_live`, the live-run folder the daemon follows; a run log that
+/// cannot be read is logged and read as no spend.
 fn gather(
     service: &dyn AccountsService,
     repos: &RegisteredRepos,
     live: &[SessionSnapshot],
     dirs: &Dirs,
+    dispatch_live: Option<&std::path::Path>,
 ) -> anyhow::Result<ReportInput> {
     let ledger = service
         .share_ledger()
@@ -62,6 +78,12 @@ fn gather(
     let weights = service
         .usage_weights()
         .context("the usage weights could not be read")?;
+    let dispatch = service
+        .dispatch_spend(dispatch_live)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "costs: the dispatched runs' spend could not be read");
+            DispatchSpend::default()
+        });
     let mut resolver = Resolver {
         repos,
         resolved: HashMap::new(),
@@ -75,6 +97,7 @@ fn gather(
         weights,
         repos: resolver.resolved,
         sessions,
+        dispatch,
     })
 }
 
@@ -175,6 +198,81 @@ mod tests {
         fn share_ledger(&self) -> Result<ShareLedger, AccountsError> {
             Ok(self.ledger.clone())
         }
+    }
+
+    /// An account service with no share or weights whose spend is one $3
+    /// run, read beside the live-run folder it records being given.
+    #[derive(Default)]
+    struct Spending {
+        given: std::sync::Mutex<Vec<Option<std::path::PathBuf>>>,
+    }
+
+    impl AccountsService for Spending {
+        fn snapshot(&self) -> Result<AccountsSnapshot, AccountsError> {
+            Ok(AccountsSnapshot::default())
+        }
+
+        fn poll(&self, _scope: PollScope) -> Result<PollReport, AccountsError> {
+            Ok(PollReport::default())
+        }
+
+        fn begin_shutdown(&self, _bound: Duration) -> bool {
+            true
+        }
+
+        fn dispatch_spend(
+            &self,
+            live: Option<&std::path::Path>,
+        ) -> Result<agent_api::accounts::DispatchSpend, AccountsError> {
+            self.given
+                .lock()
+                .expect("the record is not poisoned")
+                .push(live.map(std::path::Path::to_path_buf));
+            let has_log = live
+                .and_then(std::path::Path::parent)
+                .is_some_and(|dir| dir.join("runs.jsonl").is_file());
+            Ok(agent_api::accounts::DispatchSpend {
+                label: Some("Provider".to_owned()),
+                runs: if has_log {
+                    vec![agent_api::accounts::SpendRun {
+                        repo: "tulip".to_owned(),
+                        at: Utc::now(),
+                        usd: 3.0,
+                    }]
+                } else {
+                    Vec::new()
+                },
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_report_reads_dispatch_spend_beside_the_followed_live_folder() {
+        let (mut hub, _scratch) = crate::server::test_support::test_hub("costs-dispatch");
+        let home = std::env::temp_dir().join(format!(
+            "rt-costs-dispatch-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let folder = home.join("live");
+        std::fs::create_dir_all(&folder).expect("the live folder is made");
+        std::fs::write(home.join("runs.jsonl"), "{}\n").expect("the run log is written");
+        crate::server::test_support::enable_dispatch_runs(&mut hub, folder.clone());
+        let service = Arc::new(Spending::default());
+        hub.accounts = Some(Accounts::new(Arc::clone(&service) as SharedAccounts));
+
+        let report = report(&hub)
+            .await
+            .expect("the report runs")
+            .expect("the hub has an account service");
+
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(
+            *service.given.lock().expect("the record is not poisoned"),
+            [Some(folder)]
+        );
+        assert_eq!(report.dispatch_label.as_deref(), Some("Provider"));
+        assert_eq!(report.tiles.week.dispatch_usd, 3.0);
     }
 
     #[tokio::test]

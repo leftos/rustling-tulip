@@ -92,6 +92,24 @@ fn short_day(day: NaiveDate) -> String {
     day.format("%-d %b").to_string()
 }
 
+/// The provider's name when the report shows its dispatched runs' spend:
+/// the report names one and any of its figures is above zero.
+pub(crate) fn dispatch_label(report: &CostsReport) -> Option<&str> {
+    let label = report.dispatch_label.as_deref()?;
+    let tiles = &report.tiles;
+    let spent = [&tiles.today, &tiles.week, &tiles.month, &tiles.all]
+        .iter()
+        .any(|tile| tile.dispatch_usd > 0.0)
+        || report.bars.iter().any(|bar| bar.dispatch_usd > 0.0)
+        || report.by_day.iter().any(|row| row.dispatch_usd > 0.0)
+        || report.by_repository.iter().any(|row| {
+            [&row.today, &row.week, &row.month]
+                .iter()
+                .any(|figures| figures.dispatch_usd > 0.0)
+        });
+    spent.then_some(label)
+}
+
 /// The Dashboard header's Today figure: the share and the API figure.
 pub(crate) fn header_today(report: &CostsReport) -> (String, String) {
     let today = &report.tiles.today;
@@ -179,10 +197,12 @@ impl TileKind {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Tile {
     pub kind: TileKind,
-    /// The big figure: the share.
+    /// The big figure: the share, plus the dispatched runs' spend when shown.
     pub value: String,
     /// `share $x.xx`.
     pub share: String,
+    /// `{label} $y.yy`, drawn in the provider's colour, when shown.
+    pub dispatch: Option<String>,
     /// `API $y.yy`, muted.
     pub api: String,
     pub foot: Option<Foot>,
@@ -199,6 +219,7 @@ pub(crate) struct Foot {
 /// The four tiles, Today first.
 pub(crate) fn tiles(report: &CostsReport, days: &Days) -> Vec<Tile> {
     let tiles = &report.tiles;
+    let label = dispatch_label(report);
     [
         (TileKind::Today, &tiles.today),
         (TileKind::Week, &tiles.week),
@@ -208,8 +229,9 @@ pub(crate) fn tiles(report: &CostsReport, days: &Days) -> Vec<Tile> {
     .into_iter()
     .map(|(kind, tile)| Tile {
         kind,
-        value: money(tile.share_usd),
+        value: money(tile.share_usd + label.map_or(0.0, |_| tile.dispatch_usd)),
         share: format!("share {}", money(tile.share_usd)),
+        dispatch: label.map(|label| format!("{label} {}", money(tile.dispatch_usd))),
         api: format!("API {}", money(tile.api_usd)),
         foot: tile_foot(kind, tile, days),
     })
@@ -272,8 +294,13 @@ fn average_foot(tile: &CostsTile, days: &Days) -> Option<String> {
 /// subscriptions line's, and the labels.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Chart {
-    /// Each bar's height over the scale, oldest first; the last is today.
+    /// Each bar's share over the scale, oldest first; the last is today.
     pub bars: Vec<f64>,
+    /// Each bar's dispatched runs' spend over the scale, stacked on its
+    /// share; all zero while the spend is not shown.
+    pub dispatch: Vec<f64>,
+    /// The provider's name, with the stacked spend.
+    pub dispatch_legend: Option<String>,
     /// The subscriptions line's height over the scale, when it is above zero.
     pub line: Option<f64>,
     /// The y label at the scale's top, in whole dollars.
@@ -284,13 +311,20 @@ pub(crate) struct Chart {
     pub labels: Vec<(usize, String)>,
 }
 
-/// The chart, scaled to the larger of the tallest bar and the subscriptions
-/// per day, with headroom; `None` while every bar is zero.
+/// The chart, scaled to the larger of the tallest stacked bar and the
+/// subscriptions per day, with headroom; `None` while every bar is zero.
 pub(crate) fn chart(report: &CostsReport) -> Option<Chart> {
+    let label = dispatch_label(report);
+    let spent: Vec<f64> = report
+        .bars
+        .iter()
+        .map(|bar| label.map_or(0.0, |_| bar.dispatch_usd))
+        .collect();
     let tallest = report
         .bars
         .iter()
-        .map(|bar| bar.share_usd)
+        .zip(&spent)
+        .map(|(bar, spent)| bar.share_usd + spent)
         .fold(0.0_f64, f64::max);
     if tallest <= 0.0 {
         return None;
@@ -311,6 +345,8 @@ pub(crate) fn chart(report: &CostsReport) -> Option<Chart> {
             .iter()
             .map(|bar| bar.share_usd / scale)
             .collect(),
+        dispatch: spent.iter().map(|spent| spent / scale).collect(),
+        dispatch_legend: label.map(str::to_owned),
         line,
         top: whole(scale),
         legend: line.map(|_| format!("subscriptions, ${per_day:.2} a day")),
@@ -334,10 +370,20 @@ pub(crate) struct RepoRow {
     /// `false` for the row no repository matched, drawn muted.
     pub matched: bool,
     pub cells: [String; 3],
+    /// The dispatched runs' 30-day spend, when shown.
+    pub dispatch: Option<String>,
+}
+
+/// The By repository figure columns' headings.
+pub(crate) fn repo_heads(report: &CostsReport) -> Vec<String> {
+    let mut heads: Vec<String> = ["Today", "7 d", "30 d"].map(str::to_owned).into();
+    heads.extend(dispatch_label(report).map(|label| format!("{label} 30 d")));
+    heads
 }
 
 /// The By repository rows, in the report's order.
 pub(crate) fn repo_rows(report: &CostsReport) -> Vec<RepoRow> {
+    let shown = dispatch_label(report).is_some();
     report
         .by_repository
         .iter()
@@ -349,13 +395,24 @@ pub(crate) fn repo_rows(report: &CostsReport) -> Vec<RepoRow> {
                 share_cell(row.week.share_usd),
                 share_cell(row.month.share_usd),
             ],
+            dispatch: shown.then(|| share_cell(row.month.dispatch_usd)),
         })
         .collect()
 }
 
-/// The By repository footer row: the tiles' shares.
+/// The By repository footer row: the tiles' shares, and the rows' summed
+/// dispatched runs' spend when shown.
 pub(crate) fn repo_total(report: &CostsReport) -> RepoRow {
     let tiles = &report.tiles;
+    let dispatch = dispatch_label(report).map(|_| {
+        share_cell(
+            report
+                .by_repository
+                .iter()
+                .map(|row| row.month.dispatch_usd)
+                .sum(),
+        )
+    });
     RepoRow {
         label: "All".to_owned(),
         matched: true,
@@ -364,6 +421,7 @@ pub(crate) fn repo_total(report: &CostsReport) -> RepoRow {
             share_cell(tiles.week.share_usd),
             share_cell(tiles.month.share_usd),
         ],
+        dispatch,
     }
 }
 
@@ -374,13 +432,31 @@ pub(crate) struct DayRow {
     /// Today's row, labelled `Today` in bold.
     pub today: bool,
     pub share: String,
+    /// The dispatched runs' spend and the day's total (share plus it), when
+    /// shown.
+    pub dispatch: Option<(String, String)>,
     pub api: String,
     pub sessions: String,
+}
+
+/// The By day figure columns' headings.
+pub(crate) fn day_heads(report: &CostsReport) -> Vec<String> {
+    match dispatch_label(report) {
+        Some(label) => vec![
+            "Share".to_owned(),
+            label.to_owned(),
+            "Total".to_owned(),
+            "API".to_owned(),
+            "Sessions".to_owned(),
+        ],
+        None => ["Share", "API", "Sessions"].map(str::to_owned).into(),
+    }
 }
 
 /// The By day rows, newest first: 7, or all 30 when `all`.
 pub(crate) fn day_rows(report: &CostsReport, today: NaiveDate, all: bool) -> Vec<DayRow> {
     let shown = if all { usize::MAX } else { FOLDED_DAYS };
+    let spent = dispatch_label(report).is_some();
     report
         .by_day
         .iter()
@@ -395,6 +471,12 @@ pub(crate) fn day_rows(report: &CostsReport, today: NaiveDate, all: bool) -> Vec
                 },
                 today: is_today,
                 share: money(row.share_usd),
+                dispatch: spent.then(|| {
+                    (
+                        share_cell(row.dispatch_usd),
+                        money(row.share_usd + row.dispatch_usd),
+                    )
+                }),
                 api: money(row.api_usd),
                 sessions: row.sessions.to_string(),
             }
@@ -504,6 +586,7 @@ mod tests {
         CostsTile {
             share_usd,
             api_usd: share_usd * 3.0,
+            dispatch_usd: 0.0,
             subscriptions_usd,
             partly_counted: false,
         }
@@ -513,6 +596,7 @@ mod tests {
         CostsFigures {
             share_usd,
             api_usd: share_usd * 2.0,
+            dispatch_usd: 0.0,
         }
     }
 
@@ -533,6 +617,7 @@ mod tests {
                     day: bar_day,
                     share_usd: if back == 29 { 10.0 } else { 2.0 },
                     api_usd: 5.0,
+                    dispatch_usd: 0.0,
                 }
             })
             .collect();
@@ -541,6 +626,7 @@ mod tests {
                 day: today() - ChronoDays::new(back),
                 share_usd: 1.5,
                 api_usd: 6.0,
+                dispatch_usd: 0.0,
                 sessions: 3,
             })
             .collect();
@@ -589,6 +675,7 @@ mod tests {
                 },
             ],
             since: None,
+            dispatch_label: None,
         }
     }
 
@@ -724,6 +811,126 @@ mod tests {
             bar.share_usd = 0.0;
         }
         assert_eq!(chart(&report), None);
+    }
+
+    /// `report()` with dispatched runs' spend at "Provider".
+    fn spent_report() -> CostsReport {
+        let mut report = report();
+        report.dispatch_label = Some("Provider".to_owned());
+        report.tiles.today.dispatch_usd = 2.5;
+        report.tiles.week.dispatch_usd = 0.0;
+        for bar in &mut report.bars {
+            bar.dispatch_usd = 1.0;
+        }
+        report.bars[29].dispatch_usd = 12.0;
+        report.by_day[0].dispatch_usd = 2.5;
+        report.by_repository[0].month.dispatch_usd = 4.0;
+        report.by_repository[1].month.dispatch_usd = 0.75;
+        report
+    }
+
+    #[test]
+    fn the_chart_stacks_dispatch_over_share_and_scales_to_the_total() {
+        let stacked = chart_of(&spent_report());
+        // Today stacks 10 share and 12 dispatch: 22, over the 20 line.
+        assert_eq!(stacked.top, "$24");
+        let scale = 22.0 * 1.1;
+        assert!(
+            (stacked.bars[29] - 10.0 / scale).abs() < 1e-9,
+            "{:?}",
+            stacked.bars
+        );
+        assert!(
+            (stacked.dispatch[29] - 12.0 / scale).abs() < 1e-9,
+            "{:?}",
+            stacked.dispatch
+        );
+        assert!((stacked.dispatch[0] - 1.0 / scale).abs() < 1e-9);
+        assert_eq!(stacked.dispatch_legend.as_deref(), Some("Provider"));
+
+        let mut unlabelled = spent_report();
+        unlabelled.dispatch_label = None;
+        let plain = chart_of(&unlabelled);
+        assert_eq!(plain.top, "$22", "unlabelled spend is not stacked");
+        assert!(plain.dispatch.iter().all(|part| *part == 0.0));
+        assert_eq!(plain.dispatch_legend, None);
+
+        let mut only_dispatch = spent_report();
+        for bar in &mut only_dispatch.bars {
+            bar.share_usd = 0.0;
+        }
+        assert!(chart(&only_dispatch).is_some(), "dispatch alone draws bars");
+    }
+
+    fn chart_of(report: &CostsReport) -> Chart {
+        chart(report).expect("a report with spend has a chart")
+    }
+
+    #[test]
+    fn a_tile_splits_share_and_dispatch_with_a_label() {
+        let tiles = tiles(&spent_report(), &days_since(None));
+        assert_eq!(tiles[0].value, "$12.00");
+        assert_eq!(tiles[0].share, "share $9.50");
+        assert_eq!(tiles[0].dispatch.as_deref(), Some("Provider $2.50"));
+        assert_eq!(tiles[0].api, "API $28.50");
+        assert_eq!(
+            tiles[0].foot,
+            Some(foot("50% of the subscriptions' day ($19)", false)),
+            "the foot stays share-only"
+        );
+        assert_eq!(tiles[1].value, "$67.50");
+        assert_eq!(tiles[1].dispatch.as_deref(), Some("Provider $0.00"));
+    }
+
+    #[test]
+    fn a_tile_without_a_label_or_spend_reads_as_before() {
+        let mut unlabelled = spent_report();
+        unlabelled.dispatch_label = None;
+        let mut unspent = report();
+        unspent.dispatch_label = Some("Provider".to_owned());
+        for report in [unlabelled, unspent] {
+            assert_eq!(dispatch_label(&report), None);
+            let tiles = tiles(&report, &days_since(None));
+            assert_eq!(tiles[0].value, "$9.50");
+            assert_eq!(tiles[0].dispatch, None);
+            assert_eq!(repo_heads(&report), ["Today", "7 d", "30 d"]);
+            assert_eq!(day_heads(&report), ["Share", "API", "Sessions"]);
+            assert_eq!(day_rows(&report, today(), false)[0].dispatch, None);
+            assert_eq!(repo_rows(&report)[0].dispatch, None);
+        }
+    }
+
+    #[test]
+    fn the_by_day_total_adds_dispatch_to_the_share() {
+        let report = spent_report();
+        assert_eq!(
+            day_heads(&report),
+            ["Share", "Provider", "Total", "API", "Sessions"]
+        );
+        let rows = day_rows(&report, today(), false);
+        assert_eq!(
+            rows[0].dispatch,
+            Some(("$2.50".to_owned(), "$4.00".to_owned()))
+        );
+        assert_eq!(
+            rows[1].dispatch,
+            Some((DASH.to_owned(), "$1.50".to_owned()))
+        );
+        assert_eq!(rows[0].share, "$1.50");
+    }
+
+    #[test]
+    fn the_by_repo_dispatch_column_dashes_a_zero_and_sums_the_rows() {
+        let mut report = spent_report();
+        report.by_repository[1].month.dispatch_usd = 0.0;
+        assert_eq!(
+            repo_heads(&report),
+            ["Today", "7 d", "30 d", "Provider 30 d"]
+        );
+        let rows = repo_rows(&report);
+        assert_eq!(rows[0].dispatch.as_deref(), Some("$4.00"));
+        assert_eq!(rows[1].dispatch.as_deref(), Some(DASH));
+        assert_eq!(repo_total(&report).dispatch.as_deref(), Some("$4.00"));
     }
 
     #[test]

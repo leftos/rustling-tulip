@@ -7,6 +7,7 @@
 //! threads, shares it among the three transports and every later call, and
 //! drops it on a thread of its own, so the service may be dropped anywhere.
 
+mod dispatch_spend;
 mod history;
 mod share;
 mod usage_scan;
@@ -20,7 +21,8 @@ use std::time::Duration;
 use self::history::UsageHistory;
 use self::share::ShareReading;
 use agent_api::accounts::{
-    AccountEventRow, AccountPrice, EngineTick, PrepaidRow, ShareLedger, UsageScan, UsageWeights,
+    AccountEventRow, AccountPrice, DispatchSpend, EngineTick, PrepaidRow, ShareLedger, UsageScan,
+    UsageWeights,
 };
 use agent_api::{
     AccountKindRow, AccountRef, AccountRow, AccountsConfig, AccountsError, AccountsFailure,
@@ -538,6 +540,14 @@ impl AccountsService for ClaudeAccounts {
         Ok(ShareLedger {
             hours: ledger.hours,
             accounts: saved_prices(&store)?,
+        })
+    }
+
+    /// The dispatch tool's run log beside the live-run folder `live` the
+    /// daemon follows, read in local time ([`dispatch_spend::spend_beside`]).
+    fn dispatch_spend(&self, live: Option<&Path>) -> Result<DispatchSpend, AccountsError> {
+        dispatch_spend::spend_beside(live, &chrono::Local).map_err(|error| {
+            AccountsError::new(format!("the dispatch run log could not be read: {error}"))
         })
     }
 

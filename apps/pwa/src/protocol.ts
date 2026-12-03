@@ -3748,6 +3748,11 @@ export interface CostsReport {
    * hour; `None` while either has none.
    */
   since?: string | null;
+  /**
+   * The name of the provider the `dispatch_usd` figures are spent at, for
+   * display; `None` from a daemon that reads no dispatched runs.
+   */
+  dispatch_label?: string | null;
 }
 
 /**
@@ -3770,6 +3775,11 @@ export interface CostsTile {
   share_usd: number;
   /** What the range's use would cost at API prices. */
   api_usd: number;
+  /**
+   * What dispatched runs spent at [`CostsReport::dispatch_label`]'s
+   * provider in the range; not part of the share.
+   */
+  dispatch_usd?: number;
   /** What the subscriptions cost over the range's days; `None` for All. */
   subscriptions_usd?: number | null;
   /**
@@ -3779,10 +3789,11 @@ export interface CostsTile {
   partly_counted: boolean;
 }
 
-/** A share and an API figure, in US dollars. */
+/** A share, an API figure and the dispatched runs' spend, in US dollars. */
 export interface CostsFigures {
   share_usd: number;
   api_usd: number;
+  dispatch_usd?: number;
 }
 
 /** One local day's bar in a [`CostsReport`]. */
@@ -3791,6 +3802,8 @@ export interface CostsBar {
   day: string;
   share_usd: number;
   api_usd: number;
+  /** What dispatched runs spent that day. */
+  dispatch_usd?: number;
 }
 
 /**
@@ -3816,6 +3829,8 @@ export interface CostsDayRow {
   day: string;
   share_usd: number;
   api_usd: number;
+  /** What dispatched runs spent that day. */
+  dispatch_usd?: number;
   /** The conversations that spent in the day. */
   sessions: number;
 }

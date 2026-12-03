@@ -4765,6 +4765,10 @@ pub struct CostsReport {
     /// hour; `None` while either has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<DateTime<Utc>>,
+    /// The name of the provider the `dispatch_usd` figures are spent at, for
+    /// display; `None` from a daemon that reads no dispatched runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_label: Option<String>,
 }
 
 /// The four tiles of a [`CostsReport`]: today, the 7 and 30 local days ending
@@ -4785,6 +4789,10 @@ pub struct CostsTile {
     pub share_usd: f64,
     /// What the range's use would cost at API prices.
     pub api_usd: f64,
+    /// What dispatched runs spent at [`CostsReport::dispatch_label`]'s
+    /// provider in the range; not part of the share.
+    #[serde(default)]
+    pub dispatch_usd: f64,
     /// What the subscriptions cost over the range's days; `None` for All.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscriptions_usd: Option<f64>,
@@ -4793,11 +4801,13 @@ pub struct CostsTile {
     pub partly_counted: bool,
 }
 
-/// A share and an API figure, in US dollars.
+/// A share, an API figure and the dispatched runs' spend, in US dollars.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CostsFigures {
     pub share_usd: f64,
     pub api_usd: f64,
+    #[serde(default)]
+    pub dispatch_usd: f64,
 }
 
 /// One local day's bar in a [`CostsReport`].
@@ -4807,6 +4817,9 @@ pub struct CostsBar {
     pub day: NaiveDate,
     pub share_usd: f64,
     pub api_usd: f64,
+    /// What dispatched runs spent that day.
+    #[serde(default)]
+    pub dispatch_usd: f64,
 }
 
 /// One By repository row: the repository's figures today, over 7 and over 30
@@ -4830,6 +4843,9 @@ pub struct CostsDayRow {
     pub day: NaiveDate,
     pub share_usd: f64,
     pub api_usd: f64,
+    /// What dispatched runs spent that day.
+    #[serde(default)]
+    pub dispatch_usd: f64,
     /// The conversations that spent in the day.
     pub sessions: u32,
 }
@@ -14974,10 +14990,12 @@ mod tests {
         let figures = |share_usd: f64| CostsFigures {
             share_usd,
             api_usd: share_usd * 2.0,
+            dispatch_usd: share_usd / 2.0,
         };
         let tile = |share_usd: f64, subscriptions_usd: Option<f64>| CostsTile {
             share_usd,
             api_usd: share_usd * 2.0,
+            dispatch_usd: share_usd / 2.0,
             subscriptions_usd,
             partly_counted: subscriptions_usd.is_none(),
         };
@@ -15000,6 +15018,7 @@ mod tests {
                 day,
                 share_usd: 1.5,
                 api_usd: 3.0,
+                dispatch_usd: 0.75,
             }],
             by_repository: vec![CostsRepoRow {
                 label: "repo".to_owned(),
@@ -15012,6 +15031,7 @@ mod tests {
                 day,
                 share_usd: 1.5,
                 api_usd: 3.0,
+                dispatch_usd: 0.75,
                 sessions: 2,
             }],
             by_session: CostsSessionLists {
@@ -15024,6 +15044,7 @@ mod tests {
                 price_usd: 180.0,
             }],
             since: Some("2026-11-01T00:00:00Z".parse().expect("a timestamp")),
+            dispatch_label: Some("Provider".to_owned()),
         }
     }
 
@@ -15070,6 +15091,44 @@ mod tests {
                 DaemonMessage::Costs { request_id: Some(id), report: Some(r) } if id == "c1" && *r == report
             ),
             "{back:?}"
+        );
+    }
+
+    #[test]
+    fn a_costs_report_without_dispatch_fields_parses() {
+        let json = r#"{
+            "tiles": {
+                "today": {"share_usd": 1.5, "api_usd": 3.0, "subscriptions_usd": 6.0, "partly_counted": false},
+                "week": {"share_usd": 4.0, "api_usd": 8.0, "subscriptions_usd": 42.0, "partly_counted": false},
+                "month": {"share_usd": 9.25, "api_usd": 18.5, "subscriptions_usd": 180.0, "partly_counted": false},
+                "all": {"share_usd": 12.0, "api_usd": 24.0, "partly_counted": true}
+            },
+            "subscriptions_per_day_usd": 6.0,
+            "bars": [{"day": "2026-11-30", "share_usd": 1.5, "api_usd": 3.0}],
+            "by_repository": [{
+                "label": "repo",
+                "matched": true,
+                "today": {"share_usd": 1.5, "api_usd": 3.0},
+                "week": {"share_usd": 4.0, "api_usd": 8.0},
+                "month": {"share_usd": 9.25, "api_usd": 18.5}
+            }],
+            "by_day": [{"day": "2026-11-30", "share_usd": 1.5, "api_usd": 3.0, "sessions": 2}],
+            "by_session": {"today": [], "week": [], "month": []}
+        }"#;
+        let report: CostsReport = serde_json::from_str(json).expect("an older report decodes");
+        assert_eq!(report.dispatch_label, None);
+        assert_eq!(report.tiles.today.dispatch_usd, 0.0);
+        assert_eq!(report.tiles.all.dispatch_usd, 0.0);
+        assert_eq!(report.bars[0].dispatch_usd, 0.0);
+        assert_eq!(report.by_repository[0].month.dispatch_usd, 0.0);
+        assert_eq!(report.by_day[0].dispatch_usd, 0.0);
+
+        let mut unlabelled = costs_report();
+        unlabelled.dispatch_label = None;
+        let sent = serde_json::to_string(&unlabelled).expect("serializes");
+        assert!(
+            !sent.contains("dispatch_label"),
+            "an absent label is omitted: {sent}"
         );
     }
 

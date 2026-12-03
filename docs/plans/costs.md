@@ -49,6 +49,8 @@ Hours are stored in UTC. The tiles, the bars and the By day table bucket them in
 
 DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `src/costs/run_log.rs`), read by the plugin from beside the live-run folder the daemon watches (so an isolated daemon reads only its own), one line per finished run keyed by its run folder (parallel runs can share a stamp), keyed by repo and local day, and shown as its own column.
 
+The plugin (`AccountsService::dispatch_spend`, `crates/agents/claude/src/accounts/dispatch_spend.rs`) reads the `runs.jsonl` beside the live-run folder the daemon follows, so an isolated daemon reads only its own. It keeps runs of its provider's backends with a cost above 0, takes the first 15 characters of the stamp as the local start time, keys a run by its run folder (else stamp and session id, else stamp), counts a run without a repo as Not matched to a repository, and labels the spend with the provider's name; with no folder there is no label and no runs. The report carries `dispatch_usd` on tiles, bars, By repository rows and By day rows, and a `dispatch_label`. When a label and spend exist the Costs tab shows tiles as share plus dispatch ("share $x · {label} $y", then "API $z"), stacks the provider on the share in the chart, adds "{label} 30 d" to By repository and a provider column to By day; percentages of the subscriptions stay share-only, and so does the Dashboard header. A failed read warns "costs: the dispatched runs' spend could not be read" and leaves the spend out.
+
 ## Parts
 
 - [x] C.1 Share ledger and background poller
@@ -56,6 +58,6 @@ DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `s
 - [x] C.3 Costs report builder
 - [x] C.4 Wire message and daemon handler
 - [x] C.5 Header total and Costs tab
-- [ ] C.6 DeepSeek spend from runs.jsonl
+- [x] C.6 DeepSeek spend from runs.jsonl
 - [ ] C.7 All hosts switch
 - Follow-up, blocked by RT-56: the Daily briefing row, priced as ops-tower's `src/briefing/price.rs` does.

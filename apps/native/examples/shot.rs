@@ -5613,6 +5613,20 @@ fn shot_costs_spend(back: u64) -> f64 {
     usize::try_from(back % 7).map_or(0.0, |day| WEEK[day])
 }
 
+/// The `costs` shot's dispatched runs' spend on the local day `back` days
+/// before today: several days of the last two weeks.
+fn shot_dispatch_spend(back: u64) -> f64 {
+    match back {
+        0 => 2.4,
+        2 => 3.1,
+        4 => 1.2,
+        6 => 4.6,
+        9 => 2.2,
+        13 => 1.7,
+        _ => 0.0,
+    }
+}
+
 /// One `costs` shot session row.
 fn shot_costs_session(
     label: &str,
@@ -5659,29 +5673,33 @@ fn shot_costs(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
     let today = now.with_timezone(&chrono::Local).date_naive();
     let per_day = 600.0 / 31.0;
     let sum = |days: u64| (0..days).map(shot_costs_spend).sum::<f64>();
-    let tile = |share_usd: f64, days: Option<u64>, partly_counted: bool| CostsTile {
-        share_usd,
-        api_usd: share_usd * 4.3,
-        subscriptions_usd: days.map(|days| per_day * f64::from(u32::try_from(days).unwrap_or(0))),
+    let spent = |days: u64| (0..days).map(shot_dispatch_spend).sum::<f64>();
+    let tile = |days: u64, subscribed: bool, partly_counted: bool| CostsTile {
+        share_usd: sum(days),
+        api_usd: sum(days) * 4.3,
+        dispatch_usd: spent(days),
+        subscriptions_usd: subscribed
+            .then(|| per_day * f64::from(u32::try_from(days).unwrap_or(0))),
         partly_counted,
     };
-    let figures = |share_usd: f64| CostsFigures {
-        share_usd,
-        api_usd: share_usd * 4.3,
+    let figures = |days: u64, part: f64, dispatch: f64| CostsFigures {
+        share_usd: sum(days) * part,
+        api_usd: sum(days) * part * 4.3,
+        dispatch_usd: spent(days) * dispatch,
     };
-    let repo = |label: &str, matched: bool, part: f64| CostsRepoRow {
+    let repo = |label: &str, matched: bool, part: f64, dispatch: f64| CostsRepoRow {
         label: label.to_owned(),
         matched,
-        today: figures(sum(1) * part),
-        week: figures(sum(7) * part),
-        month: figures(sum(30) * part),
+        today: figures(1, part, dispatch),
+        week: figures(7, part, dispatch),
+        month: figures(30, part, dispatch),
     };
     let report = CostsReport {
         tiles: CostsTiles {
-            today: tile(sum(1), Some(1), false),
-            week: tile(sum(7), Some(7), false),
-            month: tile(sum(30), Some(30), true),
-            all: tile(sum(30), None, true),
+            today: tile(1, true, false),
+            week: tile(7, true, false),
+            month: tile(30, true, true),
+            all: tile(30, false, true),
         },
         subscriptions_per_day_usd: per_day,
         bars: (0..30_u64)
@@ -5689,20 +5707,22 @@ fn shot_costs(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
                 day: today - chrono::Days::new(back),
                 share_usd: shot_costs_spend(back),
                 api_usd: shot_costs_spend(back) * 4.3,
+                dispatch_usd: shot_dispatch_spend(back),
             })
             .rev()
             .collect(),
         by_repository: vec![
-            repo("rustling-tulip", true, 0.55),
-            repo("yaat", true, 0.25),
-            repo("claude-config", true, 0.12),
-            repo("Not matched to a repository", false, 0.08),
+            repo("rustling-tulip", true, 0.55, 0.5),
+            repo("yaat", true, 0.25, 0.3),
+            repo("claude-config", true, 0.12, 0.2),
+            repo("Not matched to a repository", false, 0.08, 0.0),
         ],
         by_day: (0..30_u64)
             .map(|back| CostsDayRow {
                 day: today - chrono::Days::new(back),
                 share_usd: shot_costs_spend(back),
                 api_usd: shot_costs_spend(back) * 4.3,
+                dispatch_usd: shot_dispatch_spend(back),
                 sessions: if shot_costs_spend(back) > 0.0 {
                     3 + u32::try_from(back % 4).unwrap_or(0)
                 } else {
@@ -5719,6 +5739,7 @@ fn shot_costs(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
             })
             .collect(),
         since: Some(now - chrono::Duration::days(18)),
+        dispatch_label: Some("DeepSeek".to_owned()),
     };
     DaemonMessage::Costs {
         request_id,

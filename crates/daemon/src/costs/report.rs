@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use agent_api::accounts::{AccountPrice, UsageWeight};
+use agent_api::accounts::{AccountPrice, DispatchSpend, SpendRun, UsageWeight};
 use chrono::{
     DateTime, Datelike as _, Days, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta,
     TimeZone, Utc,
@@ -65,13 +65,20 @@ pub(crate) struct ReportInput {
     pub(crate) repos: HashMap<String, RepoName>,
     /// The session of each conversation a session names.
     pub(crate) sessions: HashMap<String, SessionLabel>,
+    /// What dispatched runs spent at a provider billed by the token.
+    pub(crate) dispatch: DispatchSpend,
 }
 
-/// A share and an API figure, in US dollars.
+/// A share, an API figure and the dispatched runs' spend, in US dollars.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the wire's names: each figure is in US dollars"
+)]
 pub(crate) struct Figures {
     pub(crate) share_usd: f64,
     pub(crate) api_usd: f64,
+    pub(crate) dispatch_usd: f64,
 }
 
 /// One tile: a range's share and API figures, what the subscriptions cost
@@ -80,6 +87,8 @@ pub(crate) struct Figures {
 pub(crate) struct Tile {
     pub(crate) share_usd: f64,
     pub(crate) api_usd: f64,
+    /// The dispatched runs' spend; not part of the share.
+    pub(crate) dispatch_usd: f64,
     pub(crate) subscriptions_usd: Option<f64>,
     pub(crate) partly_counted: bool,
 }
@@ -99,6 +108,7 @@ pub(crate) struct Bar {
     pub(crate) day: NaiveDate,
     pub(crate) share_usd: f64,
     pub(crate) api_usd: f64,
+    pub(crate) dispatch_usd: f64,
 }
 
 /// One By repository row: the repo's figures today, over 7 and over 30 days.
@@ -118,6 +128,7 @@ pub(crate) struct DayRow {
     pub(crate) day: NaiveDate,
     pub(crate) share_usd: f64,
     pub(crate) api_usd: f64,
+    pub(crate) dispatch_usd: f64,
     pub(crate) sessions: usize,
 }
 
@@ -157,6 +168,8 @@ pub(crate) struct CostsReport {
     /// When counting began: the later of the share's and the weights' first
     /// hour; `None` while either has none.
     pub(crate) since: Option<DateTime<Utc>>,
+    /// The name of the provider the dispatched runs' spend is at.
+    pub(crate) dispatch_label: Option<String>,
 }
 
 /// The report on `input` for the local day `today` in `tz`.
@@ -183,23 +196,28 @@ pub(crate) fn build<Tz: TimeZone>(input: &ReportInput, today: NaiveDate, tz: &Tz
         },
         accounts: input.ledger.accounts.clone(),
         since,
+        dispatch_label: input.dispatch.label.clone(),
     }
 }
 
 /// One hour's share and API figure for one conversation (`None`: share no
-/// weight claimed) in one repo, on the local day the hour starts in.
+/// weight claimed) in one repo, on the local day the hour starts in; or one
+/// dispatched run's spend in its repo on the local day it started.
 struct Slice<'a> {
     day: NaiveDate,
     repo: RepoName,
     conversation: Option<&'a str>,
     share: f64,
     api: f64,
+    /// A dispatched run's spend; 0 on a slice of an hour.
+    dispatch: f64,
 }
 
 impl Figures {
     fn add(&mut self, slice: &Slice<'_>) {
         self.share_usd += slice.share;
         self.api_usd += slice.api;
+        self.dispatch_usd += slice.dispatch;
     }
 }
 
@@ -303,7 +321,33 @@ fn slices<'a, Tz: TimeZone>(input: &'a ReportInput, tz: &Tz) -> Vec<Slice<'a>> {
         let weights = input.weights.hours.get(hour).map_or(&[][..], Vec::as_slice);
         split_hour(&input.repos, (day, share), weights, &mut out);
     }
+    out.extend(
+        input
+            .dispatch
+            .runs
+            .iter()
+            .filter(|run| run.usd > 0.0)
+            .map(|run| dispatch_slice(run, tz)),
+    );
     out
+}
+
+/// A dispatched run's slice: its local day, and the repo whose name is its
+/// `repo` (none for an empty name).
+fn dispatch_slice<'a, Tz: TimeZone>(run: &SpendRun, tz: &Tz) -> Slice<'a> {
+    let repo = if run.repo.is_empty() {
+        RepoName::Unmatched
+    } else {
+        RepoName::Matched(run.repo.clone())
+    };
+    Slice {
+        day: run.at.with_timezone(tz).date_naive(),
+        repo,
+        conversation: None,
+        share: 0.0,
+        api: 0.0,
+        dispatch: run.usd,
+    }
 }
 
 /// One hour's `(day, share)` split across its `weights` into `out`.
@@ -329,6 +373,7 @@ fn split_hour<'a>(
                 0.0
             },
             api: weight.usd,
+            dispatch: 0.0,
         });
     }
     if !split && share.abs() > 0.0 {
@@ -338,6 +383,7 @@ fn split_hour<'a>(
             conversation: None,
             share,
             api: 0.0,
+            dispatch: 0.0,
         });
     }
 }
@@ -406,6 +452,7 @@ fn tiles<Tz: TimeZone>(
         Tile {
             share_usd: figures.share_usd,
             api_usd: figures.api_usd,
+            dispatch_usd: figures.dispatch_usd,
             subscriptions_usd: span.map(|span| per_day * f64::from(span.days)),
             partly_counted: counting.partly(span.map(|span| midnight_utc(span.first, tz))),
         }
@@ -451,6 +498,7 @@ fn bars(days: &BTreeMap<NaiveDate, DayTotal<'_>>, today: NaiveDate) -> Vec<Bar> 
                 day,
                 share_usd: figures.share_usd,
                 api_usd: figures.api_usd,
+                dispatch_usd: figures.dispatch_usd,
             }
         })
         .collect();
@@ -467,6 +515,7 @@ fn by_day(days: &BTreeMap<NaiveDate, DayTotal<'_>>, today: NaiveDate) -> Vec<Day
                 day,
                 share_usd: figures.share_usd,
                 api_usd: figures.api_usd,
+                dispatch_usd: figures.dispatch_usd,
                 sessions: total.map_or(0, |total| total.conversations.len()),
             }
         })
@@ -506,7 +555,8 @@ fn repo_order(a: &RepoRow, b: &RepoRow) -> Ordering {
 }
 
 /// A row per conversation `sessions` names, by share, highest first, then
-/// label; everything else folded into one [`OTHER_SESSIONS`] row, last.
+/// label; everything else but dispatched runs folded into one
+/// [`OTHER_SESSIONS`] row, last.
 fn by_session(
     slices: &[Slice<'_>],
     span: Span,
@@ -514,7 +564,8 @@ fn by_session(
 ) -> Vec<SessionRow> {
     let mut known: BTreeMap<&str, SessionRow> = BTreeMap::new();
     let mut other: Option<Figures> = None;
-    for slice in slices.iter().filter(|slice| span.holds(slice.day)) {
+    let hours = slices.iter().filter(|slice| slice.dispatch <= 0.0);
+    for slice in hours.filter(|slice| span.holds(slice.day)) {
         let named = slice
             .conversation
             .and_then(|conversation| Some((conversation, sessions.get(conversation)?)));
@@ -626,6 +677,15 @@ mod tests {
         input.ledger.accounts.push(AccountPrice {
             key: key.to_owned(),
             price_usd,
+        });
+    }
+
+    fn run(input: &mut ReportInput, repo: &str, at: &str, usd: f64) {
+        input.dispatch.label = Some("Provider".to_owned());
+        input.dispatch.runs.push(SpendRun {
+            repo: repo.to_owned(),
+            at: at.parse().expect("the test's time parses"),
+            usd,
         });
     }
 
@@ -951,5 +1011,113 @@ mod tests {
             .map(|row| row.share_usd)
             .sum();
         close(sessions, month.share_usd);
+    }
+
+    #[test]
+    fn dispatch_spend_counts_by_local_day_and_repo() {
+        let mut input = input();
+        run(&mut input, "alpha", "2026-11-20T20:00:00Z", 0.5);
+        // 23:30 on the 19th local.
+        run(&mut input, "alpha", "2026-11-20T07:30:00Z", 0.25);
+        run(&mut input, "beta", "2026-11-20T09:00:00Z", 1.0);
+
+        let report = report(&input);
+
+        assert_eq!(report.dispatch_label.as_deref(), Some("Provider"));
+        close(report.tiles.today.dispatch_usd, 1.5);
+        close(report.tiles.week.dispatch_usd, 1.75);
+        close(report.tiles.today.share_usd, 0.0);
+        assert_eq!(report.by_day[0].day, today());
+        close(report.by_day[0].dispatch_usd, 1.5);
+        close(report.by_day[1].dispatch_usd, 0.25);
+        assert_eq!(report.by_day[0].sessions, 0, "a run is no conversation");
+        close(report.bars[29].dispatch_usd, 1.5);
+        close(report.bars[28].dispatch_usd, 0.25);
+        let row = |label: &str| {
+            report
+                .by_repository
+                .iter()
+                .find(|row| row.label == label)
+                .expect("the repo has a row")
+                .clone()
+        };
+        assert_eq!(row("alpha").repo, RepoName::Matched("alpha".to_owned()));
+        close(row("alpha").today.dispatch_usd, 0.5);
+        close(row("alpha").week.dispatch_usd, 0.75);
+        close(row("beta").today.dispatch_usd, 1.0);
+        assert_eq!(report.by_session, SessionLists::default());
+    }
+
+    #[test]
+    fn a_dispatch_repo_not_in_the_weights_gets_its_own_row() {
+        let mut input = input();
+        let hour = noon(today());
+        share(&mut input, &hour, 10.0);
+        weight(&mut input, &hour, "C:/a", "c1", 3.0);
+        weight(&mut input, &hour, "C:/b", "c2", 1.0);
+        share(&mut input, &noon(before(1)), 4.0);
+        run(&mut input, "aardvark", &hour, 5.0);
+        run(&mut input, "alpha", &hour, 2.0);
+
+        let rows = report(&input).by_repository;
+
+        assert_eq!(labels(&rows), ["alpha", "beta", "aardvark", NOT_MATCHED]);
+        close(rows[0].month.share_usd, 7.5);
+        close(rows[0].month.dispatch_usd, 2.0);
+        close(rows[2].month.share_usd, 0.0);
+        close(rows[2].month.dispatch_usd, 5.0);
+        close(rows[3].month.dispatch_usd, 0.0);
+    }
+
+    #[test]
+    fn subscriptions_percent_stays_share_only() {
+        let mut input = input();
+        price(&mut input, "1", 300.0);
+        let hour = noon(today());
+        share(&mut input, &hour, 5.0);
+        weight(&mut input, &hour, "C:/a", "c1", 2.0);
+        run(&mut input, "alpha", &hour, 40.0);
+
+        let today = report(&input).tiles.today;
+
+        close(today.share_usd, 5.0);
+        close(today.api_usd, 2.0);
+        close(today.dispatch_usd, 40.0);
+        assert_eq!(today.subscriptions_usd, Some(10.0));
+    }
+
+    #[test]
+    fn dispatch_figures_add_up() {
+        let mut input = input();
+        for (back, repo) in [
+            (0, "alpha"),
+            (3, "beta"),
+            (9, "zeta"),
+            (29, "alpha"),
+            (31, "beta"),
+        ] {
+            let hour = noon(before(back));
+            share(&mut input, &hour, 7.0);
+            weight(&mut input, &hour, "C:/a", "c1", 2.0);
+            run(&mut input, repo, &hour, 1.25);
+            run(&mut input, "", &format!("{}T21:00:00Z", before(back)), 0.5);
+        }
+
+        let report = report(&input);
+
+        let month = report.tiles.month.dispatch_usd;
+        close(month, 4.0 * 1.75);
+        close(report.tiles.all.dispatch_usd, 5.0 * 1.75);
+        let by_repo: f64 = report
+            .by_repository
+            .iter()
+            .map(|row| row.month.dispatch_usd)
+            .sum();
+        close(by_repo, month);
+        let bars: f64 = report.bars.iter().map(|bar| bar.dispatch_usd).sum();
+        close(bars, month);
+        let days: f64 = report.by_day.iter().map(|row| row.dispatch_usd).sum();
+        close(days, month);
+        close(report.tiles.month.share_usd, 4.0 * 7.0);
     }
 }

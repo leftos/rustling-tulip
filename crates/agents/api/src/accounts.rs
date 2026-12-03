@@ -225,6 +225,29 @@ pub struct ShareLedger {
     pub accounts: Vec<AccountPrice>,
 }
 
+/// What the agent's dispatched runs spent at a provider billed by the token,
+/// as the plugin's run log records it: the provider's name for display, and
+/// one entry per finished run.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DispatchSpend {
+    /// The provider's name a client shows beside the figures; `None` for a
+    /// plugin that keeps no run log.
+    pub label: Option<String>,
+    /// Each finished run, one per run.
+    pub runs: Vec<SpendRun>,
+}
+
+/// One finished dispatched run's spend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpendRun {
+    /// The main checkout's folder name the run worked in.
+    pub repo: String,
+    /// When the run started.
+    pub at: DateTime<Utc>,
+    /// What the run cost, in US dollars.
+    pub usd: f64,
+}
+
 /// The monthly price of one account's plan, as the share ledger last priced it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountPrice {
@@ -295,6 +318,20 @@ pub trait AccountsService: Send + Sync {
     /// The saved ledger could not be read or does not parse.
     fn share_ledger(&self) -> Result<ShareLedger, AccountsError> {
         Ok(ShareLedger::default())
+    }
+
+    /// What the agent's dispatched runs spent at a provider billed by the
+    /// token, read without changing it from the plugin's run log beside the
+    /// dispatch tool's live-run folder `live` (the one the daemon follows);
+    /// empty with no label when `live` is `None`, and for a plugin that keeps
+    /// no run log. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// The run log is there but could not be read.
+    fn dispatch_spend(&self, live: Option<&Path>) -> Result<DispatchSpend, AccountsError> {
+        let _ = live;
+        Ok(DispatchSpend::default())
     }
 
     /// Switches the agent's login to account `number`. Blocks, for lock waits
