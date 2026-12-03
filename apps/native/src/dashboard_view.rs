@@ -25,11 +25,11 @@ use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
 use crate::dashboard::{self, DashboardRow, GroupKind, HeaderCounts};
 use crate::dashboard_facts::HostTracks;
 use crate::dashboard_rows::{
-    AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LINEAR, DRAWER_LOADING, DRAWER_PROMPT,
-    DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, DrawerLinear, GO_TO_PANE, HeaderFigures,
-    NO_LINEAR_ISSUE, NOTHING_YET, NestedRow, OPEN_DIFF, QUEUE_HINT, QueueChip, RowCells, RowInput,
-    agent_glyph, count_label, header_figures, header_pills, middle_ellipsis, queue_chips,
-    row_cells, visible_columns,
+    AccountsChip, AskBlock, AskChoice, Columns, DASH, DRAWER_ENDED, DRAWER_LINEAR, DRAWER_LOADING,
+    DRAWER_PROMPT, DRAWER_SUMMARY, DRAWER_WORK, DrawerCells, DrawerLinear, GO_TO_PANE,
+    HeaderFigures, NO_LINEAR_ISSUE, NOTHING_YET, NestedRow, OPEN_DIFF, QUEUE_HINT, QueueChip,
+    RowCells, RowInput, accounts_chip, agent_glyph, count_label, header_figures, header_pills,
+    middle_ellipsis, queue_chips, row_cells, visible_columns,
 };
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::truncating;
@@ -164,6 +164,13 @@ impl RootView {
             .filter_map(|row| self.dashboard_row_input(row))
             .collect();
         queue_chips(&waits, Utc::now())
+    }
+
+    /// The queue strip's accounts chip, while the accounts run dry later or
+    /// are blocked now.
+    #[must_use]
+    pub fn dashboard_accounts_chip(&self) -> Option<AccountsChip> {
+        accounts_chip(self.fleet_card().as_ref())
     }
 
     /// The header's day figures, `None` while they are not known.
@@ -330,8 +337,10 @@ impl RootView {
     /// The Dashboard tab's body.
     pub(crate) fn dashboard_tab_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let counts = dashboard::model(&self.sidebar, &self.dashboard_facts.facts()).counts();
+        let counts = self.dashboard_header_counts();
         let chips = self.dashboard_queue();
+        let accounts = self.dashboard_accounts_chip();
+        let strip = !chips.is_empty() || accounts.as_ref().is_some_and(|chip| chip.blocked);
         let view: Vec<AnyElement> = match self.sidebar.dashboard_view() {
             DashboardView::ByStatus => self.by_status_body(cx).into_iter().collect(),
             DashboardView::Compact => vec![self.dashboard_compact_element(cx)],
@@ -359,8 +368,8 @@ impl RootView {
                 )
                 .child(toggle),
             )
-            .when(!chips.is_empty(), |view| {
-                view.child(queue_strip(&chips, cx))
+            .when(strip, |view| {
+                view.child(queue_strip(&chips, accounts.as_ref(), cx))
             })
             .child(
                 div()
@@ -2157,8 +2166,13 @@ pub(crate) fn row_indices(
 }
 
 /// The sessions waiting on the user, longest first, each chip opening By
-/// status and scrolling its row into view, then the order's hint.
-fn queue_strip(chips: &[QueueChip], cx: &mut Context<RootView>) -> Div {
+/// status and scrolling its row into view, then the accounts chip, then the
+/// order's hint.
+fn queue_strip(
+    chips: &[QueueChip],
+    accounts: Option<&AccountsChip>,
+    cx: &mut Context<RootView>,
+) -> Div {
     let t = theme(cx);
     let mark = glyph(
         SessionStatus::AwaitingInput,
@@ -2234,6 +2248,7 @@ fn queue_strip(chips: &[QueueChip], cx: &mut Context<RootView>) -> Div {
                 .child("QUEUE"),
         )
         .children(chips)
+        .children(accounts.map(|chip| accounts_queue_chip(chip, cx)))
         .child(div().flex_1())
         .child(
             div()
@@ -2242,6 +2257,36 @@ fn queue_strip(chips: &[QueueChip], cx: &mut Context<RootView>) -> Div {
                 .text_color(gpui::rgb(t.subtle))
                 .child(QUEUE_HINT),
         )
+}
+
+/// The queue strip's accounts chip, its text in the danger colour while
+/// every account is blocked now and the warning one while they run dry
+/// later; a click opens the footer's accounts popover.
+fn accounts_queue_chip(chip: &AccountsChip, cx: &mut Context<RootView>) -> AnyElement {
+    let t = theme(cx);
+    let tone = if chip.blocked { t.danger } else { t.warning };
+    div()
+        .id("dashboard-queue-accounts")
+        .driver_id(|| "dashboard-queue-accounts".to_owned())
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(px(9.0))
+        .py(px(3.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(gpui::rgb(tone))
+        .bg(gpui::rgb(t.raised))
+        .text_size(crate::fonts::ui_px(cx, 12.0))
+        .font_weight(crate::fonts::ui_weight(cx, FontWeight::SEMIBOLD))
+        .text_color(gpui::rgb(tone))
+        .cursor_pointer()
+        .child(chip.text.clone())
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.open_accounts();
+            cx.notify();
+        }))
+        .into_any_element()
 }
 
 #[cfg(test)]

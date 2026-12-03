@@ -119,7 +119,7 @@ impl TaskbarBadge for SystemTaskbarBadge {
 }
 
 /// Whether `event` can move the badge's count: the connection, the session
-/// list and the tabs.
+/// list, the tabs, and the accounts, whose fleet blocked now adds one.
 pub(crate) fn moves_badge(event: &NetEvent) -> bool {
     match event {
         NetEvent::State(_) => true,
@@ -131,6 +131,8 @@ pub(crate) fn moves_badge(event: &NetEvent) -> bool {
                 | DaemonMessage::Tabs { .. }
                 | DaemonMessage::TabUpdated { .. }
                 | DaemonMessage::TabRemoved { .. }
+                | DaemonMessage::Accounts { .. }
+                | DaemonMessage::AccountsUpdated { .. }
         ),
         _ => false,
     }
@@ -166,8 +168,10 @@ impl RootView {
             return None;
         }
         let unseen = |host: &HostKey, id: &str| self.sidebar.is_unseen_on(host, id);
-        let counts =
+        let mut counts =
             window_session_counts(self.tabs.tabs(), &self.sidebar.sessions_by_host(), &unseen);
+        counts.needs_you =
+            crate::dashboard::needs_you_count(counts.needs_you, self.fleet_blocked_now());
         overlay_for(counts, title.count, &theme(cx))
     }
 
@@ -737,7 +741,10 @@ mod mac {
 
 #[cfg(test)]
 mod tests {
-    use super::{BadgeOverlay, overlay_for, overlay_text, starts_unsure};
+    use protocol::DaemonMessage;
+
+    use super::{BadgeOverlay, moves_badge, overlay_for, overlay_text, starts_unsure};
+    use crate::NetEvent;
     use crate::sidebar::CountMode;
     use crate::tabs::TabCounts;
     use crate::ui_theme::UiTheme;
@@ -818,5 +825,21 @@ mod tests {
     fn the_badge_starts_unsure_only_on_macos() {
         assert!(starts_unsure(true));
         assert!(!starts_unsure(false));
+    }
+
+    /// The accounts' replies and broadcasts can change the fleet's blocked
+    /// state, which the badge counts.
+    #[test]
+    fn accounts_messages_move_the_badge() {
+        let message = |msg: DaemonMessage| NetEvent::Message(Box::new(msg));
+        assert!(moves_badge(&message(DaemonMessage::AccountsUpdated {
+            accounts: Vec::new(),
+            auto: None,
+        })));
+        assert!(moves_badge(&message(DaemonMessage::Accounts {
+            accounts: Vec::new(),
+            auto: None,
+            request_id: None,
+        })));
     }
 }

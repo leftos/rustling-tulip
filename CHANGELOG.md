@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- The Dashboard's need-you band shows when your accounts run dry, and every need-you count adds one while all accounts are blocked.
+
 ### Fixed
 
 - A sidebar tab header holding many sessions keeps every colour slice visible instead of letting the gaps between them fill the stripe.

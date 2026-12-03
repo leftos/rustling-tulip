@@ -170,8 +170,8 @@ fn band_wait(input: &RowInput<'_>, t: &UiTheme, now: DateTime<Utc>) -> BandWait 
 }
 
 /// The need-you count the badges and the band share: the waits, plus one
-/// while every account is dry (`fleet_blocked`, always false until the
-/// accounts verdict exists, which RT-737 reads).
+/// while every account is dry (`fleet_blocked`, the accounts card's
+/// blocked now).
 pub(crate) fn needs_you_count(waits: usize, fleet_blocked: bool) -> usize {
     waits + usize::from(fleet_blocked)
 }
@@ -301,10 +301,18 @@ impl RootView {
             .collect()
     }
 
+    /// The header's counts, the `need you` pill's plus one while every
+    /// account is blocked now.
+    pub(crate) fn dashboard_header_counts(&self) -> HeaderCounts {
+        let mut counts = self.dashboard_model().counts();
+        counts.need_you = needs_you_count(counts.need_you, self.fleet_blocked_now());
+        counts
+    }
+
     /// The header's counts in group order: need you, working, idle, done.
     #[must_use]
     pub fn dashboard_counts(&self) -> [usize; 4] {
-        let counts = self.dashboard_model().counts();
+        let counts = self.dashboard_header_counts();
         [counts.need_you, counts.working, counts.idle, counts.done]
     }
 }

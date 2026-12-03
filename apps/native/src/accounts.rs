@@ -20,7 +20,7 @@ use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use protocol::{
     AccountEventKind, AccountExtraUsage, AccountLoginState, AccountModelLimit, AccountPrepaid,
     AccountSnapshot, AccountUsageStatus, AccountUsageWindow, AutoSwitchState, AutoSwitchStrategy,
-    DaemonMessage,
+    DaemonMessage, FleetVerdict,
 };
 
 use crate::target::HostKey;
@@ -1395,13 +1395,22 @@ pub(crate) fn forecast<Tz: TimeZone>(
 where
     Tz::Offset: Display,
 {
-    let verdict = auto?.fleet_verdict.as_ref()?;
-    let mut parts = Vec::new();
-    match (verdict.runs_dry, verdict.blocked_at) {
-        (false, _) => parts.push("Rotation lasts the next 7 days".to_owned()),
-        (true, Some(at)) if at > now => parts.push(format!("Runs dry at {}", clock(at, now, tz))),
-        (true, _) => parts.push("All accounts used up".to_owned()),
-    }
+    auto?
+        .fleet_verdict
+        .as_ref()
+        .map(|verdict| verdict_line(verdict, now, tz))
+}
+
+/// The forecast's text for `verdict`.
+fn verdict_line<Tz: TimeZone>(verdict: &FleetVerdict, now: DateTime<Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    let mut parts = vec![match verdict.blocked_at {
+        _ if !verdict.runs_dry => "Rotation lasts the next 7 days".to_owned(),
+        Some(at) if !blocked_now(verdict, now) => format!("Runs dry at {}", clock(at, now, tz)),
+        _ => "All accounts used up".to_owned(),
+    }];
     if verdict.runs_dry
         && let Some(back) = verdict.resumes_at
     {
@@ -1411,7 +1420,137 @@ where
         1 => "1 account".to_owned(),
         n => format!("{n} accounts"),
     });
-    Some(parts.join(" · "))
+    parts.join(" · ")
+}
+
+/// Whether every account is dry now: the timeline has a gap that has
+/// begun, or one with no start.
+pub(crate) fn blocked_now(verdict: &FleetVerdict, now: DateTime<Utc>) -> bool {
+    verdict.runs_dry && verdict.blocked_at.is_none_or(|at| at <= now)
+}
+
+/// What the fleet card says about the accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetKind {
+    /// They last the week at the current pace.
+    Lasts,
+    /// They run dry later at the current pace.
+    RunsDry,
+    /// Every account is blocked now.
+    BlockedNow,
+}
+
+/// The Dashboard's accounts card, read from the fleet verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetCard {
+    pub kind: FleetKind,
+    pub title: String,
+    /// When and for how long: `in …` and `for …` for a later run-dry,
+    /// `until …` and `in …` for a blocked fleet.
+    pub lines: Vec<String>,
+    /// The forecast line.
+    pub detail: String,
+    /// The queue strip's accounts chip; none while the accounts last.
+    pub chip: Option<String>,
+}
+
+/// The card for `verdict` read against `now` on the wall clock of `tz`;
+/// none without a verdict.
+pub(crate) fn fleet_card<Tz: TimeZone>(
+    verdict: Option<&FleetVerdict>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> Option<FleetCard>
+where
+    Tz::Offset: Display,
+{
+    let verdict = verdict?;
+    let detail = verdict_line(verdict, now, tz);
+    Some(match verdict.blocked_at {
+        _ if !verdict.runs_dry => FleetCard {
+            kind: FleetKind::Lasts,
+            title: "The accounts last the week.".to_owned(),
+            lines: Vec::new(),
+            detail,
+            chip: None,
+        },
+        Some(at) if !blocked_now(verdict, now) => {
+            runs_dry_card(at, verdict.resumes_at, now, tz, detail)
+        }
+        _ => blocked_card(verdict.resumes_at, now, tz, detail),
+    })
+}
+
+/// The card for accounts that run dry at `at`, back at `resumes`.
+fn runs_dry_card<Tz: TimeZone>(
+    at: DateTime<Utc>,
+    resumes: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+    detail: String,
+) -> FleetCard
+where
+    Tz::Offset: Display,
+{
+    let when = at.with_timezone(tz).format("%a %H:%M").to_string();
+    let span = span_text(at - now);
+    let mut lines = vec![format!("in {span}")];
+    if let Some(back) = resumes {
+        lines.push(format!("for {}", span_text(back - at)));
+    }
+    FleetCard {
+        kind: FleetKind::RunsDry,
+        title: format!("Accounts run dry {when}"),
+        lines,
+        detail,
+        chip: Some(format!("Accounts dry {when} · in {span}")),
+    }
+}
+
+/// The card for a fleet blocked now, back at `resumes`.
+fn blocked_card<Tz: TimeZone>(
+    resumes: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+    detail: String,
+) -> FleetCard
+where
+    Tz::Offset: Display,
+{
+    let (lines, chip) = match resumes {
+        Some(back) => {
+            let until = back.with_timezone(tz).format("%H:%M").to_string();
+            (
+                vec![
+                    format!("until {until}"),
+                    format!("in {}", span_text(back - now)),
+                ],
+                format!("All accounts blocked · until {until}"),
+            )
+        }
+        None => (Vec::new(), "All accounts blocked".to_owned()),
+    };
+    FleetCard {
+        kind: FleetKind::BlockedNow,
+        title: "All accounts blocked now".to_owned(),
+        lines,
+        detail,
+        chip: Some(chip),
+    }
+}
+
+/// A span as `{d}d {h}h {mm}m`, `{h}h {mm}m` or `{m}m`; a negative one
+/// reads as `0m`.
+fn span_text(span: TimeDelta) -> String {
+    let minutes = span.num_minutes().max(0);
+    let (days, hours, mins) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    if days > 0 {
+        format!("{days}d {hours}h {mins:02}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins:02}m")
+    } else {
+        format!("{mins}m")
+    }
 }
 
 /// The popover's footer: when the newest fetch among `accounts` was made;
@@ -1451,11 +1590,11 @@ mod tests {
     };
 
     use super::{
-        AccountsState, AliasChange, ChipCandidate, Level, Login, RELOGIN_LINE,
+        AccountsState, AliasChange, ChipCandidate, FleetKind, Level, Login, RELOGIN_LINE,
         RELOGIN_SETTINGS_LINE, Removal, RowActions, STORE_READ_ONLY, Segment, Tag, Tone,
         WriteAction, account_toast, add_login_note, age_text, alias_change, bar, checked_line,
-        chip, chip_host, cooldown_segments, forecast, header, hysteresis_step, label_slug,
-        login_status, minor_money, money, moved_order, paused_line, row, row_actions,
+        chip, chip_host, cooldown_segments, fleet_card, forecast, header, hysteresis_step,
+        label_slug, login_status, minor_money, money, moved_order, paused_line, row, row_actions,
         strategy_segments, threshold_step, window_segments,
     };
     use crate::target::HostKey;
@@ -2062,6 +2201,113 @@ mod tests {
         assert_eq!(
             forecast(Some(&dry), now(), &Utc).as_deref(),
             Some("Runs dry at 18:00 · back 20:00 · 3 accounts")
+        );
+    }
+
+    /// A fleet of 3 accounts, running dry at `blocked_at` and back at
+    /// `resumes_at` while `runs_dry`.
+    fn fleet(
+        runs_dry: bool,
+        blocked_at: Option<DateTime<Utc>>,
+        resumes_at: Option<DateTime<Utc>>,
+    ) -> FleetVerdict {
+        FleetVerdict {
+            window: FleetWindow::FiveHour,
+            members: 3,
+            accounts: 3,
+            remaining: 10.0,
+            rate: 1.0,
+            rate_window: FleetWindow::FiveHour,
+            runs_dry,
+            blocked_at,
+            resumes_at,
+            first_reset: None,
+        }
+    }
+
+    #[test]
+    fn fleet_card_is_none_without_a_verdict() {
+        assert_eq!(fleet_card(None, now(), &Utc), None);
+    }
+
+    #[test]
+    fn fleet_card_lasts() {
+        let card = fleet_card(Some(&fleet(false, None, None)), now(), &Utc)
+            .expect("a verdict draws a card");
+        assert_eq!(card.kind, FleetKind::Lasts);
+        assert_eq!(card.title, "The accounts last the week.");
+        assert_eq!(card.lines, Vec::<String>::new());
+        assert_eq!(card.detail, "Rotation lasts the next 7 days · 3 accounts");
+        assert_eq!(card.chip, None, "no chip while the accounts last");
+    }
+
+    #[test]
+    fn fleet_card_runs_dry_later_with_and_without_a_resume() {
+        let at = now() + TimeDelta::days(2) + TimeDelta::hours(11) + TimeDelta::minutes(2);
+        let back = at + TimeDelta::hours(15) + TimeDelta::minutes(37);
+        let card = fleet_card(Some(&fleet(true, Some(at), Some(back))), now(), &Utc)
+            .expect("a verdict draws a card");
+        assert_eq!(card.kind, FleetKind::RunsDry);
+        assert_eq!(card.title, "Accounts run dry Fri 23:02");
+        assert_eq!(card.lines, ["in 2d 11h 02m", "for 15h 37m"]);
+        assert_eq!(
+            card.detail,
+            "Runs dry at Fri 23:02 · back Sat 14:39 · 3 accounts"
+        );
+        assert_eq!(
+            card.chip.as_deref(),
+            Some("Accounts dry Fri 23:02 · in 2d 11h 02m")
+        );
+
+        let open = fleet_card(Some(&fleet(true, Some(at), None)), now(), &Utc)
+            .expect("a verdict draws a card");
+        assert_eq!(open.kind, FleetKind::RunsDry);
+        assert_eq!(
+            open.lines,
+            ["in 2d 11h 02m"],
+            "no for-line without a resume"
+        );
+    }
+
+    #[test]
+    fn fleet_card_blocked_now_with_and_without_a_resume() {
+        let back = now() + TimeDelta::hours(4) + TimeDelta::minutes(33);
+        let card = fleet_card(Some(&fleet(true, None, Some(back))), now(), &Utc)
+            .expect("a verdict draws a card");
+        assert_eq!(card.kind, FleetKind::BlockedNow);
+        assert_eq!(card.title, "All accounts blocked now");
+        assert_eq!(card.lines, ["until 16:33", "in 4h 33m"]);
+        assert_eq!(
+            card.detail,
+            "All accounts used up · back 16:33 · 3 accounts"
+        );
+        assert_eq!(
+            card.chip.as_deref(),
+            Some("All accounts blocked · until 16:33")
+        );
+
+        let open = fleet_card(Some(&fleet(true, None, None)), now(), &Utc)
+            .expect("a verdict draws a card");
+        assert_eq!(open.kind, FleetKind::BlockedNow);
+        assert_eq!(
+            open.lines,
+            Vec::<String>::new(),
+            "no until or in without a resume"
+        );
+        assert_eq!(open.chip.as_deref(), Some("All accounts blocked"));
+    }
+
+    #[test]
+    fn a_run_dry_time_already_past_is_blocked_now() {
+        let past = fleet(true, Some(now() - TimeDelta::minutes(1)), None);
+        let card = fleet_card(Some(&past), now(), &Utc).expect("a verdict draws a card");
+        assert_eq!(card.kind, FleetKind::BlockedNow);
+        let at_now = fleet(true, Some(now()), None);
+        let card = fleet_card(Some(&at_now), now(), &Utc).expect("a verdict draws a card");
+        assert_eq!(
+            card.kind,
+            FleetKind::BlockedNow,
+            "a gap starting now has begun"
         );
     }
 

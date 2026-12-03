@@ -26,7 +26,7 @@ Settled (owner ruling, 2026-10-28), from the ops-tower absorption mocks (RT-464,
 
 - **By repo lane**: the owner's chosen default layout (the toggle's default choice), by repo lane, ops-tower's home, lane B of [canvases/ops-tower-absorb/ot-dashboard-additions/index.html](./canvases/ops-tower-absorb/ot-dashboard-additions/index.html).
 
-  A need-you band on top (the waits with their asks, an accounts card, Linear Questions counted by repo), then one lane per repo: a small chart of thin two-hour bars per session or dispatch with gate ticks and a caption ("busy 1h 48m of 2h · gate held now"), and the sessions with subagents. The lanes carry no Questions, Next up, To-do counts or Open plan: the owner's 2026-11-28 ruling removed them (RT-2284).
+  A need-you band on top (the waits with their asks, an accounts card), then one lane per repo: a small chart of thin two-hour bars per session or dispatch with gate ticks and a caption ("busy 1h 48m of 2h · gate held now"), and the sessions with subagents. The lanes carry no Questions, Next up, To-do counts or Open plan: the owner's 2026-11-28 ruling removed them (RT-2284).
 
   Repos and workspaces with no listed session sit in a "No live agent" table with "Show all lanes".
 - **Second view, by status**: lane A (by status, dense rows, as approved) stays as the header's second view.
@@ -43,7 +43,7 @@ Out of this design's scope, each with its own design; the Dashboard consumes wha
 
 Three views of the same sessions, switched by the header's toggle: **Compact** (see "Compact" below), **By repo** (the default; the additions mock's `laneB()`, `bandB()` and `laneRepo()`) and **By status** (the Dashboard mock's lane A, `laneA()`, with the additions mock's `Last 2 h` column).
 
-The Dashboard mock's sample data (`const S`) is a plausible 14:32 with eight sessions in three repos; the additions mock adds the tracks (`const T`), Questions, Next up and accounts, and its state tabs show the quiet and trouble states.
+The Dashboard mock's sample data (`const S`) is a plausible 14:32 with eight sessions in three repos; the additions mock adds the tracks (`const T`), Next up and accounts (its Questions are not built: owner ruling 2026-12-03), and its state tabs show the quiet and trouble states.
 
 **Orchestrator decision (not an owner ruling):** the switch is remembered per client, in `native-ui.json` (`dashboard.view`: `"repo"`, `"compact"` or `"by_status"`). A missing key, a non-string or an unknown value loads as `"repo"`, the default on a fresh install, with the rest of the file loading.
 
@@ -70,19 +70,18 @@ Every container is one block and nothing scrolls: the owner asked for a summary 
 
 ### The needs-you count
 
-The rail button's and the tab's badge, and the `need you` pill, count the waiting sessions.
+The rail button's and the tab's badge, the `need you` pill, the footer's `N need you` and the taskbar badge count the waiting sessions.
 
-**Orchestrator decision (not an owner ruling):** Linear Questions never count toward it; the accounts card adds one only while every account is dry (blocked now), not while the accounts merely run dry later at the current pace.
+**Orchestrator decision (not an owner ruling):** the accounts card adds one only while every account is dry (blocked now), not while the accounts merely run dry later at the current pace.
 
 ### By repo
 
-**Need-you band** (`.band`), three columns, washed in the asking colour while anything waits:
+**Need-you band** (`.band`), two columns, washed in the asking colour while the needs-you count (with the accounts `+1`) is above zero:
 
 1. **Need you**, longest wait first: per waiting session its glyph, label, repo, state and age, and its ask block with the answer buttons (see "Inline answers"). `No agent is waiting.` when empty.
-2. **Accounts**: the card from the accounts feature's fleet verdict: its title (`Accounts run dry Fri 23:22`, or `All accounts blocked now` in the danger colour), when and for how long, the detail line, and `Open accounts`. `The accounts last the week.` when nothing is due.
-3. **Questions**, `N · by repo`: one row per repo with its count of Linear Questions (blocked issues waiting on the owner's answer, from the Plan tab's board), dimmed and stamped with the read's age while Linear is unreachable. `No open questions.` when empty.
+2. **Accounts**: the card from the accounts feature's fleet verdict: its title (`Accounts run dry Fri 23:22` in the warn colour with `in <span>` and `for <span>`, or `All accounts blocked now` in the danger colour with `until HH:MM` and `in <span>`), the forecast line, and `Open accounts`, which opens the footer accounts popover. `The accounts last the week.` when nothing is due. It reads the footer accounts chip's host.
 
-When nothing waits, the accounts last and no Question is open, the band is calm (no wash).
+A run-dry card with no waits leaves the band neither washed nor calm (marker `dashboard-band-due`). When nothing waits and the accounts last, or there is no card, the band is calm (no wash).
 
 **Lanes**: a `Lanes · N with a live agent` heading with the track legend (working, asking, idle, finished, gate hold) and `Show all lanes`, then one lane (`.lane`) per repo or workspace with a listed session, in the sidebar's sort:
 
@@ -96,11 +95,11 @@ When nothing waits, the accounts last and no Question is open, the band is calm 
 
 The approved lane A, below.
 
-**Orchestrator decision (not an owner ruling):** in By status the two-hour track sits beside the 10-minute bars as a `Last 2 h` column (a session's own bar and a short caption, `busy 46m · in gate`); the queue strip also carries the accounts chip and a `N questions on Linear · M repos` chip, as the additions mock's lane A draws them.
+**Orchestrator decision (not an owner ruling):** in By status the two-hour track sits beside the 10-minute bars as a `Last 2 h` column (a session's own bar and a short caption, `busy 46m · in gate`); the queue strip also carries the accounts chip, as the additions mock's lane A draws it.
 
 #### Queue strip
 
-Under the header, while any session waits: one chip per waiting session, longest wait first, each with the asking glyph, the issue key (else the session label), the prompt on one line (a permission reads `<tool>: <command>`) and its age, then the accounts and questions chips. A click on a session chip scrolls its row into view; in Compact it opens By status scrolled to that row.
+Under the header, while any session waits: one chip per waiting session, longest wait first, each with the asking glyph, the issue key (else the session label), the prompt on one line (a permission reads `<tool>: <command>`) and its age, then the accounts chip (`Accounts dry Fri 23:22 · in <span>`, `All accounts blocked · until HH:MM` or `All accounts blocked`; a click opens the accounts popover). The strip also shows when only the fleet is blocked now. A click on a session chip scrolls its row into view; in Compact it opens By status scrolled to that row.
 
 **Orchestrator decision (not an owner ruling):** Ctrl+J (unbound in `apps/native/src` today) focuses the pane of the next waiting session, longest wait first, in either view, as a Needs You row click does. The waits come from `needs_you::rows` (`apps/native/src/needs_you.rs:41`), so the band, the queue, the Needs You panel and the Needs you group agree on who waits and in what order.
 
@@ -222,8 +221,7 @@ What each field needs, and whether the tree has it today (paths at `main` b4b55b
 | Two-hour activity track | a status-change log per session and per dispatch run that survives a daemon restart; `status_since` is stamped in `SessionRegistry::update_from` (`crates/daemon/src/session.rs:744`, `:781`) and kept only as the latest change | the latest change only | DB.19, DB.20, DB.22 |
 | Gate ticks | gate holds from the gate's journal, matched to a session by working folder (ops-tower's activity route) | built (`crates/daemon/src/dashboard/tracks.rs` `holds`) | DB.20 |
 | Dispatch rows | the dispatch run folder's live-run files and `stream.jsonl`, designed in [dispatch-follow.md](./dispatch-follow.md) (RT-31) | none | RT-31 (DF.1 to DF.5), then DB.21 |
-| Accounts card | the accounts feature's fleet verdict (when every account runs dry at the current pace, or that all are blocked now) | none | RT-39 and RT-66 ([architecture.md](../architecture.md) "Claude accounts"), then DB.23 |
-| Questions | the Plan tab's board: blocked issues waiting on the owner, per repo | none | RT-56, then DB.23 |
+| Accounts card | the accounts feature's fleet verdict (when every account runs dry at the current pace, or that all are blocked now) | built (the verdict on the wire, read by `apps/native/src/accounts.rs` `fleet_card`) | DB.23 |
 
 ### The transcript activity reader
 
@@ -387,7 +385,7 @@ A typed DeepSeek key is stored in **Windows Credential Manager** through the sto
 
 `crates/protocol/src/lib.rs`. The summary types (`AlertKind`, `AlertTrigger`, `SummarySource`, `PendingAsk`, `SessionSummary`, `SessionSnapshot.summary`, `WaitingAlert`, `Attention.alert_id`, `RepoEntry.spoken_name`, `WorkspaceEntry.spoken_name`) landed with SA.1 (RT-444).
 
-The app is unreleased, so the changes below are made outright. The need-you band's accounts card and Questions add no Dashboard message: they read what the accounts feature (RT-39) and the Plan tab (RT-56) already send every client.
+The app is unreleased, so the changes below are made outright. The need-you band's accounts card adds no Dashboard message: they read what the accounts feature (RT-39) already sends every client.
 
 **Orchestrator decision (not an owner ruling):** removed (DB.1), as nothing without speech reads them: both `spoken_name` fields; `WaitingAlert`'s `prefix`, `speech`, `alert_id` and `trigger`; `Attention.alert_id`; `AlertTrigger`; `SessionSummary.pending` and `PendingAsk`, since the Dashboard reads `pending_input`, which carries the structured question.
 
@@ -436,7 +434,7 @@ ops-tower's Agents tab is the view this Dashboard absorbs (RT-67, from ops-tower
 - **Cost (OPS-69)**: a session's cost includes its subagents, so subagent rows show none; a persisted day total keyed by local date and session id. The header's Today figure and the day ledger use this rule.
 - **Recent-action bullets (OPS-66)**: per-window progress lines of at most 120 characters (`last 5m`, `5–15m ago`, `15–30m ago`). ops-tower makes them with Haiku through the CLI (`docs/agents-transcripts.md`, "Turn-end reports"); the summary ring and its window labels follow it.
 - **Detail drawer (OPS-67)**: fetched on open, never on the poll; the prompt (2 KB cap), last actions, worktree changes and gate slot; stable row keys (`session:{id}`, `subagent:{agentId}`); an ended row's open drawer stays, marked ended. The drawer follows it.
-- **Need-you rail**: a pure reducer (`ui/rail.js` `needYou`) listing agent waits longest first; the need-you band, the queue strip and the Needs you group follow it through `needs_you::rows`. Its account item and Linear questions are the band's accounts card and Questions column, fed by RT-39 and RT-56.
+- **Need-you rail**: a pure reducer (`ui/rail.js` `needYou`) listing agent waits longest first; the need-you band, the queue strip and the Needs you group follow it through `needs_you::rows`. Its account item is the band's accounts card, fed by RT-39.
 - **Lanes and the two-hour track (OPS-92, OPS-179)**: one lane per repo with a live agent, `Show all lanes` for the rest, and per-session bars from a transition log with gate holds as ticks; the By repo view follows them.
 - **No tab bar**: ops-tower's dashboard is its home page. Here the Dashboard is a tab (Q4), whose By repo view is ops-tower's home.
 
@@ -515,11 +513,11 @@ Ids: **SA** for the summarizer service, **DB** for the Dashboard. Each names its
   Proof: unit tests for the busy union, `gate held now` and `last gate N ago`, `since HH:MM` and `idle for 2h`; a spec that scripted segments draw in the column and an unseen turn's idle stretch draws finished. Waits on DB.12, DB.20.
 
   Built for sessions and dispatch runs; a dispatch run's nested row draws its bar alone, without the caption, so it fits the row.
-- [ ] DB.23 Draw the need-you band. `apps/native/src/dashboard_band_view.rs` (new: Need you with ask blocks, the accounts card, Questions by repo, the calm state), `apps/native/src/dashboard.rs` (the band model and the needs-you count rule), `apps/native/src/activity_bar.rs` and `apps/native/src/tab_bar.rs` (the badge follows the rule), `apps/native/src/dashboard_view.rs` (the queue strip's accounts and questions chips), `apps/native/tests/ui/ui_dashboard.rs`.
+- [x] DB.23 Draw the need-you band. `apps/native/src/accounts.rs` (`fleet_card`), `apps/native/src/dashboard_band_view.rs` (Need you with ask blocks, the accounts card, the calm, due and washed states), `apps/native/src/dashboard.rs` (the band model and the needs-you count rule), `apps/native/src/dashboard_view.rs` (the queue strip's accounts chip), `apps/native/src/dashboard_rows.rs`, `apps/native/src/needs_you_view.rs` (the `needs-you-accounts` row), `apps/native/src/taskbar_badge.rs`, `apps/native/src/lib.rs` (the footer count), `apps/native/tests/ui/ui_dashboard.rs`.
 
-  Proof: specs that waits run longest first with working answer buttons, Questions never raise the badge, a dry fleet adds one and a later run-dry does not, and the calm state shows with nothing due. Waits on DB.11, DB.13, the accounts fleet verdict (RT-39 and RT-66, [architecture.md](../architecture.md) "Claude accounts") and the board's Questions (RT-56).
+  Proof: specs that waits run longest first with working answer buttons, a dry fleet adds one and a later run-dry does not, and the calm state shows with nothing due. Waits on DB.11, DB.13 and the accounts fleet verdict (RT-39 and RT-66, [architecture.md](../architecture.md) "Claude accounts").
 
-  Need you column and calm state built, drawn above the lanes only; Accounts and Questions are RT-737.
+  Built: the Need you and Accounts columns, the calm and due states, the queue strip's accounts chip and the `+1` in every need-you count; the band is drawn above the lanes only.
 - [x] DB.24 Draw the repo lanes. `apps/native/src/dashboard_lanes.rs` (lanes in the sidebar's sort, live and total counts, the No live agent table, Show all lanes), `apps/native/src/dashboard_lanes_view.rs` (lane head with chart and caption, session rows with nested rows, the No live agent table), `apps/native/src/activity_track.rs` (the lane caption), `apps/native/src/dashboard_view.rs`, `apps/native/tests/ui/ui_dashboard_lanes.rs`, `apps/native/examples/shot.rs` (the `dashboard-repo` view). The lanes carry no Questions, Next up, To-do counts or Open plan (owner ruling 2026-11-28, RT-2284).
 - [x] DB.25 Switch between By repo and By status, remembered per client. The `Compact | By repo | By status` toggle and `"repo"` as a saved `native-ui.json` `dashboard.view` value (default): `apps/native/src/dashboard_view.rs`, `apps/native/src/sidebar.rs`, `apps/native/src/lib.rs` (a lane row click opens By status with that row's drawer), `apps/native/tests/ui/ui_dashboard.rs`.
 

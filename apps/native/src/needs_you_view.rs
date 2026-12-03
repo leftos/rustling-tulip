@@ -6,13 +6,14 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui::{
     ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful,
     StyledText, div, prelude::*, px,
 };
 use protocol::{DaemonMessage, SessionMode, SessionStatus};
 
+use crate::accounts::{self, FleetCard, FleetKind};
 use crate::activity_bar::badge_text;
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::truncating;
@@ -81,9 +82,38 @@ impl RootView {
         needs_you::rows(&self.sidebar)
     }
 
-    /// How many sessions the list holds; the rail's badge count.
+    /// How many sessions the list holds, plus one while every account is
+    /// blocked now: the count the rail's badge, the Dashboard tab's and
+    /// header's `need you` pills, the footer and the taskbar badge share.
     pub(crate) fn needs_you_count(&self) -> usize {
-        self.needs_you_list().len()
+        crate::dashboard::needs_you_count(self.needs_you_list().len(), self.fleet_blocked_now())
+    }
+
+    /// The accounts card for the host the footer's accounts chip shows,
+    /// while that host's engine sends a fleet verdict.
+    pub(crate) fn fleet_card(&self) -> Option<FleetCard> {
+        let host = self.accounts_chip_host()?;
+        let verdict = self.accounts.auto(&host)?.fleet_verdict.as_ref();
+        accounts::fleet_card(verdict, Utc::now(), &Local)
+    }
+
+    /// Whether every account of that host is blocked now.
+    pub(crate) fn fleet_blocked_now(&self) -> bool {
+        self.fleet_card()
+            .is_some_and(|card| card.kind == FleetKind::BlockedNow)
+    }
+
+    /// The accounts card as the Dashboard's band draws it, when it shows.
+    #[must_use]
+    pub fn dashboard_accounts_card(&self) -> Option<FleetCard> {
+        self.fleet_card()
+    }
+
+    /// Opens the footer's accounts popover, leaving it open when it is.
+    pub(crate) fn open_accounts(&mut self) {
+        if !self.accounts_open {
+            self.toggle_accounts();
+        }
     }
 
     /// The listed sessions, in list order, as the panel draws them.
@@ -126,6 +156,10 @@ impl RootView {
     pub(crate) fn needs_you_view(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         let rows = self.needs_you_list();
+        let blocked = self
+            .fleet_card()
+            .filter(|card| card.kind == FleetKind::BlockedNow);
+        let count = crate::dashboard::needs_you_count(rows.len(), blocked.is_some());
         let now = Utc::now();
         let body = div()
             .id("needs-you-body")
@@ -134,7 +168,7 @@ impl RootView {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll();
-        let body = if rows.is_empty() {
+        let body = if count == 0 {
             body.child(empty_state(&t))
         } else {
             body.children(rows.iter().map(|row| {
@@ -160,6 +194,7 @@ impl RootView {
                 );
                 needs_you_row(row, mark, now, cx)
             }))
+            .children(blocked.map(|card| accounts_row(&card, cx)))
         };
         div()
             .flex()
@@ -175,7 +210,7 @@ impl RootView {
             .child(header(
                 crate::fonts::ui_text_size(cx),
                 crate::fonts::ui_weight_shift(cx),
-                header_text(rows.len()),
+                header_text(count),
                 &t,
             ))
             .child(body)
@@ -346,6 +381,46 @@ fn needs_you_row(
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.select_session_on(&host, &id, window, cx);
+        }))
+}
+
+/// The row a fleet blocked now adds after the waiting sessions: the card's
+/// title in the danger colour, then when the accounts come back. A click
+/// opens the footer's accounts popover.
+fn accounts_row(card: &FleetCard, cx: &mut Context<RootView>) -> Stateful<Div> {
+    let t = theme(cx);
+    let detail = if card.lines.is_empty() {
+        card.detail.clone()
+    } else {
+        card.lines.join(" · ")
+    };
+    div()
+        .id("needs-you-accounts")
+        .driver_id(|| "needs-you-accounts".to_owned())
+        .flex()
+        .flex_col()
+        .w_full()
+        .px(px(ROW_PADDING))
+        .pb(px(4.0))
+        .cursor_pointer()
+        .hover(move |style| style.bg(gpui::rgb(t.hover_bg)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(ui_px(cx, ROW_HEIGHT))
+                .text_color(gpui::rgb(t.danger))
+                .child(card.title.clone()),
+        )
+        .child(
+            div()
+                .min_w(px(0.0))
+                .text_color(gpui::rgb(t.muted))
+                .child(detail),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.open_accounts();
+            cx.notify();
         }))
 }
 

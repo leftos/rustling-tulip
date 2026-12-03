@@ -292,6 +292,7 @@ The footer's accounts chip (`footer-accounts`) and its popover (`accounts-popove
 
   The chip follows the focused pane's host when it counts, else This PC when it counts, else the first remote host that counts in the saved hosts' order. With no host counting there is no chip. The popover opens on that host and keeps it until it closes, even when the focus moves to another host's pane; its list, header, Switch and auto-switch controls all use it, and so does the chip while it is open.
 - **Chip**: "{alias or email} · 5h {n}% · 7d {n}%" for the active account, or "No active account", ending in " · {host name}" when the host is not this machine (`footer-accounts-host`; a window launched against another machine names that machine for its This PC entry too); its tooltip is the popover's header. A click opens or closes the popover.
+- **Dashboard card**: the Dashboard's accounts card and queue chip read the same host and open this popover (`accounts::fleet_card`, `blocked_now`).
 - **Popover**: a header "{agent label} accounts", or "{agent label} accounts on {host name}" for a host that is not this machine, with, while the host runs an engine, an "Auto-switch: On" or "Auto-switch: Off" toggle and, while on, "at {n}%" between − and + buttons that step the threshold by 5 within 50 to 95 (a step past a bound is disabled); notes for a paused auto-switch ("Auto-switch paused: {reason}"), an error message and a forecast line.
 
   Then one row per account with its tags (In use, sign-in refused, out of rotation), a reason line where one applies ("Log in again from Settings › Accounts", "Store read-only"), its 5h and 7d usage lines with their reset ("resets HH:MM", "resets Ddd HH:MM", "not started", "used up · back HH:MM"), then a `{model} 7d` line for each per-model limit the daemon sends that reads at least 1%, in its order, then an "Extra" line and a "Prepaid" line, and a Switch button. Settings › Accounts draws the same lines. The reset times and the Extra and Prepaid lines stay on one line and end in "…" when too long.
@@ -553,7 +554,7 @@ The tab's opening, views, rows and drawer are under "Tab layouts"; its settings 
 - **Activity tracks**: a By status row draws a thin two-hour bar (`activity_track.rs` the model, `dashboard_view.rs` the drawing) from `DaemonMessage::ActivityTracks`: working, asking, idle and finished runs, and a hatched gap where the daemon kept no record. The daemon builds it from the status-change logs (`activity/` in `docs/on-disk.md`); a dispatch run draws in its linked session's lane and nests under that session's row.
 - **Drawer**: the recent-work block of a drawer also carries the branch's pull request as one line (`PR #118 · checks passed`, or merged, closed), from `RecentWork.pull_request` (`dashboard_rows.rs`).
 - **Summaries**: a row's running summary comes from the session's summary ring (`docs/on-disk.md` `sessions/<id>/summary.json`). While any connection watches a Dashboard the daemon refreshes a `Working` session's line whenever its last assistant text changed, as a provisional line the next one replaces.
-- **Need-you band**: `dashboard_band_view.rs` draws the band of waiting sessions and counts, but nothing in the product mounts it yet; only the specs switch it on.
+- **Need-you band**: `dashboard_band_view.rs` draws the band of waiting sessions and the accounts card, but nothing in the product mounts it yet; only the specs switch it on.
 
 ## Settings
 
@@ -968,7 +969,7 @@ After Launch command, an agent whose descriptor has `user_hooks` gets a "Hooks" 
 
   In both densities a leaf carries the same filled chips as its pane header, one per `agent_chips` entry, after the tab pills and before the state tag (element `leaf-provider-<session id>`, `-<n>` for the later ones; a remote leaf's selectors carry its host, `leaf-provider-<host key>::<session id>`), counted in Comfortable's fit measurement; hovering a chip shows its tip. A leaf that needs you shows the asking glyph and the `!` badge, with no row wash.
 
-  The footer counts sessions by glyph ("N need you", "N working", "N background", "N waiting", a zero count hidden; `footer.rs`).
+  The footer counts sessions by glyph ("N need you", which adds 1 while every account is blocked now, "N working", "N background", "N waiting", a zero count hidden; `footer.rs`).
 
   The footer's status text shows only problems, such as a session the window was asked for and cannot find, and is otherwise empty. Its right end shows the client's version, `v{version}`, whose tooltip names the daemon's too ("Client v…, daemon v… on This PC"), and which is dropped while an update notice shows (`update_view.rs` `version_footer`). A tab's count pill and, summed over every tab, the main window's taskbar badge (`taskbar_badge.rs`: on Windows a disc on the taskbar button in the theme's danger colour with white digits, on macOS the Dock icon's badge label in the Dock's own red, `9+` above 9, none at zero, switched by `title.show_count`; the window title carries no count, and pop-outs set no badge) follow the App title page's "Tab and title count" (`title.count`, `tabs.rs` `TabCounts`): by default the number of the tab's sessions awaiting input, parked ones left out, in amber and hidden at zero; "Busy / total" brings back "busy/total" with the working glyph, grey with no glyph at zero; "Idle / total" counts the sessions idle with no background work, grey. A background session counts as busy, is never listed in Needs You, and its leaf goes unseen only once the background work ends.
 
@@ -1449,7 +1450,7 @@ The list is plain Rust (`needs_you.rs`) over the sidebar model, drawn by `needs_
 
 Rows run longest wait first by the snapshot's `status_since` (the daemon's stamp of the last status change, kept across a reattach), rows with no stamp next, ended rows last, ties in sidebar order.
 
-A row shows the status glyph, the container name in its accent, the session's label and the time waited.
+A row shows the status glyph, the container name in its accent, the session's label and the time waited. While every account is blocked now, an `All accounts blocked now` row (`needs-you-accounts`) follows the sessions and the badge and the header pill count it (never a later run-dry); the taskbar badge adds it too and redraws on accounts messages.
 
 Line two says what an Asking session wants, from the prompt its hooks reported (`pending_input`): a question's header and text ("Migration: keep newest, merge oldest, or skip?", with "+N more" for several), "Allow <tool>: <what it runs>", "Approve plan: " and the plan's first line (a Markdown heading's leading `#` marks dropped: "Approve plan: Long smoke plan"), or the notification's message, wrapping to show it whole, and in full in the tooltip; with no prompt it reads "Waiting for input" (with the terminal title, minus the agent's title glyph, when it has one).
 

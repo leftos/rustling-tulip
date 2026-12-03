@@ -15,6 +15,7 @@ use protocol::{
     SummaryLine, SummarySource, WorkPullRequest,
 };
 
+use crate::accounts::{FleetCard, FleetKind};
 use crate::activity_track::Track;
 use crate::dashboard::{DashboardRow, GroupKind, HeaderCounts};
 use crate::dashboard_facts::FactsStore;
@@ -1040,6 +1041,24 @@ pub struct QueueChip {
     pub prompt: String,
     /// How long it has waited.
     pub age: String,
+}
+
+/// The queue strip's accounts chip, after the waits' chips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountsChip {
+    pub text: String,
+    /// Every account is blocked now, rather than running dry later.
+    pub blocked: bool,
+}
+
+/// The accounts chip for `card`: while the accounts run dry later or are
+/// blocked now; none while they last or send no verdict.
+pub(crate) fn accounts_chip(card: Option<&FleetCard>) -> Option<AccountsChip> {
+    let card = card?;
+    Some(AccountsChip {
+        text: card.chip.clone()?,
+        blocked: card.kind == FleetKind::BlockedNow,
+    })
 }
 
 /// The queue strip's chips, in the order the waits come: longest wait first.

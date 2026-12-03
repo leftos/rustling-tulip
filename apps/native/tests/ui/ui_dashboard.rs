@@ -21,8 +21,8 @@ use rustling_tulip_native::{
 };
 use serde_json::json;
 use support::{
-    Fixture, Harness, TestDir, activity_tracks_message, facts, facts_message, pane, repo, session,
-    tab, workspace,
+    Fixture, Harness, TestDir, account, activity_tracks_message, auto_switch, facts, facts_message,
+    pane, repo, session, tab, workspace,
 };
 
 /// Each group's heading and its session ids, in order.
@@ -3841,5 +3841,218 @@ fn escape_on_the_toggle_disarms_a_tab_close(cx: &mut TestAppContext) {
         closes(&mut h),
         0,
         "Escape disarmed the close, so this click arms again"
+    );
+}
+
+/// A fleet verdict over 3 accounts: running dry at `blocked_at` (none: dry
+/// now) and back at `resumes_at` while `runs_dry`.
+fn verdict(
+    runs_dry: bool,
+    blocked_at: Option<DateTime<Utc>>,
+    resumes_at: Option<DateTime<Utc>>,
+) -> protocol::FleetVerdict {
+    protocol::FleetVerdict {
+        window: protocol::FleetWindow::FiveHour,
+        members: 3,
+        accounts: 3,
+        remaining: 10.0,
+        rate: 1.0,
+        rate_window: protocol::FleetWindow::FiveHour,
+        runs_dry,
+        blocked_at,
+        resumes_at,
+        first_reset: None,
+    }
+}
+
+/// Every account blocked now, back in 4 hours.
+fn dry_fleet() -> protocol::FleetVerdict {
+    verdict(true, None, Some(Utc::now() + Duration::hours(4)))
+}
+
+/// The accounts run dry in two days, for five hours.
+fn later_fleet() -> protocol::FleetVerdict {
+    let at = Utc::now() + Duration::days(2);
+    verdict(true, Some(at), Some(at + Duration::hours(5)))
+}
+
+/// The window reconnected to a daemon listing the accounts feature, which
+/// sends `fixture` again and one saved account with `fleet` as its
+/// engine's verdict.
+fn send_fleet(h: &mut Harness<'_>, fixture: &Fixture, fleet: protocol::FleetVerdict) {
+    h.reconnect_with_features(&[protocol::FEATURE_ACCOUNTS]);
+    h.load(fixture);
+    let mut auto = auto_switch(None);
+    auto.fleet_verdict = Some(fleet);
+    h.send(DaemonMessage::AccountsUpdated {
+        accounts: vec![account(1, "main").active().build()],
+        auto: Some(auto),
+    });
+}
+
+fn asking(id: &str) -> SessionSnapshot {
+    session(id)
+        .in_repo("r1")
+        .status("awaiting_input")
+        .status_since(minutes_ago(3))
+        .build()
+}
+
+#[gpui::test]
+fn a_dry_fleet_adds_one_to_the_badges_and_the_need_you_pill(cx: &mut TestAppContext) {
+    let fixture = on_dashboard(vec![asking("a1")]);
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    show_dashboard(&mut h);
+    assert_eq!(
+        h.root(|root, _| root.needs_you_badge()).as_deref(),
+        Some("1")
+    );
+    assert_eq!(counts(&mut h)[0], 1);
+
+    send_fleet(&mut h, &fixture, dry_fleet());
+    assert_eq!(
+        h.root(|root, _| root.needs_you_badge()).as_deref(),
+        Some("2"),
+        "the rail badge counts the dry fleet"
+    );
+    assert_eq!(counts(&mut h)[0], 2, "the need you pill counts it");
+    assert_eq!(
+        h.root(|root, _| root.needs_you_header()),
+        "NEEDS YOU · 2",
+        "the panel header counts it"
+    );
+    assert!(drawn(&mut h, "tab-need-badge-d1"), "the tab's pill shows");
+}
+
+#[gpui::test]
+fn a_later_run_dry_adds_nothing(cx: &mut TestAppContext) {
+    let fixture = on_dashboard(vec![asking("a1")]);
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    show_dashboard(&mut h);
+    send_fleet(&mut h, &fixture, later_fleet());
+    let card = h
+        .root(|root, _| root.dashboard_accounts_card())
+        .expect("the verdict draws a card");
+    assert!(
+        card.title.starts_with("Accounts run dry "),
+        "{}",
+        card.title
+    );
+    assert_eq!(
+        h.root(|root, _| root.needs_you_badge()).as_deref(),
+        Some("1")
+    );
+    assert_eq!(counts(&mut h)[0], 1);
+}
+
+#[gpui::test]
+fn the_band_is_calm_when_nothing_waits_and_the_accounts_last(cx: &mut TestAppContext) {
+    let fixture = on_dashboard(vec![working("w1")]);
+    let dir = TestDir::new();
+    enable_band_probe();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    send_fleet(&mut h, &fixture, verdict(false, None, None));
+    assert!(drawn(&mut h, "dashboard-band-accounts"));
+    assert_eq!(
+        h.root(|root, _| root.dashboard_accounts_card())
+            .map(|card| card.title),
+        Some("The accounts last the week.".to_owned())
+    );
+    assert!(drawn(&mut h, "dashboard-band-calm"));
+    assert!(!drawn(&mut h, "dashboard-band-washed"));
+    assert!(!drawn(&mut h, "dashboard-band-due"));
+}
+
+#[gpui::test]
+fn a_run_dry_card_is_not_calm_and_not_washed(cx: &mut TestAppContext) {
+    let fixture = on_dashboard(vec![working("w1")]);
+    let dir = TestDir::new();
+    enable_band_probe();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    send_fleet(&mut h, &fixture, later_fleet());
+    assert!(drawn(&mut h, "dashboard-band-accounts"));
+    assert!(!drawn(&mut h, "dashboard-band-calm"), "a run-dry is due");
+    assert!(
+        !drawn(&mut h, "dashboard-band-washed"),
+        "and counts nothing"
+    );
+    assert!(drawn(&mut h, "dashboard-band-due"));
+
+    send_fleet(&mut h, &fixture, dry_fleet());
+    assert!(
+        drawn(&mut h, "dashboard-band-washed"),
+        "a dry fleet washes it"
+    );
+}
+
+#[gpui::test]
+fn open_accounts_opens_the_accounts_popover(cx: &mut TestAppContext) {
+    let fixture = on_dashboard(vec![working("w1")]);
+    let dir = TestDir::new();
+    enable_band_probe();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    send_fleet(&mut h, &fixture, dry_fleet());
+    assert!(!h.root(|root, _| root.accounts_open()));
+    h.click_on("dashboard-band-accounts-open");
+    assert!(h.root(|root, _| root.accounts_open()), "the popover opened");
+}
+
+#[gpui::test]
+fn the_queue_strip_shows_the_accounts_chip_for_a_blocked_fleet_with_no_waits(
+    cx: &mut TestAppContext,
+) {
+    let fixture = on_dashboard(vec![working("w1")]);
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    show_dashboard(&mut h);
+    send_fleet(&mut h, &fixture, later_fleet());
+    assert!(
+        !drawn(&mut h, "dashboard-queue-strip"),
+        "a later run-dry with no wait shows no strip"
+    );
+
+    let back = Utc::now() + Duration::hours(4);
+    send_fleet(&mut h, &fixture, verdict(true, None, Some(back)));
+    assert_eq!(h.root(|root, _| root.dashboard_queue()).len(), 0, "no wait");
+    assert!(drawn(&mut h, "dashboard-queue-strip"));
+    assert!(drawn(&mut h, "dashboard-queue-accounts"));
+    let until = back.with_timezone(&Local).format("%H:%M");
+    assert_eq!(
+        h.root(|root, _| root.dashboard_accounts_chip())
+            .map(|chip| chip.text),
+        Some(format!("All accounts blocked · until {until}"))
+    );
+    h.click_on("dashboard-queue-accounts");
+    assert!(
+        h.root(|root, _| root.accounts_open()),
+        "the chip opens the popover"
+    );
+}
+
+#[gpui::test]
+fn the_needs_you_panel_lists_a_blocked_fleet_row(cx: &mut TestAppContext) {
+    let fixture = on_dashboard(vec![asking("a1")]);
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.click_on("activity-needs-you");
+    send_fleet(&mut h, &fixture, later_fleet());
+    assert!(
+        !drawn(&mut h, "needs-you-accounts"),
+        "a later run-dry lists nothing"
+    );
+
+    send_fleet(&mut h, &fixture, dry_fleet());
+    assert!(drawn(&mut h, "needs-you-row-a1"));
+    assert!(drawn(&mut h, "needs-you-accounts"));
+    assert!(
+        h.bounds("needs-you-accounts").top() >= h.bounds("needs-you-row-a1").bottom(),
+        "the accounts row comes after the waiting sessions"
+    );
+    h.click_on("needs-you-accounts");
+    assert!(
+        h.root(|root, _| root.accounts_open()),
+        "the row opens the popover"
     );
 }

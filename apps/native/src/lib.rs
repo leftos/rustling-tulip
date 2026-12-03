@@ -7904,9 +7904,10 @@ impl RootView {
                 this.open_connection_picker(window, cx);
             }));
         let text = footer.pill();
-        let counts = status_counts(self.sidebar.sessions_with_agent_up(), |id| {
+        let mut counts = status_counts(self.sidebar.sessions_with_agent_up(), |id| {
             self.sidebar.is_unseen(id)
         });
+        counts.need_you = dashboard::needs_you_count(counts.need_you, self.fleet_blocked_now());
         let pill = div()
             .id("daemon-pill")
             .driver_id(|| "daemon-pill".to_owned())

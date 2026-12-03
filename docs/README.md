@@ -298,7 +298,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Media batch**: the relative media files (images, scripts, stylesheets and what they name) the native client fetches with a remote `.html` page before opening it, under the download root. See `docs/native-client.md` ("Fetched files").
 - **Mixed tab**: a native-client tab whose panes sit on more than one host (This PC and a remote host, or two remote hosts); the layout home holds it, each pane names its session as a (host, id) pair, and its pill shows no host chip (`docs/native-client.md` "Mixed tabs").
 - **Native client**: the GPUI + `alacritty_terminal` desktop client under `apps/native`; see `docs/native-client.md`.
-- **Need-you band**: the band atop the Dashboard's By repo view: the waiting sessions with their asks, the accounts card and Linear Questions counted by repo; see `docs/plans/dashboard.md`.
+- **Need-you band**: the band atop the Dashboard's By repo view: the waiting sessions with their asks and the accounts card; see `docs/plans/dashboard.md`.
 - **Needs You**: the native client's rail panel listing every session waiting on the user, longest wait first; see `docs/native-client.md`.
 - **Needs you**: a push or toast saying a session started waiting on the user: it entered `AwaitingInput` from another status and is neither inactive nor abandoned; the phone's Home Screen badge counts these sessions (`docs/session-runtime.md` "Phone pushes").
 - **Needs you group**: the first group of the Dashboard's By status view: the sessions that wait on the user (`AwaitingInput`, or `Idle` when the Answer rule holds), longest wait first; see `docs/plans/dashboard.md` ("Grouping and order").
