@@ -24,6 +24,7 @@ mod chat;
 mod clients;
 pub(crate) use self::clients::Clients;
 mod connection;
+mod costs;
 mod dashboard;
 mod dispatch_runs;
 mod folder;
@@ -1318,6 +1319,7 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
         m @ (ClientMessage::SetGateSlotCount { .. } | ClientMessage::GateHistory { .. }) => {
             gate::handle(hub, m, ctx);
         }
+        m @ ClientMessage::GetCosts { .. } => costs::handle(hub, m, ctx),
         m @ ClientMessage::StopDispatchRun { .. } => dispatch_runs::handle(hub, m, ctx),
         m @ (ClientMessage::FollowTranscript { .. } | ClientMessage::UnfollowTranscript { .. }) => {
             transcripts::handle(hub, m, ctx);

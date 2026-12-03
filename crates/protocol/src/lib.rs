@@ -4,7 +4,7 @@
 //! so that adding a new variant is backward-compatible: older peers either match a
 //! known variant or surface an `Error` for the unknown one.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 pub mod env_rows;
@@ -114,6 +114,11 @@ pub const FEATURE_AGENT_USER_HOOKS: &str = "agent_user_hooks";
 /// [`DaemonMessage::AccountsUpdated`]. A client asks for the accounts only
 /// when the connected daemon lists it.
 pub const FEATURE_ACCOUNTS: &str = "accounts";
+
+/// `Welcome.features` entry: the daemon answers [`ClientMessage::GetCosts`]
+/// with [`DaemonMessage::Costs`]. Listed exactly where [`FEATURE_ACCOUNTS`]
+/// is. A client shows the costs only when the connected daemon lists it.
+pub const FEATURE_COSTS: &str = "costs";
 
 /// `Welcome.features` entry: the daemon broadcasts
 /// [`DaemonMessage::AccountEvent`] when something happens to the host's
@@ -4726,6 +4731,137 @@ pub struct GateCriticalState {
     pub waiting: Vec<GateWaiting>,
 }
 
+/// The costs report a daemon keeps ([`DaemonMessage::Costs`]): the
+/// subscriptions' share split by the usage weights into repos, local days and
+/// sessions, beside what the same use would cost at API prices.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsReport {
+    /// The Today, 7 days, 30 days and All tiles.
+    pub tiles: CostsTiles,
+    /// The saved accounts' monthly prices over the days in the current UTC
+    /// month, in US dollars: the dashed subscriptions line of the bars.
+    pub subscriptions_per_day_usd: f64,
+    /// The 30 local days ending today, oldest first.
+    #[serde(default)]
+    pub bars: Vec<CostsBar>,
+    /// The By repository table, sorted by 30-day share, highest first, then
+    /// name; the row no repository matched last.
+    #[serde(default)]
+    pub by_repository: Vec<CostsRepoRow>,
+    /// The By day table: the 30 local days ending today, newest first.
+    #[serde(default)]
+    pub by_day: Vec<CostsDayRow>,
+    /// The By session table for each of today, 7 days and 30 days.
+    pub by_session: CostsSessionLists,
+    /// The monthly price used for each account.
+    #[serde(default)]
+    pub accounts: Vec<CostsAccount>,
+    /// When counting began: the later of the share's and the weights' first
+    /// hour; `None` while either has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<DateTime<Utc>>,
+}
+
+/// The four tiles of a [`CostsReport`]: today, the 7 and 30 local days ending
+/// today, and every hour counted.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsTiles {
+    pub today: CostsTile,
+    pub week: CostsTile,
+    pub month: CostsTile,
+    pub all: CostsTile,
+}
+
+/// One tile: a range's share and API figures in US dollars, what the
+/// subscriptions cost over its days, and whether it is partly counted.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsTile {
+    /// The range's part of the subscriptions' price.
+    pub share_usd: f64,
+    /// What the range's use would cost at API prices.
+    pub api_usd: f64,
+    /// What the subscriptions cost over the range's days; `None` for All.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscriptions_usd: Option<f64>,
+    /// The range starts before counting did, or an account has no readings
+    /// for part of it.
+    pub partly_counted: bool,
+}
+
+/// A share and an API figure, in US dollars.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsFigures {
+    pub share_usd: f64,
+    pub api_usd: f64,
+}
+
+/// One local day's bar in a [`CostsReport`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsBar {
+    /// The local day, as an ISO date (`2026-11-30`).
+    pub day: NaiveDate,
+    pub share_usd: f64,
+    pub api_usd: f64,
+}
+
+/// One By repository row: the repository's figures today, over 7 and over 30
+/// days.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsRepoRow {
+    /// The repository's name, or the row's name for use no repository holds.
+    pub label: String,
+    /// `false` for the row of use no registered or git repository holds.
+    pub matched: bool,
+    pub today: CostsFigures,
+    pub week: CostsFigures,
+    pub month: CostsFigures,
+}
+
+/// One By day row: a local day's figures and how many conversations spent in
+/// it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsDayRow {
+    /// The local day, as an ISO date (`2026-11-30`).
+    pub day: NaiveDate,
+    pub share_usd: f64,
+    pub api_usd: f64,
+    /// The conversations that spent in the day.
+    pub sessions: u32,
+}
+
+/// One By session row.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsSessionRow {
+    /// The session's label, or the row's name for conversations no session
+    /// names.
+    pub label: String,
+    /// The session's repository, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub share_usd: f64,
+    pub api_usd: f64,
+}
+
+/// The By session table for each of today, 7 days and 30 days.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsSessionLists {
+    #[serde(default)]
+    pub today: Vec<CostsSessionRow>,
+    #[serde(default)]
+    pub week: Vec<CostsSessionRow>,
+    #[serde(default)]
+    pub month: Vec<CostsSessionRow>,
+}
+
+/// The monthly price a [`CostsReport`] used for one account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsAccount {
+    /// The account store's identifier for the account.
+    pub key: String,
+    /// The plan's monthly price, in US dollars.
+    pub price_usd: f64,
+}
+
 /// How a gate run stands ([`GateHistoryRun::state`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -6814,6 +6950,13 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
+    /// Ask for the host's costs report. Answered to the requester with
+    /// [`DaemonMessage::Costs`] echoing `request_id`. Sent only to a daemon
+    /// that lists [`FEATURE_COSTS`].
+    GetCosts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
 }
 
 /// One history entry to recover, and how.
@@ -7219,6 +7362,15 @@ pub enum DaemonMessage {
         open: Vec<GateHistoryRun>,
         #[serde(default)]
         summary: Vec<GateCommandSummary>,
+    },
+    /// The answer to [`ClientMessage::GetCosts`], echoing its `request_id`.
+    /// `report` is `None` when this daemon keeps no costs (no accounts
+    /// service, or an elevated daemon) or the report could not be built.
+    Costs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<CostsReport>,
     },
     /// A daemon-driven account login's progress
     /// ([`ClientMessage::StartAccountLogin`]): `started` once its terminal
@@ -14749,6 +14901,131 @@ mod tests {
                 &back,
                 DaemonMessage::GateHistory { request_id: None, runs, open, summary }
                     if runs.is_empty() && open.is_empty() && summary.is_empty()
+            ),
+            "{back:?}"
+        );
+    }
+
+    /// A costs report with one row in every list and a counting start.
+    fn costs_report() -> CostsReport {
+        let figures = |share_usd: f64| CostsFigures {
+            share_usd,
+            api_usd: share_usd * 2.0,
+        };
+        let tile = |share_usd: f64, subscriptions_usd: Option<f64>| CostsTile {
+            share_usd,
+            api_usd: share_usd * 2.0,
+            subscriptions_usd,
+            partly_counted: subscriptions_usd.is_none(),
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 11, 30).expect("a valid day");
+        let session = CostsSessionRow {
+            label: "Live work".to_owned(),
+            repo: Some("repo".to_owned()),
+            share_usd: 1.5,
+            api_usd: 3.0,
+        };
+        CostsReport {
+            tiles: CostsTiles {
+                today: tile(1.5, Some(6.0)),
+                week: tile(4.0, Some(42.0)),
+                month: tile(9.25, Some(180.0)),
+                all: tile(12.0, None),
+            },
+            subscriptions_per_day_usd: 6.0,
+            bars: vec![CostsBar {
+                day,
+                share_usd: 1.5,
+                api_usd: 3.0,
+            }],
+            by_repository: vec![CostsRepoRow {
+                label: "repo".to_owned(),
+                matched: true,
+                today: figures(1.5),
+                week: figures(4.0),
+                month: figures(9.25),
+            }],
+            by_day: vec![CostsDayRow {
+                day,
+                share_usd: 1.5,
+                api_usd: 3.0,
+                sessions: 2,
+            }],
+            by_session: CostsSessionLists {
+                today: vec![session.clone()],
+                week: vec![session.clone()],
+                month: vec![session],
+            },
+            accounts: vec![CostsAccount {
+                key: "account-1".to_owned(),
+                price_usd: 180.0,
+            }],
+            since: Some("2026-11-01T00:00:00Z".parse().expect("a timestamp")),
+        }
+    }
+
+    #[test]
+    fn get_costs_round_trips() {
+        for (request_id, json) in [
+            (Some("c1"), r#"{"type":"get_costs","request_id":"c1"}"#),
+            (None, r#"{"type":"get_costs"}"#),
+        ] {
+            let msg = ClientMessage::GetCosts {
+                request_id: request_id.map(str::to_owned),
+            };
+            let sent = serde_json::to_string(&msg).expect("serializes");
+            assert_eq!(sent, json, "an absent request_id is omitted");
+            let back: ClientMessage = serde_json::from_str(json).expect("decodes");
+            assert!(
+                matches!(&back, ClientMessage::GetCosts { request_id: id } if id.as_deref() == request_id),
+                "{back:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_costs_reply_round_trips() {
+        let report = costs_report();
+        let msg = DaemonMessage::Costs {
+            request_id: Some("c1".to_owned()),
+            report: Some(report.clone()),
+        };
+        let json = serde_json::to_string(&msg).expect("serializes");
+        assert!(json.contains(r#""type":"costs""#), "{json}");
+        assert!(
+            json.contains(r#""day":"2026-11-30""#),
+            "a day is an ISO date: {json}"
+        );
+        assert!(
+            !json.contains(r#""subscriptions_usd":null"#),
+            "an absent subscriptions figure is omitted: {json}"
+        );
+        let back: DaemonMessage = serde_json::from_str(&json).expect("decodes");
+        assert!(
+            matches!(
+                &back,
+                DaemonMessage::Costs { request_id: Some(id), report: Some(r) } if id == "c1" && *r == report
+            ),
+            "{back:?}"
+        );
+    }
+
+    #[test]
+    fn a_costs_reply_without_a_report_parses() {
+        let msg = DaemonMessage::Costs {
+            request_id: None,
+            report: None,
+        };
+        let json = serde_json::to_string(&msg).expect("serializes");
+        assert_eq!(json, r#"{"type":"costs"}"#, "absent fields are omitted");
+        let back: DaemonMessage = serde_json::from_str(&json).expect("decodes");
+        assert!(
+            matches!(
+                &back,
+                DaemonMessage::Costs {
+                    request_id: None,
+                    report: None
+                }
             ),
             "{back:?}"
         );

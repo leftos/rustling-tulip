@@ -332,8 +332,8 @@ struct HeldServices {
 /// version this daemon speaks, [`DAEMON_FEATURES`], this daemon's stable id
 /// and the connection's `origin`, which only the accepting listener decides.
 /// `accounts` appends `protocol::FEATURE_ACCOUNTS`,
-/// `protocol::FEATURE_ACCOUNT_EVENTS` and
-/// `protocol::FEATURE_ACCOUNT_SPEND_CREDITS`, in that order, after those
+/// `protocol::FEATURE_ACCOUNT_EVENTS`,
+/// `protocol::FEATURE_ACCOUNT_SPEND_CREDITS` and `protocol::FEATURE_COSTS`, in that order, after those
 /// entries: the hub holds an accounts service only where the agent's account
 /// store works, and a daemon without one lists none of them. `gate_state` then appends
 /// `protocol::FEATURE_GATE_STATE`: the hub holds a gate state only where the
@@ -356,6 +356,7 @@ fn welcome_message(
         features.push(protocol::FEATURE_ACCOUNTS.to_owned());
         features.push(protocol::FEATURE_ACCOUNT_EVENTS.to_owned());
         features.push(protocol::FEATURE_ACCOUNT_SPEND_CREDITS.to_owned());
+        features.push(protocol::FEATURE_COSTS.to_owned());
     }
     if held.gate_state {
         features.push(protocol::FEATURE_GATE_STATE.to_owned());
@@ -844,6 +845,7 @@ mod tests {
         expected.push(protocol::FEATURE_ACCOUNTS.to_owned());
         expected.push(protocol::FEATURE_ACCOUNT_EVENTS.to_owned());
         expected.push(protocol::FEATURE_ACCOUNT_SPEND_CREDITS.to_owned());
+        expected.push(protocol::FEATURE_COSTS.to_owned());
         assert!(
             matches!(
                 &welcome,
@@ -1602,6 +1604,34 @@ mod tests {
             DaemonMessage::Welcome { features, .. } => features.clone(),
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_welcome_lists_costs_only_with_accounts() {
+        let with = features_of(&welcome_message(
+            22,
+            TEST_DAEMON_ID,
+            ConnectionOrigin::Local,
+            HeldServices {
+                accounts: true,
+                ..HeldServices::default()
+            },
+        ));
+        let without = features_of(&welcome_message(
+            22,
+            TEST_DAEMON_ID,
+            ConnectionOrigin::Local,
+            HeldServices::default(),
+        ));
+
+        assert!(
+            with.iter().any(|f| f == protocol::FEATURE_COSTS),
+            "{with:?}"
+        );
+        assert!(
+            !without.iter().any(|f| f == protocol::FEATURE_COSTS),
+            "{without:?}"
+        );
     }
 
     #[test]

@@ -54,7 +54,7 @@ DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `s
 - [x] C.1 Share ledger and background poller
 - [x] C.2 Transcript weight scan
 - [x] C.3 Costs report builder
-- [ ] C.4 Wire message and daemon handler
+- [x] C.4 Wire message and daemon handler
 - [ ] C.5 Header total and Costs tab
 - [ ] C.6 DeepSeek spend from runs.jsonl
 - [ ] C.7 All hosts switch

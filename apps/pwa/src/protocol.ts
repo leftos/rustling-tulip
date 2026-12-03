@@ -130,6 +130,13 @@ export const FEATURE_AGENT_USER_HOOKS = "agent_user_hooks";
 export const FEATURE_ACCOUNTS = "accounts";
 
 /**
+ * `Welcome.features` entry: the daemon answers [`ClientMessage::GetCosts`]
+ * with [`DaemonMessage::Costs`]. Listed exactly where [`FEATURE_ACCOUNTS`]
+ * is. A client shows the costs only when the connected daemon lists it.
+ */
+export const FEATURE_COSTS = "costs";
+
+/**
  * `Welcome.features` entry: the daemon broadcasts
  * [`DaemonMessage::AccountEvent`] when something happens to the host's
  * accounts that a client may tell the user of, such as a switch.
@@ -3705,6 +3712,137 @@ export interface GateCriticalState {
   waiting?: GateWaiting[];
 }
 
+/**
+ * The costs report a daemon keeps ([`DaemonMessage::Costs`]): the
+ * subscriptions' share split by the usage weights into repos, local days and
+ * sessions, beside what the same use would cost at API prices.
+ */
+export interface CostsReport {
+  /** The Today, 7 days, 30 days and All tiles. */
+  tiles: CostsTiles;
+  /**
+   * The saved accounts' monthly prices over the days in the current UTC
+   * month, in US dollars: the dashed subscriptions line of the bars.
+   */
+  subscriptions_per_day_usd: number;
+  /** The 30 local days ending today, oldest first. */
+  bars?: CostsBar[];
+  /**
+   * The By repository table, sorted by 30-day share, highest first, then
+   * name; the row no repository matched last.
+   */
+  by_repository?: CostsRepoRow[];
+  /** The By day table: the 30 local days ending today, newest first. */
+  by_day?: CostsDayRow[];
+  /** The By session table for each of today, 7 days and 30 days. */
+  by_session: CostsSessionLists;
+  /** The monthly price used for each account. */
+  accounts?: CostsAccount[];
+  /**
+   * When counting began: the later of the share's and the weights' first
+   * hour; `None` while either has none.
+   */
+  since?: string | null;
+}
+
+/**
+ * The four tiles of a [`CostsReport`]: today, the 7 and 30 local days ending
+ * today, and every hour counted.
+ */
+export interface CostsTiles {
+  today: CostsTile;
+  week: CostsTile;
+  month: CostsTile;
+  all: CostsTile;
+}
+
+/**
+ * One tile: a range's share and API figures in US dollars, what the
+ * subscriptions cost over its days, and whether it is partly counted.
+ */
+export interface CostsTile {
+  /** The range's part of the subscriptions' price. */
+  share_usd: number;
+  /** What the range's use would cost at API prices. */
+  api_usd: number;
+  /** What the subscriptions cost over the range's days; `None` for All. */
+  subscriptions_usd?: number | null;
+  /**
+   * The range starts before counting did, or an account has no readings
+   * for part of it.
+   */
+  partly_counted: boolean;
+}
+
+/** A share and an API figure, in US dollars. */
+export interface CostsFigures {
+  share_usd: number;
+  api_usd: number;
+}
+
+/** One local day's bar in a [`CostsReport`]. */
+export interface CostsBar {
+  /** The local day, as an ISO date (`2026-11-30`). */
+  day: string;
+  share_usd: number;
+  api_usd: number;
+}
+
+/**
+ * One By repository row: the repository's figures today, over 7 and over 30
+ * days.
+ */
+export interface CostsRepoRow {
+  /** The repository's name, or the row's name for use no repository holds. */
+  label: string;
+  /** `false` for the row of use no registered or git repository holds. */
+  matched: boolean;
+  today: CostsFigures;
+  week: CostsFigures;
+  month: CostsFigures;
+}
+
+/**
+ * One By day row: a local day's figures and how many conversations spent in
+ * it.
+ */
+export interface CostsDayRow {
+  /** The local day, as an ISO date (`2026-11-30`). */
+  day: string;
+  share_usd: number;
+  api_usd: number;
+  /** The conversations that spent in the day. */
+  sessions: number;
+}
+
+/** One By session row. */
+export interface CostsSessionRow {
+  /**
+   * The session's label, or the row's name for conversations no session
+   * names.
+   */
+  label: string;
+  /** The session's repository, when it has one. */
+  repo?: string | null;
+  share_usd: number;
+  api_usd: number;
+}
+
+/** The By session table for each of today, 7 days and 30 days. */
+export interface CostsSessionLists {
+  today?: CostsSessionRow[];
+  week?: CostsSessionRow[];
+  month?: CostsSessionRow[];
+}
+
+/** The monthly price a [`CostsReport`] used for one account. */
+export interface CostsAccount {
+  /** The account store's identifier for the account. */
+  key: string;
+  /** The plan's monthly price, in US dollars. */
+  price_usd: number;
+}
+
 /** How a gate run stands ([`GateHistoryRun::state`]). */
 export type GateRunState =
   /** Released with status 0. */
@@ -5441,7 +5579,13 @@ export type ClientMessage =
    * [`DaemonMessage::GateHistory`] echoing `request_id`. Sent only to a
    * daemon that lists [`FEATURE_GATE_STATE`].
    */
-  | { type: "gate_history"; request_id?: string | null };
+  | { type: "gate_history"; request_id?: string | null }
+  /**
+   * Ask for the host's costs report. Answered to the requester with
+   * [`DaemonMessage::Costs`] echoing `request_id`. Sent only to a daemon
+   * that lists [`FEATURE_COSTS`].
+   */
+  | { type: "get_costs"; request_id?: string | null };
 
 /** One history entry to recover, and how. */
 export interface RecoverItem {
@@ -5826,6 +5970,12 @@ export type DaemonMessage =
    * repository, command and remote flag over the last seven days.
    */
   | { type: "gate_history"; request_id?: string | null; runs?: GateHistoryRun[]; open?: GateHistoryRun[]; summary?: GateCommandSummary[] }
+  /**
+   * The answer to [`ClientMessage::GetCosts`], echoing its `request_id`.
+   * `report` is `None` when this daemon keeps no costs (no accounts
+   * service, or an elevated daemon) or the report could not be built.
+   */
+  | { type: "costs"; request_id?: string | null; report?: CostsReport | null }
   /**
    * A daemon-driven account login's progress
    * ([`ClientMessage::StartAccountLogin`]): `started` once its terminal
