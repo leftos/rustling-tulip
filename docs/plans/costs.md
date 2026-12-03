@@ -1,0 +1,56 @@
+# Costs: the subscription share and the Costs tab
+
+The design for RT-479: ops-tower's subscription-share model, with API list prices as a muted second figure, a total in the Dashboard header and a Costs tab. Mock: [canvases/ops-tower-absorb/ot-costs/index.html](./canvases/ops-tower-absorb/ot-costs/index.html), lane A (owner choice). ops-tower's ledgers are not imported: the figures start when this ships.
+
+## The model
+
+- **Share of a rise.** Each trusted 7-day usage reading of a saved account is compared with that account's previous one. In the same window (reset times within a minute of each other) the rise is the difference in percentage points; across a reset the whole new percentage counts; the first reading is a baseline. A rise is priced as `rise / 100 × monthly price × 7 / days in the month` (ops-tower `src/accounts/history.rs` `claude_share_usd`) and added to the current UTC hour of the share ledger.
+- **Monthly price.** Taken from the account's saved credential, reading only its plan fields, never a token: `claudeAiOauth.rateLimitTier` `default_claude_max_20x` is $200 and `default_claude_max_5x` $100; without a tier, `subscriptionType` `pro` is $20; anything else is $200 (ops-tower's constant). The Costs tab names the price used per account.
+- **Weights.** A scan of the agent's transcripts weighs each assistant message by its API list price (the plugin's price table, a streamed message counted once at its largest usage) and adds it to its UTC hour, keyed by repo and conversation.
+- **Split.** Each hour's share is divided across that hour's (repo, conversation) keys by weight. An hour with share and no weights goes to `Not matched to a repository`.
+- **API figure.** The sum of the weights is the API-equivalent figure, shown muted beside the share.
+
+## Where each piece lives
+
+- The share maths, the price tiers, the transcript scan and the price table are agent-specific, so they live in the Claude plugin (`crates/agents/claude`) behind the agent seam; the daemon runs them as services and never names the agent (`tools/check-agent-names.ps1`).
+- **Poller.** While any account is saved, the accounts driver keeps polling with no client connected, every 5 minutes (a client connected keeps today's cadence). Usage reads spend nothing on the subscription, and a parked poller would lose rises.
+- **Scan.** Every 5 minutes, on a blocking thread, reading each transcript incrementally from its last complete line, only files modified since the ledger's first hour.
+- **Repo of a transcript line.** Its `cwd`: the registered repo whose folder or one of whose worktrees holds it, else the main checkout folder name of the git repo holding it, else `Not matched to a repository`.
+- **Session of a conversation.** The session whose record names that conversation id; a conversation no session names shows as `Other sessions` in the By session table.
+
+## On disk
+
+New files, each written atomically, a corrupt file renamed aside to `.broken-<secs>.json` and never overwritten (see `docs/on-disk.md` once built):
+
+- `share-ledger.json`, in the account store root beside the saved accounts it prices (`RUSTLING_TULIP_ACCOUNTS_DIR`; an elevated daemon never opens it): `schemaVersion`, per account the last reading (pct, resets_at), and `hours`: UTC hour → dollars. Kept for 400 days.
+- `usage-weights.json` and `usage-weights-state.json`, in the daemon's data dir: per UTC hour, (repo, conversation) → weight and model mix; the read offsets per file; both carry a scan generation, and a torn pair restarts the scan. Kept for 400 days.
+
+Both are new formats, so no migration applies.
+
+## Days
+
+Hours are stored in UTC. The tiles, the bars and the By day table bucket them into local days, matching the Dashboard header's `Today` and the day ledger.
+
+## Wire
+
+`GetCosts { range }` and `Costs { … }`, additive, behind a `costs` feature in `Welcome.features`: tiles (Today, 7 d, 30 d, All, each share and API), 30 daily bars, By repository, By day, By session (Today, 7 d, 30 d), the price used per account, and `partly_counted` (an account without readings for part of the range, or the scan behind). The Costs tab is a new `TabContent::Costs` variant; an older client reads it as `Unknown`.
+
+## Client
+
+- The header's `Today` shows the share, with `API-equiv` muted beside it, once the host lists `costs`; a click opens the Costs tab. A host without the feature keeps today's `API-equiv` figure.
+- The Costs tab draws the mock's lane A: the four tiles, the 30-day bars with the dashed subscriptions line, the three tables, the Partly counted banner, and the This PC / All hosts switch, where All hosts sums each connected host's report (a host without `costs` is named as not counted).
+
+## DeepSeek
+
+DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `src/costs/run_log.rs`), read by the plugin, one line per finished run deduped by stamp, keyed by repo and local day, and shown as its own column.
+
+## Parts
+
+- [ ] C.1 Share ledger and background poller
+- [ ] C.2 Transcript weight scan
+- [ ] C.3 Costs report builder
+- [ ] C.4 Wire message and daemon handler
+- [ ] C.5 Header total and Costs tab
+- [ ] C.6 DeepSeek spend from runs.jsonl
+- [ ] C.7 All hosts switch
+- Follow-up, blocked by RT-56: the Daily briefing row, priced as ops-tower's `src/briefing/price.rs` does.
