@@ -2,7 +2,9 @@
 //! tab, and the figure it keeps without the feature; the tab's open and
 //! focus; the `GetCosts` asked once and then every minute while the Costs
 //! or the Dashboard tab shows, with a stale reply ignored; and the tab's
-//! tiles, banner, By day and By session switches and empty states.
+//! tiles, banner, By day and By session switches and empty states; and the
+//! This PC / All hosts switch, whose round asks each host that lists costs
+//! in turn and shows their sum.
 
 use std::time::Duration;
 
@@ -11,9 +13,12 @@ use crate::support;
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 use gpui::{TestAppContext, px, size};
 use protocol::{
-    ClientMessage, CostsAccount, CostsBar, CostsDayRow, CostsFigures, CostsRepoRow, CostsReport,
-    CostsSessionLists, CostsSessionRow, CostsTile, CostsTiles, DaemonMessage, TabEntry,
+    ClientMessage, CostsAccount, CostsBar, CostsCounted, CostsDayRow, CostsFigures, CostsHourSpan,
+    CostsRepoRow, CostsReport, CostsSessionLists, CostsSessionRow, CostsTile, CostsTiles,
+    DaemonMessage, TabEntry,
 };
+use rustling_tulip_native::target::Target;
+use rustling_tulip_native::{Connection, NetEvent};
 use serde_json::json;
 use support::{Fixture, Harness, TestDir, session};
 
@@ -512,4 +517,311 @@ fn without_costs_the_header_keeps_api_equiv(cx: &mut TestAppContext) {
     assert_eq!(figures.cost, "$1.50");
     assert!(drawn(&mut h, "dashboard-figures"));
     assert!(!drawn(&mut h, "dashboard-figure-costs"));
+}
+
+/// The tailnet hosts the All hosts specs connect beside This PC.
+fn remote() -> Target {
+    Target::tailnet("box.tail1234.ts.net", None)
+}
+
+fn cask() -> Target {
+    Target::tailnet("cask.tail1234.ts.net", None)
+}
+
+fn counted(identity: &str) -> CostsCounted {
+    CostsCounted {
+        identity: identity.to_owned(),
+        subscription: true,
+        spans: vec![CostsHourSpan {
+            first: "2026-11-30T10:00:00Z".to_owned(),
+            last: "2026-11-30T12:00:00Z".to_owned(),
+        }],
+    }
+}
+
+/// Each of `remotes` connects listing costs, then the Costs tab `c1`
+/// shows This PC's `report()`; what the remotes were sent is drained.
+fn costs_on_hosts(h: &mut Harness<'_>, remotes: &[Target]) {
+    for target in remotes {
+        h.host(target)
+            .connect_with_features(&[protocol::FEATURE_COSTS]);
+    }
+    costs_shown(h, report());
+    for target in remotes {
+        h.host(target).sent();
+    }
+}
+
+/// The id and skip of each `GetCosts` `target` was sent since the last
+/// read.
+fn remote_costs(h: &mut Harness<'_>, target: &Target) -> Vec<(Option<String>, Vec<CostsCounted>)> {
+    h.host(target)
+        .sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::GetCosts { request_id, skip } => Some((request_id, skip)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The id of the one `GetCosts` `target` was sent since the last read.
+fn one_remote_costs(h: &mut Harness<'_>, target: &Target) -> String {
+    let sent = remote_costs(h, target);
+    assert!(
+        matches!(sent.as_slice(), [(Some(_), _)]),
+        "one GetCosts with an id: {sent:?}"
+    );
+    sent.into_iter().find_map(|(id, _)| id).expect("an id")
+}
+
+fn answer_remote(h: &mut Harness<'_>, target: &Target, id: String, report: Option<CostsReport>) {
+    h.host(target).send(DaemonMessage::Costs {
+        request_id: Some(id),
+        report,
+    });
+}
+
+/// All hosts is switched on and This PC answers its step with `report()`
+/// counting identity `a`.
+fn all_hosts_after_this_pc(h: &mut Harness<'_>) {
+    h.click_on("costs-scope-all");
+    let id = one_costs(h);
+    let mut local = report();
+    local.counted = vec![counted("a")];
+    answer(h, id, Some(local));
+}
+
+fn not_counted(h: &mut Harness<'_>) -> Option<String> {
+    h.root(|root, _| root.costs_not_counted_text())
+}
+
+fn first_tile(h: &mut Harness<'_>) -> Option<String> {
+    h.root(|root, _| root.costs_tile_texts()).into_iter().next()
+}
+
+#[gpui::test]
+fn the_scope_switch_shows_only_with_two_costs_hosts(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_shown(&mut h, report());
+    assert!(!drawn(&mut h, "costs-scope-all"), "This PC alone");
+    h.host(&remote()).connect();
+    assert!(
+        !drawn(&mut h, "costs-scope-all"),
+        "a second host without the feature"
+    );
+    h.host(&remote())
+        .connect_with_features(&[protocol::FEATURE_COSTS]);
+    assert!(drawn(&mut h, "costs-scope-this-pc"));
+    assert!(drawn(&mut h, "costs-scope-all"));
+}
+
+#[gpui::test]
+fn all_hosts_asks_this_pc_then_the_remote_with_its_counted_as_skip(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_on_hosts(&mut h, &[remote()]);
+    h.click_on("costs-scope-all");
+    let id = one_costs(&mut h);
+    assert_eq!(
+        remote_costs(&mut h, &remote()),
+        [],
+        "the remote waits for This PC"
+    );
+    let mut local = report();
+    local.counted = vec![counted("a")];
+    answer(&mut h, id, Some(local));
+    let asked = remote_costs(&mut h, &remote());
+    assert!(
+        matches!(asked.as_slice(), [(Some(_), skip)] if *skip == [counted("a")]),
+        "the remote skips what This PC counted: {asked:?}"
+    );
+}
+
+#[gpui::test]
+fn all_hosts_shows_the_sum_once_both_answer(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_on_hosts(&mut h, &[remote()]);
+    all_hosts_after_this_pc(&mut h);
+    let id = one_remote_costs(&mut h, &remote());
+    assert_eq!(
+        h.root(|root, _| root.costs_body_text()),
+        Some("Loading costs…"),
+        "no sum before the round ends"
+    );
+    answer_remote(&mut h, &remote(), id, Some(report()));
+    assert_eq!(h.root(|root, _| root.costs_body_text()), None);
+    assert_eq!(
+        first_tile(&mut h).as_deref(),
+        Some("Today | $19.00 | share $19.00 | API $57.00 | 50% of the subscriptions' day ($38)")
+    );
+    assert_eq!(not_counted(&mut h), None, "both hosts counted");
+    assert!(drawn(&mut h, "costs-tile-today"));
+}
+
+#[gpui::test]
+fn a_remote_that_drops_mid_round_is_named_went_offline(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_on_hosts(&mut h, &[remote(), cask()]);
+    all_hosts_after_this_pc(&mut h);
+    let to_box = remote_costs(&mut h, &remote());
+    let to_cask = remote_costs(&mut h, &cask());
+    let (dropped, name, other) = if to_box.is_empty() {
+        (cask(), "cask", remote())
+    } else {
+        (remote(), "box", cask())
+    };
+    assert_eq!(
+        to_box.len() + to_cask.len(),
+        1,
+        "one remote is asked at a time: {to_box:?} {to_cask:?}"
+    );
+
+    let mut conn = Connection::for_target(dropped.clone());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    conn.on_welcome(support::PROTOCOL, support::daemon_features(), None);
+    let _ = conn.on_closed("socket closed".to_owned());
+    h.host(&dropped).event(NetEvent::State(conn));
+
+    let id = one_remote_costs(&mut h, &other);
+    answer_remote(&mut h, &other, id, Some(report()));
+    assert_eq!(
+        not_counted(&mut h),
+        Some(format!("Not counted: {name} (went offline)"))
+    );
+    assert!(drawn(&mut h, "costs-not-counted"));
+    assert_eq!(
+        first_tile(&mut h).as_deref(),
+        Some("Today | $19.00 | share $19.00 | API $57.00 | 50% of the subscriptions' day ($38)")
+    );
+}
+
+#[gpui::test]
+fn flipping_back_to_this_pc_sends_nothing_more(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_on_hosts(&mut h, &[remote()]);
+    all_hosts_after_this_pc(&mut h);
+    let id = one_remote_costs(&mut h, &remote());
+    h.click_on("costs-scope-this-pc");
+    answer_remote(&mut h, &remote(), id, Some(report()));
+    h.advance(Duration::from_secs(60));
+    assert_eq!(
+        remote_costs(&mut h, &remote()),
+        [],
+        "the remote is not asked again"
+    );
+    let id = one_costs(&mut h);
+    answer(&mut h, id, Some(report()));
+    assert_eq!(
+        first_tile(&mut h).as_deref(),
+        Some("Today | $9.50 | share $9.50 | API $28.50 | 50% of the subscriptions' day ($19)"),
+        "This PC's figures"
+    );
+    assert_eq!(not_counted(&mut h), None);
+}
+
+#[gpui::test]
+fn a_refresh_during_a_round_starts_no_second_round(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_on_hosts(&mut h, &[remote()]);
+    all_hosts_after_this_pc(&mut h);
+    one_remote_costs(&mut h, &remote());
+    h.advance(Duration::from_secs(60));
+    assert_eq!(costs_sent(&mut h), [], "This PC is not asked mid-round");
+    assert_eq!(remote_costs(&mut h, &remote()), [], "nor the remote again");
+    h.advance(Duration::from_secs(60));
+    assert_eq!(costs_sent(&mut h), []);
+    assert_eq!(
+        not_counted(&mut h),
+        Some("Not counted: box (did not answer)".to_owned()),
+        "the second tick gives up on the remote"
+    );
+    h.advance(Duration::from_secs(60));
+    one_costs(&mut h);
+}
+
+#[gpui::test]
+fn the_dashboard_figure_stays_this_pcs_with_all_hosts_on(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_on_hosts(&mut h, &[remote()]);
+    all_hosts_after_this_pc(&mut h);
+    let id = one_remote_costs(&mut h, &remote());
+    let mut theirs = report();
+    theirs.tiles.today = tile(3.0, Some(19.0));
+    answer_remote(&mut h, &remote(), id, Some(theirs));
+    assert_eq!(
+        first_tile(&mut h).as_deref(),
+        Some("Today | $12.50 | share $12.50 | API $37.50 | 33% of the subscriptions' day ($38)")
+    );
+    assert_eq!(
+        h.root(|root, _| root.dashboard_costs_figure()),
+        Some(("$9.50".to_owned(), "$28.50".to_owned())),
+        "the header keeps This PC's share"
+    );
+    assert!(h.root(|root, _| root.costs_report_known()));
+}
+
+#[gpui::test]
+fn the_scope_switch_hides_while_this_pc_lists_no_costs(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    for target in [remote(), cask()] {
+        h.host(&target)
+            .connect_with_features(&[protocol::FEATURE_COSTS]);
+        h.host(&target).sent();
+    }
+    h.click_on("tab-c1");
+    assert!(
+        !drawn(&mut h, "costs-scope-all"),
+        "two remotes list costs, This PC does not"
+    );
+    h.advance(Duration::from_secs(120));
+    assert_eq!(remote_costs(&mut h, &remote()), []);
+    assert_eq!(remote_costs(&mut h, &cask()), []);
+    assert_eq!(costs_sent(&mut h), [], "This PC is not asked either");
+    assert_eq!(
+        h.root(|root, _| root.costs_body_text()),
+        Some("This host's daemon does not report costs.")
+    );
+}
+
+#[gpui::test]
+fn the_dashboard_alone_sends_no_round(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![costs_tab("c1")]);
+    costs_on_hosts(&mut h, &[remote()]);
+    all_hosts_after_this_pc(&mut h);
+    let id = one_remote_costs(&mut h, &remote());
+    answer_remote(&mut h, &remote(), id, Some(report()));
+
+    h.click_on("tab-d1");
+    h.advance(Duration::from_secs(60));
+    assert_eq!(
+        remote_costs(&mut h, &remote()),
+        [],
+        "the Dashboard alone asks no remote"
+    );
+    let id = one_costs(&mut h);
+    answer(&mut h, id, Some(report()));
+    h.advance(Duration::from_secs(60));
+    assert_eq!(remote_costs(&mut h, &remote()), []);
+    let id = one_costs(&mut h);
+    answer(&mut h, id, Some(report()));
+
+    h.click_on("tab-c1");
+    let id = one_costs(&mut h);
+    assert_eq!(
+        remote_costs(&mut h, &remote()),
+        [],
+        "back on Costs, the round starts at This PC"
+    );
+    answer(&mut h, id, Some(report()));
+    one_remote_costs(&mut h, &remote());
 }

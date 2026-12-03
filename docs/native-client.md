@@ -1497,9 +1497,13 @@ The panel repaints every second while a time on it still reads in seconds, else 
 
 ## Costs
 
-The Costs tab (`TabContent::Costs`; model `costs.rs`, state and tab body `costs_view.rs`, the open flow `costs_tab.rs`) draws the costs report of This PC's daemon (`docs/plans/costs.md`, `docs/wire-protocol.md`). Only This PC is shown; another host's report is not asked for.
+The Costs tab (`TabContent::Costs`; model `costs.rs`, state and tab body `costs_view.rs`, the open flow `costs_tab.rs`) draws the costs report of This PC's daemon, or the sum of every connected host's (`docs/plans/costs.md`, `docs/wire-protocol.md`; the round and the merge are `costs_round.rs`, plain Rust with no GPUI). The header's two-segment switch, `This PC` / `All hosts`, shows only while This PC and at least one other connected host list `costs`, since a round starts at This PC; the choice is kept in memory only and This PC is the default.
 
 **Cadence.** When This PC lists `costs`, the client sends `GetCosts` when the Costs or the Dashboard tab is shown and every 60 s while either is, one request at a time: a reply counts only when it answers the pending request, and `Welcome` clears the held report. The report is kept with the local time it arrived.
+
+**All hosts round.** A round runs only while the Costs tab is the active tab (the Dashboard alone asks This PC only). One round asks This PC first and then each other connected host that lists `costs` in host rank order, one after another. Each later host is sent a `skip` made from the `counted` spans of the replies before it, so a login two hosts bill is counted once. A host that joins during a round is summed in the next one. A host's reset (a duplicate dropped, Forget, an address move) or This PC's reconnect restarts the round and keeps the last sum on screen. A host that has not answered its step by the second 60-second refresh is named as not answering and the round moves on. The Dashboard header's figure stays This PC's whichever side the switch is on.
+
+**The merge.** Tiles, bars and By day add up; By repository merges rows with the same label; By session rows stay apart; "partly counted" holds if any host's does, and counting began at the latest host's start.
 
 **Dashboard header.** With the feature listed and a report held, the header's Today reads "Today $x share · $y API-equiv" (the share first, the rest muted) and is a click target that opens or focuses the Costs tab (`dashboard-figure-costs`, tooltip "Open Costs"); without either it reads "Today $x API-equiv" and is not clickable.
 
@@ -1512,7 +1516,9 @@ The Costs tab (`TabContent::Costs`; model `costs.rs`, state and tab body `costs_
 - By repository (Today, 7 d and 30 d shares, a "{label} 30 d" column with dispatch spend, "—" for zero, the unmatched row muted, an All footer) beside By day (Day, Share, {label}, Total, API, Sessions, the provider column only with dispatch spend; 7 rows, the first "Today"; "Show 30 days" and "Show 7 days" toggle it).
 - By session for Today, 7 d or 30 d, chosen by a segment switch (mouse only, Today by default, not saved), with "Other sessions" last and muted.
 
-**Empty states** (`costs-empty`): "Loading costs…" before any reply, "This host keeps no costs." when the reply holds no report, and "This host's daemon does not report costs." without the feature.
+A line under the tiles in All hosts reads "Not counted: {host} ({reason}), …", the reasons being "no costs" (no `costs` feature), "keeps no costs", "refused" (an `Error` reply), "did not answer" and "went offline"; saved hosts that are not connected are not named.
+
+**Empty states** (`costs-empty`): "Loading costs…" before any reply, "This host keeps no costs." when the reply holds no report, and "This host's daemon does not report costs." without the feature; All hosts with no report from any host reads "No host answered with costs."
 
 Driver selectors: `costs-view`, `costs-header`, `costs-empty`, `costs-partly`, `costs-tile-today`, `costs-tile-week`, `costs-tile-month`, `costs-tile-all`, `costs-chart`, `costs-by-repo`, `costs-by-day`, `costs-by-day-more`, `costs-by-session`, `costs-session-today`, `costs-session-week`, `costs-session-month`.
 

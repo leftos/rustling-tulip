@@ -47,6 +47,7 @@ pub mod contrast;
 mod copied;
 mod copy_text;
 mod costs;
+mod costs_round;
 mod costs_tab;
 mod costs_view;
 mod dashboard;

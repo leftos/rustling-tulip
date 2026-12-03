@@ -166,11 +166,13 @@ impl RootView {
     }
 
     /// Forgets `host`'s costs and, for This PC, the open requests, as the
-    /// connection leaves that daemon; sends nothing.
+    /// connection leaves that daemon; an All hosts round asking `host`
+    /// starts again.
     pub(crate) fn reset_costs_for_target(&mut self, host: &HostKey) {
         if *host == HostKey::Local {
             self.costs_opens.reset();
         }
         self.costs_ui.forget(host);
+        self.costs_host_reset(host);
     }
 }

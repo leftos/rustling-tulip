@@ -26,7 +26,7 @@ pub(crate) const PARTLY_LABEL: &str = "◆ Partly counted";
 /// The chart box's heading.
 pub(crate) const CHART_TITLE: &str = "Daily spend · last 30 days";
 /// The By session row the daemon names for conversations no session names.
-const OTHER_SESSIONS: &str = "Other sessions";
+pub(crate) const OTHER_SESSIONS: &str = "Other sessions";
 /// A zero share's cell.
 pub(crate) const DASH: &str = "—";
 /// The By day rows shown while folded.

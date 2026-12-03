@@ -1,6 +1,7 @@
 //! The Costs tab on the root view: the `GetCosts` requests to This PC
 //! while the Costs or the Dashboard tab shows, their answers kept per host,
-//! and the tab's body. Every text and figure comes from [`crate::costs`];
+//! the All hosts round over every connected host that lists costs (its
+//! logic in [`crate::costs_round`]), and the tab's body. Every text and figure comes from [`crate::costs`];
 //! this module only renders it and forwards the clicks.
 
 use std::collections::HashMap;
@@ -11,9 +12,10 @@ use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, PathBuilder, Pixels, Rgba, Task,
     Window, canvas, div, point, prelude::*, px, relative,
 };
-use protocol::{ClientMessage, CostsReport, DaemonMessage};
+use protocol::{ClientMessage, CostsCounted, CostsReport, DaemonMessage};
 
 use crate::costs::{self, Body, Chart, DayRow, Days, RepoRow, SessionRange, SessionRow, Tile};
+use crate::costs_round::{self, Round, Step, Summed};
 use crate::driver_id::DriverId as _;
 use crate::fonts::{ui_px, ui_weight};
 use crate::sidebar::{Container, ContainerKind};
@@ -43,6 +45,13 @@ const REPO_WIDTH: f32 = 150.0;
 const CAPS_TEXT: f32 = 10.5;
 /// The tables' text, in px.
 const TABLE_TEXT: f32 = 12.0;
+/// The tab body when an All hosts round ended with no report.
+const NO_HOST_TEXT: &str = "No host answered with costs.";
+/// The scope switch's segments: the scope, its label and its selector.
+const SCOPES: [(Scope, &str, &str); 2] = [
+    (Scope::ThisPc, "This PC", "costs-scope-this-pc"),
+    (Scope::All, "All hosts", "costs-scope-all"),
+];
 
 /// The Costs tab's own state: each host's pending request and last answer,
 /// the refresh timer and the tables' switches.
@@ -55,6 +64,37 @@ pub(crate) struct CostsUi {
     all_days: bool,
     /// The By session switch's range; in memory only.
     range: SessionRange,
+    /// Which hosts the tab shows; in memory only.
+    scope: Scope,
+    /// The All hosts round under way.
+    round: Option<Round>,
+    /// The last finished round's sum, kept until the next one finishes.
+    summed: Option<Shown>,
+    /// A host that lists costs joined mid-round: another round starts once
+    /// this one finishes.
+    rerun: bool,
+    /// A round was not wanted at the last arm: once one is again, it starts
+    /// at once rather than at the next refresh.
+    resume: bool,
+}
+
+/// Which hosts the Costs tab shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Scope {
+    /// This PC's report.
+    #[default]
+    ThisPc,
+    /// The sum over every connected host that lists costs.
+    All,
+}
+
+/// A finished round as the tab shows it: the sum, `None` when no host
+/// answered with a report, the local time the round finished and the
+/// not-counted line.
+struct Shown {
+    report: Option<CostsReport>,
+    at: NaiveDateTime,
+    not_counted: Option<String>,
 }
 
 /// One host's costs: the pending `GetCosts` and the last answer.
@@ -113,6 +153,23 @@ impl CostsUi {
         self.hosts.remove(host);
     }
 
+    /// A host that lists costs joined: mid-round it only marks a rerun and
+    /// returns false; with no round under way returns true, as a round may
+    /// start now.
+    fn joined(&mut self) -> bool {
+        if self.round.is_some() {
+            self.rerun = true;
+            return false;
+        }
+        true
+    }
+
+    /// Drops the round under way, keeping the last sum.
+    fn abandon_round(&mut self) {
+        self.round = None;
+        self.rerun = false;
+    }
+
     fn held(&self, host: &HostKey) -> Option<&Held> {
         self.hosts.get(host)?.held.as_ref()
     }
@@ -131,18 +188,31 @@ impl RootView {
         self.costs_supported(&HostKey::Local) && (self.costs_active() || self.dashboard_active())
     }
 
-    /// Asks This PC for the costs when the Costs or the Dashboard tab shows
-    /// and starts asking every minute; a running timer is left alone, and
-    /// the timer stops once neither shows.
+    /// Asks for the costs when the Costs or the Dashboard tab shows (This
+    /// PC, or under All hosts a round) and starts asking every minute; a
+    /// running timer is left alone, and the timer and any round stop once
+    /// neither shows.
     pub(crate) fn arm_costs(&mut self, cx: &mut Context<Self>) {
         if !self.costs_wanted() {
             self.costs_ui.timer = None;
+            self.costs_ui.abandon_round();
             return;
+        }
+        if !self.round_wanted() {
+            self.costs_ui.abandon_round();
+            self.costs_ui.resume = true;
+        } else if self.costs_ui.timer.is_some() && std::mem::take(&mut self.costs_ui.resume) {
+            // Back on the Costs tab with All hosts kept: a round starts now.
+            if self.costs_ui.round.is_none() {
+                self.start_round();
+                cx.notify();
+            }
         }
         if self.costs_ui.timer.is_some() {
             return;
         }
-        self.request_costs();
+        self.costs_ui.resume = false;
+        self.refresh_costs();
         self.schedule_costs(cx);
     }
 
@@ -159,67 +229,276 @@ impl RootView {
     fn tick_costs(&mut self, cx: &mut Context<Self>) {
         if !self.costs_wanted() {
             self.costs_ui.timer = None;
+            self.costs_ui.abandon_round();
             return;
         }
-        self.request_costs();
+        if self.refresh_costs() {
+            cx.notify();
+        }
         self.schedule_costs(cx);
+    }
+
+    /// One refresh: This PC is asked as on its own, or under All hosts the
+    /// round under way is checked for a stall, else a round starts. Returns
+    /// whether a round started or moved.
+    fn refresh_costs(&mut self) -> bool {
+        if !self.round_wanted() {
+            self.costs_ui.abandon_round();
+            self.request_costs();
+            return false;
+        }
+        if self.costs_ui.round.is_none() {
+            self.start_round();
+            return true;
+        }
+        self.feed_round(Round::tick)
     }
 
     /// Sends a `GetCosts` to This PC, unless one is unanswered.
     fn request_costs(&mut self) {
+        self.local_request();
+    }
+
+    /// The id of This PC's pending `GetCosts`, sent now when none is.
+    fn local_request(&mut self) -> String {
         let costs = self.costs_ui.hosts.entry(HostKey::Local).or_default();
-        if costs.pending.is_some() {
-            return;
+        if let Some(id) = &costs.pending {
+            return id.clone();
         }
         let request_id = new_request_id();
         costs.pending = Some(request_id.clone());
         self.send_to(
             &HostKey::Local,
             ClientMessage::GetCosts {
-                request_id: Some(request_id),
+                request_id: Some(request_id.clone()),
                 skip: Vec::new(),
             },
         );
+        request_id
     }
 
-    /// Folds This PC's costs messages in: a `Costs` answering the pending
-    /// request is kept, a refusal of it ends it, and a `Welcome` forgets
-    /// the host's costs and asks again when they are wanted. Another host's
-    /// messages leave it alone.
+    /// Folds a host's costs messages in. This PC's `Costs` answering its
+    /// pending request is kept, a refusal of it ends it, and its `Welcome`
+    /// forgets its costs and asks again when they are wanted. Then each
+    /// `Costs` and refusal is fed to the All hosts round, and another
+    /// host's `Welcome` listing costs starts or marks a round.
     pub(crate) fn on_costs_message(
         &mut self,
         host: &HostKey,
         msg: &DaemonMessage,
         cx: &mut Context<Self>,
     ) {
-        if *host != HostKey::Local {
-            return;
-        }
         match msg {
             DaemonMessage::Costs {
                 request_id: Some(id),
                 report,
-            } => {
-                let at = self.local_now();
-                if self.costs_ui.answered(host, id, report.as_ref(), at) {
-                    cx.notify();
-                }
-            }
+            } => self.on_costs_reply(host, id, report.as_ref(), cx),
             DaemonMessage::Error {
                 message,
                 request_id: Some(id),
                 ..
-            } if self.costs_ui.refused(host, id) => {
-                tracing::warn!("the daemon refused the costs: {message}");
-            }
-            DaemonMessage::Welcome { .. } => {
-                self.costs_ui.forget(host);
-                self.costs_opens.reset();
-                self.costs_ui.timer = None;
-                self.arm_costs(cx);
+            } => self.on_costs_refused(host, id, message, cx),
+            DaemonMessage::Welcome { .. } => self.on_costs_welcome(host, cx),
+            _ => {}
+        }
+    }
+
+    fn on_costs_reply(
+        &mut self,
+        host: &HostKey,
+        id: &str,
+        report: Option<&CostsReport>,
+        cx: &mut Context<Self>,
+    ) {
+        if *host == HostKey::Local {
+            let at = self.local_now();
+            if self.costs_ui.answered(host, id, report, at) {
                 cx.notify();
             }
-            _ => {}
+        }
+        if self.feed_round(|round| round.on_reply(host, id, report.cloned())) {
+            cx.notify();
+        }
+    }
+
+    fn on_costs_refused(
+        &mut self,
+        host: &HostKey,
+        id: &str,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if *host == HostKey::Local && self.costs_ui.refused(host, id) {
+            tracing::warn!("the daemon refused the costs: {message}");
+        }
+        if self.feed_round(|round| round.on_refused(host, id)) {
+            tracing::warn!(?host, "a host refused the costs: {message}");
+            cx.notify();
+        }
+    }
+
+    fn on_costs_welcome(&mut self, host: &HostKey, cx: &mut Context<Self>) {
+        if *host != HostKey::Local {
+            if self.costs_supported(host) && self.costs_ui.joined() && self.round_wanted() {
+                self.start_round();
+                cx.notify();
+            }
+            return;
+        }
+        self.costs_ui.forget(host);
+        self.costs_opens.reset();
+        self.costs_ui.timer = None;
+        self.costs_ui.abandon_round();
+        self.arm_costs(cx);
+        cx.notify();
+    }
+
+    /// Whether the scope switch shows: This PC lists costs and at least
+    /// one other connected host does.
+    fn costs_scope_shown(&self) -> bool {
+        self.costs_supported(&HostKey::Local)
+            && self
+                .connected_hosts()
+                .iter()
+                .any(|host| *host != HostKey::Local && self.costs_supported(host))
+    }
+
+    /// Whether the tab shows the All hosts sum.
+    fn all_hosts_shown(&self) -> bool {
+        self.costs_ui.scope == Scope::All && self.costs_scope_shown()
+    }
+
+    /// Whether an All hosts round is wanted: All hosts is chosen, the
+    /// switch shows and the Costs tab is the active tab. The Dashboard tab
+    /// alone asks only This PC.
+    fn round_wanted(&self) -> bool {
+        self.costs_active() && self.all_hosts_shown()
+    }
+
+    /// Flips the scope switch: This PC drops the round under way, All
+    /// hosts starts one when none is under way.
+    fn set_costs_scope(&mut self, scope: Scope) {
+        if self.costs_ui.scope == scope {
+            return;
+        }
+        self.costs_ui.scope = scope;
+        if scope == Scope::ThisPc {
+            self.costs_ui.abandon_round();
+            return;
+        }
+        if self.round_wanted() && self.costs_ui.round.is_none() {
+            self.start_round();
+        }
+    }
+
+    /// Starts a round over the connected hosts that list costs, This PC
+    /// first, then by host rank; the others are named as having no costs.
+    fn start_round(&mut self) {
+        let (mut order, no_feature): (Vec<HostKey>, Vec<HostKey>) = self
+            .connected_hosts()
+            .into_iter()
+            .partition(|host| self.costs_supported(host));
+        order.sort_by_cached_key(|host| self.rank(host));
+        let (round, step) = Round::start(order, no_feature);
+        self.costs_ui.round = Some(round);
+        self.costs_ui.rerun = false;
+        self.drive_round(step);
+    }
+
+    /// Hands `event` to the round under way and acts on its step; returns
+    /// whether the round moved.
+    fn feed_round(&mut self, event: impl FnOnce(&mut Round) -> Step) -> bool {
+        let Some(round) = self.costs_ui.round.as_mut() else {
+            return false;
+        };
+        let step = event(round);
+        let moved = !matches!(step, Step::Ignored);
+        self.drive_round(step);
+        moved
+    }
+
+    /// Acts on `step` and on each step it leads to.
+    fn drive_round(&mut self, mut step: Step) {
+        loop {
+            step = match step {
+                Step::Ignored => return,
+                Step::Done(summed) => {
+                    self.finish_round(*summed);
+                    return;
+                }
+                Step::Ask { host, skip } => self.ask_round(&host, skip),
+            };
+        }
+    }
+
+    /// Asks `host` for the round: This PC through its own request slot,
+    /// another host leaving out `skip`. A host no longer listing costs is
+    /// never sent to: it went offline.
+    fn ask_round(&mut self, host: &HostKey, skip: Vec<CostsCounted>) -> Step {
+        if !self.costs_supported(host) {
+            return self
+                .costs_ui
+                .round
+                .as_mut()
+                .map_or(Step::Ignored, |round| round.host_closed(host));
+        }
+        let id = if *host == HostKey::Local {
+            self.local_request()
+        } else {
+            let id = new_request_id();
+            self.send_to(
+                host,
+                ClientMessage::GetCosts {
+                    request_id: Some(id.clone()),
+                    skip,
+                },
+            );
+            id
+        };
+        if let Some(round) = self.costs_ui.round.as_mut() {
+            round.asked(host, id);
+        }
+        Step::Ignored
+    }
+
+    /// Keeps a finished round's sum with its not-counted line, then starts
+    /// the round a joining host marked.
+    fn finish_round(&mut self, summed: Summed) {
+        let named: Vec<(String, costs_round::Reason)> = summed
+            .not_counted
+            .iter()
+            .map(|(host, reason)| (self.host_name(host), *reason))
+            .collect();
+        self.costs_ui.summed = Some(Shown {
+            report: summed.report,
+            at: self.local_now(),
+            not_counted: costs_round::not_counted_line(&named),
+        });
+        self.costs_ui.round = None;
+        if std::mem::take(&mut self.costs_ui.rerun) && self.round_wanted() {
+            self.start_round();
+        }
+    }
+
+    /// `host`'s connection closed: the round under way hears it.
+    pub(crate) fn costs_host_closed(&mut self, host: &HostKey) {
+        self.feed_round(|round| round.host_closed(host));
+    }
+
+    /// `host` was reset: a round asking it starts again, keeping the last
+    /// sum.
+    pub(crate) fn costs_host_reset(&mut self, host: &HostKey) {
+        if !self
+            .costs_ui
+            .round
+            .as_ref()
+            .is_some_and(|round| round.host_reset(host))
+        {
+            return;
+        }
+        self.costs_ui.abandon_round();
+        if self.round_wanted() {
+            self.start_round();
         }
     }
 
@@ -253,6 +532,44 @@ impl RootView {
         )
     }
 
+    /// What the tab body shows: This PC's, or under All hosts the last sum.
+    fn shown_body(&self) -> Body<'_> {
+        if !self.all_hosts_shown() {
+            return self.costs_body();
+        }
+        let summed = self.costs_ui.summed.as_ref();
+        costs::body(
+            true,
+            summed.is_some(),
+            summed.and_then(|shown| shown.report.as_ref()),
+        )
+    }
+
+    /// The shown body's one line of text, for every state but a report.
+    fn shown_text(&self) -> Option<&'static str> {
+        let body = self.shown_body();
+        if matches!(body, Body::NotKept) && self.all_hosts_shown() {
+            return Some(NO_HOST_TEXT);
+        }
+        body.text()
+    }
+
+    /// The report the tab shows, when it has one.
+    fn shown_report(&self) -> Option<&CostsReport> {
+        if self.all_hosts_shown() {
+            return self.costs_ui.summed.as_ref()?.report.as_ref();
+        }
+        self.local_report()
+    }
+
+    /// When the shown report arrived, or its round finished.
+    fn shown_at(&self) -> Option<NaiveDateTime> {
+        if self.all_hosts_shown() {
+            return self.costs_ui.summed.as_ref().map(|shown| shown.at);
+        }
+        self.costs_ui.held(&HostKey::Local).map(|held| held.at)
+    }
+
     /// The Dashboard header's Today share and API figures, once This PC
     /// reports costs and a report arrived.
     #[must_use]
@@ -261,6 +578,15 @@ impl RootView {
             return None;
         }
         self.local_report().map(costs::header_today)
+    }
+
+    /// The not-counted line under the tiles while All hosts shows.
+    #[must_use]
+    pub fn costs_not_counted_text(&self) -> Option<String> {
+        if !self.all_hosts_shown() {
+            return None;
+        }
+        self.costs_ui.summed.as_ref()?.not_counted.clone()
     }
 
     /// Whether a report from This PC is held.
@@ -272,14 +598,14 @@ impl RootView {
     /// The tab body's one line of text, for every state but a report.
     #[must_use]
     pub fn costs_body_text(&self) -> Option<&'static str> {
-        self.costs_body().text()
+        self.shown_text()
     }
 
     /// Each tile's texts: label, figure, share, the dispatched runs' spend
     /// when shown, API and foot, joined by ` | `.
     #[must_use]
     pub fn costs_tile_texts(&self) -> Vec<String> {
-        let Some(report) = self.local_report() else {
+        let Some(report) = self.shown_report() else {
             return Vec::new();
         };
         costs::tiles(report, &self.costs_days(report))
@@ -302,7 +628,7 @@ impl RootView {
     /// The By repository figure columns' headings.
     #[must_use]
     pub fn costs_repo_heads(&self) -> Vec<String> {
-        self.local_report()
+        self.shown_report()
             .map(costs::repo_heads)
             .unwrap_or_default()
     }
@@ -310,7 +636,7 @@ impl RootView {
     /// The By day figure columns' headings.
     #[must_use]
     pub fn costs_day_heads(&self) -> Vec<String> {
-        self.local_report()
+        self.shown_report()
             .map(costs::day_heads)
             .unwrap_or_default()
     }
@@ -318,14 +644,14 @@ impl RootView {
     /// The Partly counted banner's sentence, while it shows.
     #[must_use]
     pub fn costs_banner_text(&self) -> Option<String> {
-        let report = self.local_report()?;
+        let report = self.shown_report()?;
         costs::banner(report, &self.costs_days(report))
     }
 
     /// The By day rows' labels, as many as shown.
     #[must_use]
     pub fn costs_day_labels(&self) -> Vec<String> {
-        let Some(report) = self.local_report() else {
+        let Some(report) = self.shown_report() else {
             return Vec::new();
         };
         let today = self.costs_days(report).today;
@@ -338,7 +664,7 @@ impl RootView {
     /// The By session rows' labels for the switch's range.
     #[must_use]
     pub fn costs_session_labels(&self) -> Vec<String> {
-        let Some(report) = self.local_report() else {
+        let Some(report) = self.shown_report() else {
             return Vec::new();
         };
         costs::session_rows(report, self.costs_ui.range)
@@ -371,11 +697,12 @@ impl RootView {
             .text_size(ui_px(cx, UI_TEXT_SIZE))
             .text_color(gpui::rgb(t.text))
             .driver_id(|| "costs-view".to_owned());
-        let held = self.costs_ui.held(&HostKey::Local);
-        let (Body::Report(report), Some(held)) = (self.costs_body(), held) else {
-            let text = self.costs_body().text().unwrap_or_default();
+        let switch = self.scope_switch(&t, cx);
+        let (Body::Report(report), Some(at)) = (self.shown_body(), self.shown_at()) else {
+            let text = self.shown_text().unwrap_or_default();
+            let not_counted = self.not_counted_view(&t, cx).map(|line| line.px(px(18.0)));
             return frame
-                .child(header_bar(None, None, &t, cx))
+                .child(header_bar(None, None, switch, &t, cx))
                 .child(
                     div()
                         .p(px(18.0))
@@ -383,12 +710,14 @@ impl RootView {
                         .driver_id(|| "costs-empty".to_owned())
                         .child(text),
                 )
+                .children(not_counted)
                 .into_any_element();
         };
         let days = self.costs_days(report);
         let header = header_bar(
             Some(costs::meta(report, &days)),
-            Some(costs::updated(held.at)),
+            Some(costs::updated(at)),
+            switch,
             &t,
             cx,
         );
@@ -413,6 +742,7 @@ impl RootView {
             .map(|tile| tile_view(tile, &t, cx))
             .collect();
         let banner = costs::banner(report, days).map(|text| banner_view(text, &t, cx));
+        let not_counted = self.not_counted_view(&t, cx);
         let chart = chart_box(costs::chart(report), &t, cx);
         let repos = self.repo_box(report, &t, cx);
         let by_day = self.day_box(report, days, &t, cx);
@@ -424,6 +754,7 @@ impl RootView {
             .p(px(18.0))
             .children(banner)
             .child(div().flex().gap(px(10.0)).children(tiles))
+            .children(not_counted)
             .child(chart)
             .child(
                 div()
@@ -537,54 +868,102 @@ impl RootView {
     /// The By session `Today | 7 d | 30 d` switch, in the look of the
     /// Dashboard's view toggle; mouse only.
     fn range_switch(&self, t: &UiTheme, cx: &mut Context<Self>) -> Div {
-        let current = self.costs_ui.range;
-        let t = *t;
-        let segments: Vec<_> = costs::SESSION_RANGES
-            .iter()
-            .map(|&(range, label, selector)| {
-                let active = range == current;
-                div()
-                    .id(selector)
-                    .driver_id(move || selector.to_owned())
-                    .flex()
-                    .items_center()
-                    .h(ui_px(cx, 22.0))
-                    .px(px(9.0))
-                    .rounded(px(4.0))
-                    .text_size(ui_px(cx, 11.5))
-                    .cursor_pointer()
-                    .when(active, |segment| {
-                        segment
-                            .bg(gpui::rgb(t.hover))
-                            .font_weight(ui_weight(cx, FontWeight::MEDIUM))
-                            .text_color(gpui::rgb(t.text))
-                    })
-                    .when(!active, |segment| {
-                        segment
-                            .text_color(gpui::rgb(t.text_2))
-                            .hover(move |style| style.text_color(gpui::rgb(t.text)))
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.costs_ui.range = range;
-                        cx.notify();
-                    }))
-            })
-            .collect();
-        div()
-            .flex()
-            .flex_none()
-            .p(px(2.0))
-            .rounded(px(6.0))
-            .bg(gpui::rgb(t.raised))
-            .children(segments)
+        segmented(
+            &costs::SESSION_RANGES,
+            self.costs_ui.range,
+            |this, range| this.costs_ui.range = range,
+            t,
+            cx,
+        )
+    }
+
+    /// The `This PC | All hosts` switch, drawn as the By session switch is,
+    /// while two or more connected hosts list costs.
+    fn scope_switch(&self, t: &UiTheme, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.costs_scope_shown() {
+            return None;
+        }
+        Some(segmented(
+            &SCOPES,
+            self.costs_ui.scope,
+            Self::set_costs_scope,
+            t,
+            cx,
+        ))
+    }
+
+    /// The not-counted line under the tiles while All hosts shows, in the
+    /// tiles' foot text.
+    fn not_counted_view(&self, t: &UiTheme, cx: &mut Context<Self>) -> Option<Div> {
+        let line = self.costs_not_counted_text()?;
+        Some(
+            div()
+                .text_size(ui_px(cx, 11.5))
+                .text_color(gpui::rgb(t.text_2))
+                .driver_id(|| "costs-not-counted".to_owned())
+                .child(line),
+        )
     }
 }
 
-/// The header: the title, the meta line and when the report arrived.
+/// A switch of `options` (each a value, its label and its selector) with
+/// `current` lit, in the look of the Dashboard's view toggle; a click hands
+/// the segment's value to `pick`. Mouse only.
+fn segmented<T: Copy + PartialEq + 'static>(
+    options: &[(T, &'static str, &'static str)],
+    current: T,
+    pick: fn(&mut RootView, T),
+    t: &UiTheme,
+    cx: &mut Context<RootView>,
+) -> Div {
+    let t = *t;
+    let segments: Vec<_> = options
+        .iter()
+        .map(|&(value, label, selector)| {
+            let active = value == current;
+            div()
+                .id(selector)
+                .driver_id(move || selector.to_owned())
+                .flex()
+                .items_center()
+                .h(ui_px(cx, 22.0))
+                .px(px(9.0))
+                .rounded(px(4.0))
+                .text_size(ui_px(cx, 11.5))
+                .cursor_pointer()
+                .when(active, |segment| {
+                    segment
+                        .bg(gpui::rgb(t.hover))
+                        .font_weight(ui_weight(cx, FontWeight::MEDIUM))
+                        .text_color(gpui::rgb(t.text))
+                })
+                .when(!active, |segment| {
+                    segment
+                        .text_color(gpui::rgb(t.text_2))
+                        .hover(move |style| style.text_color(gpui::rgb(t.text)))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    pick(this, value);
+                    cx.notify();
+                }))
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_none()
+        .p(px(2.0))
+        .rounded(px(6.0))
+        .bg(gpui::rgb(t.raised))
+        .children(segments)
+}
+
+/// The header: the title, the meta line, the scope switch when it shows
+/// and when the report arrived.
 fn header_bar(
     meta: Option<String>,
     updated: Option<String>,
+    switch: Option<Div>,
     t: &UiTheme,
     cx: &mut Context<RootView>,
 ) -> Div {
@@ -616,6 +995,7 @@ fn header_bar(
                 .text_color(gpui::rgb(t.text_2))
                 .children(meta),
         )
+        .children(switch)
         .children(updated.map(|updated| {
             div()
                 .flex_none()
@@ -1034,4 +1414,29 @@ fn session_line(row: SessionRow, t: &UiTheme) -> Div {
         )
         .child(figure_cell(row.share, base))
         .child(figure_cell(row.api, t.faint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_joining_host_only_marks_a_rerun() {
+        let mut ui = CostsUi::default();
+        assert!(ui.joined(), "with no round under way one may start now");
+        assert!(!ui.rerun);
+        let (round, _) = Round::start(
+            vec![HostKey::Local, HostKey::Remote("b".to_owned())],
+            Vec::new(),
+        );
+        ui.round = Some(round);
+        assert!(!ui.joined(), "mid-round no round starts");
+        assert!(ui.rerun, "the next round is marked");
+        assert!(
+            ui.round
+                .as_ref()
+                .is_some_and(|round| !round.host_reset(&HostKey::Remote("c".to_owned()))),
+            "the round's hosts stay as they were"
+        );
+    }
 }

@@ -6,7 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Added
 
-- A Costs tab shows each repo's, day's and session's share of your subscriptions and DeepSeek dispatch spend, opened from the Dashboard header's Today figure.
+- A Costs tab, opened from the Dashboard's Today figure, splits your subscriptions and DeepSeek spend by repo, day and session, for this PC or all hosts.
 - The Dashboard's need-you band shows when your accounts run dry, and every need-you count adds one while all accounts are blocked.
 
 ### Fixed

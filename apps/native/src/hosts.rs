@@ -344,6 +344,7 @@ impl RootView {
         self.lists_since_welcome.remove(host);
         self.drop_host_toasts(host, cx);
         self.perf.clear(&session_view_key(host));
+        self.costs_host_closed(host);
         // This PC's next tab list is its next connection's: until then its
         // layout is the old one's.
         if *host == HostKey::Local {
