@@ -306,6 +306,7 @@ mod tests {
             repo_name: "repo".to_owned(),
             branch: "main".to_owned(),
             worktree_path: folder.display().to_string(),
+            start_sha: None,
         }];
         hub.sessions.insert(record);
         (hub, scratch, folder)

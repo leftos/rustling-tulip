@@ -436,7 +436,11 @@ async fn session_detail(
         (record.members.clone(), record.started_at, lines)
     };
     let prompt = hub.dashboard.prompt(&session_id);
-    let mut work = hub.dashboard.recent_work(&members, started_at).await;
+    let bases = member_bases(hub, &members).await;
+    let mut work = hub
+        .dashboard
+        .recent_work(&members, &bases, started_at)
+        .await;
     work.issues_done = hub.dashboard.issues_done(&session_id, started_at);
     let worktrees = members
         .into_iter()
@@ -451,6 +455,27 @@ async fn session_detail(
         worktrees,
         request_id,
     }
+}
+
+/// The ref each of `members`' repos cuts new worktrees from, resolved as a
+/// spawn resolves it for a create; `None` for a member that kept no start
+/// commit or whose repo is no longer registered.
+async fn member_bases(hub: &Hub, members: &[protocol::SessionMember]) -> Vec<Option<String>> {
+    let repos = hub.state.with_persisted(|s| s.repos.clone());
+    let mut bases = Vec::with_capacity(members.len());
+    for member in members {
+        let repo = repos
+            .iter()
+            .find(|repo| repo.id == member.repo_id)
+            .filter(|_| member.start_sha.is_some());
+        bases.push(match repo {
+            Some(repo) => {
+                Some(crate::spawn_plan::resolve_base_for_create(&hub.state, repo, None).await)
+            }
+            None => None,
+        });
+    }
+    bases
 }
 
 #[cfg(test)]
@@ -769,6 +794,7 @@ mod tests {
             repo_name: "repo".to_owned(),
             branch: branch.to_owned(),
             worktree_path: worktree.to_owned(),
+            start_sha: None,
         }];
         record
     }

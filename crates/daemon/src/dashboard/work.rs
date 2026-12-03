@@ -45,12 +45,15 @@ pub(crate) struct WorkCache {
     entries: Mutex<HashMap<Key, Cached>>,
 }
 
-/// What one worktree's read is cached under: the worktree and the session's
-/// start, so a session restarted at the same path reads afresh.
+/// What one worktree's read is cached under: the worktree, the session's
+/// start, the commit its member's work began at and the base its repo cuts
+/// worktrees from, so a session restarted at the same path reads afresh.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     worktree: PathBuf,
     started_at: DateTime<Utc>,
+    start_sha: Option<String>,
+    base: Option<String>,
 }
 
 /// One cached read and when it was made.
@@ -113,11 +116,13 @@ pub(crate) async fn recent_work(
     cache: &WorkCache,
     prs: &pr::PrCache,
     members: &[SessionMember],
+    bases: &[Option<String>],
     started_at: DateTime<Utc>,
 ) -> RecentWork {
     let mut reads = Vec::with_capacity(members.len());
-    for member in members {
-        reads.push(worktree_read(cache, &member.worktree_path, started_at).await);
+    for (at, member) in members.iter().enumerate() {
+        let base = bases.get(at).cloned().flatten();
+        reads.push(worktree_read(cache, member, base, started_at).await);
     }
     let (kept, files_total) = merged(members, &reads);
     RecentWork {
@@ -133,17 +138,24 @@ pub(crate) async fn recent_work(
 /// One member's read, from the cache when it is fresh.
 async fn worktree_read(
     cache: &WorkCache,
-    path: &str,
+    member: &SessionMember,
+    base: Option<String>,
     started_at: DateTime<Utc>,
 ) -> Arc<WorktreeRead> {
     let key = Key {
-        worktree: PathBuf::from(path),
+        worktree: PathBuf::from(&member.worktree_path),
         started_at,
+        start_sha: member.start_sha.clone(),
+        base,
     };
     if let Some(read) = cache.get(&key) {
         return read;
     }
-    let read = Arc::new(read_worktree(&key.worktree, started_at).await);
+    let start = MemberStart {
+        sha: key.start_sha.as_deref(),
+        base: key.base.as_deref(),
+    };
+    let read = Arc::new(read_worktree(&key.worktree, start, started_at).await);
     cache.insert(key, Arc::clone(&read));
     read
 }
@@ -151,7 +163,19 @@ async fn worktree_read(
 /// Read one worktree, after checking the path is one: a missing path is
 /// logged, and an existing folder that is not a repository says nothing. A
 /// read that fails is logged and marked failed.
-async fn read_worktree(path: &Path, started_at: DateTime<Utc>) -> WorktreeRead {
+/// What a member recorded about where its work began: the commit, when it
+/// kept one, and the ref its repo cuts new worktrees from, when known.
+#[derive(Clone, Copy)]
+struct MemberStart<'a> {
+    sha: Option<&'a str>,
+    base: Option<&'a str>,
+}
+
+async fn read_worktree(
+    path: &Path,
+    start: MemberStart<'_>,
+    started_at: DateTime<Utc>,
+) -> WorktreeRead {
     if !path.exists() {
         warn!(
             worktree = %path.display(),
@@ -162,7 +186,7 @@ async fn read_worktree(path: &Path, started_at: DateTime<Utc>) -> WorktreeRead {
     if !path.join(".git").exists() {
         return WorktreeRead::default();
     }
-    match read_worktree_inner(path, started_at).await {
+    match read_worktree_inner(path, start, started_at).await {
         Ok(read) => read,
         Err(err) => {
             warn!(
@@ -180,14 +204,19 @@ async fn read_worktree(path: &Path, started_at: DateTime<Utc>) -> WorktreeRead {
 
 async fn read_worktree_inner(
     path: &Path,
+    member_start: MemberStart<'_>,
     started_at: DateTime<Utc>,
 ) -> anyhow::Result<WorktreeRead> {
-    let commits = git_inspect::commits_since(path, started_at).await?;
+    let start = work_start(path, member_start, started_at).await?;
+    let commits = match &start {
+        WorkStart::Commit(sha) => git_inspect::commits_from(path, sha).await?,
+        WorkStart::Time(at) => git_inspect::commits_since(path, *at).await?,
+    };
     let (index, worktree) = git_inspect::worktree_status(path).await?;
     let pending = pending_files(index, worktree);
     let numstat = git_inspect::numstat_against_head(path).await?;
     let files = member_files(&pending, &numstat);
-    let landed = landed_totals(path, started_at, &commits, &files).await?;
+    let landed = landed_totals(path, &start, &commits, &files).await?;
     Ok(WorktreeRead {
         failed: false,
         commits,
@@ -196,21 +225,86 @@ async fn read_worktree_inner(
     })
 }
 
-/// What the worktree landed: only a clean tree with commits has any, and the
-/// totals start at the oldest commit since the start.
+/// Where one worktree's recent work begins.
+enum WorkStart {
+    /// After this commit: the member's own commits since it.
+    Commit(String),
+    /// At the session's start time: the commits made since then.
+    Time(DateTime<Utc>),
+}
+
+/// Where `path`'s work begins: the fork point with the member's base while
+/// the work since its start commit sits unlanded on top of it (see
+/// [`unlanded_fork_point`]), else the start commit while `HEAD` still
+/// descends from it, else the fork point of that commit and `HEAD` (a rebase
+/// or a reset rewrote it), else the session's start time, which is also the
+/// rule for a member that kept no start commit.
+async fn work_start(
+    path: &Path,
+    start: MemberStart<'_>,
+    started_at: DateTime<Utc>,
+) -> anyhow::Result<WorkStart> {
+    let Some(sha) = start.sha else {
+        return Ok(WorkStart::Time(started_at));
+    };
+    if let Some(fork) = unlanded_fork_point(path, sha, start.base).await? {
+        return Ok(WorkStart::Commit(fork));
+    }
+    if git_inspect::is_ancestor(path, sha, "HEAD").await? {
+        return Ok(WorkStart::Commit(sha.to_owned()));
+    }
+    if let Some(fork) = git_inspect::merge_base(path, sha, "HEAD").await? {
+        return Ok(WorkStart::Commit(fork));
+    }
+    warn!(
+        worktree = %path.display(),
+        start_sha = sha,
+        "dashboard: a session's start commit is gone; its work counts from its start time"
+    );
+    Ok(WorkStart::Time(started_at))
+}
+
+/// The fork point of `HEAD` and `base`, when the start commit `sha` is at or
+/// behind it and `HEAD` has not landed on `base`: after a rebase onto the
+/// base or a pull of it, the base's own commits then sit behind the start and
+/// are not counted. `None` with no base, no fork point, or otherwise.
+async fn unlanded_fork_point(
+    path: &Path,
+    sha: &str,
+    base: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let Some(fork) = git_inspect::merge_base(path, "HEAD", base).await? else {
+        return Ok(None);
+    };
+    let advances = git_inspect::is_ancestor(path, sha, &fork).await?
+        && !git_inspect::is_ancestor(path, "HEAD", base).await?;
+    Ok(advances.then_some(fork))
+}
+
+/// What the worktree landed: only a clean tree with commits has any. From a
+/// start commit the totals are its own commits'; from a start time they start
+/// at the oldest commit since then.
 async fn landed_totals(
     path: &Path,
-    started_at: DateTime<Utc>,
+    start: &WorkStart,
     commits: &[WorkCommit],
     files: &[MemberFile],
 ) -> anyhow::Result<Option<WorkTotals>> {
     if !files.is_empty() || commits.is_empty() {
         return Ok(None);
     }
-    let Some(oldest) = git_inspect::oldest_commit_since(path, started_at).await? else {
-        return Ok(None);
-    };
-    Ok(Some(git_inspect::totals_since(path, &oldest).await?))
+    match start {
+        WorkStart::Commit(sha) => Ok(Some(git_inspect::totals_from(path, sha).await?)),
+        WorkStart::Time(at) => {
+            let Some(oldest) = git_inspect::oldest_commit_since(path, *at).await? else {
+                return Ok(None);
+            };
+            Ok(Some(git_inspect::totals_since(path, &oldest).await?))
+        }
+    }
 }
 
 /// One uncommitted file before its line counts are known.
@@ -396,7 +490,7 @@ fn landed(reads: &[Arc<WorktreeRead>]) -> Option<WorkTotals> {
 mod tests {
     use super::*;
     use crate::file_fetch::test_support::TestDir;
-    use crate::git_inspect::test_support::{commit_file, commit_file_at, git, init_repo};
+    use crate::git_inspect::test_support::{commit_file, commit_file_at, git, head_sha, init_repo};
 
     /// A member reading `path`, named `name`.
     fn member(path: &Path, name: &str) -> SessionMember {
@@ -405,6 +499,7 @@ mod tests {
             repo_name: name.to_owned(),
             branch: "main".to_owned(),
             worktree_path: path.to_string_lossy().into_owned(),
+            start_sha: None,
         }
     }
 
@@ -425,9 +520,221 @@ mod tests {
             &WorkCache::default(),
             &no_pull_requests(),
             &[member(path, "repo")],
+            &[],
             started_at,
         )
         .await
+    }
+
+    /// `path`'s work for a single-member session started at `started_at`,
+    /// its member keeping `start_sha` as the commit its work began at.
+    async fn work_from(path: &Path, start_sha: &str, started_at: DateTime<Utc>) -> RecentWork {
+        work_on(path, start_sha, None, started_at).await
+    }
+
+    /// [`work_from`] for a member whose repo cuts new worktrees from `base`.
+    async fn work_on(
+        path: &Path,
+        start_sha: &str,
+        base: Option<&str>,
+        started_at: DateTime<Utc>,
+    ) -> RecentWork {
+        let mut member = member(path, "repo");
+        member.start_sha = Some(start_sha.to_owned());
+        recent_work(
+            &WorkCache::default(),
+            &no_pull_requests(),
+            &[member],
+            &[base.map(str::to_owned)],
+            started_at,
+        )
+        .await
+    }
+
+    /// A repo whose `main` has one commit, with branch `feat` cut from it
+    /// and checked out: the repo and `feat`'s start sha.
+    async fn feature_branch(tag: &str) -> (TestDir, String) {
+        let dir = init_repo(tag).await;
+        let repo = dir.path();
+        commit_file(repo, "base.txt", b"base\n").await;
+        git(repo, &["branch", "-M", "main"]).await;
+        git(repo, &["checkout", "-b", "feat"]).await;
+        let start = head_sha(repo).await;
+        (dir, start)
+    }
+
+    /// Commit `name` on `main`, then go back to `feat`.
+    async fn commit_on_main(repo: &Path, name: &str, body: &[u8]) {
+        git(repo, &["checkout", "main"]).await;
+        commit_file(repo, name, body).await;
+        git(repo, &["checkout", "feat"]).await;
+    }
+
+    #[tokio::test]
+    async fn recent_work_on_a_branch_main_moved_past_counts_its_own_commits() {
+        let (dir, start) = feature_branch("work-main-moved").await;
+        let repo = dir.path();
+        commit_file(repo, "c1.txt", b"one\n").await;
+        commit_on_main(repo, "m1.txt", b"m\n").await;
+
+        let work = work_on(repo, &start, Some("main"), long_ago()).await;
+
+        assert_eq!(subjects(&work.commits), vec!["add c1.txt"]);
+        assert_eq!(
+            work.landed,
+            Some(WorkTotals {
+                files: 1,
+                added: 1,
+                deleted: 0
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn recent_work_after_a_rebase_onto_main_lists_only_own_commits() {
+        let (dir, start) = feature_branch("work-rebased").await;
+        let repo = dir.path();
+        commit_file(repo, "c1.txt", b"one\n").await;
+        commit_on_main(repo, "m1.txt", b"m1\nm1\n").await;
+        commit_on_main(repo, "m2.txt", b"m2\nm2\n").await;
+        git(repo, &["rebase", "main"]).await;
+
+        let work = work_on(repo, &start, Some("main"), long_ago()).await;
+
+        assert_eq!(subjects(&work.commits), vec!["add c1.txt"]);
+        assert_eq!(
+            work.landed,
+            Some(WorkTotals {
+                files: 1,
+                added: 1,
+                deleted: 0
+            }),
+            "main's m1 and m2 are not this session's work"
+        );
+    }
+
+    #[tokio::test]
+    async fn recent_work_after_merging_main_in_lists_and_totals_only_own_commits() {
+        let (dir, start) = feature_branch("work-merged-main").await;
+        let repo = dir.path();
+        commit_file(repo, "c1.txt", b"one\n").await;
+        commit_on_main(repo, "x.txt", b"x1\nx2\nx3\n").await;
+        git(repo, &["merge", "--no-ff", "--no-edit", "main"]).await;
+        commit_file(repo, "c2.txt", b"two\n").await;
+
+        let work = work_on(repo, &start, Some("main"), long_ago()).await;
+
+        assert_eq!(subjects(&work.commits), vec!["add c2.txt", "add c1.txt"]);
+        assert_eq!(
+            work.landed,
+            Some(WorkTotals {
+                files: 2,
+                added: 2,
+                deleted: 0
+            }),
+            "main's x.txt is not this session's work"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_in_place_session_on_the_base_branch_counts_from_its_recorded_start() {
+        let dir = init_repo("work-on-base").await;
+        let repo = dir.path();
+        commit_file(repo, "a.txt", b"a\n").await;
+        git(repo, &["branch", "-M", "main"]).await;
+        let start = head_sha(repo).await;
+        commit_file(repo, "b.txt", b"b\n").await;
+
+        let work = work_on(repo, &start, Some("main"), long_ago()).await;
+
+        assert_eq!(subjects(&work.commits), vec!["add b.txt"]);
+    }
+
+    #[tokio::test]
+    async fn work_already_landed_on_base_counts_from_its_recorded_start() {
+        let (dir, start) = feature_branch("work-landed").await;
+        let repo = dir.path();
+        commit_file(repo, "c1.txt", b"one\n").await;
+        git(repo, &["checkout", "main"]).await;
+        git(repo, &["merge", "--ff-only", "feat"]).await;
+        git(repo, &["checkout", "feat"]).await;
+
+        let work = work_on(repo, &start, Some("main"), long_ago()).await;
+
+        assert_eq!(subjects(&work.commits), vec!["add c1.txt"]);
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_base_counts_from_the_recorded_start() {
+        let (dir, start) = feature_branch("work-no-base").await;
+        let repo = dir.path();
+        commit_file(repo, "c1.txt", b"one\n").await;
+        commit_on_main(repo, "m1.txt", b"m\n").await;
+        git(repo, &["rebase", "main"]).await;
+
+        for base in [None, Some("no-such-branch")] {
+            let work = work_on(repo, &start, base, long_ago()).await;
+            assert_eq!(
+                subjects(&work.commits),
+                vec!["add c1.txt", "add m1.txt"],
+                "no advance with base {base:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recent_work_counts_from_the_start_sha() {
+        let dir = init_repo("work-start-sha").await;
+        let repo = dir.path();
+        commit_file(repo, "before.txt", b"old\nold\n").await;
+        let start = head_sha(repo).await;
+        commit_file(repo, "after.txt", b"new\n").await;
+
+        let work = work_from(repo, &start, long_ago()).await;
+
+        assert_eq!(subjects(&work.commits), vec!["add after.txt"]);
+        assert_eq!(
+            work.landed,
+            Some(WorkTotals {
+                files: 1,
+                added: 1,
+                deleted: 0
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_start_sha_falls_back_to_the_merge_base() {
+        let dir = init_repo("work-rewritten-start").await;
+        let repo = dir.path();
+        commit_file(repo, "base.txt", b"base\n").await;
+        commit_file(repo, "a.txt", b"a\n").await;
+        let start = head_sha(repo).await;
+        std::fs::write(repo.join("a.txt"), "a, rewritten\n").expect("rewrite a.txt");
+        git(repo, &["add", "--", "a.txt"]).await;
+        git(repo, &["commit", "--amend", "-m", "rewrite a.txt"]).await;
+        commit_file(repo, "c.txt", b"c\n").await;
+
+        let work = work_from(repo, &start, long_ago()).await;
+
+        assert_eq!(
+            subjects(&work.commits),
+            vec!["add c.txt", "rewrite a.txt"],
+            "counted from the fork point, base.txt's commit left out"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_without_start_sha_keeps_the_time_rule() {
+        let dir = init_repo("work-no-start-sha").await;
+        let repo = dir.path();
+        commit_file_at(repo, "old.txt", b"old\n", "2026-10-01T10:00:00+00:00").await;
+        commit_file_at(repo, "yes.txt", b"yes\n", "2026-10-03T10:00:00+00:00").await;
+        let started_at = "2026-10-02T00:00:00Z".parse().expect("a valid time");
+
+        let work = work_of(repo, started_at).await;
+
+        assert_eq!(subjects(&work.commits), vec!["add yes.txt"]);
     }
 
     fn paths(files: &[WorkFile]) -> Vec<&str> {
@@ -584,6 +891,7 @@ mod tests {
             &WorkCache::default(),
             &no_pull_requests(),
             &[member(alpha, "alpha"), member(beta, "beta")],
+            &[],
             long_ago(),
         )
         .await;
@@ -612,6 +920,7 @@ mod tests {
             &WorkCache::default(),
             &no_pull_requests(),
             &[member(repo, "repo"), member(broken, "broken")],
+            &[],
             long_ago(),
         )
         .await;
@@ -676,15 +985,15 @@ mod tests {
         let cache = WorkCache::default();
         let prs = no_pull_requests();
         let members = [member(repo, "repo")];
-        let first = recent_work(&cache, &prs, &members, long_ago()).await;
+        let first = recent_work(&cache, &prs, &members, &[], long_ago()).await;
         assert_eq!(subjects(&first.commits), vec!["add a.txt"]);
 
         commit_file_at(repo, "b.txt", b"two\n", "2026-10-02T10:00:00+00:00").await;
-        let cached = recent_work(&cache, &prs, &members, long_ago()).await;
+        let cached = recent_work(&cache, &prs, &members, &[], long_ago()).await;
         assert_eq!(cached, first, "a read inside five seconds is reused");
 
         expire(&cache);
-        let fresh = recent_work(&cache, &prs, &members, long_ago()).await;
+        let fresh = recent_work(&cache, &prs, &members, &[], long_ago()).await;
         assert_eq!(
             subjects(&fresh.commits),
             vec!["add b.txt", "add a.txt"],

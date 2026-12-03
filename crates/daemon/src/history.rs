@@ -902,6 +902,7 @@ fn folder_members(cwd: &str, add_dirs: &[String], repos: &[RepoEntry]) -> Vec<Se
                 repo_name: repo.map(|r| r.name.clone()).unwrap_or_default(),
                 branch: String::new(),
                 worktree_path: path.to_owned(),
+                start_sha: None,
             }
         })
         .collect()
@@ -1057,6 +1058,9 @@ pub struct RecoveryPlan {
     /// `hook_agent`, which its hook plan and resume command take; empty for
     /// every other plan.
     pub hook_options: OptionValues,
+    /// The start commits of the entry's members, which the recovered session
+    /// keeps (see [`start_shas_of`]).
+    pub start_shas: Vec<(String, String)>,
 }
 
 impl RecoveryPlan {
@@ -1145,7 +1149,7 @@ pub fn plan_recovery(
         return Err("a headless session can't be recovered".to_owned());
     }
     let folder = entry_folder(entry).unwrap_or_default();
-    let plan = match &item.how {
+    let mut plan = match &item.how {
         RecoverAs::Unknown => return Err("unsupported recovery kind".to_owned()),
         // A bare shell runs no agent and resumes nothing, so it gets no
         // hooks.
@@ -1155,6 +1159,7 @@ pub fn plan_recovery(
             hook_agent: None,
             resume_conversation: None,
             hook_options: OptionValues::new(),
+            start_shas: Vec::new(),
         },
         RecoverAs::Agent => {
             let spawn = recovered_spawn(entry, item, plugins)?;
@@ -1165,6 +1170,7 @@ pub fn plan_recovery(
                 hook_agent: None,
                 resume_conversation: None,
                 hook_options: OptionValues::new(),
+                start_shas: Vec::new(),
             }
         }
         RecoverAs::RegisterRepoThenAgent { path } => {
@@ -1201,6 +1207,7 @@ pub fn plan_recovery(
                 hook_agent: None,
                 resume_conversation: None,
                 hook_options: OptionValues::new(),
+                start_shas: Vec::new(),
             }
         }
         RecoverAs::ShellResume => {
@@ -1212,10 +1219,30 @@ pub fn plan_recovery(
                 hook_agent: Some(spawn.selection.agent),
                 resume_conversation: Some(conversation.to_owned()),
                 hook_options: spawn.selection.options,
+                start_shas: Vec::new(),
             }
         }
     };
+    plan.start_shas = start_shas_of(&entry.members);
     Ok(plan)
+}
+
+/// The start commit of each of `members` that kept one, keyed by its
+/// worktree path, else its repo id: what a respawn of the same line of work
+/// carries into its spawn.
+pub(crate) fn start_shas_of(members: &[SessionMember]) -> Vec<(String, String)> {
+    members
+        .iter()
+        .filter_map(|member| {
+            let sha = member.start_sha.clone()?;
+            let key = if member.worktree_path.is_empty() {
+                member.repo_id.clone()
+            } else {
+                member.worktree_path.clone()
+            };
+            Some((key, sha))
+        })
+        .collect()
 }
 
 /// The conversation `item` resumes, once `conversation_exists` says
@@ -2220,6 +2247,17 @@ mod tests {
         "options": {"model": "opus"},
         "trusted": true
     }"#;
+
+    /// A history entry written before members kept their start sha loads, its
+    /// members' start sha none.
+    #[test]
+    fn a_history_entry_without_start_sha_loads() {
+        let entry: HistoryEntry =
+            serde_json::from_str(V0_5_1_HISTORY_JSON).expect("the released entry parses");
+        assert_eq!(entry.members.len(), 1);
+        assert_eq!(entry.members[0].worktree_path, r"X:\dev\wt\alpha");
+        assert_eq!(entry.members[0].start_sha, None);
+    }
 
     /// A `history/<id>.json` written by the oldest release users may still run
     /// reads back with every value it set, so the Recover dialog can resume it
@@ -3374,6 +3412,7 @@ mod recovery_tests {
             repo_name: repo_id.to_owned(),
             branch: "main".to_owned(),
             worktree_path: path.to_owned(),
+            start_sha: None,
         }
     }
 

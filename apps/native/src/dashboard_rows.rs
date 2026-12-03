@@ -1834,6 +1834,7 @@ mod tests {
             repo_name: REPO.to_owned(),
             branch: branch.to_owned(),
             worktree_path: String::new(),
+            start_sha: None,
         }
     }
 

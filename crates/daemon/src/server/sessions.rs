@@ -4,7 +4,10 @@ use super::git::{blocked_discard_message, probe_locking_processes, retry_worktre
 use super::recovery::{
     mark_history_recovered, record_end, recovery_conversation_exists, resume_abandoned_for,
 };
-use super::spawn::{is_repo_folder, remove_hook_settings, send_spawn_failure, spawn_session};
+use super::spawn::{
+    SpawnExtras, is_repo_folder, remove_hook_settings, send_spawn_failure,
+    spawn_session_with_extras,
+};
 use super::tabs::close_session_panes;
 use super::{Hub, StateEvent};
 use crate::branch_fate::{FateInput, SessionBase};
@@ -562,9 +565,26 @@ pub(super) async fn duplicate_session(
     };
     let origin = request_origin(connection, request_id.clone());
     let resumed = req.resume_conversation.is_some();
-    match spawn_session(hub, req, origin, busy_excluded).await {
+    let extras = rerun_extras(hub, session_id, same_checkout);
+    match spawn_session_with_extras(hub, req, origin, busy_excluded, extras).await {
         Ok(_) => finish_rerun(hub, session_id, resumed),
         Err(err) => send_spawn_failure(out_tx, &err, request_id.as_deref()),
+    }
+}
+
+/// The extras of a copy of `source_id`: a rerun in the source's own checkout
+/// (a Restart or a Resume) continues its line of work, so it keeps its
+/// members' start commits; a Duplicate starts its own and carries none.
+fn rerun_extras(hub: &Hub, source_id: &str, same_checkout: bool) -> SpawnExtras {
+    let start_shas = hub
+        .sessions
+        .get(source_id)
+        .filter(|_| same_checkout)
+        .map(|rec| crate::history::start_shas_of(&crate::sync::lock(&rec).members))
+        .unwrap_or_default();
+    SpawnExtras {
+        start_shas,
+        ..SpawnExtras::default()
     }
 }
 
@@ -1564,6 +1584,7 @@ mod tests {
             repo_name: id.to_owned(),
             branch: branch.to_owned(),
             worktree_path: path.to_string_lossy().into_owned(),
+            start_sha: None,
         };
         let mut record = idle_record("s1");
         record.kind = SessionKind::Workspace;
@@ -2807,6 +2828,7 @@ mod tests {
             repo_name: "r1".to_owned(),
             branch: "wt/silly-gecko".to_owned(),
             worktree_path: elsewhere.clone(),
+            start_sha: None,
         }];
         source.spawn_config = Some(protocol::SpawnConfig::from_request(&env_spawn(
             target,

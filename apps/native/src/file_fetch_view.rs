@@ -364,6 +364,7 @@ impl RootView {
                 repo_name: repo.repo_name.clone(),
                 branch: String::new(),
                 worktree_path: worktree.clone(),
+                start_sha: None,
             };
             roots.extend(fetch_link::roots(&[member], None, repos));
         }

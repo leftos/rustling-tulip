@@ -1094,6 +1094,7 @@ mod tests {
                 repo_name: format!("repo{i}"),
                 branch: "main".to_string(),
                 worktree_path: (*p).to_string(),
+                start_sha: None,
             })
             .collect()
     }

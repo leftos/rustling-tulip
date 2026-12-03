@@ -10,6 +10,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- The Dashboard drawer's Recent work lists only a session's own commits after it merges, pulls or rebases onto main, and keeps them across a restart.
 - A sidebar tab header holding many sessions keeps every colour slice visible instead of letting the gaps between them fill the stripe.
 - Chat opened late keeps a turn's live replies when a Stop hook or background task keeps the turn going, and drops a finished turn's extra live row.
 - Closing a tab with Stop now says its sessions were closed, and Undo of a closed tab brings a follow pane back in the Log view it showed.

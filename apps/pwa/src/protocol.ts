@@ -850,6 +850,12 @@ export interface SessionMember {
   repo_name: string;
   branch: string;
   worktree_path: string;
+  /**
+   * The commit HEAD pointed at in this member's tree when the session's line
+   * of work began; None for a folder outside git, an unborn HEAD, or a member
+   * recorded before the start was kept.
+   */
+  start_sha?: string | null;
 }
 
 export interface SessionMetrics {

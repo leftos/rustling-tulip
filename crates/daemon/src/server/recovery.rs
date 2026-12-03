@@ -395,19 +395,21 @@ fn lineage_of(old: &SessionRecord) -> Vec<String> {
     lineage
 }
 
-/// The extras of a spawn replacing `id`: its lineage while it is an abandoned
-/// session, and none otherwise, since nothing else is replaced in place.
+/// The extras of a spawn replacing `id`: its lineage and its members' start
+/// commits while it is an abandoned session, and none otherwise, since
+/// nothing else is replaced in place.
 fn replacing_extras(hub: &Hub, id: &str) -> SpawnExtras {
-    let resumed_from = hub.sessions.get(id).map_or_else(Vec::new, |rec| {
+    let (resumed_from, start_shas) = hub.sessions.get(id).map_or_else(Default::default, |rec| {
         let rec = crate::sync::lock(&rec);
         if rec.is_abandoned {
-            lineage_of(&rec)
+            (lineage_of(&rec), history::start_shas_of(&rec.members))
         } else {
-            Vec::new()
+            Default::default()
         }
     });
     SpawnExtras {
         resumed_from,
+        start_shas,
         ..SpawnExtras::default()
     }
 }
@@ -935,6 +937,7 @@ where
         resume_conversation: plan.resume_conversation,
         hook_options: plan.hook_options,
         resumed_from: replacing_extras(hub, &item.history_id).resumed_from,
+        start_shas: plan.start_shas,
     };
     let new_id = spawn(plan.request, busy_excluded, extras)
         .await
@@ -1929,6 +1932,7 @@ mod tests {
             repo_name: String::new(),
             branch: "main".to_owned(),
             worktree_path: folder.to_owned(),
+            start_sha: None,
         }];
         let anthropic = history::entry_from_record(&rec, SessionEnd::TracerLost, Utc::now());
         let mut recorded = anthropic.clone();
@@ -2211,6 +2215,92 @@ mod tests {
         );
     }
 
+    /// The start sha of the session that replaces one whose member, in a git
+    /// repo, started at commit A, after a commit B: replaced from the live
+    /// abandoned record (`via_history` false) or recovered from its history
+    /// entry alone. The stand-in spawn stamps its member as a spawn does.
+    async fn respawned_start_sha(tag: &str, via_history: bool) -> (Option<String>, String) {
+        let (hub, scratch) = spawnless_test_hub(tag);
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("create the repo folder");
+        git_init(&repo);
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "A"]);
+        let start = git_ok(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        let folder = repo.to_string_lossy().into_owned();
+        let member = SessionMember {
+            repo_id: "r1".to_owned(),
+            repo_name: "repo".to_owned(),
+            branch: "main".to_owned(),
+            worktree_path: folder.clone(),
+            start_sha: Some(start.clone()),
+        };
+        if via_history {
+            let mut record = history::test_support::record("lost", SessionMode::PlainShell);
+            record.members = vec![member];
+            let entry = history::entry_from_record(&record, SessionEnd::TracerLost, Utc::now());
+            history::write_if_absent(&hub.dirs, &entry).expect("write history entry");
+        } else {
+            insert_abandoned_claude(&hub, "lost", standalone(&folder), None);
+            hub.sessions.update("lost", |rec| {
+                rec.mode = SessionMode::PlainShell;
+                rec.members = vec![member];
+            });
+        }
+        git_ok(&repo, &["commit", "--allow-empty", "-m", "B"]);
+        let spawn = |_req: SpawnRequest, _busy_excluded: bool, extras: SpawnExtras| {
+            let hub = hub.clone();
+            let folder = folder.clone();
+            async move {
+                let mut fresh = idle_record("fresh");
+                fresh.members = vec![SessionMember {
+                    repo_id: "r1".to_owned(),
+                    repo_name: "repo".to_owned(),
+                    branch: "main".to_owned(),
+                    start_sha: crate::server::spawn::member_start_sha(
+                        &extras.start_shas,
+                        "r1",
+                        Path::new(&folder),
+                    )
+                    .await,
+                    worktree_path: folder,
+                }];
+                hub.sessions.insert(fresh);
+                Ok("fresh".to_owned())
+            }
+        };
+        if via_history {
+            let item = protocol::RecoverItem {
+                history_id: "lost".to_owned(),
+                conversation_id: None,
+                how: protocol::RecoverAs::Shell,
+            };
+            let (out_tx, _out_rx) = mpsc::unbounded_channel();
+            recover_one_with(&hub, &item, &out_tx, spawn)
+                .await
+                .expect("the recovery spawns");
+        } else {
+            resume_abandoned_with(&hub, "lost", spawn)
+                .await
+                .expect("the resume spawns");
+        }
+        (
+            snapshot_of(&hub, "fresh").members[0].start_sha.clone(),
+            start,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_respawn_keeps_the_start_sha() {
+        let (resumed, start) = respawned_start_sha("respawn-start-sha", false).await;
+        assert_eq!(resumed.as_deref(), Some(start.as_str()), "a resume keeps A");
+        let (recovered, start) = respawned_start_sha("recover-start-sha", true).await;
+        assert_eq!(
+            recovered.as_deref(),
+            Some(start.as_str()),
+            "a recovery keeps A"
+        );
+    }
+
     #[test]
     fn a_chain_of_resumes_keeps_the_newest_eight_oldest_first() {
         let mut lineage = Vec::new();
@@ -2355,6 +2445,7 @@ mod tests {
                 repo_name: "r1".to_owned(),
                 branch: branch.to_owned(),
                 worktree_path: folder.to_owned(),
+                start_sha: None,
             }];
         });
     }
@@ -2826,6 +2917,7 @@ mod tests {
                 repo_name: "r1".to_owned(),
                 branch: "wt/x".to_owned(),
                 worktree_path: folder.clone(),
+                start_sha: None,
             }];
         });
         let spawned = Spawned::default();
@@ -3047,6 +3139,7 @@ mod tests {
             repo_name: "r1".to_owned(),
             branch: "main".to_owned(),
             worktree_path: folder.to_owned(),
+            start_sha: None,
         }];
         let (key, value) = row;
         let request = env_spawn(

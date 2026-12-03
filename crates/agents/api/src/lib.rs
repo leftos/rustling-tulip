@@ -2552,6 +2552,7 @@ mod tests {
             repo_name: name.to_string(),
             branch: "main".to_string(),
             worktree_path: path.to_string(),
+            start_sha: None,
         }
     }
 

@@ -3545,6 +3545,7 @@ mod tests {
             repo_name: "r1".to_owned(),
             branch: "main".to_owned(),
             worktree_path: s.repo.to_string_lossy().into_owned(),
+            start_sha: None,
         }];
         s.hub.sessions.insert(record);
     }
@@ -3884,6 +3885,7 @@ mod tests {
                 repo_name: name.to_owned(),
                 branch: "m".to_owned(),
                 worktree_path: member.clone(),
+                start_sha: None,
             });
             expected.extend(
                 [member, repo.to_string_lossy().into_owned(), spare]
@@ -4030,6 +4032,7 @@ mod tests {
                 repo_name: name.to_owned(),
                 branch: "main".to_owned(),
                 worktree_path: repo.to_string_lossy().into_owned(),
+                start_sha: None,
             })
             .to_vec();
         hub.sessions.insert(record);
@@ -4063,6 +4066,7 @@ mod tests {
             repo_name: "r1".to_owned(),
             branch: String::new(),
             worktree_path: plain.to_string_lossy().into_owned(),
+            start_sha: None,
         }];
         hub.sessions.insert(record);
         let (folders, error) = session_folders(&hub, "s1").await;

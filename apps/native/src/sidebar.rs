@@ -5904,6 +5904,7 @@ pub(crate) mod tests {
             repo_name: repo_id.to_owned(),
             branch: "main".to_owned(),
             worktree_path: String::new(),
+            start_sha: None,
         }];
         s
     }
@@ -10225,6 +10226,7 @@ pub(crate) mod tests {
             repo_name: repo.to_owned(),
             branch: branch.to_owned(),
             worktree_path: String::new(),
+            start_sha: None,
         }
     }
 

@@ -7,7 +7,7 @@ use protocol::{
     GitCommit, GitCommitDetail, GitFileChange, GitRemoteUrl, SnapshotUnavailable, WorkCommit,
     WorkTotals,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
@@ -290,6 +290,16 @@ pub async fn worktree_status(
     Ok(parse_porcelain_z(&stdout))
 }
 
+/// The commit `HEAD` names in `repo`; `None` outside git, on an unborn
+/// `HEAD`, or when git could not be run.
+pub(crate) async fn head_sha(repo: &Path) -> Option<String> {
+    run_git_read_quiet(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .await
+        .ok()
+        .flatten()
+        .and_then(|text| first_line(&text))
+}
+
 /// How many commits one read shows.
 const WORK_COMMITS: usize = 20;
 
@@ -332,6 +342,126 @@ pub async fn commits_since(repo: &Path, since: DateTime<Utc>) -> anyhow::Result<
     )
     .await?;
     Ok(stdout.lines().filter_map(parse_work_commit_line).collect())
+}
+
+/// `repo`'s own commits after `start` up to `HEAD`, newest first, at most
+/// [`WORK_COMMITS`]: first-parent and no merges, so a branch merged in (a
+/// pull of main) lists nothing. A repository with no commit yet has none.
+pub async fn commits_from(repo: &Path, start: &str) -> anyhow::Result<Vec<WorkCommit>> {
+    if run_git_read_quiet(repo, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .await?
+        .is_none()
+    {
+        return Ok(Vec::new());
+    }
+    let range = format!("{start}..HEAD");
+    let limit = format!("-n{WORK_COMMITS}");
+    let format_arg = format!("--format={WORK_COMMIT_FORMAT}");
+    let stdout = run_git_read(
+        repo,
+        &[
+            "log",
+            "--first-parent",
+            "--no-merges",
+            limit.as_str(),
+            format_arg.as_str(),
+            range.as_str(),
+        ],
+    )
+    .await?;
+    Ok(stdout.lines().filter_map(parse_work_commit_line).collect())
+}
+
+/// What `repo`'s own commits after `start` added, the same first-parent,
+/// no-merges commits [`commits_from`] lists: their lines summed, and each
+/// file they touched counted once, under the name it ends with however often
+/// it was renamed. A binary file counts its path and no lines.
+pub async fn totals_from(repo: &Path, start: &str) -> anyhow::Result<WorkTotals> {
+    let range = format!("{start}..HEAD");
+    let stdout = run_git_read(
+        repo,
+        &[
+            "log",
+            "--first-parent",
+            "--no-merges",
+            "--numstat",
+            "-z",
+            "-M",
+            "--format=",
+            range.as_str(),
+        ],
+    )
+    .await?;
+    Ok(sum_numstat_log(&stdout))
+}
+
+/// A `log --numstat -z` read, newest commit first, summed: each record is
+/// `added<TAB>deleted<TAB>path`, or for a rename `added<TAB>deleted<TAB>`
+/// followed by its old and new paths, every field NUL-terminated. Each file
+/// counts once, under the last name it was renamed to.
+fn sum_numstat_log(raw: &str) -> WorkTotals {
+    let mut tokens = raw.split('\0').map(|token| token.trim_start_matches('\n'));
+    let mut renamed: HashMap<String, String> = HashMap::new();
+    let mut paths = HashSet::new();
+    let mut added: u32 = 0;
+    let mut deleted: u32 = 0;
+    while let Some(record) = tokens.next() {
+        let mut parts = record.splitn(3, '\t');
+        let (Some(add), Some(del), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        added = added.saturating_add(numstat_count(add));
+        deleted = deleted.saturating_add(numstat_count(del));
+        if let Some(name) = final_name(path, &mut tokens, &mut renamed) {
+            paths.insert(name);
+        }
+    }
+    WorkTotals {
+        files: u32::try_from(paths.len()).unwrap_or(u32::MAX),
+        added,
+        deleted,
+    }
+}
+
+/// The name a numstat record's file ends with: its own `path`, or for a
+/// rename (an empty `path`) the new path the next two fields name, each
+/// followed through the newer renames `renamed` has already seen, which
+/// learns this one. `None` when a rename's paths are missing.
+fn final_name<'a>(
+    path: &str,
+    tokens: &mut impl Iterator<Item = &'a str>,
+    renamed: &mut HashMap<String, String>,
+) -> Option<String> {
+    let follow = |name: &str, renamed: &HashMap<String, String>| {
+        renamed
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_owned())
+    };
+    if !path.is_empty() {
+        return Some(follow(path, renamed));
+    }
+    let from = tokens.next()?;
+    let to = follow(tokens.next()?, renamed);
+    renamed.insert(from.to_owned(), to.clone());
+    Some(to)
+}
+
+/// Whether commit `ancestor` is `of` or one of its ancestors in `repo`;
+/// false too when git does not know either.
+pub async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow::Result<bool> {
+    Ok(
+        run_git_read_quiet(repo, &["merge-base", "--is-ancestor", ancestor, of])
+            .await?
+            .is_some(),
+    )
+}
+
+/// The best common ancestor of commits `a` and `b` in `repo`; `None` when
+/// there is none or git does not know either.
+pub async fn merge_base(repo: &Path, a: &str, b: &str) -> anyhow::Result<Option<String>> {
+    let stdout = run_git_read_quiet(repo, &["merge-base", a, b]).await?;
+    Ok(stdout.and_then(|text| first_line(&text)))
 }
 
 /// One commit of the Dashboard's merged commit read: full sha, commit time,
@@ -908,7 +1038,7 @@ pub(crate) mod test_support {
     reason = "tests assert preconditions with expect; panic messages aid debugging"
 )]
 mod tests {
-    use super::test_support::{commit_file, commit_file_at, head_sha, init_repo};
+    use super::test_support::{commit_file, commit_file_at, git, head_sha, init_repo};
     use super::*;
     use crate::file_fetch::test_support::TestDir;
     use chrono::TimeZone as _;
@@ -1406,6 +1536,81 @@ mod tests {
                 added: 3,
                 deleted: 0
             }
+        );
+    }
+
+    /// A branch that started at S, then made C1, merged main's X (made after
+    /// S) and made C2, which edits C1's file again: the repo and the shas of
+    /// S, C1 and C2.
+    async fn branch_with_main_merged_in(tag: &str) -> (TestDir, [String; 3]) {
+        let dir = init_repo(tag).await;
+        let repo = dir.path();
+        commit_file(repo, "base.txt", b"base\n").await;
+        git(repo, &["branch", "-M", "main"]).await;
+        git(repo, &["checkout", "-b", "feat"]).await;
+        commit_file(repo, "s.txt", b"s\n").await;
+        let start = head_sha(repo).await;
+        git(repo, &["checkout", "main"]).await;
+        commit_file(repo, "x.txt", b"x1\nx2\nx3\n").await;
+        git(repo, &["checkout", "feat"]).await;
+        commit_file(repo, "c1.txt", b"one\ntwo\n").await;
+        let c1 = head_sha(repo).await;
+        git(repo, &["merge", "--no-ff", "--no-edit", "main"]).await;
+        commit_file(repo, "c1.txt", b"one\nTWO\nthree\n").await;
+        let c2 = head_sha(repo).await;
+        (dir, [start, c1, c2])
+    }
+
+    #[tokio::test]
+    async fn commits_from_lists_first_parent_commits_after_start_without_merges() {
+        let (dir, [start, c1, c2]) = branch_with_main_merged_in("commits-from").await;
+
+        let commits = commits_from(dir.path(), &start)
+            .await
+            .expect("commits from");
+
+        let shas: Vec<&str> = commits.iter().map(|commit| commit.sha.as_str()).collect();
+        assert_eq!(shas, vec![c2.as_str(), c1.as_str()], "{commits:?}");
+    }
+
+    #[tokio::test]
+    async fn totals_from_counts_a_renamed_then_edited_file_once() {
+        let dir = init_repo("totals-from-rename").await;
+        let repo = dir.path();
+        commit_file(repo, "base.txt", b"base\n").await;
+        let start = head_sha(repo).await;
+        commit_file(repo, "c1.txt", b"one\ntwo\nthree\nfour\n").await;
+        git(repo, &["mv", "c1.txt", "renamed.txt"]).await;
+        git(repo, &["commit", "-m", "rename c1.txt"]).await;
+        commit_file(repo, "renamed.txt", b"one\nTWO\nthree\nfour\n").await;
+
+        let totals = totals_from(repo, &start).await.expect("totals from");
+
+        assert_eq!(
+            totals,
+            WorkTotals {
+                files: 1,
+                added: 5,
+                deleted: 1
+            },
+            "one file however many names it went by"
+        );
+    }
+
+    #[tokio::test]
+    async fn totals_from_excludes_merged_in_changes() {
+        let (dir, [start, _c1, _c2]) = branch_with_main_merged_in("totals-from").await;
+
+        let totals = totals_from(dir.path(), &start).await.expect("totals from");
+
+        assert_eq!(
+            totals,
+            WorkTotals {
+                files: 1,
+                added: 4,
+                deleted: 1
+            },
+            "c1.txt counted once, main's x.txt not at all"
         );
     }
 }

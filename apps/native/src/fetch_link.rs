@@ -493,6 +493,7 @@ mod tests {
             repo_name: format!("{repo_id}-name"),
             branch: "main".to_owned(),
             worktree_path: worktree_path.to_owned(),
+            start_sha: None,
         }
     }
 

@@ -1078,6 +1078,11 @@ pub struct SessionMember {
     pub repo_name: String,
     pub branch: String,
     pub worktree_path: String,
+    /// The commit HEAD pointed at in this member's tree when the session's line
+    /// of work began; None for a folder outside git, an unborn HEAD, or a member
+    /// recorded before the start was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -20572,5 +20577,31 @@ mod tests {
             }
             other => panic!("unexpected variant: {other:?}"),
         }
+    }
+
+    /// A member as every release before the start sha wrote it.
+    const MEMBER_WITHOUT_START_SHA: &str =
+        r#"{"repo_id":"r1","repo_name":"App","branch":"main","worktree_path":"X:\\wt\\app"}"#;
+
+    #[test]
+    fn session_member_without_start_sha_parses_as_none() {
+        let member: SessionMember =
+            serde_json::from_str(MEMBER_WITHOUT_START_SHA).expect("an older member parses");
+        assert_eq!(member.worktree_path, r"X:\wt\app");
+        assert_eq!(member.start_sha, None);
+    }
+
+    #[test]
+    fn session_member_skips_a_none_start_sha() {
+        let mut member: SessionMember =
+            serde_json::from_str(MEMBER_WITHOUT_START_SHA).expect("an older member parses");
+        let bare = serde_json::to_string(&member).expect("serialize the member");
+        assert!(!bare.contains("start_sha"), "absent when none: {bare}");
+
+        member.start_sha = Some("0123abcd".to_owned());
+        let value = serde_json::to_value(&member).expect("serialize the member");
+        assert_eq!(value["start_sha"], "0123abcd");
+        let back: SessionMember = serde_json::from_value(value).expect("parse it back");
+        assert_eq!(back, member);
     }
 }

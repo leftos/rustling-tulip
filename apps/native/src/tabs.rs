@@ -2265,6 +2265,7 @@ pub(crate) mod tests {
                 repo_name: r.to_owned(),
                 branch: "main".to_owned(),
                 worktree_path: String::new(),
+                start_sha: None,
             })
             .into_iter()
             .collect();

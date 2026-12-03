@@ -111,6 +111,7 @@ fn fixture_with(
         repo_name: "repo".to_owned(),
         branch: "main".to_owned(),
         worktree_path: "C:/work/repo".to_owned(),
+        start_sha: None,
     }];
     sessions.insert(record);
     let script = Script::default();

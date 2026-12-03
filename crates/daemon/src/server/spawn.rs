@@ -889,6 +889,11 @@ pub(crate) struct SpawnExtras {
     /// The abandoned sessions the new session replaces, oldest first (see
     /// [`protocol::SessionSnapshot::resumed_from`]).
     pub(crate) resumed_from: Vec<String>,
+    /// The start commit of each member of the session the new one continues,
+    /// keyed by the member's worktree path, else its repo id (see
+    /// [`crate::history::start_shas_of`]): a respawn of the same line of work
+    /// records these in place of the `HEAD` it finds.
+    pub(crate) start_shas: Vec<(String, String)>,
 }
 
 /// The longest a recovered shell waits for its prompt before typing its
@@ -1094,6 +1099,7 @@ where
                     worktree_reuse,
                     existing_worktree,
                 },
+                &extras.start_shas,
             )
             .await?;
             // A folder that is not a usable git tree ran in place: store it
@@ -1128,6 +1134,7 @@ where
                     pins: &existing_worktrees,
                 },
                 worktree_reuse,
+                &extras.start_shas,
             )
             .await?
         }
@@ -2957,6 +2964,7 @@ async fn spawn_single(
     hub: &Hub,
     repo_id: &str,
     plan: SinglePlan<'_>,
+    start_shas: &[(String, String)],
 ) -> anyhow::Result<(SpawnResolution, bool)> {
     let SinglePlan {
         branch_name,
@@ -2984,22 +2992,7 @@ async fn spawn_single(
                 repo.name
             ));
         }
-        let member = SessionMember {
-            repo_id: repo.id.clone(),
-            repo_name: repo.name.clone(),
-            branch: branch_name.to_string(),
-            worktree_path: repo_path.to_string_lossy().into_owned(),
-        };
-        // A plain folder's spawn names no branch: its label is the repo alone.
-        let label = if branch_name.is_empty() {
-            repo.name.clone()
-        } else {
-            format!("{}: {branch_name}", repo.name)
-        };
-        return Ok((
-            (SessionKind::Single, vec![member], repo_path, label, None),
-            true,
-        ));
+        return Ok(plain_folder_resolution(&repo, branch_name, repo_path));
     }
 
     // Base branch used when the target needs to be *created*. See
@@ -3069,12 +3062,95 @@ async fn spawn_single(
         repo_name: repo.name.clone(),
         branch: member_branch.clone(),
         worktree_path: working_path.to_string_lossy().into_owned(),
+        start_sha: member_start_sha(start_shas, &repo.id, &working_path).await,
     };
     let label = format!("{}: {member_branch}", repo.name);
     Ok((
         (SessionKind::Single, vec![member], working_path, label, None),
         false,
     ))
+}
+
+/// The session members of a workspace spawn's `resolved` members on
+/// `branch_name`, each git member keeping its start commit (see
+/// [`member_start_sha`]).
+async fn workspace_members(
+    resolved: &[ws::ResolvedMember],
+    branch_name: &str,
+    start_shas: &[(String, String)],
+) -> Vec<SessionMember> {
+    let mut members: Vec<SessionMember> = Vec::with_capacity(resolved.len());
+    for member in resolved {
+        // A pinned member runs on whatever its worktree already has checked
+        // out, which need not be the branch the group's directory is named for.
+        // A plain member runs in its own folder, has no branch and no start.
+        let (branch, start_sha) = if !member.git {
+            (String::new(), None)
+        } else if member.pinned {
+            (
+                pinned_branch(&member.working_path, branch_name).await,
+                member_start_sha(start_shas, &member.repo.id, &member.working_path).await,
+            )
+        } else {
+            (
+                branch_name.to_string(),
+                member_start_sha(start_shas, &member.repo.id, &member.working_path).await,
+            )
+        };
+        members.push(SessionMember {
+            repo_id: member.repo.id.clone(),
+            repo_name: member.repo.name.clone(),
+            branch,
+            worktree_path: member.working_path.to_string_lossy().into_owned(),
+            start_sha,
+        });
+    }
+    members
+}
+
+/// A single-repo spawn in `repo_path`, a folder that is not a usable git
+/// tree: it runs in the folder, keeps no start commit, and records the
+/// caller's `branch_name` on its member without creating or checking it out.
+fn plain_folder_resolution(
+    repo: &protocol::RepoEntry,
+    branch_name: &str,
+    repo_path: PathBuf,
+) -> (SpawnResolution, bool) {
+    let member = SessionMember {
+        repo_id: repo.id.clone(),
+        repo_name: repo.name.clone(),
+        branch: branch_name.to_string(),
+        worktree_path: repo_path.to_string_lossy().into_owned(),
+        start_sha: None,
+    };
+    // A plain folder's spawn names no branch: its label is the repo alone.
+    let label = if branch_name.is_empty() {
+        repo.name.clone()
+    } else {
+        format!("{}: {branch_name}", repo.name)
+    };
+    (
+        (SessionKind::Single, vec![member], repo_path, label, None),
+        true,
+    )
+}
+
+/// The start commit a spawn records for the member of repo `repo_id` in
+/// `path`: the one `carried` names for it, when the spawn continues a line of
+/// work that already had one, else the commit `HEAD` names there now.
+pub(crate) async fn member_start_sha(
+    carried: &[(String, String)],
+    repo_id: &str,
+    path: &Path,
+) -> Option<String> {
+    let path_key = crate::paths::normalize_path_key(&path.to_string_lossy());
+    let kept = carried
+        .iter()
+        .find(|(key, _)| key == repo_id || crate::paths::normalize_path_key(key) == path_key);
+    match kept {
+        Some((_, sha)) => Some(sha.clone()),
+        None => crate::git_inspect::head_sha(path).await,
+    }
 }
 
 fn spawn_standalone_shell(cwd: Option<&str>) -> anyhow::Result<SpawnResolution> {
@@ -3147,6 +3223,7 @@ async fn spawn_workspace(
     workspace_id: &str,
     req: ws::ResolveRequest<'_>,
     worktree_reuse: protocol::WorktreeReusePolicy,
+    start_shas: &[(String, String)],
 ) -> anyhow::Result<SpawnResolution> {
     let branch_name = req.branch_name;
     let use_worktree = req.use_worktree;
@@ -3209,25 +3286,7 @@ async fn spawn_workspace(
         .ok_or_else(|| anyhow!("workspace has no members"))?
         .working_path
         .clone();
-    let mut members: Vec<SessionMember> = Vec::with_capacity(resolved.len());
-    for member in &resolved {
-        // A pinned member runs on whatever its worktree already has checked
-        // out, which need not be the branch the group's directory is named for.
-        // A plain member runs in its own folder and has no branch.
-        let branch = if !member.git {
-            String::new()
-        } else if member.pinned {
-            pinned_branch(&member.working_path, branch_name).await
-        } else {
-            branch_name.to_string()
-        };
-        members.push(SessionMember {
-            repo_id: member.repo.id.clone(),
-            repo_name: member.repo.name.clone(),
-            branch,
-            worktree_path: member.working_path.to_string_lossy().into_owned(),
-        });
-    }
+    let members = workspace_members(&resolved, branch_name, start_shas).await;
     // An all-plain workspace spawns with no branch: its label is the name alone.
     let label = if branch_name.is_empty() {
         workspace.name.clone()
@@ -4140,6 +4199,7 @@ mod tests {
                 resume_conversation: Some("abc-123".to_owned()),
                 hook_options: claude_options(),
                 resumed_from: Vec::new(),
+                start_shas: Vec::new(),
             },
         }
     }
@@ -4236,6 +4296,7 @@ mod tests {
             repo_name: String::new(),
             branch: String::new(),
             worktree_path: path.to_owned(),
+            start_sha: None,
         }
     }
 
@@ -4319,6 +4380,7 @@ mod tests {
                 resume_conversation: Some("abc-123".to_owned()),
                 hook_options: with_bypass(recovered_options()),
                 resumed_from: Vec::new(),
+                start_shas: Vec::new(),
             },
             ..note_spawn_args()
         }
@@ -7806,6 +7868,7 @@ mod tests {
                     worktree_reuse: protocol::WorktreeReusePolicy::Reuse,
                     existing_worktree: None,
                 },
+                &[],
             )
             .await
             .expect_err("the spawn is refused");
@@ -7893,6 +7956,75 @@ mod tests {
             assert!(foreign.join("keep.txt").is_file());
         }
 
+        /// A worktree spawn records the commit its tree started at on its member,
+        /// and the record and sidecar built from that member carry it.
+        #[tokio::test]
+        async fn a_single_spawn_records_heads_start_sha() {
+            let (hub, scratch) = test_hub("single-start-sha");
+            let repo = scratch.path().join("app");
+            seed_repo(&repo);
+            hub.state
+                .mutate(|s| s.repos.push(repo_entry("r1", "App", &repo)))
+                .expect("register repo");
+            let head = crate::server::test_support::git_ok(&repo, &["rev-parse", "HEAD"])
+                .trim()
+                .to_owned();
+
+            let ((_kind, members, cwd, _label, _ws), _in_place) = spawn_single(
+                &hub,
+                "r1",
+                SinglePlan {
+                    branch_name: "feat",
+                    base_branch: None,
+                    use_worktree: true,
+                    checkout_strategy: None,
+                    worktree_reuse: protocol::WorktreeReusePolicy::Reuse,
+                    existing_worktree: None,
+                },
+                &[],
+            )
+            .await
+            .expect("the worktree spawns");
+
+            assert_eq!(members[0].start_sha.as_deref(), Some(head.as_str()));
+            let record = interactive_record(
+                NewInteractive {
+                    session_id: "fresh".to_owned(),
+                    label: "fresh".to_owned(),
+                    kind: SessionKind::Single,
+                    members,
+                    workspace_id: None,
+                    agent: agent_registry::default_agent(),
+                    program_name: claude_backend().descriptor().tag.clone(),
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    stored_config: standalone_config(SessionMode::Interactive),
+                    last_prompt: None,
+                    conversation_id: None,
+                    started_at: Utc::now(),
+                    busy_excluded: false,
+                    shell_label: None,
+                    resumed_from: Vec::new(),
+                },
+                None,
+            );
+            assert_eq!(
+                record.snapshot().members[0].start_sha.as_deref(),
+                Some(head.as_str()),
+                "the record carries it"
+            );
+            let tracer = TracerSidecar {
+                pid: 7,
+                pipe: r"\\.\pipe\rt-tracer-fresh".to_owned(),
+                exe_path: "rt-tracer.exe".to_owned(),
+            };
+            let meta = interactive_meta(&record, 42, tracer).expect("sidecar meta");
+            assert_eq!(
+                meta.members[0].start_sha.as_deref(),
+                Some(head.as_str()),
+                "and so does its sidecar"
+            );
+        }
+
         /// The request a client sends for a plain folder: no worktree, no
         /// branch.
         fn plain_plan() -> SinglePlan<'static> {
@@ -7916,7 +8048,7 @@ mod tests {
                 .expect("register the folder");
 
             let ((kind, members, cwd, label, workspace), in_place) =
-                spawn_single(&hub, "r1", plain_plan())
+                spawn_single(&hub, "r1", plain_plan(), &[])
                     .await
                     .expect("a plain folder spawns without a branch");
 
@@ -7962,6 +8094,7 @@ mod tests {
                     pins: &[],
                 },
                 protocol::WorktreeReusePolicy::Reuse,
+                &[],
             )
             .await
             .expect("a mixed workspace spawns");
@@ -8049,6 +8182,7 @@ mod tests {
                     pins: &[],
                 },
                 protocol::WorktreeReusePolicy::Reuse,
+                &[],
             )
             .await
             .expect("an all-plain workspace spawns in place");
@@ -8077,6 +8211,7 @@ mod tests {
                 repo_name: id.to_owned(),
                 branch: branch.to_owned(),
                 worktree_path: path.to_string_lossy().into_owned(),
+                start_sha: None,
             };
             let mut record = idle_record("s1");
             record.members = vec![
@@ -8148,6 +8283,7 @@ mod tests {
             repo_name: repo_id.to_string(),
             branch: "feat".to_string(),
             worktree_path: worktree_path.to_string(),
+            start_sha: None,
         }
     }
 

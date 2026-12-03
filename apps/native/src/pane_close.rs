@@ -218,6 +218,7 @@ mod tests {
                 repo_name: (*repo).to_owned(),
                 branch: "wt/x".to_owned(),
                 worktree_path: String::new(),
+                start_sha: None,
             })
             .collect();
         PaneClose::new(&HostKey::Local, "t1", "p1", &s, "work".to_owned())

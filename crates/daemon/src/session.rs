@@ -4363,6 +4363,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sidecar_sync_keeps_start_sha() {
+        use crate::history::test_support::{record, scratch_dirs, write_meta_for};
+        let dirs = scratch_dirs("sidecar-start-sha");
+        write_meta_for(&dirs, "s1");
+        let mut meta = crate::orphan::load_meta(&dirs, "s1").expect("load meta");
+        meta.members = vec![protocol::SessionMember {
+            repo_id: "r1".to_owned(),
+            repo_name: "App".to_owned(),
+            branch: "main".to_owned(),
+            worktree_path: r"X:\wt\app".to_owned(),
+            start_sha: Some("0123abcd".to_owned()),
+        }];
+        crate::orphan::write_meta(&dirs, &meta).expect("write the sidecar");
+        let registry = SessionRegistry::new(dirs.clone());
+        registry.insert(record("s1", SessionMode::Interactive));
+
+        registry.update("s1", |rec| rec.busy_excluded = true);
+
+        let meta = crate::orphan::load_meta(&dirs, "s1").expect("load meta");
+        assert!(meta.busy_excluded, "the sync rewrote the sidecar");
+        assert_eq!(
+            meta.members[0].start_sha.as_deref(),
+            Some("0123abcd"),
+            "and kept the member's start sha"
+        );
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
     fn abandoned_insert_keeps_busy_excluded() {
         use crate::history::test_support::scratch_dirs;
         let dirs = scratch_dirs("abandoned-busy-excluded");

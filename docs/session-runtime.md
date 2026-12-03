@@ -26,6 +26,8 @@ A session whose exit arrives while Windows is logging off or shutting down (`Get
 
 A qualifying one is an interactive Claude session with a spawn config, its own conversation id and an existing transcript, its worktrees still pinned to their folders, its in-place checkout still on its branch. The rest stay abandoned, listed in Recover.
 
+A Restart, Resume, auto-resume or Recover keeps each member's start sha (`SpawnExtras.start_shas`, `RecoveryPlan.start_shas`), so the Dashboard's Recent work still counts from the original start; Duplicate and a fresh spawn read `HEAD` anew.
+
 A recover or rerun plan for a folder that is not a git repository (register-then-agent, an already-registered plain repo, or a session recorded with a single spawn config in a plain repo) is an unpinned spawn in place with no branch.
 
 Pre-C.3 sidecars without tracer fields fall through to the read-only `insert_orphan` path; their underlying children almost never survive a daemon death, so that branch is effectively only for downgrade scenarios.

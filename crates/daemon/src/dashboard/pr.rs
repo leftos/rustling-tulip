@@ -338,6 +338,7 @@ mod tests {
             repo_name: "repo".to_owned(),
             branch: branch.to_owned(),
             worktree_path: path.to_string_lossy().into_owned(),
+            start_sha: None,
         }
     }
 

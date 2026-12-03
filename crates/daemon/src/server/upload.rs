@@ -278,6 +278,7 @@ mod tests {
             repo_name: "r1".to_owned(),
             branch: "main".to_owned(),
             worktree_path: worktree.display().to_string(),
+            start_sha: None,
         });
         hub.sessions.insert(record);
         (hub, scratch, worktree)

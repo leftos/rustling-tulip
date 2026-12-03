@@ -407,12 +407,15 @@ impl Dashboard {
 
     /// The recent work of a session's `members`, each worktree's read reused
     /// for [`work::TTL`] and each branch's pull request for [`pr::TTL`].
+    /// `bases` names, member by member, the ref its repo cuts new worktrees
+    /// from, when known.
     pub(crate) async fn recent_work(
         &self,
         members: &[SessionMember],
+        bases: &[Option<String>],
         started_at: DateTime<Utc>,
     ) -> RecentWork {
-        work::recent_work(&self.inner.work, &self.inner.pr, members, started_at).await
+        work::recent_work(&self.inner.work, &self.inner.pr, members, bases, started_at).await
     }
 
     /// The issues Done the drawer lists for `session_id`: every issue it
@@ -1942,6 +1945,7 @@ mod tests {
             repo_name: "repo".to_owned(),
             branch: "main".to_owned(),
             worktree_path: repo.to_string_lossy().into_owned(),
+            start_sha: None,
         }];
         hub.sessions.insert(record);
         hub.sessions.update("s1", |record| {

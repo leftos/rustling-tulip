@@ -2797,6 +2797,7 @@ mod launch_command_tests {
             repo_name: name.to_owned(),
             branch: "main".to_owned(),
             worktree_path: path.to_owned(),
+            start_sha: None,
         }
     }
 

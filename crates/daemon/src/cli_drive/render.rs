@@ -210,6 +210,7 @@ mod tests {
             repo_name: "tulip".to_owned(),
             branch: "main".to_owned(),
             worktree_path: "C:\\tulip".to_owned(),
+            start_sha: None,
         }];
         session
     }
