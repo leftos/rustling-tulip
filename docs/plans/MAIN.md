@@ -5,7 +5,6 @@
 ## Session status and screen reading
 
 - [ ] RT-74 Steadier screen-based status: hysteresis, rule files, agent process detection
-- [ ] RT-2309 Type something answer leaves old text when the field's text cursor is mid-text · release vNext
 - [ ] RT-193 Make SpawnArgs' hook settings a constructor argument, not a comment-enforced None
 - [ ] RT-206 Reject a leading hyphen in a hook-reported conversation id
 - [ ] RT-210 Match Claude Code's hook matcher semantics in the fake CLI
@@ -202,9 +201,6 @@
 - [ ] RT-2175 Settle a pasted image's pending send when its upload path is quoted
 - [ ] RT-2176 Leave no Answered elsewhere line when an overlay card closes in the terminal
 - [ ] RT-2265 Read a running script row whose chips follow its #number
-- [ ] RT-2317 Close a turn's kept live lines on its Stop so a late load shows no extra live row · release vNext
-- [ ] RT-2318 Evict kept live turns by activity, not begin order, if side prompts begin turns · release vNext
-- [ ] RT-2319 Begin a kept live turn from a UserPromptSubmit held before its session was published · release vNext
 
 ## Settings and themes
 
@@ -270,11 +266,7 @@
 - [ ] RT-1725 Remove the single-variant SidebarChrome enum and its always-true checks
 - [ ] RT-1762 Follow Markdown links and stretches in a popped-out pane window
 - [ ] RT-1929 Keep the daemon troubleshooting flyout on screen in a short window
-- [ ] RT-2312 Fix Undo and the toast after a tab close that discarded its sessions · release vNext
 - [ ] RT-2322 Point architecture.md's native-shot view list at one source
-- [ ] RT-2323 Subtract a nested sidebar leaf's indent from its chip-fit room · release vNext
-- [ ] RT-2324 Keep a tab header's colour slices visible in a tab with many sessions · release vNext
-- [ ] RT-2325 Split sidebar container_row under 100 lines · release vNext
 
 ## Terminal, panes and links
 
@@ -503,12 +495,10 @@
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
 - [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
   - [ ] RT-528 Count a session's recent work from where its branch stood at start, not by commit time · release vNext
-  - [ ] RT-529 Polish the Dashboard rows: the cut Agents summary and the first-frame column flicker · release vNext
   - [ ] RT-737 Add the accounts card and Questions to the need-you band · release vNext
   - [ ] RT-738 Add Questions, Next up and the No live agent table to the repo lanes · release vNext
   - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
   - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
-  - [ ] RT-2308 Keep the Dashboard's first count pill whole in a very narrow window · release vNext
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
 - [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
@@ -543,11 +533,9 @@
 - [ ] RT-1509 Nest a dispatch run under its session by the live-run file's session id (DB.21)
 - [ ] RT-1574 Keep a finished dispatch run's Dashboard node and track while its session's turn lasts
 - [ ] RT-2137 Key the Dashboard's rows and ask answers by host and session
-- [ ] RT-2290 Count an open drawer in the Dashboard's row indices so a queue chip scrolls to its row · release vNext
 - [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext
-- [ ] RT-2301 Count issues named in a session's commit messages as its issues Done · release vNext
-- [ ] RT-2303 Use the singular for one in the Dashboard header's day figures · release vNext
-- [ ] RT-2306 Say why the Dashboard drawer has no Linear details instead of always asking for a key · release vNext
+- [ ] RT-2330 Give the Dashboard header a compact form below about a 465 px body
+- [ ] RT-2335 Draw the Dashboard header's columns only once its width is measured
 
 ## Repos, workspaces and worktrees
 
@@ -595,7 +583,6 @@
 - [ ] RT-1849 Fall back for an uninstalled terminal font in subagent and dispatch transcripts as the terminal does
 - [ ] RT-1857 Find why a terminal pane answering its scrollback stops a transcript hit in the same tab
 - [ ] RT-1860 Resolve a remote dispatch run's relative links when its worktree sits outside every registered repo
-- [ ] RT-2313 Keep a follow pane's Log choice across a tab close and Undo · release vNext
 
 ## macOS and Unix
 
@@ -791,6 +778,12 @@
 - [ ] RT-2298 Group the Dashboard's repo lanes by host as the sidebar does
 - [ ] RT-2302 Count an issue completed just before midnight on its own day
 - [ ] RT-2305 Count canceled issues consistently in a Dashboard release bar
+- [ ] RT-2327 Keep a follow pane's Log choice when Undo is pressed before the closed tab's removal arrives
+- [ ] RT-2328 Clear restored panes whose session the daemon already discarded
+- [ ] RT-2329 Count a session's commit issues by author time, not commit time
+- [ ] RT-2331 Leave a Dashboard row's Linear state and title out while Linear is off on its host
+- [ ] RT-2333 Prune the Dashboard's folder commits cache to the folders a pass lists
+- [ ] RT-2334 Keep a session's commit issues when its worktree folder is missing
 
 ## Design files
 
@@ -799,7 +792,7 @@
 - [agent-cli.md](agent-cli.md) — RT-53
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
-- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-737, RT-738, RT-739, RT-779, RT-1509, RT-1574, RT-2284, RT-2301
+- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-737, RT-738, RT-739, RT-779, RT-1509, RT-1574, RT-2284
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
