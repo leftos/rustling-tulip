@@ -6,7 +6,7 @@ The design for RT-479: ops-tower's subscription-share model, with API list price
 
 - **Share of a rise.** Each trusted 7-day usage reading of a saved account is compared with that account's previous one. In the same window (reset times within a minute of each other) the rise is the difference in percentage points; across a reset the whole new percentage counts; the first reading is a baseline. A rise is priced as `rise / 100 × monthly price × 7 / days in the month` (ops-tower `src/accounts/history.rs` `claude_share_usd`) and added to the current UTC hour of the share ledger.
 - **Monthly price.** Taken from the account's saved credential, reading only its plan fields, never a token: a `claudeAiOauth.rateLimitTier` naming Max 20x (`default_claude_max_20x`) is $200 and Max 5x (`default_claude_max_5x`) $100; otherwise `subscriptionType` `pro` is $20 (a Pro credential's tier is `default_claude_ai`); anything else is $200 (ops-tower's constant). A plan changed after the login was saved keeps its saved fields until the account is logged in again. The Costs tab names the price used per account.
-- **Weights.** A scan of the agent's transcripts weighs each assistant message by its API list price (the plugin's price table, a streamed message counted once at its largest usage) and adds it to its UTC hour, keyed by repo and conversation.
+- **Weights.** A scan of the agent's transcripts weighs each assistant message by its API list price (the plugin's price table, a streamed message counted once at its largest usage) and adds it to its UTC hour, keyed by working folder and conversation.
 - **Split.** Each hour's share is divided across that hour's (repo, conversation) keys by weight. An hour with share and no weights goes to `Not matched to a repository`.
 - **API figure.** The sum of the weights is the API-equivalent figure, shown muted beside the share.
 
@@ -14,8 +14,8 @@ The design for RT-479: ops-tower's subscription-share model, with API list price
 
 - The share maths, the price tiers, the transcript scan and the price table are agent-specific, so they live in the Claude plugin (`crates/agents/claude`) behind the agent seam; the daemon runs them as services and never names the agent (`tools/check-agent-names.ps1`).
 - **Poller.** While any account is saved, the accounts driver keeps polling with no client connected, every 5 minutes (a client connected keeps today's cadence). Usage reads spend nothing on the subscription, and a parked poller would lose rises.
-- **Scan.** Every 5 minutes, on a blocking thread, reading each transcript incrementally from its last complete line, only files modified since the ledger's first hour.
-- **Repo of a transcript line.** Its `cwd`: the registered repo whose folder or one of whose worktrees holds it, else the main checkout folder name of the git repo holding it, else `Not matched to a repository`.
+- **Scan.** A method of the plugin's accounts service, so it runs wherever that service runs (never in an elevated daemon); the daemon calls it every 5 minutes on a blocking thread. It reads each transcript incrementally from its last complete line, subagent transcripts counted under their parent conversation. The first scan, with no saved state, counts from the start of its current UTC hour; earlier lines are skipped.
+- **Repo of a transcript line.** The scan keeps each line's `cwd`; the costs report (C.3) maps it to a repo: its `cwd`: the registered repo whose folder or one of whose worktrees holds it, else the main checkout folder name of the git repo holding it, else `Not matched to a repository`.
 - **Session of a conversation.** The session whose record names that conversation id; a conversation no session names shows as `Other sessions` in the By session table.
 
 ## On disk
@@ -23,7 +23,7 @@ The design for RT-479: ops-tower's subscription-share model, with API list price
 New files, each written atomically, a corrupt file renamed aside to `.broken-<secs>.json` and never overwritten (see `docs/on-disk.md` once built):
 
 - `share-ledger.json`, in the account store root beside the saved accounts it prices (`RUSTLING_TULIP_ACCOUNTS_DIR`; an elevated daemon never opens it): `schemaVersion`, per account the last reading (pct, resets_at), and `hours`: UTC hour → dollars. Kept for 400 days.
-- `usage-weights.json` and `usage-weights-state.json`, in the daemon's data dir: per UTC hour, (repo, conversation) → weight and model mix; the read offsets per file; both carry a scan generation, and a torn pair restarts the scan. Kept for 400 days.
+- `usage-weights.json` and `usage-weights-state.json`, in the account store root beside `share-ledger.json`: per UTC hour, (cwd, conversation) → weight; the read offsets per file; both carry a scan generation, and a torn pair restarts the scan. Kept for 400 days.
 
 Both are new formats, so no migration applies.
 
