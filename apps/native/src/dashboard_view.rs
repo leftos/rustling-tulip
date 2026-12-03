@@ -347,6 +347,12 @@ impl RootView {
             DashboardView::ByRepo => vec![self.dashboard_lanes_element(cx)],
         };
         let toggle = self.dashboard_view_toggle(cx);
+        let offset = crate::fonts::ui_text_size(cx);
+        let shift = crate::fonts::ui_weight_shift(cx);
+        let costs_today = self.costs_today_figure(shift, &t, cx);
+        let figures = self
+            .dashboard_figures()
+            .map(|figures| figures_view(offset, shift, figures, costs_today, &t));
         div()
             .relative()
             .flex()
@@ -358,16 +364,7 @@ impl RootView {
             .text_size(crate::fonts::ui_px(cx, UI_TEXT_SIZE))
             .text_color(gpui::rgb(t.text))
             .driver_id(|| "dashboard-view".to_owned())
-            .child(
-                header_strip(
-                    crate::fonts::ui_text_size(cx),
-                    crate::fonts::ui_weight_shift(cx),
-                    counts,
-                    self.dashboard_figures(),
-                    &theme(cx),
-                )
-                .child(toggle),
-            )
+            .child(header_strip(offset, shift, counts, figures, &t).child(toggle))
             .when(strip, |view| {
                 view.child(queue_strip(&chips, accounts.as_ref(), cx))
             })
@@ -382,6 +379,37 @@ impl RootView {
                     .children(view),
             )
             .into_any_element()
+    }
+
+    /// The header's Today figure once This PC reports costs: the share, then
+    /// the API figure muted, as one click target that opens the Costs tab.
+    fn costs_today_figure(
+        &self,
+        shift: i8,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (share, api) = self.dashboard_costs_figure()?;
+        Some(
+            div()
+                .id("dashboard-figure-costs")
+                .driver_id(|| "dashboard-figure-costs".to_owned())
+                .flex()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .tooltip(tooltip("Open Costs"))
+                .child("Today")
+                .child(figure(shift, share, "share", t))
+                .child(
+                    div()
+                        .text_color(gpui::rgb(t.faint))
+                        .child(format!("· {api} API-equiv")),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_or_focus_costs(window, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The status glyph of the row for session `id`.
@@ -2018,12 +2046,13 @@ fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> (Div
     (first, others)
 }
 
-/// The title, the count pills and, once known, the day's figures.
+/// The title, the count pills and, once known, the day's figures
+/// ([`figures_view`]).
 fn header_strip(
     offset: i8,
     shift: i8,
     counts: HeaderCounts,
-    figures: Option<HeaderFigures>,
+    figures: Option<Div>,
     t: &UiTheme,
 ) -> Div {
     let (need_you, pills) = count_pills(offset, shift, counts, t);
@@ -2057,9 +2086,7 @@ fn header_strip(
                 .justify_end()
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .when_some(figures, |room, figures| {
-                    room.child(figures_view(offset, shift, figures, t))
-                }),
+                .children(figures),
         )
 }
 
@@ -2076,7 +2103,24 @@ fn figure(shift: i8, value: String, after: &'static str, t: &UiTheme) -> Div {
         .child(after)
 }
 
-fn figures_view(offset: i8, shift: i8, figures: HeaderFigures, t: &UiTheme) -> Div {
+/// The day's figures; `costs_today`, when This PC reports costs, in place
+/// of the Today API-equiv figure.
+fn figures_view(
+    offset: i8,
+    shift: i8,
+    figures: HeaderFigures,
+    costs_today: Option<AnyElement>,
+    t: &UiTheme,
+) -> Div {
+    let cost = figures.cost;
+    let today = costs_today.unwrap_or_else(|| {
+        div()
+            .flex()
+            .gap(px(4.0))
+            .child("Today")
+            .child(figure(shift, cost, "API-equiv", t))
+            .into_any_element()
+    });
     let releases = figures.releases.into_iter().map(|release| {
         #[expect(
             clippy::cast_possible_truncation,
@@ -2110,12 +2154,7 @@ fn figures_view(offset: i8, shift: i8, figures: HeaderFigures, t: &UiTheme) -> D
         .text_size(crate::fonts::ui_px_at(offset, 12.0))
         .text_color(gpui::rgb(t.text_2))
         .driver_id(|| "dashboard-figures".to_owned())
-        .child(div().flex().gap(px(4.0)).child("Today").child(figure(
-            shift,
-            figures.cost,
-            "API-equiv",
-            t,
-        )))
+        .child(today)
         .child(figure(shift, figures.tokens, "tokens", t))
         .child(figure(
             shift,

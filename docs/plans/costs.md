@@ -15,7 +15,7 @@ The design for RT-479: ops-tower's subscription-share model, with API list price
 - The share maths, the price tiers, the transcript scan and the price table are agent-specific, so they live in the Claude plugin (`crates/agents/claude`) behind the agent seam; the daemon runs them as services and never names the agent (`tools/check-agent-names.ps1`).
 - **Poller.** While any account is saved, the accounts driver keeps polling with no client connected, every 5 minutes (a client connected keeps today's cadence). Usage reads spend nothing on the subscription, and a parked poller would lose rises.
 - **Scan.** A method of the plugin's accounts service, so it runs wherever that service runs (never in an elevated daemon); the daemon calls it every 5 minutes on a blocking thread. `scan_usage` and `usage_weights` on `AccountsService` (`agent_api::accounts`) have default bodies, so a plugin without the scan reports none. It walks the agent home's `projects/**/*.jsonl` and reads each transcript from its saved offset to its last complete line, weighing each assistant message by API list price (a message id counts once, at its largest usage, remembered across scans), subagent transcripts counted under their parent conversation. A scan holds `usage-weights.lock` throughout; one that finds it held, or that sees shutdown begin, writes nothing. The daemon's scan loop (`crates/daemon/src/accounts/usage_scan.rs`, `USAGE_SCAN_EVERY`) runs it at start and every 5 minutes, with or without clients, and logs a failure at warn once per run of failures. The first scan, with no saved state, counts from the start of its current UTC hour; earlier lines are skipped.
-- **Costs report.** `crates/daemon/src/costs/`: `mod.rs` assembles it from the hub off the runtime, reading the share ledger through `AccountsService::share_ledger` (`agent_api::accounts`: `ShareLedger`, `AccountPrice`, the ledger's hours read-only and each saved OAuth account priced from its saved credential); `report.rs` is the pure builder; `repo_of.rs` maps a working folder to a repo. Nothing calls it until C.4.
+- **Costs report.** `crates/daemon/src/costs/`: `mod.rs` assembles it from the hub off the runtime, reading the share ledger through `AccountsService::share_ledger` (`agent_api::accounts`: `ShareLedger`, `AccountPrice`, the ledger's hours read-only and each saved OAuth account priced from its saved credential); `report.rs` is the pure builder; `repo_of.rs` maps a working folder to a repo. `server/costs.rs` calls it for `GetCosts`.
 - **Repo of a transcript line.** The scan keeps each line's `cwd`; the costs report (C.3) maps it to a repo: its `cwd`: the registered repo whose folder or one of whose worktrees holds it, else the main checkout folder name of the git repo holding it, else `Not matched to a repository`.
 - **Session of a conversation.** The session whose record names that conversation id; a conversation no session names shows as `Other sessions` in the By session table.
 
@@ -38,12 +38,12 @@ Hours are stored in UTC. The tiles, the bars and the By day table bucket them in
 
 ## Wire
 
-`GetCosts {}` and `Costs { … }`, additive, behind a `costs` feature in `Welcome.features`: tiles (Today, 7 d, 30 d, All, each share and API), 30 daily bars, By repository, By day, By session for each of Today, 7 d and 30 d, the price used per account, and `partly_counted` (an account without readings for part of the range, or the scan behind). The Costs tab is a new `TabContent::Costs` variant, added with the client (C.5); an older client reads it as `Unknown`.
+`GetCosts {}` and `Costs { … }`, additive, behind a `costs` feature in `Welcome.features`: tiles (Today, 7 d, 30 d, All, each share and API), 30 daily bars, By repository, By day, By session for each of Today, 7 d and 30 d, the price used per account, and `partly_counted` (an account without readings for part of the range, or the scan behind). The Costs tab is a `TabContent::Costs` variant, opened by `OpenCostsTab` and answered by `CostsTabOpened`; an older client reads it as `Unknown`.
 
 ## Client
 
-- The header's `Today` shows the share, with `API-equiv` muted beside it, once the host lists `costs`; a click opens the Costs tab. A host without the feature keeps today's `API-equiv` figure.
-- The Costs tab draws the mock's lane A: the four tiles, the 30-day bars with the dashed subscriptions line, the three tables, the Partly counted banner, and the This PC / All hosts switch, where All hosts sums each connected host's report (a host without `costs` is named as not counted).
+- The header's `Today` shows the share, with `API-equiv` muted beside it, once the host lists `costs` and a report has arrived; a click opens the Costs tab. A host without the feature keeps today's `API-equiv` figure. Landed with C.5; see `docs/native-client.md` "Costs".
+- The Costs tab (C.5) draws the mock's lane A for This PC: the four tiles, the 30-day bars with the dashed subscriptions line, the three tables, the Partly counted banner. The This PC / All hosts switch is C.7, where All hosts sums each connected host's report (a host without `costs` is named as not counted).
 
 ## DeepSeek
 
@@ -55,7 +55,7 @@ DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `s
 - [x] C.2 Transcript weight scan
 - [x] C.3 Costs report builder
 - [x] C.4 Wire message and daemon handler
-- [ ] C.5 Header total and Costs tab
+- [x] C.5 Header total and Costs tab
 - [ ] C.6 DeepSeek spend from runs.jsonl
 - [ ] C.7 All hosts switch
 - Follow-up, blocked by RT-56: the Daily briefing row, priced as ops-tower's `src/briefing/price.rs` does.

@@ -213,6 +213,10 @@ const DASHBOARD_COMPACT_WINDOW_SIZE: (u16, u16) = (1920, 1080);
 /// The `dashboard-repo-narrow` shot's window: the `main` view's width, tall
 /// enough that the lane rows show below the Need you column.
 const DASHBOARD_REPO_NARROW_WINDOW_SIZE: (u16, u16) = (1000, 1120);
+/// The `costs` shot's window: tall enough for every block of the Costs tab.
+const COSTS_WINDOW_SIZE: (u16, u16) = (1400, 1320);
+/// The `costs` shot's Costs tab.
+const COSTS_TAB: &str = "tab-costs";
 /// The `summary` shot's window: tall enough for the split's top pane to
 /// hold the pinned card, all three lines with one open, the strip and the
 /// composer.
@@ -441,6 +445,7 @@ enum View {
     SettingsToastPosition,
     Accounts,
     Gates,
+    Costs,
     OpenShell,
     SafeStart,
     PanesAccent,
@@ -485,7 +490,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 84] = [
+    const ALL: [Self; 85] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -528,6 +533,7 @@ impl View {
         Self::SettingsToastPosition,
         Self::Accounts,
         Self::Gates,
+        Self::Costs,
         Self::Toast,
         Self::OpenShell,
         Self::SafeStart,
@@ -706,6 +712,7 @@ impl View {
             Self::SettingsToastPosition => "settings-toast-position",
             Self::Accounts => "accounts",
             Self::Gates => "gates",
+            Self::Costs => "costs",
             Self::OpenShell => "open-shell",
             Self::SafeStart => "safe-start",
             Self::PanesAccent => "panes-accent",
@@ -793,6 +800,7 @@ impl View {
     fn window_size(self) -> (u16, u16) {
         match self {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
+            Self::Costs => COSTS_WINDOW_SIZE,
             Self::Toast => TOAST_WINDOW_SIZE,
             Self::DashboardCompact | Self::DashboardRepo => DASHBOARD_COMPACT_WINDOW_SIZE,
             Self::DashboardRepoNarrow => DASHBOARD_REPO_NARROW_WINDOW_SIZE,
@@ -896,6 +904,8 @@ impl View {
             Self::Accounts => root.accounts_open() && root.accounts_chip_text().is_some(),
             // The Gates panel over the fake daemon's gate state.
             Self::Gates => root.shown_activity() == Activity::Gates,
+            // The Costs tab over the fake daemon's report.
+            Self::Costs => root.costs_active() && root.costs_report_known(),
             Self::OpenShell => root.shell_dialog_open(),
             Self::SafeStart => root.start_prompt_open(),
             // The tulip tab's session pane beside the pane following a
@@ -1167,6 +1177,7 @@ impl Shot {
             | View::SettingsToastPosition
             | View::Accounts
             | View::Gates
+            | View::Costs
             | View::OpenShell
             | View::SafeStart
             | View::PanesAccent
@@ -2899,6 +2910,11 @@ fn local_features(view: View) -> Vec<String> {
     if view == View::Gates {
         features.push(protocol::FEATURE_GATE_STATE.to_owned());
     }
+    // Only the costs shot lists costs, so the other views keep the
+    // Dashboard header's API-equiv figure.
+    if view == View::Costs {
+        features.push(protocol::FEATURE_COSTS.to_owned());
+    }
     // Only the dispatch and subagents shots list runs, so the other views
     // list none and no run leaf appears under their repos.
     if matches!(view, View::Dispatch | View::DispatchLog | View::Subagents) {
@@ -3004,6 +3020,7 @@ fn drive(
         View::PanesAccentChosen => drive_panes_accent_chosen(step, window, cx),
         View::Accounts => open_accounts(window, cx),
         View::Gates => show_gates(window, cx),
+        View::Costs => open_costs(window, cx),
         View::Perf => open_perf_menu(window, cx),
         View::HostRebind => drive_host_rebind(step, window, cx),
         View::OpenShell => open_shell(window, cx),
@@ -4976,6 +4993,7 @@ impl FakeDaemon {
             ClientMessage::ListBranches { repo_id } => parse_message(branches(repo_id))?,
             ClientMessage::OpenViewerTab { id, path } => return viewer_opened(id, path),
             ClientMessage::OpenDashboardTab { id } => return dashboard_opened(id),
+            ClientMessage::OpenCostsTab { id } => return costs_opened(id),
             ClientMessage::WatchDashboard { on: true } => return self.watch_replies(),
             ClientMessage::GetSessionDetail {
                 session_id,
@@ -5006,6 +5024,7 @@ impl FakeDaemon {
             ClientMessage::GateHistory { request_id } => {
                 shot_gate_history(self.now, request_id.clone())
             }
+            ClientMessage::GetCosts { request_id } => shot_costs(self.now, request_id.clone()),
             ClientMessage::SuggestBranchName { target, request_id } => {
                 DaemonMessage::BranchNameSuggestion {
                     target: target.clone(),
@@ -5552,6 +5571,158 @@ fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
         }),
         builders: Vec::new(),
         covered: Vec::new(),
+    }
+}
+
+/// Opens the Costs tab, as the Dashboard header's Today figure does.
+fn open_costs(window: &mut Window, cx: &mut App) -> Result<()> {
+    let root = window
+        .root::<RootView>()
+        .flatten()
+        .context("the window has no root view")?;
+    root.update(cx, |root, cx| root.open_or_focus_costs(window, cx));
+    Ok(())
+}
+
+/// The daemon's answer to the `costs` shot's `OpenCostsTab` `id`: the new
+/// tab, then the open's reply naming it.
+fn costs_opened(id: &str) -> Result<Vec<DaemonMessage>> {
+    let tab = serde_json::from_value(json!({
+        "id": COSTS_TAB,
+        "name": "Costs",
+        "content": { "kind": "costs" },
+        "created_at": "2026-01-01T00:00:00Z",
+    }))
+    .context("the Costs tab fixture")?;
+    Ok(vec![
+        DaemonMessage::TabUpdated { tab },
+        DaemonMessage::CostsTabOpened {
+            id: id.to_owned(),
+            tab_id: COSTS_TAB.to_owned(),
+        },
+    ])
+}
+
+/// The `costs` shot's share on the local day `back` days before today:
+/// a weekly pattern, nothing before counting began 18 days ago.
+fn shot_costs_spend(back: u64) -> f64 {
+    const WEEK: [f64; 7] = [14.2, 9.8, 22.4, 17.1, 6.3, 0.0, 11.7];
+    if back > 18 {
+        return 0.0;
+    }
+    usize::try_from(back % 7).map_or(0.0, |day| WEEK[day])
+}
+
+/// One `costs` shot session row.
+fn shot_costs_session(
+    label: &str,
+    repo: Option<&str>,
+    share_usd: f64,
+) -> protocol::CostsSessionRow {
+    protocol::CostsSessionRow {
+        label: label.to_owned(),
+        repo: repo.map(str::to_owned),
+        share_usd,
+        api_usd: share_usd * 4.3,
+    }
+}
+
+/// The `costs` shot's By session lists: five sessions and Other sessions,
+/// each range's figures a multiple of today's.
+fn shot_costs_sessions() -> protocol::CostsSessionLists {
+    let list = |scale: f64| {
+        vec![
+            shot_costs_session("RT-2340 Costs tab", Some("rustling-tulip"), 5.1 * scale),
+            shot_costs_session("Fix the approach gate", Some("yaat"), 3.4 * scale),
+            shot_costs_session("Tidy the hooks", Some("claude-config"), 2.2 * scale),
+            shot_costs_session("RT-2311 phone inbox", Some("rustling-tulip"), 1.6 * scale),
+            shot_costs_session("Release notes", Some("rustling-tulip"), 0.9 * scale),
+            shot_costs_session("Other sessions", None, 1.0 * scale),
+        ]
+    };
+    protocol::CostsSessionLists {
+        today: list(1.0),
+        week: list(6.1),
+        month: list(15.3),
+    }
+}
+
+/// The fake daemon's `Costs` reply to `request_id` at `now`: three
+/// accounts at $200, 30 days of bars and rows with counting begun 18 days
+/// ago (so All is partly counted), three repositories and the unmatched
+/// row, and five sessions plus Other sessions per range.
+fn shot_costs(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
+    use protocol::{
+        CostsAccount, CostsBar, CostsDayRow, CostsFigures, CostsRepoRow, CostsReport, CostsTile,
+        CostsTiles,
+    };
+    let today = now.with_timezone(&chrono::Local).date_naive();
+    let per_day = 600.0 / 31.0;
+    let sum = |days: u64| (0..days).map(shot_costs_spend).sum::<f64>();
+    let tile = |share_usd: f64, days: Option<u64>, partly_counted: bool| CostsTile {
+        share_usd,
+        api_usd: share_usd * 4.3,
+        subscriptions_usd: days.map(|days| per_day * f64::from(u32::try_from(days).unwrap_or(0))),
+        partly_counted,
+    };
+    let figures = |share_usd: f64| CostsFigures {
+        share_usd,
+        api_usd: share_usd * 4.3,
+    };
+    let repo = |label: &str, matched: bool, part: f64| CostsRepoRow {
+        label: label.to_owned(),
+        matched,
+        today: figures(sum(1) * part),
+        week: figures(sum(7) * part),
+        month: figures(sum(30) * part),
+    };
+    let report = CostsReport {
+        tiles: CostsTiles {
+            today: tile(sum(1), Some(1), false),
+            week: tile(sum(7), Some(7), false),
+            month: tile(sum(30), Some(30), true),
+            all: tile(sum(30), None, true),
+        },
+        subscriptions_per_day_usd: per_day,
+        bars: (0..30_u64)
+            .map(|back| CostsBar {
+                day: today - chrono::Days::new(back),
+                share_usd: shot_costs_spend(back),
+                api_usd: shot_costs_spend(back) * 4.3,
+            })
+            .rev()
+            .collect(),
+        by_repository: vec![
+            repo("rustling-tulip", true, 0.55),
+            repo("yaat", true, 0.25),
+            repo("claude-config", true, 0.12),
+            repo("Not matched to a repository", false, 0.08),
+        ],
+        by_day: (0..30_u64)
+            .map(|back| CostsDayRow {
+                day: today - chrono::Days::new(back),
+                share_usd: shot_costs_spend(back),
+                api_usd: shot_costs_spend(back) * 4.3,
+                sessions: if shot_costs_spend(back) > 0.0 {
+                    3 + u32::try_from(back % 4).unwrap_or(0)
+                } else {
+                    0
+                },
+            })
+            .collect(),
+        by_session: shot_costs_sessions(),
+        accounts: ["work", "personal", "lab"]
+            .into_iter()
+            .map(|key| CostsAccount {
+                key: key.to_owned(),
+                price_usd: 200.0,
+            })
+            .collect(),
+        since: Some(now - chrono::Duration::days(18)),
+    };
+    DaemonMessage::Costs {
+        request_id,
+        report: Some(report),
     }
 }
 

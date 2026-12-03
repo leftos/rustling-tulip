@@ -2018,6 +2018,7 @@ impl RootView {
                 TabContent::Follow { source, .. } => self.follow_tab_element(&tab.id, source, cx),
                 TabContent::Grid { grid } => self.tab_grid(&tab.id, grid, self.layouts.main(), cx),
                 TabContent::Dashboard => self.dashboard_tab_element(cx),
+                TabContent::Costs => self.costs_tab_element(cx),
                 TabContent::Unknown => muted_note(
                     crate::fonts::ui_text_size(cx),
                     "This tab needs a newer app.",
@@ -2463,6 +2464,7 @@ impl RootView {
             TabContent::Viewer { .. }
             | TabContent::Follow { .. }
             | TabContent::Dashboard
+            | TabContent::Costs
             | TabContent::Unknown => return None,
         };
         let name = format!("popout-tab-title-{tab_id}");

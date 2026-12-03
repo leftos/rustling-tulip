@@ -232,6 +232,8 @@ The views:
 - `toast`: the app's own toast cards in a tall window: a permission Needs you with Allow and Deny, a Finished card, and a "Needs you · web" card with three long, wrapped answers carrying descriptions.
 - `gates`: the Gates panel over a scripted gate state: busy, held, free and stale heavy slots with a gate waiting, a busy light slot, the remote pool and the queue, then the Recent runs block (good and bad rows) and the Last 7 days block, with the footer's `Gates` pill; slot, waiting and queue rows show the usual time after the time held or the age, and the pill carries the failure tail for a run that failed in the last 10 minutes. Only this view's fake daemon lists `gate_state`, and it answers `GateHistory` with a scripted journal.
 
+- `costs`: the Costs tab over a scripted report: three repositories and the unmatched row, five sessions and Other sessions, the 30-day chart with the subscriptions line, and the All tile partly counted.
+
 The `support` builders for account specs (`apps/native/tests/support/mod.rs`) are `account`, `auto_switch`, `accounts_reply` and `accounts_updated`; `Harness::reconnect_with_features` redoes the handshake with extra `Welcome.features` (`tests/ui/ui_accounts.rs` uses it to list `accounts`).
 
 An OS toast press is tested through the `NotifyRecorder` notifier: `Harness::notified_launches` lists the launch argument each notification carried, `Harness::activate_os_toast(index)` presses the notification at `index`, and `activate_toast_arg(arg)` presses with a raw argument, both delivering it through the window's activation sink as the toast activator does. `h.cx.deactivate_window()` simulates an inactive main window.

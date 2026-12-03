@@ -389,7 +389,7 @@ A client's tabs and their split trees are daemon-side and keyed by client id (`s
 
 **Shown tab name** (`tab_name.rs`; `sidebar.rs` `tab_display_name`, `shown_tabs`): a tab nobody named (its stored name is blank, `Tab` or `Tab {n}`, the daemon's default) shows the repo and workspace names of its sessions in pane order, without repeats, joined with ", "; a renamed tab keeps its name. A plain shell counts by the repo or workspace the sidebar files it under; a shell in no repo and an unknown session add nothing, and when nothing adds a name the stored name shows. Remote sessions read plainly. The shown name is display-only, never stored or sent, and every place a tab's name appears uses it: the pill, drag ghost, jump palette, undo message, pop-out cards and their OS window titles, the sidebar Tabs view, per-session tab pills, menus, the Move-panes hint, the spawn form's Open in list, Settings, the window title and the driver's `title`. The pill's label is capped at 240 px and ends in an ellipsis, with the whole name in its tooltip. The rename box starts with the shown name, and confirming it unchanged sends nothing.
 
-A tab's content is a grid, a diff, a viewer, a follow or the Dashboard. A viewer tab (`TabContent::Viewer { path }`) stores only the path of the file it shows, in the connected daemon's layout for the client id; it has no panes, so `TabEntry::grid()` and `grid_mut()` return `None` and every pane operation refuses it ("not a grid tab").
+A tab's content is a grid, a diff, a viewer, a follow, the Dashboard or Costs. A viewer tab (`TabContent::Viewer { path }`) stores only the path of the file it shows, in the connected daemon's layout for the client id; it has no panes, so `TabEntry::grid()` and `grid_mut()` return `None` and every pane operation refuses it ("not a grid tab").
 
 A pane can follow a dispatch run instead of holding a session (`Pane.follow`). Such a pane counts as bound everywhere a free pane is looked for (`Pane::is_bound`): spawn and unbound-leaf placement, a moved pane's drop target, a spawn aimed at an empty pane, and the tab badge; the close confirm counts only a pane showing a session.
 
@@ -444,6 +444,8 @@ Viewer tabs survive a `state.json` reload and are copied verbatim when a client 
 A follow tab (`TabContent::Follow { source, host }`, `follow_tab_view.rs`) follows a session's file, as `tail -f` does; it is a different thing from a pane follow, which shows a run or subagent in place of a session. Its source is a `FollowSource`, today `File { session_id, path }`, and `host` names the daemon of the session. `RootView::open_follow_tab` sends `OpenFollowTab` to This PC's daemon, which keeps the layout, with the path as given; the daemon opens or focuses by exact `(source, host)` and answers `FollowTabOpened`, which activates the tab (`docs/wire-protocol.md`). The pill reads the file's name and the tab has no panes. Its body is a header (the file name, the full path in the muted colour, and the host's name when it is not This PC) over the file's lines in the terminal font, following the bottom and holding still while scrolled up; before data it reads "Waiting for {file name}…", a host that does not list `file_tail` reads "This host can't follow files.", a session its host no longer lists reads "The session has ended." (the lines it holds stay), and the daemon's refusal shows in the danger colour; a source this build does not know reads "This tab needs a newer app.". While a follow tab is in the layout the client sends `TailFile` to its session's host, and asks again after a reconnect once the host lists the session; the follow is shared with a Chat Tail box on the same session and path (see "Tail boxes"). The link menu's "Follow in tab" row opens one (see "Links"); a refused open raises a Warning toast "Couldn't open the follow tab" with the daemon's message. Undo of a closed follow tab focuses an open follow tab of the same source and host instead of restoring a second one.
 
 A client has at most one Dashboard tab (`TabContent::Dashboard`, a non-grid tab like a viewer). The activity rail's Dashboard button sends `OpenDashboardTab` only when no Dashboard tab is listed and otherwise activates the listed one; the daemon answers `DashboardTabOpened`, names the tab "Dashboard" and adds it last. `RestoreTab` and `RestoreTabSnapshot` skip a Dashboard while another is listed (logged at info), and Undo of a closed Dashboard while one is open focuses the open one.
+
+The Costs tab is the same kind of singleton (`TabContent::Costs`, `{"kind":"costs"}`; `OpenCostsTab` and `CostsTabOpened`, error `OPEN_FAILED`, tab named "Costs", added last; see "Costs"): a second one is not restored, and Undo of a closed one while one is open focuses it. Like the Dashboard it is never renamed or popped out (the tab menu has no Rename row), and its merge row reads "Costs tabs can't be merged".
 
 The tab body draws one of three views, chosen by the header's `Compact | By repo | By status` toggle (`dashboard-view-compact`, `dashboard-view-by-repo`, `dashboard-view-by-status`) and saved per client in `native-ui.json` `dashboard.view` (`"repo"` the default, `"compact"` or `"by_status"`; a file without the key, or an unknown value, loads as By repo): Compact (`dashboard_compact.rs` the model, `dashboard_compact_view.rs` the drawing), By repo (`dashboard_lanes.rs` the model, `dashboard_lanes_view.rs` the drawing) and By status (`dashboard_view.rs`). A click on a By repo lane row opens By status (saved), opens that session's drawer and scrolls its row to the top of the body with the drawer under it.
 
@@ -1492,6 +1494,27 @@ The footer pill `Gates <taken>/<total>` (`footer-gates`), shown while This PC ha
 History is requested when the view opens, every 15 s while it shows and every 60 s while it is hidden and a gate state is known, one request at a time (a new one waits for the unanswered one). A refusal is logged at info with no toast.
 
 The panel repaints every second while a time on it still reads in seconds, else every 30 s. Driver selectors: `gates-panel`, `gates-header`, `gates-pool-<kind>-title`, `gates-slot-<kind>-<index>`, `gates-recent`, `gates-week`, `gates-week-toggle`, `gates-menu`, `footer-gates`, `footer-gates-tail`.
+
+## Costs
+
+The Costs tab (`TabContent::Costs`; model `costs.rs`, state and tab body `costs_view.rs`, the open flow `costs_tab.rs`) draws the costs report of This PC's daemon (`docs/plans/costs.md`, `docs/wire-protocol.md`). Only This PC is shown; another host's report is not asked for.
+
+**Cadence.** When This PC lists `costs`, the client sends `GetCosts` when the Costs or the Dashboard tab is shown and every 60 s while either is, one request at a time: a reply counts only when it answers the pending request, and `Welcome` clears the held report. The report is kept with the local time it arrived.
+
+**Dashboard header.** With the feature listed and a report held, the header's Today reads "Today $x share · $y API-equiv" (the share first, the rest muted) and is a click target that opens or focuses the Costs tab (`dashboard-figure-costs`, tooltip "Open Costs"); without either it reads "Today $x API-equiv" and is not clickable.
+
+**Layout**, top to bottom:
+
+- Header: "Costs", "Subscription share of {n} accounts · ${monthly prices}/mo" with " · since {d MMM}" once counting has a start, and "Updated {HH:MM}" on the right.
+- A "Partly counted" banner while any tile is partly counted: "Counting began {d MMM HH:MM}; spend before then is missing."
+- Four tiles, Today, 7 days, 30 days and All: the share large, "share" and the muted API price beside it, and a foot. Today, 7 days and 30 days read "{n}% of the subscriptions' day|week|30 days (${x})" when the report carries the subscriptions' price; All reads "since {d MMM} · ${x} a day on average". A partly counted tile's foot reads "counted since {HH:MM}" (Today) or "counted since {d MMM}" in the asking colour.
+- The 30-day chart, scaled to the larger of the biggest bar and the subscriptions' day, with the dashed subscriptions line ("subscriptions, ${x} a day"); with no spend it reads "No spend recorded yet."
+- By repository (Today, 7 d and 30 d shares, "—" for zero, the unmatched row muted, an All footer) beside By day (7 rows, the first "Today"; "Show 30 days" and "Show 7 days" toggle it).
+- By session for Today, 7 d or 30 d, chosen by a segment switch (mouse only, Today by default, not saved), with "Other sessions" last and muted.
+
+**Empty states** (`costs-empty`): "Loading costs…" before any reply, "This host keeps no costs." when the reply holds no report, and "This host's daemon does not report costs." without the feature.
+
+Driver selectors: `costs-view`, `costs-header`, `costs-empty`, `costs-partly`, `costs-tile-today`, `costs-tile-week`, `costs-tile-month`, `costs-tile-all`, `costs-chart`, `costs-by-repo`, `costs-by-day`, `costs-by-day-more`, `costs-by-session`, `costs-session-today`, `costs-session-week`, `costs-session-month`.
 
 ## Text viewer
 

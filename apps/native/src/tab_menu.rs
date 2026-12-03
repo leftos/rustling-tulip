@@ -178,7 +178,10 @@ pub(crate) fn head_lines(tab: &TabEntry, tabs: &[TabEntry], popouts: &Popouts) -
     let mut lines = Vec::new();
     if !matches!(
         tab.content,
-        TabContent::Viewer { .. } | TabContent::Follow { .. } | TabContent::Dashboard
+        TabContent::Viewer { .. }
+            | TabContent::Follow { .. }
+            | TabContent::Dashboard
+            | TabContent::Costs
     ) {
         lines.push(MenuLine::row(
             "tab-menu-rename",
@@ -197,7 +200,7 @@ fn pop_out_lines(tab: &TabEntry, tabs: &[TabEntry], popouts: &Popouts) -> Vec<Me
     let refusal = match &tab.content {
         TabContent::Viewer { .. } => VIEWER_POP_OUT_TIP,
         TabContent::Follow { .. } => FOLLOW_POP_OUT_TIP,
-        TabContent::Dashboard | TabContent::Unknown => OTHER_POP_OUT_TIP,
+        TabContent::Dashboard | TabContent::Costs | TabContent::Unknown => OTHER_POP_OUT_TIP,
         TabContent::Grid { .. } | TabContent::Diff { .. } => {
             let key = PopoutKey::Tab {
                 tab_id: tab.id.clone(),
@@ -245,6 +248,7 @@ pub(crate) fn merge_lines(
         TabContent::Viewer { .. } => Some("Viewer tabs can't be merged"),
         TabContent::Follow { .. } => Some("Follow tabs can't be merged"),
         TabContent::Dashboard => Some("Dashboard tabs can't be merged"),
+        TabContent::Costs => Some("Costs tabs can't be merged"),
         TabContent::Unknown => Some("This tab can't be merged"),
         TabContent::Grid { .. } => None,
     });

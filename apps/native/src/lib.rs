@@ -46,6 +46,9 @@ mod connection_picker_view;
 pub mod contrast;
 mod copied;
 mod copy_text;
+mod costs;
+mod costs_tab;
+mod costs_view;
 mod dashboard;
 mod dashboard_band_view;
 mod dashboard_compact;
@@ -1718,6 +1721,11 @@ pub struct RootView {
     /// The Gates panel's pending stepper writes, refusals, row menu and
     /// repaint timer.
     gates_ui: gates_view::GatesUi,
+    /// Each host's costs requests and answers, the refresh timer and the
+    /// Costs tab's switches.
+    costs_ui: costs_view::CostsUi,
+    /// The Costs tab opens out, and the tab one waits to activate.
+    costs_opens: costs_tab::CostsOpens,
     /// The files being fetched from a remote host.
     fetches: file_fetch::FetchRegistry,
     /// The pasted images sent to a remote host, waiting for their path.
@@ -2228,6 +2236,8 @@ impl RootView {
             needs_you_timer: None,
             needs_you_repaints: 0,
             gates_ui: gates_view::GatesUi::default(),
+            costs_ui: costs_view::CostsUi::default(),
+            costs_opens: costs_tab::CostsOpens::default(),
             fetches: file_fetch::FetchRegistry::new(&format!(
                 "{:x}",
                 uuid::Uuid::new_v4().as_u64_pair().0
@@ -2393,7 +2403,10 @@ impl RootView {
             PopoutKey::Tab { tab_id } => self.tabs.tab(tab_id).is_some_and(|tab| {
                 !matches!(
                     tab.content,
-                    TabContent::Viewer { .. } | TabContent::Follow { .. } | TabContent::Dashboard
+                    TabContent::Viewer { .. }
+                        | TabContent::Follow { .. }
+                        | TabContent::Dashboard
+                        | TabContent::Costs
                 )
             }),
         };
@@ -4965,6 +4978,7 @@ impl RootView {
         self.activate_pending_viewer_tab();
         self.activate_pending_follow_tab();
         self.activate_pending_dashboard_tab();
+        self.activate_pending_costs_tab();
         self.reconcile_panes(window, cx);
         self.reconcile_diff_tabs(cx);
         self.prune_tab_font_sizes();
@@ -4989,6 +5003,7 @@ impl RootView {
         }
         self.sync_dashboard_watch();
         self.sync_dashboard_repaint(cx);
+        self.arm_costs(cx);
         if self.sidebar.set_active_tab(self.tabs.active_id()) {
             self.save_ui();
         }
@@ -5562,6 +5577,7 @@ impl RootView {
             || self.on_viewer_message(host, msg, window, cx)
             || self.on_follow_message(host, msg, window, cx)
             || self.on_dashboard_message(host, msg, window, cx)
+            || self.on_costs_tab_message(host, msg, window, cx)
             || self.on_sc_panel_message(host, msg, window, cx)
             || self.on_upload_message(host, msg, cx)
     }
@@ -6208,6 +6224,7 @@ impl RootView {
         self.on_linear_settings_message(host, &msg, cx);
         self.on_accounts_message(host, &msg, cx);
         self.on_gates_message(host, &msg, cx);
+        self.on_costs_message(host, &msg, cx);
         self.on_perf_message(host, &msg, cx);
         self.on_host_update_message(host, &msg, cx);
         self.on_client_update_message(host, &msg, cx);
@@ -6862,6 +6879,7 @@ impl RootView {
         self.remote_lists_in.remove(host);
         self.lists_since_welcome.remove(host);
         self.reset_dashboard_for_target(host);
+        self.reset_costs_for_target(host);
         self.forget_sc_host(host);
         self.session_history.forget(host);
         self.forget_recoveries_of(host);

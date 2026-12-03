@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Added
 
+- A Costs tab shows each repo's, day's and session's share of your subscriptions, opened from the Dashboard header's Today figure.
 - The Dashboard's need-you band shows when your accounts run dry, and every need-you count adds one while all accounts are blocked.
 
 ### Fixed

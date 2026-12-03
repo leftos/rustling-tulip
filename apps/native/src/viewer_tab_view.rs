@@ -394,6 +394,7 @@ impl RootView {
                 | TabContent::Diff { .. }
                 | TabContent::Follow { .. }
                 | TabContent::Dashboard
+                | TabContent::Costs
                 | TabContent::Unknown => None,
             })
             .collect();

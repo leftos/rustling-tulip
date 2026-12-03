@@ -2204,6 +2204,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dirs.config);
     }
 
+    /// A layout saved with a Costs tab loads it back as a Costs tab.
+    #[test]
+    fn a_state_file_holding_a_costs_tab_loads() {
+        let dirs = scratch_dirs("costs-tab");
+        let json = state_json_with_tabs(
+            r#"[{"id": "h", "name": "Dashboard", "created_at": "2026-01-02T03:04:05Z",
+                "content": {"kind": "dashboard"}},
+               {"id": "c", "name": "Costs", "created_at": "2026-01-02T03:04:05Z",
+                "content": {"kind": "costs"}}]"#,
+        );
+        std::fs::write(&dirs.state_file, json).expect("write the state.json");
+
+        let state = AppState::load_or_default(&dirs).expect("the state.json loads");
+        assert!(!state.state_file_corrupt());
+        let layout = state.client_layout("client-1");
+        let contents: Vec<(&str, &TabContent)> = layout
+            .iter()
+            .map(|tab| (tab.id.as_str(), &tab.content))
+            .collect();
+        assert_eq!(
+            contents,
+            [("h", &TabContent::Dashboard), ("c", &TabContent::Costs)]
+        );
+
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
     #[test]
     fn try_mutate_ok_commits_and_writes() {
         let dirs = scratch_dirs("try-ok");

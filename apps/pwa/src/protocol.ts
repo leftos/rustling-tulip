@@ -2099,10 +2099,10 @@ export type RearrangeLayout =
   | { kind: "grid"; cols: number; aspect?: number | null };
 
 /**
- * What a tab is rendering: one of five kinds. `Grid` holds a pane/split
+ * What a tab is rendering: one of six kinds. `Grid` holds a pane/split
  * tree of terminal sessions, `Diff` a read-only file diff, `Viewer` a
- * read-only file view, `Follow` a followed file and `Dashboard` the
- * sessions overview. The non-grid
+ * read-only file view, `Follow` a followed file, `Dashboard` the
+ * sessions overview and `Costs` the subscription share report. The non-grid
  * kinds hang off this enum without
  * reshaping the tab list or invalidating pane-level operations, which
  * only apply to `Grid` tabs.
@@ -2148,7 +2148,12 @@ export type TabContent =
    */
   | { kind: "follow"; source: FollowSource; host?: string | null }
   /** The Dashboard: an overview of every session, with no fields of its own. */
-  | { kind: "dashboard" };
+  | { kind: "dashboard" }
+  /**
+   * The Costs report: the subscription share by day, repository and
+   * session, with no fields of its own.
+   */
+  | { kind: "costs" };
 
 /** What a [`TabContent::Follow`] tab follows. */
 export type FollowSource =
@@ -4510,6 +4515,15 @@ export type ClientMessage =
    */
   | { type: "open_dashboard_tab"; id: string }
   /**
+   * Open (or focus, if one already exists) the Costs tab. The daemon
+   * replies with [`DaemonMessage::CostsTabOpened`].
+   *
+   * `id`: Client-assigned request id, echoed back on
+   * [`DaemonMessage::CostsTabOpened`] and on a refusal's
+   * `request_id`.
+   */
+  | { type: "open_costs_tab"; id: string }
+  /**
    * Change the summarizer's settings. Success is the
    * [`DaemonMessage::SummarizerStatus`] broadcast; a refusal is an `Error`
    * carrying the `request_id`.
@@ -6288,6 +6302,11 @@ export type DaemonMessage =
    * (new or pre-existing) so the requesting client can activate it.
    */
   | { type: "dashboard_tab_opened"; id: string; tab_id: string }
+  /**
+   * Response to [`ClientMessage::OpenCostsTab`]. Carries the tab id (new
+   * or pre-existing) so the requesting client can activate it.
+   */
+  | { type: "costs_tab_opened"; id: string; tab_id: string }
   /**
    * The summarizer's settings, providers, key states and the day's spend.
    * Sent on connect and on every change.

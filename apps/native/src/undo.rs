@@ -233,7 +233,9 @@ fn open_twin_of<'a>(
             _,
         ) => false,
         (follow @ TabContent::Follow { .. }, open @ TabContent::Follow { .. }) => open == follow,
-        (TabContent::Dashboard, TabContent::Dashboard) => true,
+        (TabContent::Dashboard, TabContent::Dashboard) | (TabContent::Costs, TabContent::Costs) => {
+            true
+        }
         _ => false,
     };
     tabs.iter()

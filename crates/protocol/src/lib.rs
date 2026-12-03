@@ -2763,10 +2763,10 @@ pub enum RearrangeLayout {
     Unknown,
 }
 
-/// What a tab is rendering: one of five kinds. `Grid` holds a pane/split
+/// What a tab is rendering: one of six kinds. `Grid` holds a pane/split
 /// tree of terminal sessions, `Diff` a read-only file diff, `Viewer` a
-/// read-only file view, `Follow` a followed file and `Dashboard` the
-/// sessions overview. The non-grid
+/// read-only file view, `Follow` a followed file, `Dashboard` the
+/// sessions overview and `Costs` the subscription share report. The non-grid
 /// kinds hang off this enum without
 /// reshaping the tab list or invalidating pane-level operations, which
 /// only apply to `Grid` tabs.
@@ -2820,6 +2820,9 @@ pub enum TabContent {
     },
     /// The Dashboard: an overview of every session, with no fields of its own.
     Dashboard,
+    /// The Costs report: the subscription share by day, repository and
+    /// session, with no fields of its own.
+    Costs,
     /// Forward-compat fallback: a tab kind the current build does not know.
     /// Its fields are dropped, so it re-serializes as `{"kind":"unknown"}`.
     #[serde(other)]
@@ -2865,6 +2868,7 @@ impl TabEntry {
             | TabContent::Viewer { .. }
             | TabContent::Follow { .. }
             | TabContent::Dashboard
+            | TabContent::Costs
             | TabContent::Unknown => None,
         }
     }
@@ -2877,6 +2881,7 @@ impl TabEntry {
             | TabContent::Viewer { .. }
             | TabContent::Follow { .. }
             | TabContent::Dashboard
+            | TabContent::Costs
             | TabContent::Unknown => None,
         }
     }
@@ -5680,6 +5685,14 @@ pub enum ClientMessage {
         /// `request_id`.
         id: String,
     },
+    /// Open (or focus, if one already exists) the Costs tab. The daemon
+    /// replies with [`DaemonMessage::CostsTabOpened`].
+    OpenCostsTab {
+        /// Client-assigned request id, echoed back on
+        /// [`DaemonMessage::CostsTabOpened`] and on a refusal's
+        /// `request_id`.
+        id: String,
+    },
     /// Change the summarizer's settings. Success is the
     /// [`DaemonMessage::SummarizerStatus`] broadcast; a refusal is an `Error`
     /// carrying the `request_id`.
@@ -7787,6 +7800,12 @@ pub enum DaemonMessage {
     /// Response to [`ClientMessage::OpenDashboardTab`]. Carries the tab id
     /// (new or pre-existing) so the requesting client can activate it.
     DashboardTabOpened {
+        id: String,
+        tab_id: String,
+    },
+    /// Response to [`ClientMessage::OpenCostsTab`]. Carries the tab id (new
+    /// or pre-existing) so the requesting client can activate it.
+    CostsTabOpened {
         id: String,
         tab_id: String,
     },
@@ -12835,6 +12854,50 @@ mod tests {
         };
         assert_eq!(id, "open-1");
         assert_eq!(tab_id, "tab-d");
+    }
+
+    #[test]
+    fn costs_tab_content_round_trips() {
+        let tab = TabEntry {
+            id: "tab-c".to_string(),
+            name: "Costs".to_string(),
+            content: TabContent::Costs,
+            created_at: dashboard_time(0),
+            picked_layout: None,
+        };
+        let json = serde_json::to_string(&tab).expect("serialize");
+        assert!(json.contains(r#""content":{"kind":"costs"}"#), "{json}");
+        let mut back: TabEntry = serde_json::from_str(&json).expect("round-trips");
+        assert_eq!(back, tab);
+        assert!(back.grid().is_none(), "a costs tab has no grid");
+        assert!(back.grid_mut().is_none(), "a costs tab has no grid");
+    }
+
+    #[test]
+    fn open_costs_tab_round_trips() {
+        let open = ClientMessage::OpenCostsTab {
+            id: "open-1".to_string(),
+        };
+        let json = serde_json::to_string(&open).expect("serialize");
+        assert!(json.contains(r#""type":"open_costs_tab""#), "{json}");
+        let back: ClientMessage = serde_json::from_str(&json).expect("round-trips");
+        let ClientMessage::OpenCostsTab { id } = back else {
+            panic!("decoded as another message: {json}");
+        };
+        assert_eq!(id, "open-1");
+
+        let opened = DaemonMessage::CostsTabOpened {
+            id: "open-1".to_string(),
+            tab_id: "tab-c".to_string(),
+        };
+        let json = serde_json::to_string(&opened).expect("serialize");
+        assert!(json.contains(r#""type":"costs_tab_opened""#), "{json}");
+        let back: DaemonMessage = serde_json::from_str(&json).expect("round-trips");
+        let DaemonMessage::CostsTabOpened { id, tab_id } = back else {
+            panic!("decoded as another message: {json}");
+        };
+        assert_eq!(id, "open-1");
+        assert_eq!(tab_id, "tab-c");
     }
 
     #[test]
