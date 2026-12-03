@@ -7,6 +7,10 @@ meta.json
 remote.json
 hook-settings.json
 day-ledger.json
+# The Costs share ledger and usage weights, under the accounts dir
+share-ledger.json
+usage-weights.json
+usage-weights-state.json
 # The account store's auto-switch state and engine lease, under the accounts dir
 autoswitch_state.json
 engine_lease.json
