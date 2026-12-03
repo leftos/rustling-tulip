@@ -1461,7 +1461,9 @@ fn start_hub_tasks(
     // minutes if the store holds an account, else it parks; it ends,
     // after draining the service, when the shutdown watch flips. Beside it
     // the engine task ticks auto-switch, clients or not, broadcasting the
-    // engine's events, and ends when the shutdown watch flips.
+    // engine's events, and ends when the shutdown watch flips; and the usage
+    // scan task scans the agent's records into the hourly usage weights every
+    // five minutes, clients or not, until the shutdown watch flips.
     if let Some(accounts) = &hub.accounts {
         accounts.start_driver(
             hub.state_events.clone(),
@@ -1471,6 +1473,7 @@ fn start_hub_tasks(
             },
         );
         accounts.start_engine(hub.state_events.clone(), hub.shutdown_tx.subscribe());
+        accounts.start_usage_scan(hub.shutdown_tx.subscribe());
     }
     // The 2 s gate poll; it parks while no client is connected and
     // broadcasts only a changed state.

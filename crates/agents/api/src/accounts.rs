@@ -9,6 +9,7 @@
 
 use chrono::{DateTime, Utc};
 use protocol::AutoSwitchStrategy;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -185,6 +186,34 @@ pub struct LoginCapture {
     pub added: bool,
 }
 
+/// What one usage scan read: the complete lines it read past the last scan,
+/// and the files whose read moved on. Both 0 when nothing was new.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsageScan {
+    pub lines: u64,
+    pub files: u64,
+}
+
+/// The agent's usage priced at API list prices, per UTC hour: each hour, by
+/// its start (RFC 3339, `2026-11-15T10:00:00Z`), holds one weight per working
+/// folder and conversation that spent in it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageWeights {
+    pub hours: BTreeMap<String, Vec<UsageWeight>>,
+}
+
+/// What one conversation, run in one working folder, spent in one hour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageWeight {
+    /// The working folder its messages were sent from; empty when they
+    /// named none.
+    pub cwd: String,
+    /// The agent's id for the conversation; work it delegated counts under it.
+    pub conversation: String,
+    /// What its messages would cost at the API's list prices, in US dollars.
+    pub usd: f64,
+}
+
 /// A plugin's accounts, as the daemon holds them: shared, and called from
 /// several threads at once, so it holds no lock across calls. Every method
 /// blocks. Every write defaults to [`AccountsFailure::unsupported`]; a write
@@ -213,6 +242,29 @@ pub trait AccountsService: Send + Sync {
     /// Refuses every new credential spend from now on and waits up to `bound`
     /// for the ones in flight: `true` when none is left.
     fn begin_shutdown(&self, bound: Duration) -> bool;
+
+    /// Reads what the agent recorded since the last scan and adds its usage,
+    /// priced at API list prices, to the hourly weights the store keeps
+    /// ([`AccountsService::usage_weights`]). Blocks; one scan at a time. A
+    /// plugin that keeps no weights reads nothing.
+    ///
+    /// # Errors
+    ///
+    /// The saved weights or the scan's state could not be read, set aside or
+    /// written.
+    fn scan_usage(&self) -> Result<UsageScan, AccountsError> {
+        Ok(UsageScan::default())
+    }
+
+    /// The hourly weights the scans have saved; empty before the first scan
+    /// that counted something, and for a plugin that keeps none. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// The saved weights could not be read or do not parse.
+    fn usage_weights(&self) -> Result<UsageWeights, AccountsError> {
+        Ok(UsageWeights::default())
+    }
 
     /// Switches the agent's login to account `number`. Blocks, for lock waits
     /// and a network check of the outgoing login.

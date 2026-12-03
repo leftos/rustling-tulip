@@ -14,7 +14,7 @@ The design for RT-479: ops-tower's subscription-share model, with API list price
 
 - The share maths, the price tiers, the transcript scan and the price table are agent-specific, so they live in the Claude plugin (`crates/agents/claude`) behind the agent seam; the daemon runs them as services and never names the agent (`tools/check-agent-names.ps1`).
 - **Poller.** While any account is saved, the accounts driver keeps polling with no client connected, every 5 minutes (a client connected keeps today's cadence). Usage reads spend nothing on the subscription, and a parked poller would lose rises.
-- **Scan.** A method of the plugin's accounts service, so it runs wherever that service runs (never in an elevated daemon); the daemon calls it every 5 minutes on a blocking thread. It reads each transcript incrementally from its last complete line, subagent transcripts counted under their parent conversation. The first scan, with no saved state, counts from the start of its current UTC hour; earlier lines are skipped.
+- **Scan.** A method of the plugin's accounts service, so it runs wherever that service runs (never in an elevated daemon); the daemon calls it every 5 minutes on a blocking thread. `scan_usage` and `usage_weights` on `AccountsService` (`agent_api::accounts`) have default bodies, so a plugin without the scan reports none. It walks the agent home's `projects/**/*.jsonl` and reads each transcript from its saved offset to its last complete line, weighing each assistant message by API list price (a message id counts once, at its largest usage, remembered across scans), subagent transcripts counted under their parent conversation. A scan holds `usage-weights.lock` throughout; one that finds it held, or that sees shutdown begin, writes nothing. The daemon's scan loop (`crates/daemon/src/accounts/usage_scan.rs`, `USAGE_SCAN_EVERY`) runs it at start and every 5 minutes, with or without clients, and logs a failure at warn once per run of failures. The first scan, with no saved state, counts from the start of its current UTC hour; earlier lines are skipped.
 - **Repo of a transcript line.** The scan keeps each line's `cwd`; the costs report (C.3) maps it to a repo: its `cwd`: the registered repo whose folder or one of whose worktrees holds it, else the main checkout folder name of the git repo holding it, else `Not matched to a repository`.
 - **Session of a conversation.** The session whose record names that conversation id; a conversation no session names shows as `Other sessions` in the By session table.
 
@@ -23,7 +23,7 @@ The design for RT-479: ops-tower's subscription-share model, with API list price
 New files, each written atomically, a corrupt file renamed aside to `.broken-<secs>.json` and never overwritten (see `docs/on-disk.md` once built):
 
 - `share-ledger.json`, in the account store root beside the saved accounts it prices (`RUSTLING_TULIP_ACCOUNTS_DIR`; an elevated daemon never opens it): `schemaVersion`, per account the last reading (pct, resets_at), and `hours`: UTC hour → dollars. Kept for 400 days.
-- `usage-weights.json` and `usage-weights-state.json`, in the account store root beside `share-ledger.json`: per UTC hour, (cwd, conversation) → weight; the read offsets per file; both carry a scan generation, and a torn pair restarts the scan. Kept for 400 days.
+- `usage-weights.json` and `usage-weights-state.json`, in the account store root beside `share-ledger.json`: `usage-weights.json` holds `schemaVersion`, `generation` and `hours` (UTC hour → `[{cwd, conversation, usd}]`), kept for 400 days; the state holds `schemaVersion`, `generation`, `since`, `offsets` (path relative to the projects folder → bytes) and `recent` (path → `[id, usd]` pairs). The weights are written first, then the state, each atomically with the same generation; a torn or corrupt pair is renamed aside and the scan restarts. A transcript's state is dropped only when its file is gone.
 
 Both are new formats, so no migration applies.
 
@@ -46,8 +46,8 @@ DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `s
 
 ## Parts
 
-- [ ] C.1 Share ledger and background poller
-- [ ] C.2 Transcript weight scan
+- [x] C.1 Share ledger and background poller
+- [x] C.2 Transcript weight scan
 - [ ] C.3 Costs report builder
 - [ ] C.4 Wire message and daemon handler
 - [ ] C.5 Header total and Costs tab

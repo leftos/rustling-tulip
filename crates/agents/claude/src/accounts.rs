@@ -9,6 +9,7 @@
 
 mod history;
 mod share;
+mod usage_scan;
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 use self::history::UsageHistory;
 use self::share::ShareReading;
-use agent_api::accounts::{AccountEventRow, EngineTick, PrepaidRow};
+use agent_api::accounts::{AccountEventRow, EngineTick, PrepaidRow, UsageScan, UsageWeights};
 use agent_api::{
     AccountKindRow, AccountRef, AccountRow, AccountsConfig, AccountsError, AccountsFailure,
     AccountsFailureKind, AccountsService, AccountsSnapshot, AutoState, AutoSwitchRules,
@@ -492,6 +493,34 @@ impl AccountsService for ClaudeAccounts {
             ),
         }
         idle
+    }
+
+    /// Scans the transcripts under Claude Code's home, the one the live login
+    /// is read from, into the weights in the store root
+    /// ([`usage_scan::scan`]).
+    fn scan_usage(&self) -> Result<UsageScan, AccountsError> {
+        let paths = self.claude_paths()?;
+        let credentials = paths.credentials_file();
+        let home = credentials
+            .parent()
+            .ok_or_else(|| AccountsError::new("Claude Code's home folder could not be found"))?;
+        let projects = home.join("projects");
+        let stopping = || self.drain.is_draining();
+        usage_scan::scan(&usage_scan::ScanSite {
+            root: &self.cfg.root,
+            projects: &projects,
+            now: jiff::Timestamp::now(),
+            stopping: &stopping,
+        })
+        .map_err(|error| AccountsError::new(format!("the usage scan failed: {error}")))
+    }
+
+    /// The weights the scans saved in the store root
+    /// ([`usage_scan::read_weights`]).
+    fn usage_weights(&self) -> Result<UsageWeights, AccountsError> {
+        usage_scan::read_weights(&self.cfg.root).map_err(|error| {
+            AccountsError::new(format!("the usage weights could not be read: {error}"))
+        })
     }
 
     /// Reads the roster first, so an unknown number or the live login's own

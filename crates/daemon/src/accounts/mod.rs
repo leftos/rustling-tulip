@@ -11,7 +11,9 @@
 //!
 //! Beside the driver runs the engine task ([`engine`]), which ticks the
 //! service's auto-switch engine whether or not a client is connected; a
-//! settings write wakes it ([`Accounts::engine_wake`]).
+//! settings write wakes it ([`Accounts::engine_wake`]). The usage scan task
+//! ([`usage_scan`]) runs beside them too, clients or not, scanning the
+//! agent's records into the service's hourly usage weights.
 //!
 //! It also holds the daemon-driven login's slot ([`login`]): at most one
 //! login runs at a time, through the runner its [`login::LoginSetup`] names.
@@ -19,6 +21,7 @@ pub(crate) mod driver;
 pub(crate) mod engine;
 pub(crate) mod login;
 pub(crate) mod snapshot;
+pub(crate) mod usage_scan;
 
 use crate::server::StateEvent;
 use agent_api::AccountsService;
@@ -53,6 +56,8 @@ pub(crate) struct Accounts {
     driver: Mutex<Option<JoinHandle<()>>>,
     /// The engine task, once started; taken by [`Accounts::join_driver`].
     engine: Mutex<Option<JoinHandle<()>>>,
+    /// The usage scan task, once started; taken by [`Accounts::join_driver`].
+    usage_scan: Mutex<Option<JoinHandle<()>>>,
     /// The refresh lane's sending end.
     refresh_tx: mpsc::UnboundedSender<RefreshAck>,
     /// The refresh lane's receiving end until the driver takes it.
@@ -90,6 +95,7 @@ impl Accounts {
             engine_wake: Notify::new(),
             driver: Mutex::new(None),
             engine: Mutex::new(None),
+            usage_scan: Mutex::new(None),
             refresh_tx,
             refresh_rx: Mutex::new(Some(refresh_rx)),
             login: Mutex::new(login::LoginSlot::Idle),
@@ -131,13 +137,24 @@ impl Accounts {
         }
     }
 
+    /// Start the usage scan task, which ends when `shutdown` flips; one per
+    /// hub.
+    pub(crate) fn start_usage_scan(self: &Arc<Self>, shutdown: tokio::sync::watch::Receiver<bool>) {
+        let task = usage_scan::spawn(Arc::clone(&self.service), shutdown);
+        if let Some(earlier) = crate::sync::lock(&self.usage_scan).replace(task) {
+            warn!("the usage scan task was started twice; stopping the earlier one");
+            earlier.abort();
+        }
+    }
+
     /// Wait up to `bound`, once the shutdown watch has flipped, for the
-    /// driver to drain and end, for the engine task to end and for a login
-    /// run to end (its run task stops the login when the watch flips), all
+    /// driver to drain and end, for the engine and usage scan tasks to end and
+    /// for a login run to end (its run task stops the login when the watch flips), all
     /// at once.
     pub(crate) async fn join_driver(&self, bound: Duration) {
         let driver = crate::sync::lock(&self.driver).take();
         let engine = crate::sync::lock(&self.engine).take();
+        let usage_scan = crate::sync::lock(&self.usage_scan).take();
         // Under the slot's lock, where a start checks the watch, claims the
         // slot and stores its task: a start either saw the watch flipped and
         // refused, or stored the task this takes.
@@ -149,6 +166,7 @@ impl Accounts {
         tokio::join!(
             join_task(driver, "the accounts driver", deadline, bound),
             join_task(engine, "the accounts engine task", deadline, bound),
+            join_task(usage_scan, "the usage scan task", deadline, bound),
             join_task(login, "the account login run", deadline, bound),
         );
     }
