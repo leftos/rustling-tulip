@@ -29,11 +29,15 @@ Both are new formats, so no migration applies.
 
 ## Days
 
-Hours are stored in UTC. The tiles, the bars and the By day table bucket them into local days, matching the Dashboard header's `Today` and the day ledger.
+Hours are stored in UTC. The tiles, the bars and the By day table bucket them into local days, matching the Dashboard header's `Today` and the day ledger. An hour counts in the local day its start falls in.
+
+**Subscriptions per day** is the sum of the saved accounts' monthly prices divided by the days in the current UTC month; a tile's `% of subscriptions` divides its share by that figure times its days (the All tile shows none), and the bars draw it as the dashed line. History is priced at each account's current price.
+
+**Partly counted** holds when a range starts before counting did: the later of the share ledger's first hour and the weights' first hour. Share in an hour with no weights goes to `Not matched to a repository` and, in By session, to `Other sessions`.
 
 ## Wire
 
-`GetCosts { range }` and `Costs { … }`, additive, behind a `costs` feature in `Welcome.features`: tiles (Today, 7 d, 30 d, All, each share and API), 30 daily bars, By repository, By day, By session (Today, 7 d, 30 d), the price used per account, and `partly_counted` (an account without readings for part of the range, or the scan behind). The Costs tab is a new `TabContent::Costs` variant; an older client reads it as `Unknown`.
+`GetCosts {}` and `Costs { … }`, additive, behind a `costs` feature in `Welcome.features`: tiles (Today, 7 d, 30 d, All, each share and API), 30 daily bars, By repository, By day, By session for each of Today, 7 d and 30 d, the price used per account, and `partly_counted` (an account without readings for part of the range, or the scan behind). The Costs tab is a new `TabContent::Costs` variant; an older client reads it as `Unknown`.
 
 ## Client
 
