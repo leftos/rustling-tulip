@@ -19,7 +19,9 @@ use std::time::Duration;
 
 use self::history::UsageHistory;
 use self::share::ShareReading;
-use agent_api::accounts::{AccountEventRow, EngineTick, PrepaidRow, UsageScan, UsageWeights};
+use agent_api::accounts::{
+    AccountEventRow, AccountPrice, EngineTick, PrepaidRow, ShareLedger, UsageScan, UsageWeights,
+};
 use agent_api::{
     AccountKindRow, AccountRef, AccountRow, AccountsConfig, AccountsError, AccountsFailure,
     AccountsFailureKind, AccountsService, AccountsSnapshot, AutoState, AutoSwitchRules,
@@ -520,6 +522,22 @@ impl AccountsService for ClaudeAccounts {
     fn usage_weights(&self) -> Result<UsageWeights, AccountsError> {
         usage_scan::read_weights(&self.cfg.root).map_err(|error| {
             AccountsError::new(format!("the usage weights could not be read: {error}"))
+        })
+    }
+
+    /// The share ledger's hours in the store root, read without changing it
+    /// ([`share::read_ledger`]), with every OAuth account saved in the store
+    /// now, each priced from its saved credential ([`plan_price`]); the
+    /// ledger's own per-account entries are not listed.
+    fn share_ledger(&self) -> Result<ShareLedger, AccountsError> {
+        let ledger =
+            share::read_ledger(&self.cfg.root.join(share::LEDGER_FILE)).map_err(|error| {
+                AccountsError::new(format!("the share ledger could not be read: {error}"))
+            })?;
+        let store = self.open_store()?;
+        Ok(ShareLedger {
+            hours: ledger.hours,
+            accounts: saved_prices(&store)?,
         })
     }
 
@@ -1066,6 +1084,23 @@ fn trusted_seven_day(
         pct: window.pct.is_finite().then_some(window.pct)?,
         resets_at: window.resets_at?,
     })
+}
+
+/// Every OAuth account the store holds now, in the store's order, priced
+/// from its saved credential ([`plan_price`]); none for a store with no
+/// accounts file.
+fn saved_prices(store: &Store) -> Result<Vec<AccountPrice>, AccountsError> {
+    let Some(sequence) = store.read_sequence().map_err(|error| store_error(&error))? else {
+        return Ok(Vec::new());
+    };
+    Ok(sequence
+        .every_record()
+        .filter(|record| record.kind == AccountKind::Oauth)
+        .map(|record| AccountPrice {
+            key: record.number.to_string(),
+            price_usd: plan_price(store, record.number),
+        })
+        .collect())
 }
 
 /// The monthly price of account `number`'s plan, from its saved credential's

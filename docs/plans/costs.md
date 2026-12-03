@@ -15,6 +15,7 @@ The design for RT-479: ops-tower's subscription-share model, with API list price
 - The share maths, the price tiers, the transcript scan and the price table are agent-specific, so they live in the Claude plugin (`crates/agents/claude`) behind the agent seam; the daemon runs them as services and never names the agent (`tools/check-agent-names.ps1`).
 - **Poller.** While any account is saved, the accounts driver keeps polling with no client connected, every 5 minutes (a client connected keeps today's cadence). Usage reads spend nothing on the subscription, and a parked poller would lose rises.
 - **Scan.** A method of the plugin's accounts service, so it runs wherever that service runs (never in an elevated daemon); the daemon calls it every 5 minutes on a blocking thread. `scan_usage` and `usage_weights` on `AccountsService` (`agent_api::accounts`) have default bodies, so a plugin without the scan reports none. It walks the agent home's `projects/**/*.jsonl` and reads each transcript from its saved offset to its last complete line, weighing each assistant message by API list price (a message id counts once, at its largest usage, remembered across scans), subagent transcripts counted under their parent conversation. A scan holds `usage-weights.lock` throughout; one that finds it held, or that sees shutdown begin, writes nothing. The daemon's scan loop (`crates/daemon/src/accounts/usage_scan.rs`, `USAGE_SCAN_EVERY`) runs it at start and every 5 minutes, with or without clients, and logs a failure at warn once per run of failures. The first scan, with no saved state, counts from the start of its current UTC hour; earlier lines are skipped.
+- **Costs report.** `crates/daemon/src/costs/`: `mod.rs` assembles it from the hub off the runtime, reading the share ledger through `AccountsService::share_ledger` (`agent_api::accounts`: `ShareLedger`, `AccountPrice`, the ledger's hours read-only and each saved OAuth account priced from its saved credential); `report.rs` is the pure builder; `repo_of.rs` maps a working folder to a repo. Nothing calls it until C.4.
 - **Repo of a transcript line.** The scan keeps each line's `cwd`; the costs report (C.3) maps it to a repo: its `cwd`: the registered repo whose folder or one of whose worktrees holds it, else the main checkout folder name of the git repo holding it, else `Not matched to a repository`.
 - **Session of a conversation.** The session whose record names that conversation id; a conversation no session names shows as `Other sessions` in the By session table.
 
@@ -52,7 +53,7 @@ DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `s
 
 - [x] C.1 Share ledger and background poller
 - [x] C.2 Transcript weight scan
-- [ ] C.3 Costs report builder
+- [x] C.3 Costs report builder
 - [ ] C.4 Wire message and daemon handler
 - [ ] C.5 Header total and Costs tab
 - [ ] C.6 DeepSeek spend from runs.jsonl

@@ -26,6 +26,14 @@ mod cli_pair;
 mod cli_screen;
 mod cli_shutdown;
 mod conversations;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "C.4 (RT-2339) wires the GetCosts handler to costs::report"
+    )
+)]
+mod costs;
 mod daemon_id;
 mod dashboard;
 mod detach;

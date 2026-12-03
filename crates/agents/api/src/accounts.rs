@@ -214,6 +214,26 @@ pub struct UsageWeight {
     pub usd: f64,
 }
 
+/// The subscription share the account polls have priced, per UTC hour, and
+/// the monthly price each saved account was last priced at.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShareLedger {
+    /// The share in US dollars per UTC hour, by the hour's start (RFC 3339,
+    /// the key format of [`UsageWeights::hours`]).
+    pub hours: BTreeMap<String, f64>,
+    /// Each account the ledger has a reading of, in the ledger's order.
+    pub accounts: Vec<AccountPrice>,
+}
+
+/// The monthly price of one account's plan, as the share ledger last priced it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountPrice {
+    /// The store's identifier for the account.
+    pub key: String,
+    /// The plan's monthly price, in US dollars.
+    pub price_usd: f64,
+}
+
 /// A plugin's accounts, as the daemon holds them: shared, and called from
 /// several threads at once, so it holds no lock across calls. Every method
 /// blocks. Every write defaults to [`AccountsFailure::unsupported`]; a write
@@ -264,6 +284,17 @@ pub trait AccountsService: Send + Sync {
     /// The saved weights could not be read or do not parse.
     fn usage_weights(&self) -> Result<UsageWeights, AccountsError> {
         Ok(UsageWeights::default())
+    }
+
+    /// The share ledger the account polls keep, read without changing it;
+    /// empty before the first poll that priced something, and for a plugin
+    /// that keeps none. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// The saved ledger could not be read or does not parse.
+    fn share_ledger(&self) -> Result<ShareLedger, AccountsError> {
+        Ok(ShareLedger::default())
     }
 
     /// Switches the agent's login to account `number`. Blocks, for lock waits

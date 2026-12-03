@@ -1,0 +1,248 @@
+//! The costs report: the subscription share split by the usage weights into
+//! repos, local days and sessions ([`report`]), assembled from the hub: the
+//! account service's share ledger and weights, the registered repos, and the
+//! live and ended sessions that name each conversation.
+
+mod repo_of;
+pub(crate) mod report;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use agent_api::AccountsService;
+use anyhow::Context as _;
+use chrono::Local;
+use protocol::{HistoryEntry, SessionSnapshot};
+
+use self::repo_of::RegisteredRepos;
+use self::report::{CostsReport, RepoName, ReportInput, SessionLabel};
+use crate::paths::Dirs;
+use crate::server::Hub;
+
+/// The costs report for today on this host; `None` when the hub has no
+/// account service (no plugin keeps accounts, or the daemon is elevated).
+/// The service's files, the folders' repos and the history are read, and
+/// the report built, on a blocking thread.
+pub(crate) async fn report(hub: &Hub) -> anyhow::Result<Option<CostsReport>> {
+    let Some(accounts) = hub.accounts.as_ref() else {
+        return Ok(None);
+    };
+    let service = Arc::clone(accounts.service());
+    let repos = hub.state.with_persisted(|state| {
+        RegisteredRepos::new(
+            state
+                .repos
+                .iter()
+                .map(|repo| (repo.path.as_str(), repo.name.as_str())),
+        )
+    });
+    let live = hub.sessions.snapshots();
+    let dirs = hub.dirs.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let input = gather(service.as_ref(), &repos, &live, &dirs)?;
+        anyhow::Ok(report::build(&input, Local::now().date_naive(), &Local))
+    })
+    .await
+    .context("the costs read stopped")??;
+    Ok(Some(report))
+}
+
+/// What a report is built from: the service's ledger and weights, each
+/// weight's folder resolved to its repo, and each conversation a live or
+/// ended session names.
+fn gather(
+    service: &dyn AccountsService,
+    repos: &RegisteredRepos,
+    live: &[SessionSnapshot],
+    dirs: &Dirs,
+) -> anyhow::Result<ReportInput> {
+    let ledger = service
+        .share_ledger()
+        .context("the share ledger could not be read")?;
+    let weights = service
+        .usage_weights()
+        .context("the usage weights could not be read")?;
+    let mut resolver = Resolver {
+        repos,
+        resolved: HashMap::new(),
+    };
+    for weight in weights.hours.values().flatten() {
+        resolver.repo(&weight.cwd);
+    }
+    let sessions = sessions(live, &crate::history::read_all(dirs), &mut resolver);
+    Ok(ReportInput {
+        ledger,
+        weights,
+        repos: resolver.resolved,
+        sessions,
+    })
+}
+
+/// Each folder's repo, resolved once.
+struct Resolver<'a> {
+    repos: &'a RegisteredRepos,
+    resolved: HashMap<String, RepoName>,
+}
+
+impl Resolver<'_> {
+    fn repo(&mut self, cwd: &str) -> RepoName {
+        if let Some(repo) = self.resolved.get(cwd) {
+            return repo.clone();
+        }
+        let repo = self.repos.repo_of(cwd);
+        self.resolved.insert(cwd.to_owned(), repo.clone());
+        repo
+    }
+}
+
+/// The session of each conversation: the ended sessions' entries, the newest
+/// winning, then the live sessions over them.
+fn sessions(
+    live: &[SessionSnapshot],
+    history: &[HistoryEntry],
+    resolver: &mut Resolver<'_>,
+) -> HashMap<String, SessionLabel> {
+    let mut map = HashMap::new();
+    // `history::read_all` lists the newest first.
+    for entry in history.iter().rev() {
+        let Some(conversation) = entry.conversation_id.clone() else {
+            continue;
+        };
+        let repo = match entry.primary_cwd.as_deref().map(|cwd| resolver.repo(cwd)) {
+            Some(RepoName::Matched(name)) => Some(name),
+            Some(RepoName::Unmatched) | None => None,
+        };
+        let label = entry.label.clone();
+        map.insert(conversation, SessionLabel { label, repo });
+    }
+    for snapshot in live {
+        let Some(conversation) = snapshot.conversation_id.clone() else {
+            continue;
+        };
+        let label = snapshot
+            .user_label
+            .clone()
+            .unwrap_or_else(|| snapshot.label.clone());
+        let repo = snapshot
+            .members
+            .first()
+            .map(|member| member.repo_name.clone())
+            .filter(|name| !name.is_empty());
+        map.insert(conversation, SessionLabel { label, repo });
+    }
+    map
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "a test fails with the message of the precondition it lost"
+)]
+mod tests {
+    use super::*;
+    use crate::accounts::{Accounts, SharedAccounts};
+    use crate::history::test_support::record;
+    use agent_api::accounts::{ShareLedger, UsageWeight, UsageWeights};
+    use agent_api::{AccountsError, AccountsService, AccountsSnapshot, PollReport, PollScope};
+    use chrono::Utc;
+    use protocol::{SessionEnd, SessionMode};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// An account service whose ledger and weights are fixed.
+    struct Fixed {
+        ledger: ShareLedger,
+        weights: UsageWeights,
+    }
+
+    impl AccountsService for Fixed {
+        fn snapshot(&self) -> Result<AccountsSnapshot, AccountsError> {
+            Ok(AccountsSnapshot::default())
+        }
+
+        fn poll(&self, _scope: PollScope) -> Result<PollReport, AccountsError> {
+            Ok(PollReport::default())
+        }
+
+        fn begin_shutdown(&self, _bound: Duration) -> bool {
+            true
+        }
+
+        fn usage_weights(&self) -> Result<UsageWeights, AccountsError> {
+            Ok(self.weights.clone())
+        }
+
+        fn share_ledger(&self) -> Result<ShareLedger, AccountsError> {
+            Ok(self.ledger.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn no_accounts_service_gives_no_report() {
+        let (hub, _scratch) = crate::server::test_support::test_hub("costs-none");
+
+        let report = report(&hub).await.expect("the report runs");
+
+        assert_eq!(report, None);
+    }
+
+    #[tokio::test]
+    async fn a_report_names_a_live_session_and_a_history_entry() {
+        let (mut hub, _scratch) = crate::server::test_support::test_hub("costs-named");
+        let hour = Utc::now().format("%Y-%m-%dT%H:00:00Z").to_string();
+        let weight = |conversation: &str, usd: f64| UsageWeight {
+            cwd: String::new(),
+            conversation: conversation.to_owned(),
+            usd,
+        };
+        let fixed = Fixed {
+            ledger: ShareLedger {
+                hours: [(hour.clone(), 6.0)].into_iter().collect(),
+                accounts: Vec::new(),
+            },
+            weights: UsageWeights {
+                hours: [(
+                    hour,
+                    vec![
+                        weight("c-live", 2.0),
+                        weight("c-ended", 1.0),
+                        weight("c-unknown", 3.0),
+                    ],
+                )]
+                .into_iter()
+                .collect(),
+            },
+        };
+        hub.accounts = Some(Accounts::new(Arc::new(fixed) as SharedAccounts));
+        let mut live = record("s-live", SessionMode::Interactive);
+        live.user_label = Some("Live work".to_owned());
+        live.conversation_id = Some("c-live".to_owned());
+        hub.sessions.insert(live);
+        let mut ended = record("s-ended", SessionMode::Interactive);
+        ended.label = "Ended work".to_owned();
+        ended.conversation_id = Some("c-ended".to_owned());
+        let entry =
+            crate::history::entry_from_record(&ended, SessionEnd::StoppedByUser, Utc::now());
+        crate::history::write_if_absent(&hub.dirs, &entry).expect("the history entry is written");
+
+        let report = report(&hub)
+            .await
+            .expect("the report runs")
+            .expect("the hub has an account service");
+
+        let rows: Vec<(&str, f64)> = report
+            .by_session
+            .week
+            .iter()
+            .map(|row| (row.label.as_str(), row.share_usd))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Live work", 2.0),
+                ("Ended work", 1.0),
+                (report::OTHER_SESSIONS, 3.0)
+            ]
+        );
+    }
+}

@@ -612,6 +612,77 @@ fn a_poll_records_its_rise_in_the_share_ledger() {
     );
 }
 
+/// The ledger's hours as the seam reads them, with the accounts saved now.
+#[cfg(accounts_locks)]
+#[test]
+fn share_ledger_lists_only_the_accounts_saved_now() {
+    let dir = scratch("share_ledger_lists_only_the_accounts_saved_now");
+    let root = store_with_one_account(&dir);
+    let seeded = json!({
+        "schemaVersion": 1,
+        "accounts": {
+            "1": {"pct": 10.0, "resetsAt": "2026-11-18T06:00:00Z", "priceUsd": 100.0},
+            "9": {"pct": 20.0, "resetsAt": "2026-11-18T06:00:00Z", "priceUsd": 200.0},
+        },
+        "hours": {"2026-11-15T10:00:00Z": 1.5},
+    });
+    std::fs::write(root.join("share-ledger.json"), seeded.to_string())
+        .expect("the ledger is seeded");
+
+    let ledger = service(root).share_ledger().expect("the ledger reads");
+
+    let accounts: Vec<(String, f64)> = ledger
+        .accounts
+        .into_iter()
+        .map(|account| (account.key, account.price_usd))
+        .collect();
+    assert_eq!(
+        accounts,
+        [("1".to_owned(), 200.0)],
+        "removed account 9 is gone"
+    );
+    assert_eq!(
+        ledger.hours.into_iter().collect::<Vec<_>>(),
+        [("2026-11-15T10:00:00Z".to_owned(), 1.5)]
+    );
+}
+
+/// A saved account with no reading and no ledger is still priced, from its
+/// saved credential.
+#[cfg(accounts_locks)]
+#[test]
+fn share_ledger_prices_a_saved_account_with_no_reading() {
+    let dir = scratch("share_ledger_prices_a_saved_account_with_no_reading");
+    let root = write_store(&dir, &[1, 2], &[1, 2], 1, &json!({}));
+    let store = Store::open(AccountsRoot::new(root.clone())).expect("the scratch store opens");
+    let lock =
+        AccountLock::acquire(&AccountsRoot::new(root.clone())).expect("the account lock is free");
+    let pro = json!({"claudeAiOauth": {
+        "accessToken": "fake-access-2",
+        "refreshToken": "fake-refresh-2",
+        "expiresAt": 4_102_444_800_000_u64,
+        "subscriptionType": "pro"
+    }});
+    store
+        .write_credentials(&lock, 2, &CredentialBlob::new(pro.to_string()))
+        .expect("the credential is written");
+    drop(lock);
+
+    let ledger = service(root).share_ledger().expect("the ledger reads");
+
+    let accounts: Vec<(String, f64)> = ledger
+        .accounts
+        .into_iter()
+        .map(|account| (account.key, account.price_usd))
+        .collect();
+    assert_eq!(
+        accounts,
+        [("1".to_owned(), 200.0), ("2".to_owned(), 20.0)],
+        "no credential prices as the default; a Pro credential at $20"
+    );
+    assert!(ledger.hours.is_empty(), "{:?}", ledger.hours);
+}
+
 #[cfg(accounts_locks)]
 #[tokio::test]
 async fn dropping_a_used_service_on_a_runtime_thread_does_not_panic() {

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use agent_api::accounts::{AccountPrice, ShareLedger};
 use claude_accounts::pace::WindowReading;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -204,6 +205,41 @@ pub(crate) fn record_poll(
     Ok(true)
 }
 
+/// The ledger at `path` as the seam reads it ([`ShareLedger`]): its hours, and
+/// each account's last price. Never writes or renames the file: a missing
+/// file is an empty ledger; one that does not parse, or has another schema
+/// version, is an error and stays where it is for the next poll to set aside.
+pub(crate) fn read_ledger(path: &Path) -> io::Result<ShareLedger> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ShareLedger::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let ledger = serde_json::from_slice::<Ledger>(&bytes)
+        .ok()
+        .filter(|ledger| ledger.schema_version == SCHEMA_VERSION)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the share ledger does not parse",
+            )
+        })?;
+    let accounts = ledger
+        .accounts
+        .into_iter()
+        .map(|(key, last)| AccountPrice {
+            key,
+            price_usd: last.price_usd,
+        })
+        .collect();
+    Ok(ShareLedger {
+        hours: ledger.hours,
+        accounts,
+    })
+}
+
 /// The ledger at `path`, as [`record_poll`] opens it; `None` when it may not
 /// be written.
 fn open(path: &Path, now: Timestamp) -> Option<Ledger> {
@@ -269,7 +305,8 @@ fn write_temp(temp: &Path, bytes: &[u8]) -> io::Result<()> {
     reason = "a test fails with the message of the precondition it lost"
 )]
 mod tests {
-    use super::{LEDGER_FILE, Ledger, ShareReading, monthly_price, record_poll};
+    use super::{LEDGER_FILE, Ledger, ShareReading, monthly_price, read_ledger, record_poll};
+    use agent_api::accounts::{AccountPrice, ShareLedger};
     use claude_accounts::pace::WindowReading;
     use jiff::{SignedDuration, Timestamp};
     use serde_json::json;
@@ -537,5 +574,66 @@ mod tests {
             std::fs::read_to_string(&path).expect("the ledger reads"),
             pretty
         );
+    }
+
+    #[test]
+    fn the_ledger_reads_back_hours_and_prices() {
+        let path = scratch("read-back");
+        let first = [
+            reading("1", 10.0, at(RESET), 200.0),
+            reading("2", 20.0, at(RESET), 100.0),
+        ];
+        record_poll(&path, &first, at(NOW)).expect("the baselines are written");
+        record_poll(&path, &[reading("1", 15.0, at(RESET), 200.0)], at(NOW))
+            .expect("the rise is written");
+
+        let ledger = read_ledger(&path).expect("the ledger reads");
+
+        assert_eq!(ledger.hours.len(), 1, "{:?}", ledger.hours);
+        let usd = ledger.hours.get(HOUR).copied().unwrap_or_default();
+        assert!((usd - priced(5.0, 200.0)).abs() < 1e-9, "{usd}");
+        assert_eq!(
+            ledger.accounts,
+            vec![
+                AccountPrice {
+                    key: "1".to_owned(),
+                    price_usd: 200.0
+                },
+                AccountPrice {
+                    key: "2".to_owned(),
+                    price_usd: 100.0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_ledger_reads_empty() {
+        let path = scratch("missing");
+
+        let ledger = read_ledger(&path).expect("a missing ledger reads");
+
+        assert_eq!(ledger, ShareLedger::default());
+    }
+
+    #[test]
+    fn a_corrupt_ledger_is_an_error_and_is_not_renamed() {
+        let path = scratch("corrupt-read");
+        std::fs::write(&path, b"{ not json").expect("the corrupt ledger is written");
+
+        let read = read_ledger(&path);
+
+        assert!(read.is_err(), "{read:?}");
+        assert_eq!(
+            std::fs::read(&path).expect("the ledger is still there"),
+            b"{ not json"
+        );
+        let dir = path.parent().expect("the ledger has a folder");
+        let names: Vec<String> = std::fs::read_dir(dir)
+            .expect("the folder lists")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![LEDGER_FILE.to_owned()], "nothing is set aside");
     }
 }
