@@ -38,7 +38,7 @@ Hours are stored in UTC. The tiles, the bars and the By day table bucket them in
 
 ## Wire
 
-`GetCosts {}` and `Costs { … }`, additive, behind a `costs` feature in `Welcome.features`: tiles (Today, 7 d, 30 d, All, each share and API), 30 daily bars, By repository, By day, By session for each of Today, 7 d and 30 d, the price used per account, and `partly_counted` (an account without readings for part of the range, or the scan behind). The Costs tab is a new `TabContent::Costs` variant; an older client reads it as `Unknown`.
+`GetCosts {}` and `Costs { … }`, additive, behind a `costs` feature in `Welcome.features`: tiles (Today, 7 d, 30 d, All, each share and API), 30 daily bars, By repository, By day, By session for each of Today, 7 d and 30 d, the price used per account, and `partly_counted` (an account without readings for part of the range, or the scan behind). The Costs tab is a new `TabContent::Costs` variant, added with the client (C.5); an older client reads it as `Unknown`.
 
 ## Client
 
