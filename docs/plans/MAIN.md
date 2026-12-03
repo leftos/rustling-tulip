@@ -493,17 +493,15 @@
 - [ ] RT-1969 Show no Linear card on Ctrl for an identifier that moved from under the pointer
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
-- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
-  - [ ] RT-528 Count a session's recent work from where its branch stood at start, not by commit time · release vNext
-  - [ ] RT-737 Add the accounts card and Questions to the need-you band · release vNext
-  - [ ] RT-738 Add Questions, Next up and the No live agent table to the repo lanes · release vNext
-  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
-  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
+- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext+1
+  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext+1
+  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext+1
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
-- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
+- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext+1
   - [ ] RT-479 Add a Costs tab with ops-tower's subscription-share model · release vNext
-  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext
+    - [ ] RT-2342 Sum every connected host in the Costs tab's All hosts switch · release vNext
+  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext+1
 - [ ] RT-721 Show whether LINEAR_API_KEY is found on the Dashboard settings tab
 - [ ] RT-742 Keep an ended session's activity track for its two hours
 - [ ] RT-743 Name a workspace session's track lane from its workspace, not its label
@@ -533,9 +531,21 @@
 - [ ] RT-1509 Nest a dispatch run under its session by the live-run file's session id (DB.21)
 - [ ] RT-1574 Keep a finished dispatch run's Dashboard node and track while its session's turn lasts
 - [ ] RT-2137 Key the Dashboard's rows and ask answers by host and session
-- [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext
+- [!] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext
 - [ ] RT-2330 Give the Dashboard header a compact form below about a 465 px body
 - [ ] RT-2335 Draw the Dashboard header's columns only once its width is measured
+- [ ] RT-2343 Show the daily briefing runs' cost as a row in the Costs tab
+- [ ] RT-2344 Attribute a session's day-ledger commits from its start sha, not by commit time
+- [ ] RT-2345 Redraw the need-you counts when the fleet becomes blocked or the accounts host changes
+- [ ] RT-2346 Show the taskbar need-you badge for a blocked fleet with no live terminal
+- [ ] RT-2347 Show a no-ff merge's commits in an in-place session's Recent work
+- [ ] RT-2348 Spread a usage rise over the hours since the previous reading in the Costs share
+- [ ] RT-2349 Name sessions that ended over a week ago in the Costs tab's 30-day By session list
+- [ ] RT-2350 Spread a usage rise over the hours since the previous reading in the Costs share
+- [ ] RT-2351 Tie a gate run in a current-layout session worktree to its repo
+- [ ] RT-2352 Keep the Costs tab's report on screen while its daemon reconnects
+- [ ] RT-2353 Swallow a refused GetCosts instead of toasting it every minute
+- [ ] RT-2355 Keep the Costs tab's Not matched row label whole beside the provider column
 
 ## Repos, workspaces and worktrees
 
@@ -792,7 +802,8 @@
 - [agent-cli.md](agent-cli.md) — RT-53
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
-- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-737, RT-738, RT-739, RT-779, RT-1509, RT-1574, RT-2284
+- [costs.md](costs.md) — RT-479, RT-2342, RT-2343, RT-2348, RT-2350
+- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-739, RT-779, RT-1509, RT-1574, RT-2284
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
