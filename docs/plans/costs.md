@@ -47,7 +47,7 @@ Hours are stored in UTC. The tiles, the bars and the By day table bucket them in
 
 ## DeepSeek
 
-DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `src/costs/run_log.rs`), read by the plugin, one line per finished run deduped by stamp, keyed by repo and local day, and shown as its own column.
+DeepSeek dispatch spend comes from the dispatch log's `runs.jsonl` (ops-tower `src/costs/run_log.rs`), read by the plugin from beside the live-run folder the daemon watches (so an isolated daemon reads only its own), one line per finished run keyed by its run folder (parallel runs can share a stamp), keyed by repo and local day, and shown as its own column.
 
 ## Parts
 
