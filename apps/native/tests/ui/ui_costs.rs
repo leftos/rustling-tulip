@@ -129,7 +129,9 @@ fn report() -> CostsReport {
         accounts: vec![CostsAccount {
             key: "a".to_owned(),
             price_usd: 200.0,
+            identity: String::new(),
         }],
+        counted: Vec::new(),
         since: None,
         dispatch_label: None,
     }
@@ -159,7 +161,7 @@ fn costs_sent(h: &mut Harness<'_>) -> Vec<Option<String>> {
     h.sent()
         .into_iter()
         .filter_map(|msg| match msg {
-            ClientMessage::GetCosts { request_id } => Some(request_id),
+            ClientMessage::GetCosts { request_id, .. } => Some(request_id),
             _ => None,
         })
         .collect()

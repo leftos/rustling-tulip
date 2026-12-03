@@ -647,6 +647,29 @@ fn share_ledger_lists_only_the_accounts_saved_now() {
     );
 }
 
+/// Each saved account comes back with its identity: the record's uuid.
+#[cfg(accounts_locks)]
+#[test]
+fn share_ledger_gives_each_saved_account_its_identity() {
+    let dir = scratch("share_ledger_gives_each_saved_account_its_identity");
+    let root = store_with_one_account(&dir);
+    let file = root.join("accounts.json");
+    let mut accounts: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).expect("accounts.json reads"))
+            .expect("accounts.json is JSON");
+    accounts["accounts"]["1"]["uuid"] = json!("u-1");
+    std::fs::write(&file, accounts.to_string()).expect("accounts.json is rewritten");
+
+    let ledger = service(root).share_ledger().expect("the ledger reads");
+
+    let identities: Vec<(String, String)> = ledger
+        .accounts
+        .into_iter()
+        .map(|account| (account.key, account.identity))
+        .collect();
+    assert_eq!(identities, [("1".to_owned(), "u-1".to_owned())]);
+}
+
 /// A saved account with no reading and no ledger is still priced, from its
 /// saved credential.
 #[cfg(accounts_locks)]

@@ -7,7 +7,7 @@
 mod repo_of;
 pub(crate) mod report;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use agent_api::AccountsService;
@@ -17,16 +17,20 @@ use chrono::Local;
 use protocol::{HistoryEntry, SessionSnapshot};
 
 use self::repo_of::RegisteredRepos;
-use self::report::{CostsReport, RepoName, ReportInput, SessionLabel};
+use self::report::{CostsReport, RepoName, ReportInput, SessionLabel, Skip};
 use crate::paths::Dirs;
 use crate::server::Hub;
 
-/// The costs report for today on this host; `None` when the hub has no
+/// The costs report for today on this host, leaving out what `skip` lists
+/// for each identity ([`ReportInput::skip`]); `None` when the hub has no
 /// account service (no plugin keeps accounts, or the daemon is elevated).
 /// The service's files, the folders' repos and the history are read, and
 /// the report built, on a blocking thread; the dispatched runs' spend is read
 /// beside the live-run folder the daemon follows, none when it follows none.
-pub(crate) async fn report(hub: &Hub) -> anyhow::Result<Option<CostsReport>> {
+pub(crate) async fn report(
+    hub: &Hub,
+    skip: BTreeMap<String, Skip>,
+) -> anyhow::Result<Option<CostsReport>> {
     let Some(accounts) = hub.accounts.as_ref() else {
         return Ok(None);
     };
@@ -46,13 +50,14 @@ pub(crate) async fn report(hub: &Hub) -> anyhow::Result<Option<CostsReport>> {
         .as_ref()
         .map(|dispatch| dispatch.folder.clone());
     let report = tokio::task::spawn_blocking(move || {
-        let input = gather(
+        let mut input = gather(
             service.as_ref(),
             &repos,
             &live,
             &dirs,
             dispatch_live.as_deref(),
         )?;
+        input.skip = skip;
         anyhow::Ok(report::build(&input, Local::now().date_naive(), &Local))
     })
     .await
@@ -98,6 +103,7 @@ fn gather(
         repos: resolver.resolved,
         sessions,
         dispatch,
+        skip: BTreeMap::new(),
     })
 }
 
@@ -261,7 +267,7 @@ mod tests {
         let service = Arc::new(Spending::default());
         hub.accounts = Some(Accounts::new(Arc::clone(&service) as SharedAccounts));
 
-        let report = report(&hub)
+        let report = report(&hub, BTreeMap::new())
             .await
             .expect("the report runs")
             .expect("the hub has an account service");
@@ -279,7 +285,9 @@ mod tests {
     async fn no_accounts_service_gives_no_report() {
         let (hub, _scratch) = crate::server::test_support::test_hub("costs-none");
 
-        let report = report(&hub).await.expect("the report runs");
+        let report = report(&hub, BTreeMap::new())
+            .await
+            .expect("the report runs");
 
         assert_eq!(report, None);
     }
@@ -296,7 +304,7 @@ mod tests {
         let fixed = Fixed {
             ledger: ShareLedger {
                 hours: [(hour.clone(), 6.0)].into_iter().collect(),
-                accounts: Vec::new(),
+                ..ShareLedger::default()
             },
             weights: UsageWeights {
                 hours: [(
@@ -323,7 +331,7 @@ mod tests {
             crate::history::entry_from_record(&ended, SessionEnd::StoppedByUser, Utc::now());
         crate::history::write_if_absent(&hub.dirs, &entry).expect("the history entry is written");
 
-        let report = report(&hub)
+        let report = report(&hub, BTreeMap::new())
             .await
             .expect("the report runs")
             .expect("the hub has an account service");

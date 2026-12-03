@@ -221,7 +221,13 @@ pub struct ShareLedger {
     /// The share in US dollars per UTC hour, by the hour's start (RFC 3339,
     /// the key format of [`UsageWeights::hours`]).
     pub hours: BTreeMap<String, f64>,
-    /// Each account the ledger has a reading of, in the ledger's order.
+    /// The part of each hour's share each account identity accounts for, by
+    /// hour (the key format of [`ShareLedger::hours`]) then identity. An hour
+    /// may hold less here than in `hours`: share recorded before identities
+    /// were kept, or from an account with no identity.
+    pub identity_hours: BTreeMap<String, BTreeMap<String, f64>>,
+    /// Each saved account and the monthly price of its plan, in the plugin's
+    /// order.
     pub accounts: Vec<AccountPrice>,
 }
 
@@ -255,6 +261,9 @@ pub struct AccountPrice {
     pub key: String,
     /// The plan's monthly price, in US dollars.
     pub price_usd: f64,
+    /// An opaque identity for the account that is the same on every host
+    /// where it is saved; empty when the plugin knows none.
+    pub identity: String,
 }
 
 /// A plugin's accounts, as the daemon holds them: shared, and called from

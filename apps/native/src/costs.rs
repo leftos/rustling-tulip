@@ -668,12 +668,15 @@ mod tests {
                 CostsAccount {
                     key: "a".to_owned(),
                     price_usd: 200.0,
+                    identity: String::new(),
                 },
                 CostsAccount {
                     key: "b".to_owned(),
                     price_usd: 100.0,
+                    identity: String::new(),
                 },
             ],
+            counted: Vec::new(),
             since: None,
             dispatch_label: None,
         }

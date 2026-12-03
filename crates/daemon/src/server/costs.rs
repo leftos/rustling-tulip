@@ -2,34 +2,53 @@
 //! tailnet or SSH client may ask too: the All hosts view sums every host's
 //! report.
 
+use std::collections::BTreeMap;
+
 use protocol::{
-    ClientMessage, CostsAccount, CostsBar, CostsDayRow, CostsFigures, CostsRepoRow, CostsReport,
-    CostsSessionLists, CostsSessionRow, CostsTile, CostsTiles, DaemonMessage,
+    ClientMessage, CostsAccount, CostsBar, CostsCounted, CostsDayRow, CostsFigures, CostsHourSpan,
+    CostsRepoRow, CostsReport, CostsSessionLists, CostsSessionRow, CostsTile, CostsTiles,
+    DaemonMessage,
 };
 use tracing::warn;
 
 use super::Hub;
 use super::connection::ConnCtx;
 use crate::costs::report::{
-    self, Bar, DayRow, Figures, RepoName, RepoRow, SessionLists, SessionRow, Tile, Tiles,
+    self, Bar, DayRow, Figures, RepoName, RepoRow, SessionLists, SessionRow, Skip, Tile, Tiles,
 };
 
 /// Handle the costs messages `dispatch` routes here.
 pub(super) fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
     match msg {
-        ClientMessage::GetCosts { request_id } => answer(hub, request_id, ctx),
+        ClientMessage::GetCosts { request_id, skip } => {
+            answer(hub, request_id, skip_map(skip), ctx);
+        }
         other => warn!(?other, "costs::handle: routed a message it does not own"),
     }
 }
 
-/// Build the costs report and answer it from a task of its own, echoing
-/// `request_id`. A report that cannot be built is answered `None`, as a
-/// daemon without an accounts service is.
-fn answer(hub: &Hub, request_id: Option<String>, ctx: &ConnCtx<'_>) {
+/// What a `GetCosts` asks to leave out, each identity once: its
+/// subscription flags combined with a logical or and its spans joined in order; an entry with an
+/// empty identity is dropped.
+fn skip_map(skip: Vec<CostsCounted>) -> BTreeMap<String, Skip> {
+    let mut map: BTreeMap<String, Skip> = BTreeMap::new();
+    for entry in skip.into_iter().filter(|entry| !entry.identity.is_empty()) {
+        let kept = map.entry(entry.identity).or_default();
+        kept.subscription |= entry.subscription;
+        kept.spans
+            .extend(entry.spans.into_iter().map(|span| (span.first, span.last)));
+    }
+    map
+}
+
+/// Build the costs report, leaving out what `skip` lists, and answer it from
+/// a task of its own, echoing `request_id`. A report that cannot be built is
+/// answered `None`, as a daemon without an accounts service is.
+fn answer(hub: &Hub, request_id: Option<String>, skip: BTreeMap<String, Skip>, ctx: &ConnCtx<'_>) {
     let hub = hub.clone();
     let out_tx = ctx.out_tx.clone();
     tokio::spawn(async move {
-        let report = match crate::costs::report(&hub).await {
+        let report = match crate::costs::report(&hub, skip).await {
             Ok(report) => report.map(wire_report),
             Err(failure) => {
                 warn!(error = %format!("{failure:#}"), "costs: the report could not be built; none sent");
@@ -59,6 +78,20 @@ fn wire_report(report: report::CostsReport) -> CostsReport {
             .map(|account| CostsAccount {
                 key: account.key,
                 price_usd: account.price_usd,
+                identity: account.identity,
+            })
+            .collect(),
+        counted: report
+            .counted
+            .into_iter()
+            .map(|(identity, counted)| CostsCounted {
+                identity,
+                subscription: counted.subscription,
+                spans: counted
+                    .spans
+                    .into_iter()
+                    .map(|(first, last)| CostsHourSpan { first, last })
+                    .collect(),
             })
             .collect(),
         since: report.since,
@@ -154,7 +187,7 @@ mod tests {
     use agent_api::accounts::{AccountPrice, ShareLedger, UsageWeight, UsageWeights};
     use agent_api::{AccountsError, AccountsService, AccountsSnapshot, PollReport, PollScope};
     use chrono::Utc;
-    use protocol::{ClientMessage, CostsReport, DaemonMessage};
+    use protocol::{ClientMessage, CostsCounted, CostsHourSpan, CostsReport, DaemonMessage};
 
     use crate::accounts::{Accounts, SharedAccounts};
     use crate::server::accounts::fake::ask_as;
@@ -193,6 +226,7 @@ mod tests {
     fn ask_costs(id: &str) -> ClientMessage {
         ClientMessage::GetCosts {
             request_id: Some(id.to_owned()),
+            skip: Vec::new(),
         }
     }
 
@@ -214,7 +248,9 @@ mod tests {
                 accounts: vec![AccountPrice {
                     key: "account-1".to_owned(),
                     price_usd: 180.0,
+                    identity: String::new(),
                 }],
+                ..ShareLedger::default()
             },
             weights: UsageWeights {
                 hours: [(
@@ -259,6 +295,67 @@ mod tests {
             "{:?}",
             report.by_repository
         );
+    }
+
+    #[tokio::test]
+    async fn a_get_costs_with_a_skip_answers_without_the_skipped_share() {
+        let (mut hub, _scratch) = test_hub("costs-skip");
+        let hour = Utc::now().format("%Y-%m-%dT%H:00:00Z").to_string();
+        let fixed = Fixed {
+            ledger: ShareLedger {
+                hours: [(hour.clone(), 3.0)].into_iter().collect(),
+                identity_hours: [(hour.clone(), [("a".to_owned(), 2.0)].into_iter().collect())]
+                    .into_iter()
+                    .collect(),
+                accounts: vec![AccountPrice {
+                    key: "account-1".to_owned(),
+                    price_usd: 180.0,
+                    identity: "a".to_owned(),
+                }],
+            },
+            weights: UsageWeights::default(),
+        };
+        hub.accounts = Some(Accounts::new(Arc::new(fixed) as SharedAccounts));
+        let entry = |identity: &str, subscription: bool, spans: &[&String]| CostsCounted {
+            identity: identity.to_owned(),
+            subscription,
+            spans: spans
+                .iter()
+                .map(|hour| CostsHourSpan {
+                    first: (*hour).clone(),
+                    last: (*hour).clone(),
+                })
+                .collect(),
+        };
+        // A repeated identity ORs its flags and joins its spans; an empty
+        // identity is dropped.
+        let ask = ClientMessage::GetCosts {
+            request_id: Some("c3".to_owned()),
+            skip: vec![
+                entry("a", false, &[&hour]),
+                entry("", true, &[&hour]),
+                entry("a", true, &[]),
+            ],
+        };
+
+        let reply = ask_as(&hub, ask, &AuthKind::Local).await;
+
+        let (_, report) = costs_of(reply);
+        let report = report.expect("a daemon with an accounts service sends a report");
+        // The week, not today: the current UTC hour can start on yesterday's
+        // local day just after local midnight.
+        assert_eq!(report.tiles.week.share_usd, 1.0);
+        assert!(
+            !report
+                .counted
+                .iter()
+                .filter(|counted| counted.identity == "a")
+                .flat_map(|counted| &counted.spans)
+                .any(|span| span.first <= hour && hour <= span.last),
+            "{:?}",
+            report.counted
+        );
+        assert!(report.accounts.is_empty(), "{:?}", report.accounts);
     }
 
     #[tokio::test]

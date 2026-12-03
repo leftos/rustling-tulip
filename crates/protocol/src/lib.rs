@@ -4761,6 +4761,13 @@ pub struct CostsReport {
     /// The monthly price used for each account.
     #[serde(default)]
     pub accounts: Vec<CostsAccount>,
+    /// Every non-empty account identity this report counted, sorted by
+    /// identity: with `subscription` set for an account this host still saves
+    /// and did not skip, and with the spans of hours whose share it counted
+    /// for that identity, oldest first. An identity with hours here but no
+    /// longer saved is listed with its spans and `subscription: false`.
+    #[serde(default)]
+    pub counted: Vec<CostsCounted>,
     /// When counting began: the later of the share's and the weights' first
     /// hour; `None` while either has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4881,6 +4888,46 @@ pub struct CostsAccount {
     pub key: String,
     /// The plan's monthly price, in US dollars.
     pub price_usd: f64,
+    /// An opaque identity for the account that is the same on every host
+    /// where it is saved; empty when the host knows none.
+    #[serde(default)]
+    pub identity: String,
+}
+
+/// What a host's costs report counted for one account identity: in
+/// [`CostsReport::counted`] what this host counted, in `GetCosts.skip` what
+/// an earlier host counted and this one leaves out.
+///
+/// Each host prices a login's usage into the hour of its own poll, so two
+/// hosts never put the same usage in the same hour; the rise is cumulative,
+/// though, so whichever host keeps polling a login over a stretch of time
+/// counts that stretch's usage once in total. A later host therefore leaves
+/// out the identity's share for every hour inside any span listed for it,
+/// whether or not the earlier host had share in that exact hour, and its own
+/// spans cover only its hours outside the skipped spans: a run breaks wherever
+/// a skipped span lies between two of its counted hours.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsCounted {
+    pub identity: String,
+    /// Whether the subscription was counted: set only for an identity of an
+    /// account the host still saves and did not skip. A host leaves an
+    /// account's subscription out only when a skip entry for its identity
+    /// has this set.
+    #[serde(default)]
+    pub subscription: bool,
+    /// The spans of hours the host counted share for, each one run of
+    /// counted hours.
+    #[serde(default)]
+    pub spans: Vec<CostsHourSpan>,
+}
+
+/// An inclusive span of hours: the first and the last hour with counted
+/// share, as one run. Each is an hour key as the host's ledger writes it, the
+/// UTC hour's start in RFC 3339.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CostsHourSpan {
+    pub first: String,
+    pub last: String,
 }
 
 /// How a gate run stands ([`GateHistoryRun::state`]).
@@ -6985,6 +7032,11 @@ pub enum ClientMessage {
     GetCosts {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// What another host's report already counted, per identity: this
+        /// host leaves out the identity's share for every hour inside one of
+        /// its spans, and its subscription when `subscription` is set.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<CostsCounted>,
     },
 }
 
@@ -15042,6 +15094,15 @@ mod tests {
             accounts: vec![CostsAccount {
                 key: "account-1".to_owned(),
                 price_usd: 180.0,
+                identity: "id-1".to_owned(),
+            }],
+            counted: vec![CostsCounted {
+                identity: "id-1".to_owned(),
+                subscription: true,
+                spans: vec![CostsHourSpan {
+                    first: "2026-11-30T10:00:00Z".to_owned(),
+                    last: "2026-11-30T12:00:00Z".to_owned(),
+                }],
             }],
             since: Some("2026-11-01T00:00:00Z".parse().expect("a timestamp")),
             dispatch_label: Some("Provider".to_owned()),
@@ -15056,15 +15117,100 @@ mod tests {
         ] {
             let msg = ClientMessage::GetCosts {
                 request_id: request_id.map(str::to_owned),
+                skip: Vec::new(),
             };
             let sent = serde_json::to_string(&msg).expect("serializes");
             assert_eq!(sent, json, "an absent request_id is omitted");
             let back: ClientMessage = serde_json::from_str(json).expect("decodes");
             assert!(
-                matches!(&back, ClientMessage::GetCosts { request_id: id } if id.as_deref() == request_id),
+                matches!(&back, ClientMessage::GetCosts { request_id: id, .. } if id.as_deref() == request_id),
                 "{back:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_get_costs_without_skip_parses() {
+        let back: ClientMessage = serde_json::from_str(r#"{"type":"get_costs"}"#).expect("decodes");
+
+        assert!(
+            matches!(&back, ClientMessage::GetCosts { skip, .. } if skip.is_empty()),
+            "{back:?}"
+        );
+    }
+
+    #[test]
+    fn get_costs_with_skip_round_trips() {
+        let skip = vec![
+            CostsCounted {
+                identity: "id-1".to_owned(),
+                subscription: false,
+                spans: vec![CostsHourSpan {
+                    first: "2026-11-30T10:00:00Z".to_owned(),
+                    last: "2026-11-30T10:00:00Z".to_owned(),
+                }],
+            },
+            CostsCounted {
+                identity: "id-2".to_owned(),
+                subscription: true,
+                spans: Vec::new(),
+            },
+        ];
+        let msg = ClientMessage::GetCosts {
+            request_id: Some("c1".to_owned()),
+            skip: skip.clone(),
+        };
+
+        let json = serde_json::to_string(&msg).expect("serializes");
+        let back: ClientMessage = serde_json::from_str(&json).expect("decodes");
+
+        assert!(json.contains(r#""skip":[{"identity":"id-1""#), "{json}");
+        assert!(
+            matches!(&back, ClientMessage::GetCosts { request_id: Some(id), skip: back } if id == "c1" && *back == skip),
+            "{back:?}"
+        );
+    }
+
+    #[test]
+    fn a_get_costs_without_skip_serializes_no_skip_key() {
+        let msg = ClientMessage::GetCosts {
+            request_id: None,
+            skip: Vec::new(),
+        };
+
+        let json = serde_json::to_string(&msg).expect("serializes");
+
+        assert!(!json.contains("skip"), "{json}");
+    }
+
+    #[test]
+    fn a_costs_report_without_counted_parses() {
+        let json = r#"{
+            "tiles": {
+                "today": {"share_usd": 1.5, "api_usd": 3.0, "subscriptions_usd": 6.0, "partly_counted": false},
+                "week": {"share_usd": 4.0, "api_usd": 8.0, "subscriptions_usd": 42.0, "partly_counted": false},
+                "month": {"share_usd": 9.25, "api_usd": 18.5, "subscriptions_usd": 180.0, "partly_counted": false},
+                "all": {"share_usd": 12.0, "api_usd": 24.0, "partly_counted": true}
+            },
+            "subscriptions_per_day_usd": 6.0,
+            "by_session": {"today": [], "week": [], "month": []},
+            "accounts": [{"key": "1", "price_usd": 200.0}]
+        }"#;
+
+        let report: CostsReport = serde_json::from_str(json).expect("an older report decodes");
+
+        assert!(report.counted.is_empty(), "{:?}", report.counted);
+        assert_eq!(report.accounts.len(), 1);
+        assert_eq!(report.accounts[0].identity, "");
+    }
+
+    #[test]
+    fn a_costs_counted_without_flags_parses() {
+        let counted: CostsCounted = serde_json::from_str(r#"{"identity":"a"}"#).expect("decodes");
+
+        assert_eq!(counted.identity, "a");
+        assert!(!counted.subscription);
+        assert!(counted.spans.is_empty(), "{:?}", counted.spans);
     }
 
     #[test]

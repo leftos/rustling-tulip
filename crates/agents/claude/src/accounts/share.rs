@@ -44,6 +44,9 @@ const HOUR_SECS: i64 = 3600;
 pub(crate) struct ShareReading<'a> {
     /// The store's identifier for the account: its number.
     pub(crate) key: &'a str,
+    /// The account's identity, the same on every host that saves it; empty
+    /// when unknown.
+    pub(crate) identity: &'a str,
     pub(crate) reading: WindowReading,
     /// The monthly price of the account's plan ([`monthly_price`]).
     pub(crate) price_usd: f64,
@@ -68,6 +71,11 @@ struct Ledger {
     accounts: BTreeMap<String, LastReading>,
     /// The share in US dollars per UTC hour, by the hour's start (RFC 3339).
     hours: BTreeMap<String, f64>,
+    /// The part of each hour's share each non-empty account identity
+    /// accounts for, by hour (the key format of `hours`) then identity;
+    /// omitted while empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    identity_hours: BTreeMap<String, BTreeMap<String, f64>>,
 }
 
 impl Default for Ledger {
@@ -76,6 +84,7 @@ impl Default for Ledger {
             schema_version: SCHEMA_VERSION,
             accounts: BTreeMap::new(),
             hours: BTreeMap::new(),
+            identity_hours: BTreeMap::new(),
         }
     }
 }
@@ -147,15 +156,15 @@ fn hour_key(now: Timestamp) -> String {
 
 impl Ledger {
     /// Takes one poll's `readings` at `now`: each account's rise priced into
-    /// the current UTC hour, and its reading kept as its last. Whether the
-    /// ledger changed.
+    /// the current UTC hour ([`Self::add_share`]), and its reading kept as
+    /// its last. Whether the ledger changed.
     fn record(&mut self, readings: &[ShareReading<'_>], now: Timestamp) -> bool {
         let mut changed = false;
         for share in readings {
             let rise = rise(self.accounts.get(share.key), &share.reading);
             if rise > 0.0 {
-                *self.hours.entry(hour_key(now)).or_default() +=
-                    share_usd(rise, share.price_usd, now);
+                let usd = share_usd(rise, share.price_usd, now);
+                self.add_share(&hour_key(now), share.identity, usd);
                 changed = true;
             }
             let last = LastReading {
@@ -171,14 +180,30 @@ impl Ledger {
         changed
     }
 
+    /// Adds `usd` to `hour`'s total, and to `identity`'s part of it when
+    /// `identity` is not empty.
+    fn add_share(&mut self, hour: &str, identity: &str, usd: f64) {
+        *self.hours.entry(hour.to_owned()).or_default() += usd;
+        if !identity.is_empty() {
+            *self
+                .identity_hours
+                .entry(hour.to_owned())
+                .or_default()
+                .entry(identity.to_owned())
+                .or_default() += usd;
+        }
+    }
+
     /// Drops every hour that started more than [`KEEP`] before `now`, and
-    /// every hour key that is no time.
+    /// every hour key that is no time, from the totals and the identities'
+    /// parts alike.
     fn prune(&mut self, now: Timestamp) {
         let Ok(cutoff) = now.checked_sub(KEEP) else {
             return;
         };
-        self.hours
-            .retain(|hour, _| hour.parse::<Timestamp>().is_ok_and(|start| start >= cutoff));
+        let keep = |hour: &String| hour.parse::<Timestamp>().is_ok_and(|start| start >= cutoff);
+        self.hours.retain(|hour, _| keep(hour));
+        self.identity_hours.retain(|hour, _| keep(hour));
     }
 }
 
@@ -205,8 +230,9 @@ pub(crate) fn record_poll(
     Ok(true)
 }
 
-/// The ledger at `path` as the seam reads it ([`ShareLedger`]): its hours, and
-/// each account's last price. Never writes or renames the file: a missing
+/// The ledger at `path` as the seam reads it ([`ShareLedger`]): its hours,
+/// each identity's part of them, and each account's last price (with no
+/// identity). Never writes or renames the file: a missing
 /// file is an empty ledger; one that does not parse, or has another schema
 /// version, is an error and stays where it is for the next poll to set aside.
 pub(crate) fn read_ledger(path: &Path) -> io::Result<ShareLedger> {
@@ -232,10 +258,12 @@ pub(crate) fn read_ledger(path: &Path) -> io::Result<ShareLedger> {
         .map(|(key, last)| AccountPrice {
             key,
             price_usd: last.price_usd,
+            identity: String::new(),
         })
         .collect();
     Ok(ShareLedger {
         hours: ledger.hours,
+        identity_hours: ledger.identity_hours,
         accounts,
     })
 }
@@ -326,6 +354,7 @@ mod tests {
     fn reading(key: &str, pct: f64, resets_at: Timestamp, price_usd: f64) -> ShareReading<'_> {
         ShareReading {
             key,
+            identity: "",
             reading: WindowReading { pct, resets_at },
             price_usd,
         }
@@ -379,6 +408,92 @@ mod tests {
         assert!(
             (usd - 5.0 / 100.0 * 200.0 * 7.0 / 30.0).abs() < 1e-9,
             "{usd}"
+        );
+    }
+
+    #[test]
+    fn a_rise_with_an_identity_is_kept_under_it_too() {
+        let as_a = |pct: f64| ShareReading {
+            identity: "id-a",
+            ..reading("1", pct, at(RESET), 200.0)
+        };
+        let mut ledger = Ledger::default();
+        ledger.record(&[as_a(10.0)], at(NOW));
+        ledger.record(&[as_a(15.0)], at(NOW));
+
+        let usd = hour_of(&ledger);
+        assert!((usd - priced(5.0, 200.0)).abs() < 1e-9, "{usd}");
+        assert_eq!(ledger.identity_hours[HOUR]["id-a"], usd);
+    }
+
+    #[test]
+    fn a_rise_with_no_identity_goes_only_to_the_hour_total() {
+        let ledger = after((10.0, at(RESET)), (15.0, at(RESET)));
+
+        assert!(hour_of(&ledger) > 0.0, "{:?}", ledger.hours);
+        assert!(
+            ledger.identity_hours.is_empty(),
+            "{:?}",
+            ledger.identity_hours
+        );
+    }
+
+    #[test]
+    fn prune_drops_old_identity_hours_with_their_hour() {
+        let now = at(NOW);
+        let old = (now - SignedDuration::from_hours(401 * 24)).to_string();
+        let kept = (now - SignedDuration::from_hours(399 * 24)).to_string();
+        let part = |usd: f64| [("id-a".to_owned(), usd)].into_iter().collect();
+        let mut ledger = Ledger {
+            hours: [(old.clone(), 1.0), (kept.clone(), 2.0)]
+                .into_iter()
+                .collect(),
+            identity_hours: [(old.clone(), part(1.0)), (kept.clone(), part(2.0))]
+                .into_iter()
+                .collect(),
+            ..Ledger::default()
+        };
+
+        ledger.prune(now);
+
+        assert!(!ledger.hours.contains_key(&old), "{:?}", ledger.hours);
+        assert!(
+            !ledger.identity_hours.contains_key(&old),
+            "{:?}",
+            ledger.identity_hours
+        );
+        assert_eq!(ledger.identity_hours[&kept]["id-a"], 2.0);
+    }
+
+    #[test]
+    fn a_ledger_written_before_identities_still_reads() {
+        let path = scratch("before-identities");
+        let hour = "2026-12-01T10:00:00Z";
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":1,"accounts":{},"hours":{"2026-12-01T10:00:00Z":1.5}}"#,
+        )
+        .expect("the older ledger is written");
+
+        let read = read_ledger(&path).expect("the older ledger reads");
+
+        assert_eq!(read.hours.get(hour).copied(), Some(1.5), "{:?}", read.hours);
+        assert!(read.identity_hours.is_empty(), "{:?}", read.identity_hours);
+
+        record_poll(&path, &[reading("1", 10.0, at(RESET), 200.0)], at(NOW))
+            .expect("the poll records on the older ledger");
+
+        assert_eq!(file_json(&path)["hours"][hour], json!(1.5));
+        let dir = path.parent().expect("the ledger has a folder");
+        let aside: Vec<String> = std::fs::read_dir(dir)
+            .expect("the folder lists")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("share-ledger.broken-"))
+            .collect();
+        assert!(
+            aside.is_empty(),
+            "the older ledger was set aside: {aside:?}"
         );
     }
 
@@ -597,11 +712,13 @@ mod tests {
             vec![
                 AccountPrice {
                     key: "1".to_owned(),
-                    price_usd: 200.0
+                    price_usd: 200.0,
+                    identity: String::new(),
                 },
                 AccountPrice {
                     key: "2".to_owned(),
-                    price_usd: 100.0
+                    price_usd: 100.0,
+                    identity: String::new(),
                 },
             ]
         );

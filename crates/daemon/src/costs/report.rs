@@ -67,6 +67,34 @@ pub(crate) struct ReportInput {
     pub(crate) sessions: HashMap<String, SessionLabel>,
     /// What dispatched runs spent at a provider billed by the token.
     pub(crate) dispatch: DispatchSpend,
+    /// What another host's report already counted, by account identity:
+    /// every hour inside one of an identity's spans leaves that identity's
+    /// part out ([`hour_share`]), and an identity whose subscription was
+    /// counted leaves its accounts and their subscriptions out.
+    pub(crate) skip: BTreeMap<String, Skip>,
+}
+
+/// What another host's report counted for one account identity.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Skip {
+    /// Whether that host counted the identity's subscription.
+    pub(crate) subscription: bool,
+    /// The spans of hours whose share that host counted: each the first and
+    /// the last hour key (RFC 3339, the UTC hour's start), inclusive. A span
+    /// with an edge that is no time covers nothing.
+    pub(crate) spans: Vec<(String, String)>,
+}
+
+/// What a report counted for one account identity.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Counted {
+    /// Whether the report counted the subscription of an account saved here
+    /// with this identity.
+    pub(crate) subscription: bool,
+    /// The runs of hours whose share it counted for the identity, oldest
+    /// first: each the first and the last hour key of the run, inclusive. A
+    /// run breaks wherever a skipped span lies between two counted hours.
+    pub(crate) spans: Vec<(String, String)>,
 }
 
 /// A share, an API figure and the dispatched runs' spend, in US dollars.
@@ -163,8 +191,14 @@ pub(crate) struct CostsReport {
     /// The 30 local days ending today, newest first.
     pub(crate) by_day: Vec<DayRow>,
     pub(crate) by_session: SessionLists,
-    /// The price used per account.
+    /// The price used per account; an account whose identity was skipped
+    /// with its subscription is left out.
     pub(crate) accounts: Vec<AccountPrice>,
+    /// Every non-empty account identity this report counted: the identity of
+    /// every account in [`Self::accounts`], with its subscription flagged,
+    /// and of every part of an hour's share not skipped, with the spans of
+    /// those hours.
+    pub(crate) counted: BTreeMap<String, Counted>,
     /// When counting began: the later of the share's and the weights' first
     /// hour; `None` while either has none.
     pub(crate) since: Option<DateTime<Utc>>,
@@ -177,7 +211,8 @@ pub(crate) fn build<Tz: TimeZone>(input: &ReportInput, today: NaiveDate, tz: &Tz
     let slices = slices(input, tz);
     let spans = Spans::ending(today);
     let since = since(input);
-    let per_day = subscriptions_per_day(&input.ledger.accounts, today, tz);
+    let accounts = kept_accounts(input);
+    let per_day = subscriptions_per_day(&accounts, today, tz);
     let counting = Counting {
         since,
         earliest: earliest(input),
@@ -194,7 +229,8 @@ pub(crate) fn build<Tz: TimeZone>(input: &ReportInput, today: NaiveDate, tz: &Tz
             week: by_session(&slices, spans.week, &input.sessions),
             month: by_session(&slices, spans.month, &input.sessions),
         },
-        accounts: input.ledger.accounts.clone(),
+        counted: counted(input, &accounts),
+        accounts,
         since,
         dispatch_label: input.dispatch.label.clone(),
     }
@@ -317,7 +353,7 @@ fn slices<'a, Tz: TimeZone>(input: &'a ReportInput, tz: &Tz) -> Vec<Slice<'a>> {
             continue;
         };
         let day = start.with_timezone(tz).date_naive();
-        let share = input.ledger.hours.get(hour).copied().unwrap_or_default();
+        let share = hour_share(input, hour);
         let weights = input.weights.hours.get(hour).map_or(&[][..], Vec::as_slice);
         split_hour(&input.repos, (day, share), weights, &mut out);
     }
@@ -330,6 +366,132 @@ fn slices<'a, Tz: TimeZone>(input: &'a ReportInput, tz: &Tz) -> Vec<Slice<'a>> {
             .map(|run| dispatch_slice(run, tz)),
     );
     out
+}
+
+/// The share of `hour` the report counts: the ledger's total for it less the
+/// part of each non-empty identity whose [`ReportInput::skip`] spans hold
+/// it, never below 0.
+fn hour_share(input: &ReportInput, hour: &str) -> f64 {
+    let total = input.ledger.hours.get(hour).copied().unwrap_or_default();
+    let Some(parts) = input.ledger.identity_hours.get(hour) else {
+        return total;
+    };
+    let skipped: f64 = parts
+        .iter()
+        .filter(|(identity, _)| !identity.is_empty() && is_skipped(input, identity, hour))
+        .map(|(_, usd)| *usd)
+        .sum();
+    (total - skipped).max(0.0)
+}
+
+/// The first and last hour of a span, as instants.
+type Instants = (DateTime<Utc>, DateTime<Utc>);
+
+/// The spans of `skip` whose edges both parse, as instants; a span with an
+/// unparsable edge is left out, so it covers nothing.
+fn parsed_spans(skip: &Skip) -> impl Iterator<Item = Instants> + '_ {
+    skip.spans
+        .iter()
+        .filter_map(|(first, last)| Some((parse_hour(first)?, parse_hour(last)?)))
+}
+
+/// Whether one of the spans [`ReportInput::skip`] lists for `identity`
+/// holds `hour`, edges included.
+fn is_skipped(input: &ReportInput, identity: &str, hour: &str) -> bool {
+    let Some(at) = parse_hour(hour) else {
+        return false;
+    };
+    input
+        .skip
+        .get(identity)
+        .is_some_and(|skip| parsed_spans(skip).any(|(first, last)| first <= at && at <= last))
+}
+
+/// The ledger's accounts but those whose non-empty identity has a
+/// [`ReportInput::skip`] entry with [`Skip::subscription`] set.
+fn kept_accounts(input: &ReportInput) -> Vec<AccountPrice> {
+    input
+        .ledger
+        .accounts
+        .iter()
+        .filter(|account| {
+            account.identity.is_empty()
+                || !input
+                    .skip
+                    .get(&account.identity)
+                    .is_some_and(|skip| skip.subscription)
+        })
+        .cloned()
+        .collect()
+}
+
+/// [`CostsReport::counted`]: each non-empty identity of `accounts` with
+/// [`Counted::subscription`] set, and each non-empty identity with counted
+/// share (a part above 0 in an hour no skip span of it holds) with the spans
+/// of those hours ([`counted_spans`]).
+fn counted(input: &ReportInput, accounts: &[AccountPrice]) -> BTreeMap<String, Counted> {
+    let mut counted: BTreeMap<String, Counted> = accounts
+        .iter()
+        .filter(|account| !account.identity.is_empty())
+        .map(|account| {
+            let counted = Counted {
+                subscription: true,
+                spans: Vec::new(),
+            };
+            (account.identity.clone(), counted)
+        })
+        .collect();
+    for (identity, hours) in counted_hours(input) {
+        let spans = counted_spans(hours, input.skip.get(identity));
+        counted.entry(identity.to_owned()).or_default().spans = spans;
+    }
+    counted
+}
+
+/// Each non-empty identity's hours with a part above 0 that no skip span of
+/// it holds, as instants with their keys; an hour key that is no time is left
+/// out.
+fn counted_hours(input: &ReportInput) -> BTreeMap<&str, Vec<(DateTime<Utc>, &str)>> {
+    let mut hours: BTreeMap<&str, Vec<(DateTime<Utc>, &str)>> = BTreeMap::new();
+    for (hour, parts) in &input.ledger.identity_hours {
+        let Some(at) = parse_hour(hour) else {
+            continue;
+        };
+        for (identity, usd) in parts {
+            if *usd > 0.0 && !identity.is_empty() && !is_skipped(input, identity, hour) {
+                hours.entry(identity).or_default().push((at, hour));
+            }
+        }
+    }
+    hours
+}
+
+/// The spans of an identity's counted `hours`: sorted, each run of them one
+/// span from its first hour to its last, a run breaking where a span of
+/// `skip` lies strictly between two consecutive counted hours.
+fn counted_spans(
+    mut hours: Vec<(DateTime<Utc>, &str)>,
+    skip: Option<&Skip>,
+) -> Vec<(String, String)> {
+    hours.sort_unstable();
+    let skipped: Vec<Instants> = skip
+        .map(|skip| parsed_spans(skip).collect())
+        .unwrap_or_default();
+    let mut spans: Vec<(String, String)> = Vec::new();
+    let mut previous: Option<DateTime<Utc>> = None;
+    for (at, hour) in hours {
+        let breaks = previous.is_none_or(|previous| {
+            skipped
+                .iter()
+                .any(|&(first, last)| first <= last && previous < first && last < at)
+        });
+        match spans.last_mut() {
+            Some(span) if !breaks => hour.clone_into(&mut span.1),
+            _ => spans.push((hour.to_owned(), hour.to_owned())),
+        }
+        previous = Some(at);
+    }
+    spans
 }
 
 /// A dispatched run's slice: its local day, and the repo whose name is its
@@ -674,10 +836,62 @@ mod tests {
     }
 
     fn price(input: &mut ReportInput, key: &str, price_usd: f64) {
+        price_as(input, key, price_usd, "");
+    }
+
+    fn price_as(input: &mut ReportInput, key: &str, price_usd: f64, identity: &str) {
         input.ledger.accounts.push(AccountPrice {
             key: key.to_owned(),
             price_usd,
+            identity: identity.to_owned(),
         });
+    }
+
+    /// `identity`'s part of `hour`'s share.
+    fn part(input: &mut ReportInput, hour: &str, identity: &str, usd: f64) {
+        input
+            .ledger
+            .identity_hours
+            .entry(hour.to_owned())
+            .or_default()
+            .insert(identity.to_owned(), usd);
+    }
+
+    /// Leaves `identity`'s part of every hour inside one of `spans` out, and
+    /// its subscription too when `subscription` is set.
+    fn skip(input: &mut ReportInput, identity: &str, subscription: bool, spans: &[(&str, &str)]) {
+        let skip = input.skip.entry(identity.to_owned()).or_default();
+        skip.subscription |= subscription;
+        skip.spans.extend(
+            spans
+                .iter()
+                .map(|(first, last)| ((*first).to_owned(), (*last).to_owned())),
+        );
+    }
+
+    type CountedEntry<'a> = (&'a str, bool, &'a [(&'a str, &'a str)]);
+
+    fn counted(entries: &[CountedEntry<'_>]) -> BTreeMap<String, Counted> {
+        entries
+            .iter()
+            .map(|(identity, subscription, spans)| {
+                let spans = spans
+                    .iter()
+                    .map(|(first, last)| ((*first).to_owned(), (*last).to_owned()))
+                    .collect();
+                let counted = Counted {
+                    subscription: *subscription,
+                    spans,
+                };
+                ((*identity).to_owned(), counted)
+            })
+            .collect()
+    }
+
+    /// The UTC hour key `offset` hours after 08:00 UTC today, the start of
+    /// today's local day at -08:00.
+    fn hour_at(offset: u32) -> String {
+        format!("{}T{:02}:00:00Z", today(), 8 + offset)
     }
 
     fn run(input: &mut ReportInput, repo: &str, at: &str, usd: f64) {
@@ -724,6 +938,170 @@ mod tests {
         close(sessions[0].share_usd, 7.5);
         close(sessions[1].share_usd, 2.5);
         assert_eq!(sessions[0].repo.as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn an_hour_inside_a_skip_span_loses_that_identitys_part() {
+        let mut input = input();
+        let (h0, h3, h10) = (hour_at(0), hour_at(3), hour_at(10));
+        share(&mut input, &h3, 3.0);
+        part(&mut input, &h3, "a", 2.0);
+        part(&mut input, &h3, "b", 1.0);
+        skip(&mut input, "a", false, &[(&h0, &h10)]);
+
+        let report = report(&input);
+
+        close(report.tiles.today.share_usd, 1.0);
+        close(report.by_day[0].share_usd, 1.0);
+    }
+
+    #[test]
+    fn an_hour_outside_every_span_keeps_its_part() {
+        let mut input = input();
+        let (h0, h10, h12) = (hour_at(0), hour_at(10), hour_at(12));
+        share(&mut input, &h12, 1.5);
+        part(&mut input, &h12, "a", 1.5);
+        skip(&mut input, "a", false, &[(&h0, &h10)]);
+
+        let report = report(&input);
+
+        close(report.tiles.today.share_usd, 1.5);
+        close(report.by_day[0].share_usd, 1.5);
+    }
+
+    #[test]
+    fn a_skip_larger_than_the_hour_leaves_nothing_not_less() {
+        let mut input = input();
+        let hour = noon(today());
+        share(&mut input, &hour, 1.0);
+        part(&mut input, &hour, "a", 1.25);
+        skip(&mut input, "a", false, &[(&hour, &hour)]);
+
+        let report = report(&input);
+
+        assert_eq!(report.tiles.today.share_usd, 0.0);
+        assert_eq!(report.by_day[0].share_usd, 0.0);
+    }
+
+    #[test]
+    fn an_hour_without_identities_is_never_skipped() {
+        let mut input = input();
+        let hour = noon(today());
+        share(&mut input, &hour, 2.0);
+        skip(&mut input, "a", false, &[(&hour, &hour)]);
+
+        let report = report(&input);
+
+        close(report.tiles.today.share_usd, 2.0);
+    }
+
+    /// The keys of the accounts `report` kept.
+    fn account_keys(report: &CostsReport) -> Vec<&str> {
+        report
+            .accounts
+            .iter()
+            .map(|account| account.key.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_listed_identity_without_the_subscription_flag_keeps_its_subscription() {
+        let mut input = input();
+        let hour = noon(today());
+        price_as(&mut input, "1", 200.0, "u-x");
+        skip(&mut input, "u-x", false, &[(&hour, &hour)]);
+
+        let report = report(&input);
+
+        // Local midnight of 20 November at -08:00 is in November UTC: 30 days.
+        close(report.subscriptions_per_day_usd, 200.0 / 30.0);
+        assert_eq!(account_keys(&report), ["1"]);
+    }
+
+    #[test]
+    fn a_skip_with_the_subscription_flag_drops_it() {
+        let mut input = input();
+        price_as(&mut input, "1", 200.0, "u-x");
+        skip(&mut input, "u-x", true, &[]);
+
+        let report = report(&input);
+
+        assert_eq!(report.subscriptions_per_day_usd, 0.0);
+        assert!(report.accounts.is_empty(), "{:?}", report.accounts);
+    }
+
+    /// Accounts `a` ($200), `c` ($20, no hours) and one with no identity
+    /// ($20); `a` holds part of the hours h1, h2 and h5, `x` (no longer
+    /// saved) of h2. Each hour's total is the sum of its parts.
+    fn identities_input() -> ReportInput {
+        let mut input = input();
+        price_as(&mut input, "1", 200.0, "a");
+        price_as(&mut input, "2", 20.0, "c");
+        price_as(&mut input, "3", 20.0, "");
+        for (offset, identity, usd) in [(1, "a", 1.0), (2, "a", 0.5), (2, "x", 0.3), (5, "a", 0.2)]
+        {
+            share(&mut input, &hour_at(offset), usd);
+            part(&mut input, &hour_at(offset), identity, usd);
+        }
+        input
+    }
+
+    #[test]
+    fn counted_flags_saved_identities_and_spans_their_hours() {
+        let input = identities_input();
+        let (h1, h2, h5) = (hour_at(1), hour_at(2), hour_at(5));
+
+        let report = report(&input);
+
+        assert_eq!(
+            report.counted,
+            counted(&[
+                ("a", true, &[(&h1, &h5)]),
+                ("c", true, &[]),
+                ("x", false, &[(&h2, &h2)])
+            ])
+        );
+        close(report.tiles.today.share_usd, 2.0);
+    }
+
+    #[test]
+    fn counted_spans_break_around_a_skipped_span() {
+        let mut input = identities_input();
+        let (h1, h2, h3, h5) = (hour_at(1), hour_at(2), hour_at(3), hour_at(5));
+        skip(&mut input, "a", false, &[(&h2, &h3)]);
+
+        let report = report(&input);
+
+        assert_eq!(
+            report.counted,
+            counted(&[
+                ("a", true, &[(&h1, &h1), (&h5, &h5)]),
+                ("c", true, &[]),
+                ("x", false, &[(&h2, &h2)]),
+            ])
+        );
+        // a's 0.5 at h2 is skipped; h1's 1.0, h2's 0.3 for x and h5's 0.2 stay.
+        close(report.tiles.today.share_usd, 1.5);
+        close(report.subscriptions_per_day_usd, 240.0 / 30.0);
+    }
+
+    #[test]
+    fn a_span_with_an_unparsable_edge_covers_nothing() {
+        let mut input = input();
+        let (h0, h3, h10) = (hour_at(0), hour_at(3), hour_at(10));
+        share(&mut input, &h3, 2.0);
+        part(&mut input, &h3, "a", 2.0);
+        skip(
+            &mut input,
+            "a",
+            false,
+            &[("not an hour", &h10), (&h0, "not an hour")],
+        );
+
+        let report = report(&input);
+
+        close(report.tiles.today.share_usd, 2.0);
+        assert_eq!(report.counted, counted(&[("a", false, &[(&h3, &h3)])]));
     }
 
     #[test]

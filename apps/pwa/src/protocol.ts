@@ -3744,6 +3744,14 @@ export interface CostsReport {
   /** The monthly price used for each account. */
   accounts?: CostsAccount[];
   /**
+   * Every non-empty account identity this report counted, sorted by
+   * identity: with `subscription` set for an account this host still saves
+   * and did not skip, and with the spans of hours whose share it counted
+   * for that identity, oldest first. An identity with hours here but no
+   * longer saved is listed with its spans and `subscription: false`.
+   */
+  counted?: CostsCounted[];
+  /**
    * When counting began: the later of the share's and the weights' first
    * hour; `None` while either has none.
    */
@@ -3861,6 +3869,51 @@ export interface CostsAccount {
   key: string;
   /** The plan's monthly price, in US dollars. */
   price_usd: number;
+  /**
+   * An opaque identity for the account that is the same on every host
+   * where it is saved; empty when the host knows none.
+   */
+  identity?: string;
+}
+
+/**
+ * What a host's costs report counted for one account identity: in
+ * [`CostsReport::counted`] what this host counted, in `GetCosts.skip` what
+ * an earlier host counted and this one leaves out.
+ *
+ * Each host prices a login's usage into the hour of its own poll, so two
+ * hosts never put the same usage in the same hour; the rise is cumulative,
+ * though, so whichever host keeps polling a login over a stretch of time
+ * counts that stretch's usage once in total. A later host therefore leaves
+ * out the identity's share for every hour inside any span listed for it,
+ * whether or not the earlier host had share in that exact hour, and its own
+ * spans cover only its hours outside the skipped spans: a run breaks wherever
+ * a skipped span lies between two of its counted hours.
+ */
+export interface CostsCounted {
+  identity: string;
+  /**
+   * Whether the subscription was counted: set only for an identity of an
+   * account the host still saves and did not skip. A host leaves an
+   * account's subscription out only when a skip entry for its identity
+   * has this set.
+   */
+  subscription?: boolean;
+  /**
+   * The spans of hours the host counted share for, each one run of
+   * counted hours.
+   */
+  spans?: CostsHourSpan[];
+}
+
+/**
+ * An inclusive span of hours: the first and the last hour with counted
+ * share, as one run. Each is an hour key as the host's ledger writes it, the
+ * UTC hour's start in RFC 3339.
+ */
+export interface CostsHourSpan {
+  first: string;
+  last: string;
 }
 
 /** How a gate run stands ([`GateHistoryRun::state`]). */
@@ -5613,8 +5666,12 @@ export type ClientMessage =
    * Ask for the host's costs report. Answered to the requester with
    * [`DaemonMessage::Costs`] echoing `request_id`. Sent only to a daemon
    * that lists [`FEATURE_COSTS`].
+   *
+   * `skip`: What another host's report already counted, per identity: this
+   * host leaves out the identity's share for every hour inside one of
+   * its spans, and its subscription when `subscription` is set.
    */
-  | { type: "get_costs"; request_id?: string | null };
+  | { type: "get_costs"; request_id?: string | null; skip?: CostsCounted[] };
 
 /** One history entry to recover, and how. */
 export interface RecoverItem {

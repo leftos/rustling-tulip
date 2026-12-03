@@ -177,6 +177,7 @@ impl RootView {
             &HostKey::Local,
             ClientMessage::GetCosts {
                 request_id: Some(request_id),
+                skip: Vec::new(),
             },
         );
     }

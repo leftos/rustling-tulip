@@ -311,8 +311,9 @@ impl ClaudeAccounts {
         let found = share_readings(store, models, now);
         let readings: Vec<ShareReading<'_>> = found
             .iter()
-            .map(|(key, reading, price_usd)| ShareReading {
+            .map(|(key, identity, reading, price_usd)| ShareReading {
                 key,
+                identity,
                 reading: *reading,
                 price_usd: *price_usd,
             })
@@ -539,6 +540,7 @@ impl AccountsService for ClaudeAccounts {
         let store = self.open_store()?;
         Ok(ShareLedger {
             hours: ledger.hours,
+            identity_hours: ledger.identity_hours,
             accounts: saved_prices(&store)?,
         })
     }
@@ -1040,7 +1042,7 @@ fn fleet_readings(rows: &[AccountRow]) -> Vec<AccountReading> {
 }
 
 /// Each saved OAuth account's trusted 7-day reading in `store` at `now`, by
-/// its number, with the monthly price its saved credential's plan fields give
+/// its number and with its record's uuid, with the monthly price its saved credential's plan fields give
 /// ([`plan_price`]). Trusted as ops-tower's `is_trusted` has it: the reading
 /// a switch decision trusts ([`decision_value`] under the settings'
 /// `models`), unless the account's last poll left a sentinel, here an expired
@@ -1049,7 +1051,7 @@ fn share_readings(
     store: &Store,
     models: &[String],
     now: jiff::Timestamp,
-) -> Vec<(String, WindowReading, f64)> {
+) -> Vec<(String, String, WindowReading, f64)> {
     let Ok(Some(sequence)) = store.read_sequence() else {
         return Vec::new();
     };
@@ -1068,6 +1070,7 @@ fn share_readings(
             let reading = trusted_seven_day(entries.get(&record.number)?, models, now)?;
             Some((
                 record.number.to_string(),
+                record.uuid.clone(),
                 reading,
                 plan_price(store, record.number),
             ))
@@ -1097,7 +1100,8 @@ fn trusted_seven_day(
 }
 
 /// Every OAuth account the store holds now, in the store's order, priced
-/// from its saved credential ([`plan_price`]); none for a store with no
+/// from its saved credential ([`plan_price`]) and identified by its
+/// record's uuid; none for a store with no
 /// accounts file.
 fn saved_prices(store: &Store) -> Result<Vec<AccountPrice>, AccountsError> {
     let Some(sequence) = store.read_sequence().map_err(|error| store_error(&error))? else {
@@ -1109,6 +1113,7 @@ fn saved_prices(store: &Store) -> Result<Vec<AccountPrice>, AccountsError> {
         .map(|record| AccountPrice {
             key: record.number.to_string(),
             price_usd: plan_price(store, record.number),
+            identity: record.uuid.clone(),
         })
         .collect())
 }

@@ -5024,7 +5024,7 @@ impl FakeDaemon {
             ClientMessage::GateHistory { request_id } => {
                 shot_gate_history(self.now, request_id.clone())
             }
-            ClientMessage::GetCosts { request_id } => shot_costs(self.now, request_id.clone()),
+            ClientMessage::GetCosts { request_id, .. } => shot_costs(self.now, request_id.clone()),
             ClientMessage::SuggestBranchName { target, request_id } => {
                 DaemonMessage::BranchNameSuggestion {
                     target: target.clone(),
@@ -5736,8 +5736,10 @@ fn shot_costs(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
             .map(|key| CostsAccount {
                 key: key.to_owned(),
                 price_usd: 200.0,
+                identity: String::new(),
             })
             .collect(),
+        counted: Vec::new(),
         since: Some(now - chrono::Duration::days(18)),
         dispatch_label: Some("DeepSeek".to_owned()),
     };
