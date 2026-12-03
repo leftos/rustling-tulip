@@ -1,11 +1,13 @@
 //! The accounts driver: one task per hub that polls the account service's
-//! usage while a client is connected, caches the mapped snapshot and
-//! broadcasts it when it changed.
+//! usage, caches the mapped snapshot and broadcasts it when it changed.
 //!
 //! The next poll is the wait the poll reported, never less than
-//! [`POLL_FLOOR`]; a poll that failed waits the floor. The driver parks
-//! while no client is connected, and while the store holds no account
-//! until something wakes it ([`super::Accounts::wake`]). When the shutdown
+//! [`POLL_FLOOR`]; a poll that failed waits the floor. While no client is
+//! connected the driver polls no sooner than [`BACKGROUND_POLL`] after the
+//! last poll, or after its start, so the account service keeps recording
+//! usage. It parks while the store holds no account until something wakes it
+//! ([`super::Accounts::wake`]), a client connects, or a refresh finds an
+//! account. When the shutdown
 //! watch flips it refuses new credential spends, waits up to
 //! [`SHUTDOWN_DRAIN`] for the ones in flight, and ends.
 //!
@@ -33,6 +35,10 @@ use tracing::{info, warn};
 
 /// The least wait between two polls, and the wait after a failed one.
 pub(crate) const POLL_FLOOR: Duration = Duration::from_secs(60);
+
+/// The wait between two polls while no client is connected and the store
+/// holds an account.
+pub(crate) const BACKGROUND_POLL: Duration = Duration::from_secs(300);
 
 /// How long shutdown waits for the credential spends in flight.
 pub(crate) const SHUTDOWN_DRAIN: Duration = Duration::from_secs(15);
@@ -86,13 +92,17 @@ async fn run(
     let mut due = Some(Instant::now());
     // Whether the last poll failed, so a run of failures warns once.
     let mut failing = false;
+    // When the last poll started, or the driver did.
+    let mut last_polled = Instant::now();
     loop {
         if *shutdown.borrow_and_update() {
             break;
         }
         let count = *clients.borrow_and_update();
         let connected = count > 0;
-        if connected && due.is_some_and(|at| at <= Instant::now()) {
+        let deadline = next_deadline(due, last_polled, connected);
+        if deadline.is_some_and(|at| at <= Instant::now()) {
+            last_polled = Instant::now();
             match poll(&accounts, &events, &mut failing, &mut shutdown, &mut lane).await {
                 Polled::Next(wait) => due = wait.map(|wait| Instant::now() + wait),
                 // The poll was cut by shutdown, which already drained.
@@ -116,21 +126,35 @@ async fn run(
                 }
                 None
             }
-            () = accounts.wake.notified(), if connected && due.is_none() => {
+            () = accounts.wake.notified(), if due.is_none() => {
                 due = Some(Instant::now());
                 None
             }
             Some(ack) = next_refresh(&mut lane) => Some(ack),
-            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)),
-                if connected && due.is_some() => None,
+            () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
+                if deadline.is_some() => None,
         };
         if let Some(ack) = asked {
-            refresh(&accounts, &events).await;
+            // A parked driver whose refresh finds an account polls again.
+            if refresh(&accounts, &events).await && due.is_none() {
+                due = Some(Instant::now());
+            }
             let _ = ack.send(());
         }
     }
     drop(lane);
     drain(&accounts).await;
+}
+
+/// When the next poll is due: `due` while a client is connected; with none,
+/// `due` but no sooner than [`BACKGROUND_POLL`] after `last_polled`. `None`
+/// while the store holds no account.
+fn next_deadline(due: Option<Instant>, last_polled: Instant, connected: bool) -> Option<Instant> {
+    if connected {
+        due
+    } else {
+        due.map(|at| at.max(last_polled + BACKGROUND_POLL))
+    }
 }
 
 /// Cache `wire` and broadcast it when it changed.
@@ -144,15 +168,24 @@ fn cache_and_broadcast(accounts: &Accounts, events: &broadcast::Sender<StateEven
 }
 
 /// Re-read the store on a blocking thread, with no network, and cache and
-/// broadcast what changed; a read that fails keeps the cache.
-async fn refresh(accounts: &Accounts, events: &broadcast::Sender<StateEvent>) {
+/// broadcast what changed; a read that fails keeps the cache. Whether the
+/// store holds an account.
+async fn refresh(accounts: &Accounts, events: &broadcast::Sender<StateEvent>) -> bool {
     let service = Arc::clone(accounts.service());
     match tokio::task::spawn_blocking(move || service.snapshot()).await {
-        Ok(Ok(snapshot)) => cache_and_broadcast(accounts, events, wire(&snapshot)),
+        Ok(Ok(snapshot)) => {
+            let any = !snapshot.accounts.is_empty();
+            cache_and_broadcast(accounts, events, wire(&snapshot));
+            any
+        }
         Ok(Err(err)) => {
             warn!(%err, "the account refresh could not read the store; keeping the cache");
+            false
         }
-        Err(err) => warn!(%err, "the account refresh stopped; keeping the cache"),
+        Err(err) => {
+            warn!(%err, "the account refresh stopped; keeping the cache");
+            false
+        }
     }
 }
 
@@ -462,20 +495,119 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn no_poll_while_no_client_is_connected() {
-        let mut rig = rig(vec![Ok(report(10.0, None))], 0);
+    async fn with_an_account_and_no_client_it_polls_every_five_minutes() {
+        let mut rig = rig(
+            vec![
+                Ok(report(10.0, Some(POLL_FLOOR))),
+                Ok(report(10.0, Some(POLL_FLOOR))),
+                Ok(report(10.0, Some(POLL_FLOOR))),
+            ],
+            0,
+        );
+        let early = BACKGROUND_POLL.saturating_sub(Duration::from_secs(1));
 
-        tokio::time::sleep(A_DAY).await;
+        tokio::time::sleep(early).await;
         settle().await;
-        assert_eq!(rig.polls(), 0, "no client, no poll");
-
-        rig.clients.send_replace(1);
+        assert_eq!(rig.polls(), 0, "no client: no poll before five minutes");
+        tokio::time::sleep(Duration::from_secs(1)).await;
         rig.next_call().await;
+        assert_eq!(rig.polls(), 1, "no client: a poll at five minutes");
+
+        tokio::time::sleep(early).await;
+        settle().await;
         assert_eq!(
             rig.polls(),
             1,
-            "the parked driver polls once a client comes"
+            "no client: the poll's own wait is stretched to five minutes"
         );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        rig.next_call().await;
+        assert_eq!(rig.polls(), 2, "no client: the next poll five minutes on");
+
+        rig.clients.send_replace(1);
+        tokio::time::sleep(POLL_FLOOR.saturating_sub(Duration::from_secs(1))).await;
+        settle().await;
+        assert_eq!(rig.polls(), 2, "a client keeps the poll's own wait");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        rig.next_call().await;
+        assert_eq!(rig.polls(), 3, "a client polls at the poll's own wait");
+        rig.task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_no_account_and_no_client_it_parks() {
+        let mut rig = rig(vec![Ok(report(10.0, None))], 1);
+        rig.next_call().await;
+
+        rig.clients.send_replace(0);
+        tokio::time::sleep(A_DAY).await;
+        settle().await;
+
+        assert_eq!(rig.polls(), 1, "no account and no client: no poll");
+        rig.task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parked_then_an_account_appears_by_refresh_then_the_client_leaves_polls_at_300s() {
+        let mut rig = rig(
+            vec![
+                Ok(report(10.0, None)),
+                Ok(report(20.0, Some(POLL_FLOOR))),
+                Ok(report(20.0, Some(POLL_FLOOR))),
+            ],
+            1,
+        );
+        rig.next_call().await;
+        rig.fake.set_snapshot(AccountsSnapshot::default());
+        tokio::time::sleep(A_DAY).await;
+        settle().await;
+        assert_eq!(rig.polls(), 1, "no account: parked");
+
+        rig.fake.set_snapshot(report(20.0, None).snapshot);
+        refreshed(&rig.accounts, GUARD).await;
+        rig.next_call().await;
+        assert_eq!(
+            rig.polls(),
+            2,
+            "a refresh that finds an account polls with a client"
+        );
+
+        rig.clients.send_replace(0);
+        tokio::time::sleep(BACKGROUND_POLL.saturating_sub(Duration::from_secs(1))).await;
+        settle().await;
+        assert_eq!(rig.polls(), 2, "no client: no poll before five minutes");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        rig.next_call().await;
+        assert_eq!(rig.polls(), 3, "no client: a poll at five minutes");
+        rig.task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_whose_client_left_still_rearms_a_parked_driver() {
+        let mut rig = rig(
+            vec![
+                Ok(report(10.0, None)),
+                Ok(report(20.0, Some(POLL_FLOOR))),
+                Ok(report(20.0, Some(POLL_FLOOR))),
+            ],
+            1,
+        );
+        rig.next_call().await;
+        rig.clients.send_replace(0);
+        tokio::time::sleep(A_DAY).await;
+        settle().await;
+        assert_eq!(rig.polls(), 1, "no account: parked");
+
+        rig.accounts.wake.notify_one();
+        rig.next_call().await;
+        assert_eq!(rig.polls(), 2, "a wake with no client polls again");
+
+        tokio::time::sleep(BACKGROUND_POLL.saturating_sub(Duration::from_secs(1))).await;
+        settle().await;
+        assert_eq!(rig.polls(), 2, "no client: no poll before five minutes");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        rig.next_call().await;
+        assert_eq!(rig.polls(), 3, "no client: a poll at five minutes");
         rig.task.abort();
     }
 
@@ -666,7 +798,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_refresh_caches_and_broadcasts_the_new_snapshot() {
-        let mut rig = rig(vec![Ok(report(10.0, None))], 1);
+        // A poll is planned, so the driver is not parked: a refresh that
+        // finds an account would re-arm a parked one.
+        let mut rig = rig(vec![Ok(report(10.0, Some(A_DAY)))], 1);
         rig.next_call().await;
         assert_eq!(pct_of(&rig.next_event().await), Some(10.0));
 

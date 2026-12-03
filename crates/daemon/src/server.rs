@@ -1457,7 +1457,8 @@ fn start_hub_tasks(
         Arc::clone(&hub.summarizer),
         Arc::clone(&hub.turns),
     );
-    // The accounts poller; it parks while no client is connected and ends,
+    // The accounts poller; while no client is connected it polls every five
+    // minutes if the store holds an account, else it parks; it ends,
     // after draining the service, when the shutdown watch flips. Beside it
     // the engine task ticks auto-switch, clients or not, broadcasting the
     // engine's events, and ends when the shutdown watch flips.

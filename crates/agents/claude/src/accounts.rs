@@ -8,6 +8,7 @@
 //! drops it on a thread of its own, so the service may be dropped anywhere.
 
 mod history;
+mod share;
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 
 use self::history::UsageHistory;
+use self::share::ShareReading;
 use agent_api::accounts::{AccountEventRow, EngineTick, PrepaidRow};
 use agent_api::{
     AccountKindRow, AccountRef, AccountRow, AccountsConfig, AccountsError, AccountsFailure,
@@ -33,15 +35,15 @@ use claude_accounts::pace::{
 };
 use claude_accounts::{
     AccessToken, AccountKind, AccountLock, AccountRecord, AccountsRoot, AutoSwitchSection,
-    AutoswitchState, CaptureError, CaptureKind, ClaudePaths, Drain, FetchScope, Identity,
-    LockError, LockTiming, PROFILE_TIMEOUT, PROFILE_URL, PROFILE_USER_AGENT, PrepaidEntry,
-    ProbeVerdicts, ProfileTransport, RateWindow, RawProfile, RawToken, RawUsage, RefreshContext,
-    RefreshRequest, RefreshTransport, Secret, Settings, SettingsError, Store, StoreError,
-    StoreErrorKind, StrategyName, SwitchAccount, SwitchError, SwitchErrorKind, SwitchOutcome,
-    SwitchPrecondition, TOKEN_URL, TransportError, USAGE_BETA_HEADER, USAGE_TIMEOUT, USAGE_URL,
-    UsageEntry, UsageTable, UsageTransport, UsageWindow, capture_live_login,
-    delete_live_keychain_item, name_listed, poll_with_refresh, probe_disk, probe_outgoing,
-    resolve_claude_paths,
+    AutoswitchState, CaptureError, CaptureKind, ClaudePaths, CredentialBlob, Drain, FetchScope,
+    Identity, LockError, LockTiming, PROFILE_TIMEOUT, PROFILE_URL, PROFILE_USER_AGENT,
+    PrepaidEntry, ProbeVerdicts, ProfileTransport, RateWindow, RawProfile, RawToken, RawUsage,
+    RefreshContext, RefreshRequest, RefreshTransport, Secret, Settings, SettingsError, Store,
+    StoreError, StoreErrorKind, StrategyName, SwitchAccount, SwitchError, SwitchErrorKind,
+    SwitchOutcome, SwitchPrecondition, TOKEN_URL, TransportError, USAGE_BETA_HEADER, USAGE_TIMEOUT,
+    USAGE_URL, UsageEntry, UsageTable, UsageTransport, UsageWindow, capture_live_login,
+    decision_value, delete_live_keychain_item, name_listed, poll_with_refresh, probe_disk,
+    probe_outgoing, resolve_claude_paths,
 };
 use directories::UserDirs;
 use protocol::AutoSwitchStrategy;
@@ -296,6 +298,26 @@ impl ClaudeAccounts {
         Ok(with_live_store(paths, config_dir.as_deref(), None))
     }
 
+    /// Records the trusted 7-day readings `store` holds ([`share_readings`])
+    /// in the share ledger in the store root ([`share::record_poll`]); a
+    /// ledger that cannot be written is warned of and the poll goes on.
+    fn record_share(&self, store: &Store, models: &[String]) {
+        let now = jiff::Timestamp::now();
+        let found = share_readings(store, models, now);
+        let readings: Vec<ShareReading<'_>> = found
+            .iter()
+            .map(|(key, reading, price_usd)| ShareReading {
+                key,
+                reading: *reading,
+                price_usd: *price_usd,
+            })
+            .collect();
+        let path = self.cfg.root.join(share::LEDGER_FILE);
+        if let Err(error) = share::record_poll(&path, &readings, now) {
+            tracing::warn!(%error, path = %path.display(), "the share ledger could not be written");
+        }
+    }
+
     fn open_store(&self) -> Result<Store, AccountsError> {
         self.store().map_err(|error| store_error(&error))
     }
@@ -435,6 +457,7 @@ impl AccountsService for ClaudeAccounts {
             poll_with_refresh(usage, &settings, context, fetch)
         })?
         .map_err(|error| AccountsError::new(error.to_string()))?;
+        self.record_share(&store, &settings.models);
         let live = live_identity(&claude);
         let mut read = read_store(&store, live.as_ref())?;
         let auto = self.auto_snapshot(store.root(), &read.snapshot.accounts);
@@ -957,6 +980,71 @@ fn fleet_readings(rows: &[AccountRow]) -> Vec<AccountReading> {
             })
         })
         .collect()
+}
+
+/// Each saved OAuth account's trusted 7-day reading in `store` at `now`, by
+/// its number, with the monthly price its saved credential's plan fields give
+/// ([`plan_price`]). Trusted as ops-tower's `is_trusted` has it: the reading
+/// a switch decision trusts ([`decision_value`] under the settings'
+/// `models`), unless the account's last poll left a sentinel, here an expired
+/// token or a refresh lineage only a new login heals.
+fn share_readings(
+    store: &Store,
+    models: &[String],
+    now: jiff::Timestamp,
+) -> Vec<(String, WindowReading, f64)> {
+    let Ok(Some(sequence)) = store.read_sequence() else {
+        return Vec::new();
+    };
+    let records: Vec<&AccountRecord> = sequence
+        .every_record()
+        .filter(|record| record.kind == AccountKind::Oauth)
+        .collect();
+    let identities: BTreeMap<u32, Identity> = records
+        .iter()
+        .map(|record| (record.number, Identity::of(record)))
+        .collect();
+    let entries = UsageTable::entries(store.root(), &identities);
+    records
+        .iter()
+        .filter_map(|record| {
+            let reading = trusted_seven_day(entries.get(&record.number)?, models, now)?;
+            Some((
+                record.number.to_string(),
+                reading,
+                plan_price(store, record.number),
+            ))
+        })
+        .collect()
+}
+
+/// `entry`'s 7-day window when its reading is trusted at `now`
+/// ([`share_readings`]) and the window has a finite percentage and a reset.
+fn trusted_seven_day(
+    entry: &UsageEntry,
+    models: &[String],
+    now: jiff::Timestamp,
+) -> Option<WindowReading> {
+    if matches!(
+        oauth_status(entry),
+        UsageStatus::TokenExpired | UsageStatus::ReloginRequired
+    ) {
+        return None;
+    }
+    decision_value(entry, models, now)?;
+    let window = entry.seven_day.as_ref()?;
+    Some(WindowReading {
+        pct: window.pct.is_finite().then_some(window.pct)?,
+        resets_at: window.resets_at?,
+    })
+}
+
+/// The monthly price of account `number`'s plan, from its saved credential's
+/// plan fields alone ([`share::monthly_price`]); a credential that cannot be
+/// read prices as the default.
+fn plan_price(store: &Store, number: u32) -> f64 {
+    let credential = store.read_credentials(number).ok().flatten();
+    share::monthly_price(credential.as_ref().map(CredentialBlob::expose))
 }
 
 /// Whether a usage status leaves the account in the forecast: an ok read, or

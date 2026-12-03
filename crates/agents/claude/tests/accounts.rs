@@ -563,6 +563,55 @@ fn accounts_service_poll_fetches_usage() {
     assert!(next >= Duration::from_secs(60), "{next:?}");
 }
 
+/// A poll's trusted 7-day reading reaches the share ledger in the store root:
+/// a rise over the ledger's last reading of the account, in the same window,
+/// is priced at the saved plan's $200 into the current UTC hour.
+#[cfg(accounts_locks)]
+#[test]
+fn a_poll_records_its_rise_in_the_share_ledger() {
+    let dir = scratch("a_poll_records_its_rise_in_the_share_ledger");
+    let root = store_with_one_account(&dir);
+    let now = jiff::Timestamp::now();
+    let resets_at = jiff::Timestamp::from_second(now.as_second() + 72 * 3600)
+        .expect("the test's time is in range")
+        .to_string();
+    let ledger_path = root.join("share-ledger.json");
+    let seeded = json!({
+        "schemaVersion": 1,
+        "accounts": {"1": {"pct": 10.0, "resetsAt": resets_at, "priceUsd": 200.0}},
+        "hours": {},
+    });
+    std::fs::write(&ledger_path, seeded.to_string()).expect("the ledger is seeded");
+    let body = json!({"seven_day": {"utilization": 15.0, "resets_at": resets_at}}).to_string();
+    let (origin, _rx) = serve(http("200 OK", &[], body.as_bytes()));
+
+    service_at(root, dir.join("claude"), Some(&origin))
+        .poll(PollScope::OnDemand)
+        .expect("the poll runs");
+
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ledger_path).expect("the ledger can be read"))
+            .expect("the ledger is JSON");
+    assert_eq!(ledger["accounts"]["1"]["pct"], json!(15.0), "{ledger}");
+    assert_eq!(
+        ledger["accounts"]["1"]["priceUsd"],
+        json!(200.0),
+        "{ledger}"
+    );
+    let days = f64::from(now.to_zoned(jiff::tz::TimeZone::UTC).date().days_in_month());
+    let usd: f64 = ledger["hours"]
+        .as_object()
+        .expect("the ledger has hours")
+        .values()
+        .filter_map(serde_json::Value::as_f64)
+        .sum();
+    let expected = 5.0 / 100.0 * 200.0 * 7.0 / days;
+    assert!(
+        (usd - expected).abs() < 1e-9,
+        "{usd} != {expected}: {ledger}"
+    );
+}
+
 #[cfg(accounts_locks)]
 #[tokio::test]
 async fn dropping_a_used_service_on_a_runtime_thread_does_not_panic() {
