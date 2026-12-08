@@ -1,0 +1,18 @@
+ ▐▛███▛█   Claude Code v2.1.339
+▝▜██████▀  Opus 5.5 with high effort · Claude Ultra
+ ▝▝   ▝▝   ~\scratchpad\qa-ask
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Capture 1 ✔   Capture 2 ✔   Submit
+
+  Second capture step (multi-select): pick one or more.
+    1. [✔] Red
+           a colour
+    2. [ ] Green
+           another colour
+    3. [✔] Blue
+           a third
+    4. [✔] manually typed
+  ❯    Next
+
+  ↑/↓ to navigate · Enter to confirm · Esc to cancel

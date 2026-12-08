@@ -470,7 +470,9 @@ function regionFor(state) {
 }
 
 /**
- * The `AskUserQuestion` dialog the "/rt-hook ask" cue asks.
+ * The `AskUserQuestion` dialog the "/rt-hook ask" cue asks, as Claude Code
+ * 2.1.339 draws one question: the `Ask · <header>` bar, the question, the
+ * options ending in `Type something else`, and the `↑/↓ to navigate` footer.
  *
  * @param {number} cols
  * @returns {string[]}
@@ -480,18 +482,14 @@ function questionRows(cols) {
   return [
     rule,
     "  ──",
-    "  ←  ☐ Drink  ✔ Submit  →",
+    "  Ask · Drink",
     "",
     "  Do you prefer tea or coffee?",
-    "",
     "  ❯ 1. Tea",
     "    2. Coffee",
-    "    3. Type something.",
-    rule,
-    "  ──",
-    "    4. Chat about this",
+    "    3. Type something else",
     "",
-    "  Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+    "  ↑/↓ to navigate · Enter to select · Esc to cancel",
   ];
 }
 

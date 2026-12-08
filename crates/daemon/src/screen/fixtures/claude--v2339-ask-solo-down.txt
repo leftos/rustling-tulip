@@ -1,0 +1,17 @@
+ ▐▛███▛█   Claude Code v2.1.339
+▝▜██████▀  Opus 5.5 with high effort · Claude Ultra
+ ▝▝   ▝▝   ~\scratchpad\qa-ask
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Typed
+
+  Scenario D: type-something (driven by keys).
+    1. OptA
+       a
+  ❯ 2. OptB
+       b
+    3. OptC
+       c
+    4. Type something else
+
+  ↑/↓ to navigate · Enter to select · Esc to cancel

@@ -4,7 +4,7 @@ A deterministic stand-in for the `claude` CLI the daemon spawns, so tests get a 
 
 `index.mjs` prints a stable `[fake-claude] ready` banner, then paints a bottom region the way Claude's TUI does, redrawn in place under the lines it prints, so the daemon's screen rules read it.
 
-The region shows the idle prompt box (`❯ ` between two `─` rules over an auto-mode footer), the `· Cooking…` spinner line over the box while a turn runs, the `⎿  Interrupted · …` row after an Esc, the `✻ Churned for …` line over a `1 shell` footer after a turn that leaves a background shell, and an `AskUserQuestion` dialog ending in `Esc to cancel`.
+The region shows the idle prompt box (`❯ ` between two `─` rules over an auto-mode footer), the `· Cooking…` spinner line over the box while a turn runs, the `⎿  Interrupted · …` row after an Esc, the `✻ Churned for …` line over a `1 shell` footer after a turn that leaves a background shell, and an `AskUserQuestion` dialog as Claude Code 2.1.339 draws one question (`Ask · Drink` bar, `↑/↓ to navigate · Enter to select · Esc to cancel` footer).
 
 Every paint sets the title to `◐ <name>` while working and `✳ <name>` otherwise (the name is the last `/rename` title, else `Claude Code`), and a resize repaints the region.
 

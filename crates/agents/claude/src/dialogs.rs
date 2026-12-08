@@ -255,6 +255,30 @@ const BOX_ON: &str = "[✔]";
 /// single-choice question draws it with a trailing period.
 const TYPE_SOMETHING: &str = "Type something";
 
+/// How Claude Code 2.1.339 labels the own-text option, read as
+/// [`TYPE_SOMETHING`].
+const TYPE_SOMETHING_ELSE: &str = "Type something else";
+
+/// The word that opens a question card's bar from Claude Code 2.1.339 on:
+/// `Ask · Colour` for one question, `Ask  Colour ✔   Size   Submit` for
+/// several.
+const ASK_BAR: &str = "Ask";
+
+/// A one-question card's bar head, its question's header after it.
+const ASK_SINGLE: &str = "Ask · ";
+
+/// The fixed last tab of a several-question card's `Ask` bar.
+const ASK_SUBMIT_TAB: &str = "Submit";
+
+/// How a question card's footer opens from Claude Code 2.1.339 on, its
+/// `Enter to select`, `Space to toggle`, `Enter to submit` or `Enter to
+/// confirm` after it.
+const NAVIGATE_FOOTER: &str = "↑/↓ to navigate · ";
+
+/// The footer hint a several-question 2.1.339 card draws and a single
+/// question's does not.
+const SWITCH_HINT: &str = "←/→ to switch";
+
 /// The option that ends the turn instead of answering; terminal-only.
 const CHAT_ABOUT_THIS: &str = "Chat about this";
 
@@ -1969,6 +1993,9 @@ fn parse_question(rows: &[String]) -> Option<Parsed> {
     let Some(footer) = find(rows, bar + 1, |row| question_footer_body(row).is_some()) else {
         return Some(Parsed::HalfDrawn);
     };
+    if let Some(submit) = ask_review_options(rows, bar, footer) {
+        return Some(review(rows, bar + 1..submit, submit, tabs));
+    }
     let Some(title) = title.filter(|&title| title < footer) else {
         return Some(Parsed::HalfDrawn);
     };
@@ -2022,7 +2049,8 @@ fn question_without_bar(rows: &[String]) -> Option<Parsed> {
     let footer = single_question_footer(rows)?;
     let first_option = (0..footer).find(|&index| numbered(&rows[index]).is_some())?;
     let end = option_end(rows, first_option, footer);
-    if !has_chat_about_this(rows, end, footer) {
+    let navigates = rows[footer].trim_start().starts_with(NAVIGATE_FOOTER);
+    if !navigates && !has_chat_about_this(rows, end, footer) {
         return None;
     }
     let start = question_start(rows, first_option);
@@ -2088,7 +2116,12 @@ fn is_single_question_footer(rows: &[String], index: usize) -> bool {
     };
     let vim_insert = body.len() < text.len();
     let esc_cancels = body.contains("Esc to cancel") || (vim_insert && !body.contains("Esc to"));
-    body.starts_with(QUESTION_FOOTER) && esc_cancels && !body.contains("Tab")
+    let one_question = if body.starts_with(NAVIGATE_FOOTER) {
+        !body.contains(SWITCH_HINT)
+    } else {
+        body.starts_with(QUESTION_FOOTER) && !body.contains("Tab")
+    };
+    esc_cancels && one_question
 }
 
 /// `footer` without the `-- INSERT -- · ` that heads a question's footer in
@@ -2105,7 +2138,7 @@ fn question_footer_body(row: &str) -> Option<&str> {
     let row = row.trim_start();
     let body = without_vim_insert(row);
     let vim_insert = body.len() < row.len();
-    let opens = body.starts_with(QUESTION_FOOTER);
+    let opens = body.starts_with(QUESTION_FOOTER) || body.starts_with(NAVIGATE_FOOTER);
     (opens || (vim_insert && body.trim_end() == ENTER_TO)).then_some(body)
 }
 
@@ -2309,12 +2342,65 @@ fn is_tab_bar(rows: &[String], rules: &[usize], index: usize) -> bool {
                     .checked_sub(1)
                     .is_some_and(|rule| rules.contains(&rule)))
     });
-    under_rule && text.starts_with([TAB_OPEN, TAB_DONE]) && !text.contains(['←', '→'])
+    let marked = text.starts_with([TAB_OPEN, TAB_DONE]) && !text.contains(['←', '→']);
+    under_rule && (marked || is_ask_bar(text))
+}
+
+/// Whether `text`, a trimmed row, is a 2.1.339 question card's bar:
+/// `Ask · <header>`, or `Ask` then the headers and `Submit`, two or more
+/// spaces apart.
+fn is_ask_bar(text: &str) -> bool {
+    if text.starts_with(ASK_SINGLE) {
+        return true;
+    }
+    text.strip_prefix(ASK_BAR)
+        .is_some_and(|rest| rest.starts_with("  ") && rest.trim_end().ends_with(ASK_SUBMIT_TAB))
+}
+
+/// The question tabs of a 2.1.339 `Ask` bar: its headers, a trailing `✔`
+/// marking one answered; the fixed `Submit` tab is left out.
+fn ask_tabs(text: &str) -> Vec<ChatQuestionTab> {
+    let headers = match text.strip_prefix(ASK_SINGLE) {
+        Some(header) => vec![header],
+        None => text
+            .strip_prefix(ASK_BAR)
+            .unwrap_or(text)
+            .split("  ")
+            .map(str::trim)
+            .filter(|header| !header.is_empty() && *header != ASK_SUBMIT_TAB)
+            .collect(),
+    };
+    headers
+        .into_iter()
+        .map(|header| {
+            let header = header.trim();
+            let done = header.strip_suffix(TAB_SUBMIT).map(str::trim_end);
+            ChatQuestionTab {
+                label: done.unwrap_or(header).to_owned(),
+                answered: done.is_some(),
+                current: false,
+            }
+        })
+        .collect()
+}
+
+/// The row of a 2.1.339 review's `1. Submit answers` option, when the
+/// first numbered row between the card's `bar` and its `footer` is it:
+/// that card draws its answers under the bar with no title.
+fn ask_review_options(rows: &[String], bar: usize, footer: usize) -> Option<usize> {
+    let first = (bar + 1..footer).find(|&index| numbered(&rows[index]).is_some())?;
+    numbered(&rows[first])
+        .is_some_and(|option| option.label == SUBMIT_ANSWERS)
+        .then_some(first)
 }
 
 /// The question tabs of a tab bar, each label the text after its mark; the
 /// fixed `Submit` tab is left out.
 fn question_tabs(row: &str) -> Vec<ChatQuestionTab> {
+    let text = row.trim();
+    if is_ask_bar(text) {
+        return ask_tabs(text);
+    }
     let marks: Vec<(usize, char)> = row
         .char_indices()
         .filter(|&(_, c)| matches!(c, TAB_OPEN | TAB_DONE | TAB_SUBMIT))
@@ -2370,10 +2456,9 @@ fn question_options(rows: &[String], width: usize, column: Option<usize>) -> Que
             if option.selected {
                 found.cursor = Some(option.number);
             }
-            let label = match label.strip_suffix('.') {
-                Some(TYPE_SOMETHING) => TYPE_SOMETHING,
-                _ => label,
-            };
+            let own_text =
+                label == TYPE_SOMETHING_ELSE || label.strip_suffix('.') == Some(TYPE_SOMETHING);
+            let label = if own_text { TYPE_SOMETHING } else { label };
             found.options.push(ChatOption {
                 number: option.number,
                 label: label.to_owned(),
@@ -2689,6 +2774,9 @@ fn review(
 /// question's rows carry a `│` gutter, taken off as [`question_text`] takes
 /// it.
 fn review_body(rows: &[String], width: usize) -> String {
+    if !rows.iter().any(|row| row.trim().starts_with('●')) {
+        return header_answer_body(rows, width);
+    }
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut upper = "";
     for row in rows {
@@ -2709,6 +2797,32 @@ fn review_body(rows: &[String], width: usize) -> String {
     let lines: Vec<String> = pairs
         .iter()
         .map(|(question, answer)| format!("{question} -> {answer}"))
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    text_block(&lines, 0)
+}
+
+/// A 2.1.339 review's pairs as lines `<header> -> <answer>`: each row
+/// `Header:  answer` names its question by header, and a row with no colon
+/// continues the answer above it ([`push_row`], in a dialog `width` columns
+/// wide).
+fn header_answer_body(rows: &[String], width: usize) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut upper = "";
+    for row in rows {
+        let text = row.trim();
+        if let Some((header, answer)) = text.split_once(':') {
+            pairs.push((header.trim().to_owned(), answer.trim().to_owned()));
+        } else if let Some((_, answer)) = pairs.last_mut()
+            && !text.is_empty()
+        {
+            push_row(answer, upper, text, width);
+        }
+        upper = if text.is_empty() { "" } else { row };
+    }
+    let lines: Vec<String> = pairs
+        .iter()
+        .map(|(header, answer)| format!("{header} -> {answer}"))
         .collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     text_block(&lines, 0)
@@ -7627,3 +7741,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dialogs_v2339_tests.rs"]
+mod v2339_tests;

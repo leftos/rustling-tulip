@@ -95,11 +95,14 @@ const DIALOG_REGION: ScreenRegion = ScreenRegion::FromLastMarkedRow {
 /// A question's footer row: `Enter to select ·`, headed by the vim mode's
 /// insert marker on `Type something`; in a narrow pane that marker's head row
 /// ends at `Enter to` or at `Enter to select`, its tail on the row beneath.
-const QUESTION_FOOTER: &str =
-    r"^\s*(?:(?:-- INSERT -- · )?Enter to select ·|-- INSERT -- · Enter to(?: select)?\s*$)";
+/// From Claude Code 2.1.339 on it opens `↑/↓ to navigate ·`, then
+/// `←/→ to switch ·` on a card of several questions, then `Enter to select`,
+/// `Space to toggle`, `Enter to submit` or `Enter to confirm`.
+const QUESTION_FOOTER: &str = r"^\s*(?:(?:-- INSERT -- · )?Enter to select ·|-- INSERT -- · Enter to(?: select)?\s*$|(?:-- INSERT -- · )?↑/↓ to navigate · (?:←/→ to switch · )?(?:Enter to (?:select|submit|confirm)|Space to toggle)\b)";
 
 /// Claude's screen rules, in descending priority order.
-static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| ScreenRules {
+static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
+    ScreenRules {
     rules: vec![
         ScreenRule {
             name: "overlay_detailed_transcript".to_string(),
@@ -211,7 +214,7 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| ScreenRules {
             matcher: LineMatcher::Regex(QUESTION_FOOTER.to_string()),
             // An Esc that does anything but cancel: a list, not a question.
             not: vec![LineMatcher::Regex(
-                r"^\s*(?:-- INSERT -- · )?Enter to select ·.*Esc to\s+(?:[^c\s]|c[^a\s])"
+                r"^\s*(?:-- INSERT -- · )?(?:Enter to select|↑/↓ to navigate) ·.*Esc to\s+(?:[^c\s]|c[^a\s])"
                     .to_string(),
             )],
             verdict: ScreenVerdict::AwaitingInput,
@@ -392,6 +395,7 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| ScreenRules {
             verdict: ScreenVerdict::Idle,
         },
     ],
+}
 });
 
 /// Claude's screen rules.

@@ -596,6 +596,13 @@ mod tests {
         ("Style", false, false),
     ];
 
+    /// The questions of the Claude Code 2.1.339 captures.
+    const V2339_SOLO: &str = "Scenario A: solo question (driven by keys; no need to answer).";
+    const V2339_TYPED: &str = "Scenario D: type-something (driven by keys).";
+    const V2339_MULTI: &str = "Scenario B q2 multi (driven by keys).";
+    const V2339_LONG: &str = "Capture run for the AskUserQuestion fix: I'm recording this dialog's screen. \
+        Pick anything here (try the phone/native chat first if you like, then the terminal).";
+
     const Q2_SUBJECT: &str = "Which tests should be written?";
 
     const Q2_OPTIONS: [(u32, &str); 5] = [
@@ -2000,6 +2007,141 @@ mod tests {
                     &[("Layout", false, true)],
                     "+------------------------+\n| [] Item one            |\n| [] Item two            |\n\
                      | [] Item three          |\n+------------------------+",
+                ),
+            ),
+            (
+                "claude--v2339-ask-solo",
+                include_str!("fixtures/claude--v2339-ask-solo.txt"),
+                question(
+                    V2339_SOLO,
+                    &[(1, "OptA"), (2, "OptB"), (3, "OptC"), (4, "Type something")],
+                    Some(1),
+                    None,
+                    &[("Solo", false, true)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-solo-down",
+                include_str!("fixtures/claude--v2339-ask-solo-down.txt"),
+                question(
+                    V2339_TYPED,
+                    &[(1, "OptA"), (2, "OptB"), (3, "OptC"), (4, "Type something")],
+                    Some(2),
+                    None,
+                    &[("Typed", false, true)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-solo-type-cursor",
+                include_str!("fixtures/claude--v2339-ask-solo-type-cursor.txt"),
+                question(
+                    V2339_TYPED,
+                    &[(1, "OptA"), (2, "OptB"), (3, "OptC"), (4, "Type something")],
+                    Some(4),
+                    None,
+                    &[("Typed", false, true)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-solo-typed",
+                include_str!("fixtures/claude--v2339-ask-solo-typed.txt"),
+                question(
+                    V2339_TYPED,
+                    &[(1, "OptA"), (2, "OptB"), (3, "OptC"), (4, "hello")],
+                    Some(4),
+                    None,
+                    &[("Typed", false, true)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-multi-q1",
+                include_str!("fixtures/claude--v2339-ask-multi-q1.txt"),
+                question(
+                    "Scenario B q1 (driven by keys).",
+                    &[(1, "X"), (2, "Y"), (3, "Type something")],
+                    Some(1),
+                    None,
+                    &[("First", false, true), ("Second", false, false)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-first",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-first.txt"),
+                question(
+                    V2339_MULTI,
+                    &[(1, "P"), (2, "Q"), (3, "R"), (4, "Type something")],
+                    Some(1),
+                    Some(&[]),
+                    &[("First", true, false), ("Second", false, true)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-ticked",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-ticked.txt"),
+                question(
+                    V2339_MULTI,
+                    &[(1, "P"), (2, "Q"), (3, "R"), (4, "Type something")],
+                    Some(1),
+                    Some(&[1, 2]),
+                    &[("First", true, false), ("Second", true, false)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-type-cursor",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-type-cursor.txt"),
+                question(
+                    V2339_MULTI,
+                    &[(1, "P"), (2, "Q"), (3, "R"), (4, "Type something")],
+                    Some(4),
+                    Some(&[1, 2]),
+                    &[("First", true, false), ("Second", true, false)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-next",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-next.txt"),
+                question(
+                    V2339_MULTI,
+                    &[(1, "P"), (2, "Q"), (3, "R"), (4, "Type something")],
+                    None,
+                    Some(&[1, 2]),
+                    &[("First", true, false), ("Second", true, false)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-typed-next",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-typed-next.txt"),
+                question(
+                    "Second capture step (multi-select): pick one or more.",
+                    &[(1, "Red"), (2, "Green"), (3, "Blue"), (4, "manually typed")],
+                    None,
+                    Some(&[1, 3, 4]),
+                    &[("Capture 1", true, false), ("Capture 2", true, false)],
+                ),
+            ),
+            (
+                "claude--v2339-ask-review",
+                include_str!("fixtures/claude--v2339-ask-review.txt"),
+                Expected {
+                    tabs: vec![("First", true, false), ("Second", true, false)],
+                    body: Some("First -> X\nSecond -> Q, P"),
+                    ..dialog(
+                        Review,
+                        "Review your answers",
+                        &[(1, "Submit answers"), (2, "Cancel")],
+                        Some(1),
+                    )
+                },
+            ),
+            (
+                "claude--v2339-ask-long-question",
+                include_str!("fixtures/claude--v2339-ask-long-question.txt"),
+                question(
+                    V2339_LONG,
+                    &[(1, "Alpha"), (2, "Beta"), (3, "Type something")],
+                    Some(1),
+                    None,
+                    &[("Capture 1", false, true), ("Capture 2", false, false)],
                 ),
             ),
             (

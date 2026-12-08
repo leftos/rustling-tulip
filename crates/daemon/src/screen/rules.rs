@@ -1486,7 +1486,67 @@ mod tests {
     fn every_fixture_reads_its_state() {
         use ScreenState::{AwaitingInput, Idle, Working};
         use Verdict::{Keep, State};
-        let cases: [(&str, &str, Verdict); 142] = [
+        let cases: [(&str, &str, Verdict); 154] = [
+            (
+                "claude--v2339-ask-solo",
+                include_str!("fixtures/claude--v2339-ask-solo.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-solo-down",
+                include_str!("fixtures/claude--v2339-ask-solo-down.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-solo-type-cursor",
+                include_str!("fixtures/claude--v2339-ask-solo-type-cursor.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-solo-typed",
+                include_str!("fixtures/claude--v2339-ask-solo-typed.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-multi-q1",
+                include_str!("fixtures/claude--v2339-ask-multi-q1.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-first",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-first.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-ticked",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-ticked.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-type-cursor",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-type-cursor.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-next",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-next.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-multi-q2-typed-next",
+                include_str!("fixtures/claude--v2339-ask-multi-q2-typed-next.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-review",
+                include_str!("fixtures/claude--v2339-ask-review.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2339-ask-long-question",
+                include_str!("fixtures/claude--v2339-ask-long-question.txt"),
+                State(AwaitingInput),
+            ),
             (
                 "claude--suggestion",
                 include_str!("fixtures/claude--suggestion.txt"),

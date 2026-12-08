@@ -111,6 +111,8 @@ What the captures measured about the box, which the draft reader and the clear r
 
 `claude--v2330-rewind-restored-code-and-conversation.txt` is the same box after `Restore code and conversation`, with `cats.md` deleted.
 
+`claude--v2339-ask-*.txt` are Claude Code 2.1.339 AskUserQuestion screens (147 columns) taken for RT-2359, cut to the dialog under a stand-in header: one question (`solo`, `solo-down`, the cursor on `Type something else` and with `hello` typed in it), a card of two (`multi-q1`, then the multi-select second question first shown, ticked, with the cursor on its field, on `Next`, and with a typed answer ticked), the review (`Header:  answer` rows, no title), and a question long enough for the `│` gutter. 2.1.339 draws an `Ask · <header>` or `Ask  <header> ✔   <header>   Submit` bar, `Type something else`, no `Chat about this`, and a footer opening `↑/↓ to navigate · `.
+
 `screen/rules.rs` and `screen/dialogs.rs` load each file with `include_str!` as one screen (`screen/fixture_screen.rs`): its lines are the rows, fed to a grid wide enough for the widest of them.
 
 `every_fixture_reads_its_state` pins the state each one must read as, and `every_fixture_reads_its_dialog` the input box and dialog the chat reads off it; a capture whose state changes upstream is replaced with a fresh one, never reinterpreted by editing the rule table or the parsers.
