@@ -22,6 +22,7 @@ It is alpha software.
 - Its By status view adds context, recent work, cost, a two-hour activity bar and each session's Linear issue with its state and title. A session's drawer lists its subagents, shells and gates, its worktree, tokens and start time, and a button to open its issue.
 - Dashboard rows list the gate runs a session holds or queues for, its two-hour track marks when they held a slot, and a dispatch run's row has its own activity bar.
 - Answer a session's question or permission prompt from the Dashboard with one click, or jump to its pane; the header counts today's cost, tokens, commits and issues Done across every session, and each open Linear release's progress.
+- Click the Dashboard header's Today figure to open a Costs tab: your subscriptions' share and DeepSeek spend split by repo, day and session, for this PC or all hosts.
 - A session's dispatch runs (DS) and subagents (SA) nest under it in the sidebar, a run's own subagents under the run, and a chevron folds them away; a button beside the Sessions title folds or opens them all at once. Settings chooses whether finished subagents stay, how many and for how long, and whether all rows, only finished ones or none draw compact. Click one, or drag it onto a pane, to follow its transcript as chat rows, like a session's chat; the pane header's Chat | Log switch shows it as a log instead, and each pane remembers its choice. A run's pane adds its cost, tokens and a Stop button, and the Dashboard lists each run under the session that started it.
 - A transcript's Log draws replies, tool calls and their output in the terminal's font and size, colours each call by how it ended, shortens its working folder and folds long output behind +N lines, which a click expands; drag or double- or triple-click to select and Ctrl+C to copy, and Ctrl+click a path or URL to open it, or Ctrl+Shift+click for the link menu.
 - `rustling-tulipd` drives sessions from a shell or a script: `sessions`, `read`, `spawn`, `send`, `kill`, `wait` and `watch`, each with `--json`.
@@ -29,7 +30,7 @@ It is alpha software.
 - Open a repo's, workspace's or tab's menu from the keyboard with Shift+F10 or the Menu key.
 - Tabs and split panes: drag a pane or a sidebar session onto a pane to split, swap or move it, rearrange a tab into a grid, and undo a closed tab or a moved pane. Closing a tab with running sessions asks whether to keep them running or stop them.
 - A tab you haven't named is named after the repos and workspaces of its sessions.
-- The sidebar groups sessions by repo or by tab, in Comfortable or Compact rows, with session names smaller than the repo name that holds them, and can show every session under a repo, only the busy ones, or just a count. Repo, workspace and tab headers carry a colour stripe, and a session's subagent and run rows take its colour.
+- The sidebar groups sessions by repo or by tab, in Comfortable or Compact rows, with session names smaller than the repo name that holds them, and can show every session under a repo, only the busy ones, or just a count. Repo, workspace and tab headers carry a colour stripe, a session's subagent and run rows take its colour, and the shown tab's top line splits into its sessions' colours.
 - Repos sort with the ones that need you on top, by latest activity, or in your own order, and an All / Active switch hides the repos and workspaces with nothing running.
 - Right-click a repo or workspace for a Spawn submenu: Last, each agent, Shell and your presets. The New session dialog picks its target from a list that narrows as you type, Claude's model (Fable included) and its effort level from Low to Max, and in Advanced takes your own command-line arguments, which Duplicate and Launch last repeat.
 - Pick each host's default shell for new sessions and shells, from the shells installed there (PowerShell, cmd, Git Bash, WSL, Nushell, fish, zsh or bash) or your own command. Claude sessions start inside it.
@@ -42,7 +43,9 @@ It is alpha software.
 - On macOS hosts, programs that ask the terminal for its colours, such as bat and delta, get your theme's.
 - Secret environment values you give a session are stored in Windows Credential Manager, or a Mac's login Keychain, never in a settings file.
 
-![The Dashboard tab's By repo view: a queue and cards for the sessions waiting on you, then a lane per repo with each session's two-hour activity bar and its sessions, subagents and background work](docs/images/dashboard.png)
+![The Dashboard tab's By repo view: a queue and cards for the sessions waiting on you, the accounts card saying when they run dry, then a lane per repo with each session's two-hour activity bar and its sessions, subagents and background work](docs/images/dashboard.png)
+
+![The Costs tab: today's, the week's, the month's and all spend, a 30-day daily chart, and the split by repository, day and session](docs/images/costs.png)
 
 ### Chat and summary views
 
@@ -66,6 +69,7 @@ It is alpha software.
 ### Claude accounts
 
 - Save several Claude logins and switch between them. The footer shows the account in use with its five-hour and weekly usage, and the account list adds its Fable weekly limit while Fable is in use; click it to switch, turn auto-switch on and see when your accounts run dry.
+- The Dashboard's need-you band shows when your accounts run dry and for how long, and every need-you count adds one while all accounts are blocked.
 - Settings › Accounts lists your saved accounts to switch, rename, reorder, remove (after you confirm) or add, logs in a new account in a terminal session or signs a refused one in again, and sets auto-switch's threshold, cooldown, strategy and forecast window.
 - Each account shows its extra-usage spend and prepaid credit balance, and Settings › Accounts can let an account spend its prepaid credits once every account's usage is used up.
 - A toast tells you when auto-switch changes accounts, finds every account used up, or stops.
