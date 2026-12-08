@@ -4,9 +4,18 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.21.0-alpha
+
+### Highlights
+
+- A Costs tab splits subscription and DeepSeek spend by repo, day and session.
+- The Dashboard's need-you band shows when your accounts run dry.
+- Question cards answer again on Claude Code 2.1.339.
+- The shown tab's top line is split into its sessions' colours.
+
 ### Added
 
-- A Costs tab, opened from the Dashboard's Today figure, splits your subscriptions and DeepSeek spend by repo, day and session, for this PC or all hosts.
+- A Costs tab, opened from the Dashboard's Today figure, splits subscription and DeepSeek spend by repo, day and session, for this PC or all hosts.
 - The Dashboard's need-you band shows when your accounts run dry, and every need-you count adds one while all accounts are blocked.
 
 ### Fixed
@@ -14,12 +23,12 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Question cards answer again on Claude Code 2.1.339, whose redrawn question dialog left every answer saying "Can't read the prompt box right now."
 - The Dashboard drawer's Recent work lists only a session's own commits after it merges, pulls or rebases onto main, and keeps them across a restart.
 - A sidebar tab header holding many sessions keeps every colour slice visible instead of letting the gaps between them fill the stripe.
-- Chat opened late keeps a turn's live replies when a Stop hook or background task keeps the turn going, and drops a finished turn's extra live row.
-- Closing a tab with Stop now says its sessions were closed, and Undo of a closed tab brings a follow pane back in the Log view it showed.
+- Chat opened late keeps a turn's live replies while a Stop hook or background task keeps it going, and drops a finished turn's extra row.
+- Closing a tab with Stop says its sessions closed, and undoing a tab close restores a follow pane's Log view.
 - Answering a question with your own text now stops instead of sending a mix of old and new text when the field held older text.
-- The Dashboard header says "1 commit" and "1 issue Done" for one, and in a narrow window keeps the "need you" count and the view switch visible.
-- The Dashboard drawer no longer asks for a Linear key when Linear is switched off or still connecting; it says it is connecting, or leaves the issue out.
-- Dashboard rows give the Now column twice the room of Summary, show a stuck flag's full text on hover, keep a parked session's figures, and no longer flash every column on open.
+- The Dashboard header says "1 commit" and "1 issue Done", and a narrow window keeps its need-you count and view switch visible.
+- The Dashboard drawer no longer asks for a Linear key when Linear is off or still connecting.
+- Dashboard rows give Now twice Summary's room, show a stuck flag's full text on hover, keep parked sessions' figures and stop flashing on open.
 
 ### Changed
 
