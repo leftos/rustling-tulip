@@ -349,10 +349,7 @@ impl RootView {
         let toggle = self.dashboard_view_toggle(cx);
         let offset = crate::fonts::ui_text_size(cx);
         let shift = crate::fonts::ui_weight_shift(cx);
-        let costs_today = self.costs_today_figure(shift, &t, cx);
-        let figures = self
-            .dashboard_figures()
-            .map(|figures| figures_view(offset, shift, figures, costs_today, &t));
+        let tail = self.header_tail(offset, shift, &t, cx);
         div()
             .relative()
             .flex()
@@ -364,7 +361,7 @@ impl RootView {
             .text_size(crate::fonts::ui_px(cx, UI_TEXT_SIZE))
             .text_color(gpui::rgb(t.text))
             .driver_id(|| "dashboard-view".to_owned())
-            .child(header_strip(offset, shift, counts, figures, &t).child(toggle))
+            .child(header_strip(offset, shift, counts, tail, &t).child(toggle))
             .when(strip, |view| {
                 view.child(queue_strip(&chips, accounts.as_ref(), cx))
             })
@@ -381,35 +378,72 @@ impl RootView {
             .into_any_element()
     }
 
-    /// The header's Today figure once This PC reports costs: the share, then
-    /// the API figure muted, as one click target that opens the Costs tab.
-    fn costs_today_figure(
+    /// What the header draws after its count pills: the day's figures once
+    /// known, with This PC's Today share split out when it reports costs.
+    fn header_tail(
         &self,
+        offset: i8,
         shift: i8,
         t: &UiTheme,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> HeaderTail {
+        let Some(figures) = self.dashboard_figures() else {
+            return HeaderTail::Unknown;
+        };
+        match self.costs_today_figure(offset, shift, t, cx) {
+            Some((today, api)) => HeaderTail::Costs {
+                today,
+                api,
+                figures: figures_view(offset, shift, figures, true, t),
+            },
+            None => HeaderTail::Figures(figures_view(offset, shift, figures, false, t)),
+        }
+    }
+
+    /// The header's Today figure once This PC reports costs: the share, a
+    /// click target that opens the Costs tab and never shrinks, and the API
+    /// figure muted beside it, which opens the tab too and gives way first.
+    fn costs_today_figure(
+        &self,
+        offset: i8,
+        shift: i8,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, AnyElement)> {
         let (share, api) = self.dashboard_costs_figure()?;
-        Some(
-            div()
-                .id("dashboard-figure-costs")
-                .driver_id(|| "dashboard-figure-costs".to_owned())
-                .flex()
-                .gap(px(4.0))
-                .cursor_pointer()
-                .tooltip(tooltip("Open Costs"))
-                .child("Today")
-                .child(figure(shift, share, "share", t))
-                .child(
-                    div()
-                        .text_color(gpui::rgb(t.faint))
-                        .child(format!("· {api} API-equiv")),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_or_focus_costs(window, cx);
-                }))
-                .into_any_element(),
-        )
+        let today = div()
+            .id("dashboard-figure-costs")
+            .driver_id(|| "dashboard-figure-costs".to_owned())
+            .flex()
+            .flex_none()
+            .gap(px(4.0))
+            .text_size(crate::fonts::ui_px_at(offset, 12.0))
+            .text_color(gpui::rgb(t.text_2))
+            .cursor_pointer()
+            .tooltip(tooltip("Open Costs"))
+            .child("Today")
+            .child(figure(shift, share, "share", t))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_or_focus_costs(window, cx);
+            }));
+        let api = div()
+            .id("dashboard-figure-costs-api")
+            .driver_id(|| "dashboard-figure-costs-api".to_owned())
+            .flex_shrink(API_SHRINK)
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            // The header's 14 px gap less 10: 4 px after the share.
+            .ml(px(-10.0))
+            .text_size(crate::fonts::ui_px_at(offset, 12.0))
+            .text_color(gpui::rgb(t.faint))
+            .cursor_pointer()
+            .tooltip(tooltip("Open Costs"))
+            .child(format!("· {api} API-equiv"))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_or_focus_costs(window, cx);
+            }));
+        Some((today.into_any_element(), api.into_any_element()))
     }
 
     /// The status glyph of the row for session `id`.
@@ -2046,15 +2080,63 @@ fn count_pills(offset: i8, shift: i8, counts: HeaderCounts, t: &UiTheme) -> (Div
     (first, others)
 }
 
+/// What the header draws after its count pills ([`header_tail_children`]).
+enum HeaderTail {
+    /// The day's figures are not known yet.
+    Unknown,
+    /// The day's figures, Today's API-equiv first.
+    Figures(Div),
+    /// The day's figures after This PC's Today share and its API-equiv.
+    Costs {
+        today: AnyElement,
+        api: AnyElement,
+        figures: Div,
+    },
+}
+
+// Taffy hands each shrinking item a share of the overflow in proportion to
+// its shrink factor times its width, in f32, so a share many orders of
+// magnitude below another's rounds to nothing. With costs the day figures
+// give way first, then the API-equiv, then the count pills (1000), and the
+// Today share never.
+const API_SHRINK: f32 = 1e15;
+const FIGURES_SHRINK: f32 = 1e30;
+
+/// The header's children after the count pills.
+fn header_tail_children(tail: HeaderTail) -> Vec<AnyElement> {
+    // Grows from nothing, so the figures get only the room the pills and
+    // the view toggle leave, and the pills shrink only once the figures are
+    // gone. With costs it stays empty and pushes the Today share and the
+    // figures to the view toggle.
+    let room = div()
+        .flex()
+        .flex_1()
+        .justify_end()
+        .min_w(px(0.0))
+        .overflow_hidden();
+    match tail {
+        HeaderTail::Unknown => vec![room.into_any_element()],
+        HeaderTail::Figures(figures) => vec![room.child(figures).into_any_element()],
+        HeaderTail::Costs {
+            today,
+            api,
+            figures,
+        } => vec![
+            room.into_any_element(),
+            today,
+            api,
+            // The header's 14 px gap and 2: 16 px, as between the figures.
+            figures
+                .flex_shrink(FIGURES_SHRINK)
+                .ml(px(2.0))
+                .into_any_element(),
+        ],
+    }
+}
+
 /// The title, the count pills and, once known, the day's figures
-/// ([`figures_view`]).
-fn header_strip(
-    offset: i8,
-    shift: i8,
-    counts: HeaderCounts,
-    figures: Option<Div>,
-    t: &UiTheme,
-) -> Div {
+/// ([`figures_view`], [`header_tail_children`]).
+fn header_strip(offset: i8, shift: i8, counts: HeaderCounts, tail: HeaderTail, t: &UiTheme) -> Div {
     let (need_you, pills) = count_pills(offset, shift, counts, t);
     div()
         .flex()
@@ -2076,18 +2158,7 @@ fn header_strip(
         )
         .child(need_you)
         .child(pills)
-        .child(
-            // Grows from nothing, so the figures get only the room the pills
-            // and the view toggle leave, and the pills shrink only once the
-            // figures are gone.
-            div()
-                .flex()
-                .flex_1()
-                .justify_end()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .children(figures),
-        )
+        .children(header_tail_children(tail))
 }
 
 fn figure(shift: i8, value: String, after: &'static str, t: &UiTheme) -> Div {
@@ -2103,23 +2174,16 @@ fn figure(shift: i8, value: String, after: &'static str, t: &UiTheme) -> Div {
         .child(after)
 }
 
-/// The day's figures; `costs_today`, when This PC reports costs, in place
-/// of the Today API-equiv figure.
-fn figures_view(
-    offset: i8,
-    shift: i8,
-    figures: HeaderFigures,
-    costs_today: Option<AnyElement>,
-    t: &UiTheme,
-) -> Div {
+/// The day's figures; without the Today API-equiv figure when This PC
+/// reports `costs`, whose Today share the header draws ahead of them.
+fn figures_view(offset: i8, shift: i8, figures: HeaderFigures, costs: bool, t: &UiTheme) -> Div {
     let cost = figures.cost;
-    let today = costs_today.unwrap_or_else(|| {
+    let today = (!costs).then(|| {
         div()
             .flex()
             .gap(px(4.0))
             .child("Today")
             .child(figure(shift, cost, "API-equiv", t))
-            .into_any_element()
     });
     let releases = figures.releases.into_iter().map(|release| {
         #[expect(
@@ -2154,7 +2218,7 @@ fn figures_view(
         .text_size(crate::fonts::ui_px_at(offset, 12.0))
         .text_color(gpui::rgb(t.text_2))
         .driver_id(|| "dashboard-figures".to_owned())
-        .child(today)
+        .children(today)
         .child(figure(shift, figures.tokens, "tokens", t))
         .child(figure(
             shift,

@@ -425,6 +425,7 @@ impl RootView {
         });
         div()
             .track_focus(&self.dashboard_toggle_focus)
+            .driver_id(|| "dashboard-view-toggle".to_owned())
             .flex()
             .flex_none()
             .p(px(2.0))

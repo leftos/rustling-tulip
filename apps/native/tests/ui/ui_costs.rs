@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::support;
 
 use chrono::{Local, NaiveDate, TimeZone, Utc};
-use gpui::{TestAppContext, px, size};
+use gpui::{Bounds, Pixels, TestAppContext, px, size};
 use protocol::{
     ClientMessage, CostsAccount, CostsBar, CostsCounted, CostsDayRow, CostsFigures, CostsHourSpan,
     CostsRepoRow, CostsReport, CostsSessionLists, CostsSessionRow, CostsTile, CostsTiles,
@@ -517,6 +517,186 @@ fn without_costs_the_header_keeps_api_equiv(cx: &mut TestAppContext) {
     assert_eq!(figures.cost, "$1.50");
     assert!(drawn(&mut h, "dashboard-figures"));
     assert!(!drawn(&mut h, "dashboard-figure-costs"));
+}
+
+/// Whether `a` and `b` share any area.
+fn overlaps(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    a.left() < b.right() && b.left() < a.right() && a.top() < b.bottom() && b.top() < a.bottom()
+}
+
+#[gpui::test]
+fn the_today_figure_stays_whole_beside_the_sidebar_in_a_narrow_window(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, Vec::new());
+    dashboard_with_costs(&mut h, report());
+    h.cx.simulate_resize(size(px(984.0), px(800.0)));
+    assert!(drawn(&mut h, "dashboard-figure-costs"));
+    let today = h.bounds("dashboard-figure-costs");
+    let toggle = h.bounds("dashboard-view-compact");
+    let need_you = h.bounds("dashboard-pill-need-you");
+    assert!(
+        today.size.width > px(0.0),
+        "the Today figure has width: {today:?}"
+    );
+    assert!(
+        !overlaps(today, toggle),
+        "the Today figure {today:?} is drawn under the view switch {toggle:?}"
+    );
+    assert!(
+        today.left() >= need_you.right(),
+        "the Today figure {today:?} starts after the need you pill {need_you:?}"
+    );
+    h.sent();
+    h.click_on("dashboard-figure-costs");
+    assert_eq!(opens_sent(&mut h).len(), 1, "the figure asks for the tab");
+}
+
+/// This PC reports costs and a busy day's figures are known, the day
+/// figures of the narrow-view toggle spec.
+fn busy_day_with_costs(h: &mut Harness<'_>) {
+    dashboard_with_costs(h, report());
+    h.send(DaemonMessage::DashboardFacts {
+        facts: Vec::new(),
+        totals: protocol::DayTotals {
+            cost_usd: 182.46,
+            tokens: 31_400_000,
+            commits: 48,
+            issues_done: 12,
+            releases: vec![
+                protocol::ReleaseProgress {
+                    name: "vNext".to_owned(),
+                    done: 11,
+                    total: 18,
+                },
+                protocol::ReleaseProgress {
+                    name: "vNext+1".to_owned(),
+                    done: 3,
+                    total: 21,
+                },
+            ],
+        },
+        linear_synced_at: Some(Utc::now() - chrono::Duration::minutes(2)),
+    });
+}
+
+/// The header parts that give way, and the Today figure that never does.
+const HEADER_PARTS: [&str; 5] = [
+    "dashboard-figures",
+    "dashboard-figure-costs",
+    "dashboard-figure-costs-api",
+    "dashboard-pills",
+    "dashboard-pill-need-you",
+];
+
+#[gpui::test]
+fn the_header_never_draws_under_the_view_switch(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, Vec::new());
+    busy_day_with_costs(&mut h);
+    for width in [1400.0, 1000.0, 984.0] {
+        h.cx.simulate_resize(size(px(width), px(800.0)));
+        assert!(drawn(&mut h, "dashboard-view-toggle"));
+        let toggle = h.bounds("dashboard-view-toggle");
+        for selector in HEADER_PARTS {
+            assert!(drawn(&mut h, selector), "{selector} is drawn at {width}");
+            let bounds = h.bounds(selector);
+            assert!(
+                !overlaps(bounds, toggle),
+                "{selector} at {bounds:?} is under the view switch {toggle:?} at {width}"
+            );
+        }
+        if width < 1400.0 {
+            let view = h.bounds("dashboard-view");
+            assert!(
+                toggle.right() <= view.right(),
+                "the view switch {toggle:?} ends past the view {view:?} at {width}"
+            );
+        }
+    }
+}
+
+/// The widths of the header parts that give way, and of the Today figure.
+#[derive(Clone, Copy, Debug)]
+struct HeaderWidths {
+    figures: Pixels,
+    today: Pixels,
+    api: Pixels,
+    pills: Pixels,
+    need_you: Pixels,
+}
+
+fn header_widths(h: &mut Harness<'_>) -> HeaderWidths {
+    let [figures, today, api, pills, need_you] =
+        HEADER_PARTS.map(|selector| h.bounds(selector).size.width);
+    HeaderWidths {
+        figures,
+        today,
+        api,
+        pills,
+        need_you,
+    }
+}
+
+/// Decision 2: each part shrinks only once the part before it is gone.
+fn gives_way_in_order(width: u16, natural: HeaderWidths, now: HeaderWidths) {
+    let seen = format!("at {width}: {now:?}, natural {natural:?}");
+    if now.api < natural.api {
+        assert_eq!(
+            now.figures,
+            px(0.0),
+            "the day figures go before the API-equiv {seen}"
+        );
+    }
+    if now.pills < natural.pills {
+        assert_eq!(
+            now.api,
+            px(0.0),
+            "the API-equiv goes before the count pills {seen}"
+        );
+    }
+    if now.need_you < natural.need_you {
+        assert_eq!(
+            now.pills,
+            px(0.0),
+            "the count pills go before need you {seen}"
+        );
+    }
+}
+
+/// Decision 1: the Today figure keeps its natural width, left of the switch.
+fn today_stays_whole(h: &mut Harness<'_>, width: u16, natural: Pixels) {
+    let today = h.bounds("dashboard-figure-costs");
+    let toggle = h.bounds("dashboard-view-toggle");
+    assert_eq!(
+        today.size.width, natural,
+        "the Today figure {today:?} is whole at {width}"
+    );
+    assert!(
+        today.right() <= toggle.left(),
+        "the Today figure {today:?} ends past the view switch {toggle:?} at {width}"
+    );
+}
+
+/// The narrowest window the give-way sweep tries before it gives up.
+const SWEEP_FLOOR: u16 = 200;
+
+#[gpui::test]
+fn the_header_gives_way_figures_then_api_equiv_then_pills(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, Vec::new());
+    busy_day_with_costs(&mut h);
+    h.cx.simulate_resize(size(px(2000.0), px(800.0)));
+    let natural = header_widths(&mut h);
+    for width in (SWEEP_FLOOR..=1400).rev().step_by(20) {
+        h.cx.simulate_resize(size(px(f32::from(width)), px(800.0)));
+        let now = header_widths(&mut h);
+        gives_way_in_order(width, natural, now);
+        if now.need_you < natural.need_you {
+            return;
+        }
+        today_stays_whole(&mut h, width, natural.today);
+    }
+    unreachable!("the need you pill never gave way down to {SWEEP_FLOOR}: {natural:?}");
 }
 
 /// The tailnet hosts the All hosts specs connect beside This PC.
