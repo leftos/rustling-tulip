@@ -202,6 +202,7 @@
 - [ ] RT-2175 Settle a pasted image's pending send when its upload path is quoted
 - [ ] RT-2176 Leave no Answered elsewhere line when an overlay card closes in the terminal
 - [ ] RT-2265 Read a running script row whose chips follow its #number
+- [ ] RT-2360 Capture and read a Claude Code 2.1.339 AskUserQuestion step whose options carry previews
 
 ## Settings and themes
 
@@ -494,13 +495,13 @@
 - [ ] RT-1969 Show no Linear card on Ctrl for an identifier that moved from under the pointer
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
-- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext+1
-  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext+1
-  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext+1
+- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
+  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
+  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
-- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext+1
-  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext+1
+- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
+  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext
 - [ ] RT-721 Show whether LINEAR_API_KEY is found on the Dashboard settings tab
 - [ ] RT-742 Keep an ended session's activity track for its two hours
 - [ ] RT-743 Name a workspace session's track lane from its workspace, not its label
@@ -530,7 +531,7 @@
 - [ ] RT-1509 Nest a dispatch run under its session by the live-run file's session id (DB.21)
 - [ ] RT-1574 Keep a finished dispatch run's Dashboard node and track while its session's turn lasts
 - [ ] RT-2137 Key the Dashboard's rows and ask answers by host and session
-- [!] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext
+- [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext
 - [ ] RT-2330 Give the Dashboard header a compact form below about a 465 px body
 - [ ] RT-2335 Draw the Dashboard header's columns only once its width is measured
 - [ ] RT-2343 Show the daily briefing runs' cost as a row in the Costs tab
@@ -545,6 +546,10 @@
 - [ ] RT-2352 Keep the Costs tab's report on screen while its daemon reconnects
 - [ ] RT-2353 Swallow a refused GetCosts instead of toasting it every minute
 - [ ] RT-2355 Keep the Costs tab's Not matched row label whole beside the provider column
+- [ ] RT-2362 Ellipsize or fit the Costs tab's "Not matched to a repository" row name
+- [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts
+- [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive
+- [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix
 
 ## Repos, workspaces and worktrees
 
