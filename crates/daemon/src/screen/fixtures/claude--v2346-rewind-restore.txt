@@ -1,0 +1,32 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 with high effort · Claude Max
+ ▝▝   ▝▝   ~\dev\probe-repo
+
+⚠ Code Mode (experimental) is on
+
+❯ Reply with just the word hi.
+
+● hi
+
+✻ Sautéed for 8s · done 10:21 AM
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Rewind
+
+  Restore to the point before you sent this message:
+
+  │ Reply with just the word hi.
+  │ (2m ago)
+
+  The conversation goes back to before this message.
+  The code will be unchanged.
+
+  ❯ 1. Restore conversation
+    2. Summarize from here
+    3. Summarize up to here
+    4. Never mind
+
+  enter to confirm · esc to go back

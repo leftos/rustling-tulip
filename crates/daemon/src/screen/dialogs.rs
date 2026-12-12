@@ -2145,6 +2145,182 @@ mod tests {
                 ),
             ),
             (
+                "claude--v2346-ask-solo",
+                include_str!("fixtures/claude--v2346-ask-solo.txt"),
+                question(
+                    "Which fruit?",
+                    &[(1, "Apple"), (2, "Pear"), (3, "Type something")],
+                    Some(1),
+                    None,
+                    &[("Fruit", false, true)],
+                ),
+            ),
+            (
+                "claude--v2346-ask-multi-q1",
+                include_str!("fixtures/claude--v2346-ask-multi-q1.txt"),
+                question(
+                    "Which color?",
+                    &[(1, "Red"), (2, "Blue"), (3, "Type something")],
+                    Some(1),
+                    None,
+                    &[("Color", false, true), ("Size", false, false)],
+                ),
+            ),
+            (
+                "claude--v2346-ask-multi-q2",
+                include_str!("fixtures/claude--v2346-ask-multi-q2.txt"),
+                question(
+                    "Which sizes?",
+                    &[(1, "Small"), (2, "Large"), (3, "Type something")],
+                    Some(1),
+                    Some(&[]),
+                    &[("Color", true, false), ("Size", false, true)],
+                ),
+            ),
+            (
+                "claude--v2346-ask-multi-q2-ticked",
+                include_str!("fixtures/claude--v2346-ask-multi-q2-ticked.txt"),
+                question(
+                    "Which sizes?",
+                    &[(1, "Small"), (2, "Large"), (3, "Type something")],
+                    Some(1),
+                    Some(&[1]),
+                    &[("Color", true, false), ("Size", true, false)],
+                ),
+            ),
+            (
+                "claude--v2346-ask-review",
+                include_str!("fixtures/claude--v2346-ask-review.txt"),
+                Expected {
+                    tabs: vec![("Color", true, false), ("Size", true, false)],
+                    body: Some("Color -> Red\nSize -> Small"),
+                    ..dialog(
+                        Review,
+                        "Review your answers",
+                        &[(1, "Submit answers"), (2, "Cancel")],
+                        Some(1),
+                    )
+                },
+            ),
+            (
+                "claude--v2346-permission",
+                include_str!("fixtures/claude--v2346-permission.txt"),
+                Expected {
+                    body: Some("New-Item -ItemType File probe-perm.txt"),
+                    ..permission(
+                        "Create probe-perm.txt",
+                        &[
+                            (1, "Yes"),
+                            (2, "Yes, and don\u{2019}t ask again for: New-Item *"),
+                            (
+                                3,
+                                "Yes, and switch to auto mode · auto mode handles these prompts for you",
+                            ),
+                            (4, "No"),
+                        ],
+                        Some("New-Item *"),
+                    )
+                },
+            ),
+            (
+                "claude--v2346-trust",
+                include_str!("fixtures/claude--v2346-trust.txt"),
+                dialog(
+                    Trust,
+                    "C:\\dev\\probe-repo",
+                    &[(1, "No, exit"), (2, "Yes, I trust this folder")],
+                    Some(1),
+                ),
+            ),
+            (
+                "claude--v2346-mcp-server",
+                include_str!("fixtures/claude--v2346-mcp-server.txt"),
+                Expected {
+                    body: Some(
+                        "MCP servers may execute code or access system resources. All tool \
+                         calls require approval. Learn more in the MCP\ndocumentation.",
+                    ),
+                    ..dialog(
+                        McpServer,
+                        "probe",
+                        &[
+                            (1, "Use this MCP server"),
+                            (2, "Use this and all future MCP servers in this project"),
+                            (3, "Continue without using this MCP server"),
+                        ],
+                        Some(3),
+                    )
+                },
+            ),
+            (
+                "claude--v2346-rewind",
+                include_str!("fixtures/claude--v2346-rewind.txt"),
+                Expected {
+                    body: Some(rewind_body),
+                    ..closable_with(
+                        "rewind",
+                        "Rewind",
+                        &[
+                            (1, "Reply with just the word hi."),
+                            (2, "(current)"),
+                            (3, "Close"),
+                        ],
+                        Some(2),
+                    )
+                },
+            ),
+            (
+                "claude--v2346-rewind-restore",
+                include_str!("fixtures/claude--v2346-rewind-restore.txt"),
+                closable_with(
+                    "rewind_restore",
+                    "Rewind",
+                    &[
+                        (1, "Restore conversation"),
+                        (2, "Summarize from here"),
+                        (3, "Summarize up to here"),
+                        (4, "Never mind"),
+                        (5, "Close"),
+                    ],
+                    Some(1),
+                ),
+            ),
+            (
+                "claude--v2346-btw-pending",
+                include_str!("fixtures/claude--v2346-btw-pending.txt"),
+                Expected {
+                    body: Some("what is two plus two? answer in one word"),
+                    ..closable("btw_pending", "Side question")
+                },
+            ),
+            (
+                "claude--v2346-btw",
+                include_str!("fixtures/claude--v2346-btw.txt"),
+                Expected {
+                    body: Some("what is two plus two? answer in one word\n\nFour"),
+                    ..closable("btw", "Side question")
+                },
+            ),
+            (
+                "claude--v2346-plan",
+                include_str!("fixtures/claude--v2346-plan.txt"),
+                dialog(
+                    Plan,
+                    "Create C:\\dev\\probe-repo\\hello.txt",
+                    &[
+                        (1, "Yes, and use auto mode"),
+                        (2, "Yes, manually approve edits"),
+                        (3, "Tell Claude what to change"),
+                    ],
+                    Some(1),
+                ),
+            ),
+            (
+                "claude--v2346-transcript",
+                include_str!("fixtures/claude--v2346-transcript.txt"),
+                closable("transcript", "Transcript"),
+            ),
+            (
                 "v42-ask-review",
                 include_str!("fixtures/v42-ask-review.txt"),
                 Expected {

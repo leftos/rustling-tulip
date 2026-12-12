@@ -1486,7 +1486,7 @@ mod tests {
     fn every_fixture_reads_its_state() {
         use ScreenState::{AwaitingInput, Idle, Working};
         use Verdict::{Keep, State};
-        let cases: [(&str, &str, Verdict); 154] = [
+        let cases: [(&str, &str, Verdict); 168] = [
             (
                 "claude--v2339-ask-solo",
                 include_str!("fixtures/claude--v2339-ask-solo.txt"),
@@ -1546,6 +1546,76 @@ mod tests {
                 "claude--v2339-ask-long-question",
                 include_str!("fixtures/claude--v2339-ask-long-question.txt"),
                 State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-ask-solo",
+                include_str!("fixtures/claude--v2346-ask-solo.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-ask-multi-q1",
+                include_str!("fixtures/claude--v2346-ask-multi-q1.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-ask-multi-q2",
+                include_str!("fixtures/claude--v2346-ask-multi-q2.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-ask-multi-q2-ticked",
+                include_str!("fixtures/claude--v2346-ask-multi-q2-ticked.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-ask-review",
+                include_str!("fixtures/claude--v2346-ask-review.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-permission",
+                include_str!("fixtures/claude--v2346-permission.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-trust",
+                include_str!("fixtures/claude--v2346-trust.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-mcp-server",
+                include_str!("fixtures/claude--v2346-mcp-server.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-plan",
+                include_str!("fixtures/claude--v2346-plan.txt"),
+                State(AwaitingInput),
+            ),
+            (
+                "claude--v2346-rewind",
+                include_str!("fixtures/claude--v2346-rewind.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2346-rewind-restore",
+                include_str!("fixtures/claude--v2346-rewind-restore.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2346-btw-pending",
+                include_str!("fixtures/claude--v2346-btw-pending.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2346-btw",
+                include_str!("fixtures/claude--v2346-btw.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2346-transcript",
+                include_str!("fixtures/claude--v2346-transcript.txt"),
+                Keep,
             ),
             (
                 "claude--suggestion",

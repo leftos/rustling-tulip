@@ -56,8 +56,13 @@ const OVERLAY_ROWS: usize = 4;
 enum OverlayMatch {
     /// A row holds this text.
     Contains(&'static str),
-    /// A row is this text and nothing else, spaces aside.
-    Exactly(&'static str),
+    /// A row holds this key hint, ASCII case aside.
+    Hint(&'static str),
+    /// A row is this key hint and nothing else, spaces and ASCII case aside.
+    HintRow(&'static str),
+    /// The footer from a row on, joined across the rows a narrow pane wraps
+    /// it onto ([`footer_text`]), holds this key hint, ASCII case aside.
+    Footer(&'static str),
     /// A row is a numbered option with this label, the cursor's or not
     /// (`❯ 3. Summarize up to here`), a hint allowed after a word break.
     NumberedRow(&'static str),
@@ -65,13 +70,44 @@ enum OverlayMatch {
 
 impl OverlayMatch {
     /// Whether `row` is the overlay's key line.
-    fn matches(&self, row: &str) -> bool {
+    /// Whether `rows[index]` is this overlay's key line.
+    fn matches(&self, rows: &[String], index: usize) -> bool {
+        let row = rows[index].as_str();
         match self {
             Self::Contains(text) => row.contains(text),
-            Self::Exactly(text) => row.trim() == *text,
+            Self::Hint(hint) => hint_contains(row, hint),
+            Self::HintRow(hint) => hint_is(row.trim(), hint),
+            Self::Footer(hint) => hint_contains(&footer_text(rows, index), hint),
             Self::NumberedRow(label) => numbered_row_is(row, label),
         }
     }
+}
+
+/// Whether `text` starts with the key hint `hint`, ASCII case aside: Claude
+/// Code 2.1.346 draws its key hints lowercase (`esc to cancel`), older
+/// versions capitalised (`Esc to cancel`).
+fn hint_starts_with(text: &str, hint: &str) -> bool {
+    text.get(..hint.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(hint))
+}
+
+/// Whether `text` holds the key hint `hint`, ASCII case aside.
+fn hint_contains(text: &str, hint: &str) -> bool {
+    text.to_ascii_lowercase()
+        .contains(&hint.to_ascii_lowercase())
+}
+
+/// Whether `text` is the key hint `hint`, ASCII case aside.
+fn hint_is(text: &str, hint: &str) -> bool {
+    text.eq_ignore_ascii_case(hint)
+}
+
+/// Whether `text` ends with the key hint `hint`, ASCII case aside.
+fn hint_ends_with(text: &str, hint: &str) -> bool {
+    text.len()
+        .checked_sub(hint.len())
+        .and_then(|start| text.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(hint))
 }
 
 /// Whether `row` is a numbered option row whose label starts with `label`
@@ -159,7 +195,7 @@ static OVERLAYS: [OverlayRow; 8] = [
         }),
     },
     OverlayRow {
-        matched: OverlayMatch::Contains("q/ctrl+o to exit"),
+        matched: OverlayMatch::Hint("q/ctrl+o to exit"),
         name: "transcript_shortcuts",
         close: Some(OverlayClose {
             label: "Transcript shortcuts",
@@ -181,7 +217,7 @@ static OVERLAYS: [OverlayRow; 8] = [
         }),
     },
     OverlayRow {
-        matched: OverlayMatch::Contains("f to fork · Esc to close"),
+        matched: OverlayMatch::Hint("f to fork · Esc to close"),
         name: "btw",
         close: Some(OverlayClose {
             label: "Side question",
@@ -192,7 +228,7 @@ static OVERLAYS: [OverlayRow; 8] = [
         }),
     },
     OverlayRow {
-        matched: OverlayMatch::Exactly("Esc to close"),
+        matched: OverlayMatch::HintRow("Esc to close"),
         name: "btw_pending",
         close: Some(OverlayClose {
             label: "Side question",
@@ -203,7 +239,7 @@ static OVERLAYS: [OverlayRow; 8] = [
         }),
     },
     OverlayRow {
-        matched: OverlayMatch::Contains("Enter to continue · Esc to cancel"),
+        matched: OverlayMatch::Footer(REWIND_FOOTER),
         name: "rewind",
         close: Some(OverlayClose {
             label: "Rewind",
@@ -714,7 +750,7 @@ fn overlay(rows: &[String]) -> Option<&'static OverlayRow> {
     OVERLAYS.iter().find(|overlay| {
         bottom
             .iter()
-            .any(|&index| overlay.matched.matches(&rows[index]))
+            .any(|&index| overlay.matched.matches(rows, index))
     })
 }
 
@@ -804,7 +840,10 @@ fn rewind_picker(rows: &[String]) -> RewindRows {
     else {
         return RewindRows::default();
     };
-    let footer = find(rows, title + 1, |row| row.contains(REWIND_FOOTER)).unwrap_or(rows.len());
+    // A narrow pane wraps the footer, so its rows are read joined.
+    let footer = (title + 1..rows.len())
+        .find(|&index| hint_contains(&footer_text(rows, index), REWIND_FOOTER))
+        .unwrap_or(rows.len());
     let mut blocks = rows[title + 1..footer]
         .split(|row| row.trim().is_empty())
         .filter(|block| !block.is_empty());
@@ -1116,14 +1155,14 @@ fn rewind_answer(prompt: &ChatPrompt, number: u32) -> Result<AnswerRecipe, Answe
 
 /// A permission dialog: the kind row under the dialog's rule, the subject,
 /// the content, the `Do you want to …?` question and its numbered options,
-/// then the `Esc to cancel` footer.
+/// then the footer [`is_permission_footer`] reads.
 fn parse_permission(rows: &[String], start: usize) -> Option<Parsed> {
     let question = find(rows, start, |row| {
         row.trim_start().starts_with("Do you want to")
     })?;
-    let Some(footer) = find(rows, question + 1, |row| {
-        row.trim_start().starts_with("Esc to cancel")
-    }) else {
+    let Some((footer, footer_hints)) = (question + 1..rows.len())
+        .find_map(|index| permission_footer(rows, index).map(|text| (index, text)))
+    else {
         return Some(Parsed::HalfDrawn);
     };
     let options = collect_options(&rows[question + 1..footer], |_| false);
@@ -1152,7 +1191,7 @@ fn parse_permission(rows: &[String], start: usize) -> Option<Parsed> {
             .map(str::to_owned)
     });
     Some(Parsed::prompt(ChatPrompt {
-        can_amend: rows[footer].contains("Tab to amend"),
+        can_amend: hint_contains(&footer_hints, AMEND_HINT),
         always_allow_tip,
         ..prompt(
             ChatPromptKind::Permission,
@@ -1161,6 +1200,50 @@ fn parse_permission(rows: &[String], start: usize) -> Option<Parsed> {
             options,
         )
     }))
+}
+
+/// The permission footer's hint that Tab opens the command for amending.
+const AMEND_HINT: &str = "Tab to amend";
+
+/// The hints a permission footer may carry beside its `Esc to cancel`.
+const PERMISSION_FOOTER_HINTS: [&str; 3] = [
+    AMEND_HINT,
+    "ctrl+e to explain",
+    "ctrl+x r to report unwanted prompt",
+];
+
+/// The text of the permission footer starting on `rows[index]`, when one
+/// starts there: the row itself when [`is_permission_footer`] accepts it,
+/// else the row joined with the rows a narrow pane wraps the footer onto
+/// ([`footer_text`]) when it accepts that.
+fn permission_footer(rows: &[String], index: usize) -> Option<String> {
+    let row = rows[index].as_str();
+    if is_permission_footer(row) {
+        return Some(row.to_owned());
+    }
+    let joined = footer_text(rows, index);
+    is_permission_footer(&joined).then_some(joined)
+}
+
+/// Whether `row` is a permission dialog's footer: its hints, parted by
+/// `·`, name `Esc to cancel` and otherwise only [`PERMISSION_FOOTER_HINTS`],
+/// in any order and any case. Older versions draw ` Esc to cancel · Tab to
+/// amend` (Tab and Down take the amend hint off), some with ` · ctrl+e to
+/// explain` after it; 2.1.346 draws ` tab to amend · ctrl+x r to report
+/// unwanted prompt · esc to cancel`.
+fn is_permission_footer(row: &str) -> bool {
+    let mut cancels = false;
+    for hint in row.split('·').map(str::trim) {
+        if hint_is(hint, "Esc to cancel") {
+            cancels = true;
+        } else if !PERMISSION_FOOTER_HINTS
+            .iter()
+            .any(|known| hint_is(hint, known))
+        {
+            return false;
+        }
+    }
+    cancels
 }
 
 /// Whether a row between a permission dialog's subject and its question is
@@ -1240,9 +1323,7 @@ fn plan_rows(rows: &[String]) -> Vec<&str> {
 /// footer.
 fn parse_trust(rows: &[String], start: usize) -> Option<Parsed> {
     let anchor = find(rows, start, |row| row.trim() == "Accessing workspace:");
-    let footer = find(rows, start, |row| {
-        row.contains("Enter to confirm · Esc to cancel")
-    });
+    let footer = find(rows, start, |row| hint_contains(row, CONFIRM_FOOTER));
     let trust_row = find(rows, start, |row| row.contains("Yes, I trust this folder"));
     if anchor.is_none() && (trust_row.is_none() || footer.is_none()) {
         return None;
@@ -1264,18 +1345,25 @@ fn parse_trust(rows: &[String], start: usize) -> Option<Parsed> {
     )))
 }
 
+/// The footer of the trust, new-MCP-server and Switch model? dialogs.
+const CONFIRM_FOOTER: &str = "Enter to confirm · Esc to cancel";
+
+/// The new-MCP-server dialog's footer from Claude Code 2.1.346 on.
+const MCP_SERVER_REJECT_FOOTER: &str = "Enter to confirm · Esc to reject";
+
 /// The row that opens a new-MCP-server dialog, the server's name after it.
 const MCP_SERVER_ANCHOR: &str = "New MCP server found in this project:";
 
 /// A new-MCP-server dialog: `New MCP server found in this project:` and
 /// the server's name, the notice, the unnumbered options and the `Enter to
-/// confirm · Esc to cancel` footer.
+/// confirm · Esc to cancel` footer, `enter to confirm · esc to reject` from
+/// Claude Code 2.1.346 on.
 fn parse_mcp_server(rows: &[String], start: usize) -> Option<Parsed> {
     let anchor = find(rows, start, |row| {
         row.trim_start().starts_with(MCP_SERVER_ANCHOR)
     })?;
     let Some(footer) = find(rows, anchor + 1, |row| {
-        row.contains("Enter to confirm · Esc to cancel")
+        hint_contains(row, CONFIRM_FOOTER) || hint_contains(row, MCP_SERVER_REJECT_FOOTER)
     }) else {
         return Some(Parsed::HalfDrawn);
     };
@@ -1427,7 +1515,9 @@ fn server_list(rows: &[String]) -> Option<(Vec<ChatOption>, u32)> {
 fn parse_mcp_servers(rows: &[String], start: usize) -> Option<Parsed> {
     let anchor = find(rows, start, is_mcp_servers_title)?;
     let count = mcp_servers_count(&rows[anchor]).unwrap_or(0);
-    let Some(footer) = find(rows, anchor + 1, |row| row.trim() == MCP_SERVERS_FOOTER) else {
+    let Some(footer) = find(rows, anchor + 1, |row| {
+        hint_is(row.trim(), MCP_SERVERS_FOOTER)
+    }) else {
         return Some(Parsed::HalfDrawn);
     };
     let first = find(rows, anchor + 1, |row| server_row(row).is_some()).filter(|&i| i < footer);
@@ -1668,9 +1758,7 @@ fn parse_switch_model(rows: &[String], start: usize) -> Option<Parsed> {
     let anchor = (start..rows.len())
         .rev()
         .find(|&index| rows[index].trim() == SWITCH_MODEL_TITLE)?;
-    let Some(footer) = find(rows, anchor + 1, |row| {
-        row.contains("Enter to confirm · Esc to cancel")
-    }) else {
+    let Some(footer) = find(rows, anchor + 1, |row| hint_contains(row, CONFIRM_FOOTER)) else {
         return Some(Parsed::HalfDrawn);
     };
     let (block_start, block_end) = options_block(rows, anchor + 1, footer);
@@ -2049,7 +2137,7 @@ fn question_without_bar(rows: &[String]) -> Option<Parsed> {
     let footer = single_question_footer(rows)?;
     let first_option = (0..footer).find(|&index| numbered(&rows[index]).is_some())?;
     let end = option_end(rows, first_option, footer);
-    let navigates = rows[footer].trim_start().starts_with(NAVIGATE_FOOTER);
+    let navigates = hint_starts_with(rows[footer].trim_start(), NAVIGATE_FOOTER);
     if !navigates && !has_chat_about_this(rows, end, footer) {
         return None;
     }
@@ -2115,13 +2203,45 @@ fn is_single_question_footer(rows: &[String], index: usize) -> bool {
         return false;
     };
     let vim_insert = body.len() < text.len();
-    let esc_cancels = body.contains("Esc to cancel") || (vim_insert && !body.contains("Esc to"));
-    let one_question = if body.starts_with(NAVIGATE_FOOTER) {
-        !body.contains(SWITCH_HINT)
+    let esc_cancels =
+        hint_contains(body, "Esc to cancel") || (vim_insert && !hint_contains(body, "Esc to"));
+    let one_question = if hint_starts_with(body, NAVIGATE_FOOTER) {
+        navigate_footer_picks(body) && !hint_contains(body, SWITCH_HINT)
     } else {
-        body.starts_with(QUESTION_FOOTER) && !body.contains("Tab")
+        hint_starts_with(body, QUESTION_FOOTER) && !hint_contains(body, "Tab")
     };
     esc_cancels && one_question
+}
+
+/// What Enter or Space does on a question, as its footer names it after
+/// `↑/↓ to navigate · ` and an optional `←/→ to switch · `.
+const QUESTION_PICKS: [&str; 4] = [
+    "Enter to select",
+    "Enter to submit",
+    "Enter to confirm",
+    "Space to toggle",
+];
+
+/// Whether a footer opening `↑/↓ to navigate · ` names, after it and an
+/// optional `←/→ to switch · `, one of [`QUESTION_PICKS`], in any case: a
+/// footer naming `enter to continue` (Rewind's picker) is never a question's.
+fn navigate_footer_picks(body: &str) -> bool {
+    let Some(rest) = hint_strip_prefix(body, NAVIGATE_FOOTER) else {
+        return false;
+    };
+    let rest = hint_strip_prefix(rest, SWITCH_HINT)
+        .and_then(|after| after.strip_prefix(" · "))
+        .unwrap_or(rest);
+    QUESTION_PICKS
+        .iter()
+        .any(|pick| hint_starts_with(rest, pick))
+}
+
+/// `text` after the key hint `hint` it starts with, ASCII case aside.
+fn hint_strip_prefix<'a>(text: &'a str, hint: &str) -> Option<&'a str> {
+    hint_starts_with(text, hint)
+        .then(|| text.get(hint.len()..))
+        .flatten()
 }
 
 /// `footer` without the `-- INSERT -- · ` that heads a question's footer in
@@ -2138,8 +2258,8 @@ fn question_footer_body(row: &str) -> Option<&str> {
     let row = row.trim_start();
     let body = without_vim_insert(row);
     let vim_insert = body.len() < row.len();
-    let opens = body.starts_with(QUESTION_FOOTER) || body.starts_with(NAVIGATE_FOOTER);
-    (opens || (vim_insert && body.trim_end() == ENTER_TO)).then_some(body)
+    let opens = hint_starts_with(body, QUESTION_FOOTER) || hint_starts_with(body, NAVIGATE_FOOTER);
+    (opens || (vim_insert && hint_is(body.trim_end(), ENTER_TO))).then_some(body)
 }
 
 /// Whether nothing but the footer's own wrapped tail, blank rows and rules
@@ -3804,7 +3924,7 @@ fn key_holder(under: &[String], mode_line: Option<&str>) -> KeyHolder {
         .any(|row| row.trim_start().starts_with(PANEL_HINT))
     {
         KeyHolder::Panel
-    } else if mode_line.is_some_and(|line| line.ends_with(TASKS_PILL_HINT)) {
+    } else if mode_line.is_some_and(|line| hint_ends_with(line, TASKS_PILL_HINT)) {
         KeyHolder::TasksPill
     } else {
         KeyHolder::Box
@@ -7745,3 +7865,7 @@ mod tests {
 #[cfg(test)]
 #[path = "dialogs_v2339_tests.rs"]
 mod v2339_tests;
+
+#[cfg(test)]
+#[path = "dialogs_v2346_tests.rs"]
+mod v2346_tests;

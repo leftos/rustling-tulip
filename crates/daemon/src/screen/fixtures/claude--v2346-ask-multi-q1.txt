@@ -1,0 +1,32 @@
+❯ Use the AskUserQuestion tool right now to ask me one question: "Which fruit?" with header "Fruit" and options Apple
+  and Pear. Do nothing else.
+
+∷ Notification:permission_prompt hook failed
+  File C:\hooks\notify.ps1 cannot be loaded because running scripts is disabled on this
+
+● Answered Claude's questions:
+  ⎿  · Which fruit? → Apple
+
+● You chose Apple.
+
+✻ Cogitated for 6s · done 10:13 AM
+
+❯ Now use AskUserQuestion once with two questions: first "Which color?" header "Color" options Red and Blue; second
+  "Which sizes?" header "Size" multiSelect true options Small and Large. Do nothing else.
+
+∷ Stop hook failed
+  File C:\hooks\notify.ps1 cannot be loaded because running scripts is disabled on this
+
+● Working · 2m 29s…
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Color   Size   Submit
+
+  Which color?
+  ❯ 1. Red
+       Choose red
+    2. Blue
+       Choose blue
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

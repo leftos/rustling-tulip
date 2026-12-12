@@ -1,0 +1,32 @@
+
+
+∷ Stop hook failed
+  File C:\hooks\notify.ps1 cannot be loaded because running scripts is disabled on this
+
+● Declined to answer Claude's questions:
+  ⎿  · Which color? (Red / Blue)
+     · Which sizes? (Small / Large)
+
+❯ Run this exact Bash command: New-Item -ItemType File probe-perm.txt . Nothing else.
+
+∷ Notification:permission_prompt hook failed
+  File C:\hooks\notify.ps1 cannot be loaded because running scripts is disabled on this
+
+  Running the exact Bash command given
+  ⎿  $ New-Item -ItemType File probe-perm.txt
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Create probe-perm.txt
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ New-Item -ItemType File probe-perm.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don’t ask again for: New-Item *
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

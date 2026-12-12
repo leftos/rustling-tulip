@@ -4,7 +4,7 @@ A deterministic stand-in for the `claude` CLI the daemon spawns, so tests get a 
 
 `index.mjs` prints a stable `[fake-claude] ready` banner, then paints a bottom region the way Claude's TUI does, redrawn in place under the lines it prints, so the daemon's screen rules read it.
 
-The region shows the idle prompt box (`❯ ` between two `─` rules over an auto-mode footer), the `· Cooking…` spinner line over the box while a turn runs, the `⎿  Interrupted · …` row after an Esc, the `✻ Churned for …` line over a `1 shell` footer after a turn that leaves a background shell, and an `AskUserQuestion` dialog as Claude Code 2.1.339 draws one question (`Ask · Drink` bar, `↑/↓ to navigate · Enter to select · Esc to cancel` footer).
+The region shows the idle prompt box (`❯ ` between two `─` rules over an auto-mode footer), the `· Cooking…` spinner line over the box while a turn runs, the `⎿  Interrupted · …` row after an Esc, the `✻ Churned for …` line over a `1 shell` footer after a turn that leaves a background shell, and an `AskUserQuestion` dialog as Claude Code 2.1.346 draws one question (`Ask · Drink` bar, `↑/↓ to navigate · enter to select · esc to cancel` footer).
 
 Every paint sets the title to `◐ <name>` while working and `✳ <name>` otherwise (the name is the last `/rename` title, else `Claude Code`), and a resize repaints the region.
 
@@ -26,7 +26,7 @@ The prompt box echoes what is typed or pasted into it as `❯ <text>`, cut to on
 
 Any other submitted line that is not blank and does not start with `/` is a message, and it runs a turn the way the CLI does. The turn writes the user record and runs `UserPromptSubmit`, then paints the spinner. It ends with the assistant's answer (`Done: <text>`), a `system` `turn_duration` record, `Stop`, and the idle box under an `answer:` line.
 
-A message containing `rt-perm` asks a permission before it answers. It writes an assistant `tool_use` record for `Bash` `echo rt-fake` and runs `PermissionRequest`, then paints Claude's permission dialog in place of the prompt box: `Do you want to proceed?` over `1. Yes`, `2. Yes, and don't ask again for: …` and `3. No`, with the `Esc to cancel · Tab to amend` footer.
+A message containing `rt-perm` asks a permission before it answers. It writes an assistant `tool_use` record for `Bash` `echo rt-fake` and runs `PermissionRequest`, then paints Claude's permission dialog in place of the prompt box: `Do you want to proceed?` over `1. Yes`, `2. Yes, and don't ask again for: …` and `3. No`, with the `tab to amend · ctrl+x r to report unwanted prompt · esc to cancel` footer Claude Code 2.1.346 draws.
 
 The digit typed at that dialog, with no Enter, answers it. `1` or `2` writes the `tool_result`, runs `PostToolUse` and ends the turn answering `Ran echo rt-fake and it printed rt-fake.`. `3` writes an error `tool_result` and an interrupted-by-user record, then runs `Stop`.
 

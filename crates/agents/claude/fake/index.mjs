@@ -15,7 +15,7 @@
  *     while a turn runs, the `⎿  Interrupted · …` row over it after an Esc,
  *     the `✻ Churned for …` line and a `1 shell` footer after a turn that
  *     leaves a background shell, and an `AskUserQuestion` dialog with its
- *     `Esc to cancel` footer. Every paint sets the title to `◐ <name>` while
+ *     `esc to cancel` footer. Every paint sets the title to `◐ <name>` while
  *     working and `✳ <name>` otherwise, the name being the last `/rename`
  *     title or `Claude Code`; a resize repaints the region.
  *   - An Esc that arrives alone, with nothing after it for 50 ms, is the Esc
@@ -471,8 +471,9 @@ function regionFor(state) {
 
 /**
  * The `AskUserQuestion` dialog the "/rt-hook ask" cue asks, as Claude Code
- * 2.1.339 draws one question: the `Ask · <header>` bar, the question, the
- * options ending in `Type something else`, and the `↑/↓ to navigate` footer.
+ * 2.1.346 draws one question: the `Ask · <header>` bar, the question, the
+ * options ending in `Type something else`, and the `↑/↓ to navigate` footer
+ * with its key hints in lowercase.
  *
  * @param {number} cols
  * @returns {string[]}
@@ -489,14 +490,15 @@ function questionRows(cols) {
     "    2. Coffee",
     "    3. Type something else",
     "",
-    "  ↑/↓ to navigate · Enter to select · Esc to cancel",
+    "  ↑/↓ to navigate · enter to select · esc to cancel",
   ];
 }
 
 /**
  * The permission dialog the `rt-perm` cue asks, in place of the prompt box:
  * one rule, the tool and its command, and the three numbered answers over the
- * `Esc to cancel · Tab to amend` footer.
+ * footer Claude Code 2.1.346 draws,
+ * `tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`.
  *
  * @param {number} cols
  * @returns {string[]}
@@ -514,7 +516,7 @@ function permissionRows(cols) {
     `   2. Yes, and don't ask again for: ${FAKE_TOOL.command} *`,
     "   3. No",
     "",
-    " Esc to cancel · Tab to amend",
+    " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel",
   ];
 }
 

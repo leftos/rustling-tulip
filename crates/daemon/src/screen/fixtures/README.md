@@ -113,6 +113,12 @@ What the captures measured about the box, which the draft reader and the clear r
 
 `claude--v2339-ask-*.txt` are Claude Code 2.1.339 AskUserQuestion screens (147 columns) taken for RT-2359, cut to the dialog under a stand-in header: one question (`solo`, `solo-down`, the cursor on `Type something else` and with `hello` typed in it), a card of two (`multi-q1`, then the multi-select second question first shown, ticked, with the cursor on its field, on `Next`, and with a typed answer ticked), the review (`Header:  answer` rows, no title), and a question long enough for the `│` gutter. 2.1.339 draws an `Ask · <header>` or `Ask  <header> ✔   <header>   Submit` bar, `Type something else`, no `Chat about this`, and a footer opening `↑/↓ to navigate · `.
 
+`claude--v2346-*.txt` are Claude Code 2.1.346 screens (120 columns) taken for RT-2368. That version draws every dialog footer's key hints lowercase, and its paths and status rows here are neutral stand-ins (`~\dev\probe-repo`), not the owner's setup.
+
+The questions are `ask-solo`, `ask-multi-q1`, `ask-multi-q2`, `ask-multi-q2-ticked` and `ask-review`. `permission` is the permission dialog, whose footer reads `tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`. `trust` is the trust dialog and `mcp-server` the single-server MCP prompt, whose footer reads `enter to confirm · esc to reject`.
+
+`plan` is the plan dialog and `transcript` the transcript view. `rewind` is the rewind picker (footer `↑/↓ to navigate · enter to continue · esc to cancel`) and `rewind-restore` its choice screen. `btw-pending` and `btw` are /btw while pending and once answered (footer `c to copy · f to fork · esc to close`).
+
 `screen/rules.rs` and `screen/dialogs.rs` load each file with `include_str!` as one screen (`screen/fixture_screen.rs`): its lines are the rows, fed to a grid wide enough for the widest of them.
 
 `every_fixture_reads_its_state` pins the state each one must read as, and `every_fixture_reads_its_dialog` the input box and dialog the chat reads off it; a capture whose state changes upstream is replaced with a fresh one, never reinterpreted by editing the rule table or the parsers.

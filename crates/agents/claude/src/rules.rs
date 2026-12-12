@@ -60,7 +60,10 @@ const HOOKS_RUNNING: &str = r"^\s*[·✢*✶✻✽✳]\s+\S.*\(running \p{L}+ ho
 /// that draws none heads it with the count (`  1 shell · ↓ to manage`, Claude
 /// Code 2.1.150 in the default permission mode). The vim editor mode's
 /// `-- INSERT -- ` marker heads the line in insert mode.
-const BACKGROUND_SHELLS: &str = r"^\s*(?:-- INSERT -- )?(?:(?:⏵⏵|⏸) .* · )?\d+ (?:shells?|monitors?|MCP tasks?|background tasks?)(?:, \d+ (?:shells?|monitors?))*(?: ·.*)?\s*$";
+const BACKGROUND_SHELLS: &str = concat!(
+    r"^\s*(?:-- INSERT -- )?(?:(?:⏵⏵|⏸) .* · )?\d+ (?:shells?|monitors?|MCP tasks?|background tasks?)",
+    r"(?:, \d+ (?:shells?|monitors?))*(?: ·.*)?\s*$",
+);
 
 /// A running subagent's row in the panel under the prompt box: the hollow
 /// marker, the agent type, its task when the width leaves room for one, then
@@ -97,8 +100,32 @@ const DIALOG_REGION: ScreenRegion = ScreenRegion::FromLastMarkedRow {
 /// ends at `Enter to` or at `Enter to select`, its tail on the row beneath.
 /// From Claude Code 2.1.339 on it opens `↑/↓ to navigate ·`, then
 /// `←/→ to switch ·` on a card of several questions, then `Enter to select`,
-/// `Space to toggle`, `Enter to submit` or `Enter to confirm`.
-const QUESTION_FOOTER: &str = r"^\s*(?:(?:-- INSERT -- · )?Enter to select ·|-- INSERT -- · Enter to(?: select)?\s*$|(?:-- INSERT -- · )?↑/↓ to navigate · (?:←/→ to switch · )?(?:Enter to (?:select|submit|confirm)|Space to toggle)\b)";
+/// `Space to toggle`, `Enter to submit` or `Enter to confirm`. Key hints
+/// match in any case: 2.1.346 draws them lowercase.
+const QUESTION_FOOTER: &str = concat!(
+    r"(?i)^\s*(?:(?:-- INSERT -- · )?Enter to select ·",
+    r"|-- INSERT -- · Enter to(?: select)?\s*$",
+    r"|(?:-- INSERT -- · )?↑/↓ to navigate · (?:←/→ to switch · )?(?:Enter to (?:select|submit|confirm)|Space to toggle)\b)",
+);
+
+/// A permission dialog's footer row: its hints, parted by ` · `, are
+/// `Esc to cancel` and, in any order, `Tab to amend`, `ctrl+e to explain`
+/// and `ctrl+x r to report unwanted prompt`, in any case.
+const PERMISSION_FOOTER: &str = concat!(
+    r"(?i)^\s*(?:(?:tab to amend|ctrl\+e to explain|ctrl\+x r to report unwanted prompt)\s*·\s*)*",
+    r"esc to cancel",
+    r"(?:\s*·\s*(?:tab to amend|ctrl\+e to explain|ctrl\+x r to report unwanted prompt))*\s*$",
+);
+
+/// The head row of a 2.1.346 permission footer a narrow pane wraps:
+/// `tab to amend ·`, a hint only the permission footer draws, followed only
+/// by a leading part of the rest of that footer, `ctrl+x r to report
+/// unwanted prompt · esc to cancel`, in any case.
+const PERMISSION_FOOTER_HEAD: &str = concat!(
+    r"(?i)^\s*tab to amend\s*·",
+    r"(?:\s+ctrl\+x(?:\s+r(?:\s+to(?:\s+report(?:\s+unwanted(?:\s+prompt",
+    r"(?:\s*·(?:\s+esc(?:\s+to(?:\s+cancel)?)?)?)?)?)?)?)?)?)?\s*$",
+);
 
 /// Claude's screen rules, in descending priority order.
 static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
@@ -124,7 +151,7 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             name: "overlay_btw".to_string(),
             priority: 990,
             region: ScreenRegion::BottomNonEmpty { rows: 4 },
-            matcher: LineMatcher::Contains("f to fork · Esc to close".to_string()),
+            matcher: LineMatcher::Regex(r"(?i)f to fork · esc to close".to_string()),
             not: Vec::new(),
             verdict: ScreenVerdict::Keep,
         },
@@ -132,7 +159,17 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             name: "overlay_rewind".to_string(),
             priority: 990,
             region: ScreenRegion::BottomNonEmpty { rows: 4 },
-            matcher: LineMatcher::Contains("Enter to continue · Esc to cancel".to_string()),
+            // A narrow pane wraps the 2.1.346 footer `↑/↓ to navigate · enter to
+            // continue · esc to cancel`: its head row reads while it holds
+            // `enter to continue`, its tail row once the wrap splits that hint.
+            matcher: LineMatcher::Regex(
+                concat!(
+                    r"(?i:enter to continue · esc to cancel)",
+                    r"|(?i:^\s*↑/↓ to navigate · enter to continue\b)",
+                    r"|(?i:^\s*continue · esc to cancel\s*$)",
+                )
+                .to_string(),
+            ),
             not: Vec::new(),
             verdict: ScreenVerdict::Keep,
         },
@@ -168,7 +205,7 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             priority: 990,
             // A side question still being answered: its footer is the bare key.
             region: ScreenRegion::BottomNonEmpty { rows: 4 },
-            matcher: LineMatcher::Regex(r"^\s*Esc to close\s*$".to_string()),
+            matcher: LineMatcher::Regex(r"(?i)^\s*esc to close\s*$".to_string()),
             not: Vec::new(),
             verdict: ScreenVerdict::Keep,
         },
@@ -198,10 +235,12 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             name: "dialog_permission".to_string(),
             priority: 980,
             region: DIALOG_REGION,
-            // Tab and Down take the hint off the footer while the dialog stays up.
-            matcher: LineMatcher::Regex(
-                r"^\s*Esc to cancel(?:\s*·\s*Tab to amend.*)?\s*$".to_string(),
-            ),
+            // Tab and Down take the amend hint off the footer while the dialog
+            // stays up; 2.1.346 draws its hints lowercase, in another order.
+            // A narrow pane wraps the 2.1.346 footer: its head row reads.
+            matcher: LineMatcher::Regex(format!(
+                "(?:{PERMISSION_FOOTER})|(?:{PERMISSION_FOOTER_HEAD})"
+            )),
             not: Vec::new(),
             verdict: ScreenVerdict::AwaitingInput,
         },
@@ -214,7 +253,7 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             matcher: LineMatcher::Regex(QUESTION_FOOTER.to_string()),
             // An Esc that does anything but cancel: a list, not a question.
             not: vec![LineMatcher::Regex(
-                r"^\s*(?:-- INSERT -- · )?(?:Enter to select|↑/↓ to navigate) ·.*Esc to\s+(?:[^c\s]|c[^a\s])"
+                r"(?i)^\s*(?:-- INSERT -- · )?(?:Enter to select|↑/↓ to navigate) ·.*Esc to\s+(?:[^c\s]|c[^a\s])"
                     .to_string(),
             )],
             verdict: ScreenVerdict::AwaitingInput,
@@ -246,7 +285,10 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             name: "dialog_trust".to_string(),
             priority: 980,
             region: DIALOG_REGION,
-            matcher: LineMatcher::Contains("Enter to confirm · Esc to cancel".to_string()),
+            // The new-MCP-server prompt's footer reads `esc to reject` from 2.1.346 on.
+            matcher: LineMatcher::Regex(
+                r"(?i)enter to confirm · esc to (?:cancel|reject\b)".to_string(),
+            ),
             not: Vec::new(),
             verdict: ScreenVerdict::AwaitingInput,
         },
@@ -267,7 +309,9 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             name: "dialog_mcp_servers".to_string(),
             priority: 980,
             region: DIALOG_REGION,
-            matcher: LineMatcher::Regex(r"^\s*Space to select · Esc to reject all\s*$".to_string()),
+            matcher: LineMatcher::Regex(
+                r"(?i)^\s*space to select · esc to reject all\s*$".to_string(),
+            ),
             not: Vec::new(),
             verdict: ScreenVerdict::AwaitingInput,
         },
