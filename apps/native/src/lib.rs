@@ -1745,6 +1745,11 @@ pub struct RootView {
     pub(crate) phone_stats: PhoneStats,
     /// The phone browser's host answers and each connection's host info.
     pub(crate) phone_browse: phone::browser::Inbox,
+    /// Copies of the replies the phone's spawn form reads, until the phone
+    /// takes them; kept only while [`Self::phone_spawn_listening`].
+    phone_spawn_inbox: Vec<(HostKey, DaemonMessage)>,
+    /// Whether the phone's spawn form is open and takes its replies.
+    phone_spawn_listening: bool,
     /// The desktop's own layout on each host, which the phone's Desktop
     /// tabs order groups Home by.
     pub(crate) phone_layouts: phone::order::PhoneLayouts,
@@ -2252,6 +2257,8 @@ impl RootView {
             phone_opens: Vec::new(),
             phone_stats: PhoneStats::default(),
             phone_browse: phone::browser::Inbox::default(),
+            phone_spawn_inbox: Vec::new(),
+            phone_spawn_listening: false,
             phone_layouts: phone::order::PhoneLayouts::default(),
             update: update_view::UpdateUi::new(updater),
         };
@@ -6189,6 +6196,36 @@ impl RootView {
         answered
     }
 
+    /// Keeps a copy of `msg` from `host` for the phone's spawn form while it
+    /// listens: only the replies the form and its spawn tracker read. The
+    /// phone takes them when the root view notifies.
+    pub(crate) fn on_phone_spawn_message(
+        &mut self,
+        host: &HostKey,
+        msg: &DaemonMessage,
+        cx: &mut Context<Self>,
+    ) {
+        if self.phone_spawn_listening && phone::spawn::spawn_reads(msg) {
+            self.phone_spawn_inbox.push((host.clone(), msg.clone()));
+            cx.notify();
+        }
+    }
+
+    /// The replies kept for the phone's spawn form since it last took them,
+    /// oldest first.
+    pub(crate) fn take_phone_spawn_messages(&mut self) -> Vec<(HostKey, DaemonMessage)> {
+        std::mem::take(&mut self.phone_spawn_inbox)
+    }
+
+    /// Starts or stops keeping replies for the phone's spawn form; stopping
+    /// drops what it had not taken.
+    pub(crate) fn set_phone_spawn_listening(&mut self, on: bool) {
+        self.phone_spawn_listening = on;
+        if !on {
+            self.phone_spawn_inbox.clear();
+        }
+    }
+
     fn on_message(
         &mut self,
         host: &HostKey,
@@ -6245,6 +6282,7 @@ impl RootView {
         if self.phone_replies.on_message(host, &msg) {
             cx.notify();
         }
+        self.on_phone_spawn_message(host, &msg, cx);
         self.on_phone_layouts_message(host, &msg, cx);
         if matches!(msg, DaemonMessage::Welcome { .. }) && self.phone_stats.host_reset(host) {
             cx.notify();

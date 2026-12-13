@@ -75,6 +75,7 @@ mod ui_phone_root;
 mod ui_phone_rotation;
 mod ui_phone_session;
 mod ui_phone_settings;
+mod ui_phone_spawn;
 mod ui_phone_terminal;
 mod ui_phone_text_edit;
 mod ui_phone_two_pane;

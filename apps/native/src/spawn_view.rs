@@ -38,7 +38,7 @@ use crate::spawns::PaneAim;
 use crate::target::HostKey;
 use crate::text_input::{NavKey, TextChanged, TextInput, TextInputEvent};
 use crate::ui_theme::{UiTheme, theme};
-use crate::{RootView, tagged_text, tooltip};
+use crate::{RootShape, RootView, tagged_text, tooltip};
 
 /// The spawn dialog's width, as on the Spawn board: a window-like cap; its text wraps and its height follows.
 const DIALOG_WIDTH: f32 = 640.0;
@@ -80,8 +80,8 @@ const LIST_RADIUS: f32 = 10.0;
 /// scrolls past it.
 const PANEL_MAX_HEIGHT: f32 = 0.9;
 const DIALOG_TITLE: &str = "Spawn session";
-const SHARE_TITLE: &str = "Share this worktree?";
-const SHARE_BODY: &str = "A session is already running in the worktree you picked. Both agents will see each other's uncommitted edits, and concurrent writes to the same file will overwrite one another.";
+pub(crate) const SHARE_TITLE: &str = "Share this worktree?";
+pub(crate) const SHARE_BODY: &str = "A session is already running in the worktree you picked. Both agents will see each other's uncommitted edits, and concurrent writes to the same file will overwrite one another.";
 const RANDOM_TIP: &str = "Generate a random worktree branch name";
 const SUGGESTING: &str = "Picking a name no existing branch uses…";
 const FETCH_FAILED: &str = "Couldn't reach the remote — comparing against the last fetched refs.";
@@ -263,7 +263,7 @@ pub(crate) struct OptionInput {
 
 /// Which text field an event came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Field {
+pub(crate) enum Field {
     Branch,
     Base,
     /// An agent's text or model field, by its id.
@@ -274,7 +274,8 @@ enum Field {
 }
 
 impl Field {
-    fn control(&self) -> Control {
+    /// The control the field is.
+    pub(crate) fn control(&self) -> Control {
         match self {
             Self::Branch => Control::Branch,
             Self::Base => Control::Base,
@@ -288,7 +289,7 @@ impl Field {
 
 /// The text and placeholder a text or model field's input shows; `None`
 /// for a field of another kind.
-fn text_field(field: &FieldView) -> Option<(String, String)> {
+pub(crate) fn text_field(field: &FieldView) -> Option<(String, String)> {
     let placeholder = match &field.editor {
         FieldEditor::Text { placeholder } | FieldEditor::Model { placeholder, .. } => {
             placeholder.clone().unwrap_or_default()
@@ -635,7 +636,7 @@ impl RootView {
 
     /// `host` as the spawn dialog lists it: its registry, its agents and
     /// their Settings values on that host.
-    fn spawn_host_inputs(&self, host: &HostKey) -> HostInputs {
+    pub(crate) fn spawn_host_inputs(&self, host: &HostKey) -> HostInputs {
         HostInputs {
             host: host.clone(),
             label: self.host_name(host),
@@ -655,11 +656,23 @@ impl RootView {
     }
 
     /// Every host the window holds as the spawn dialog lists them, This PC
-    /// first; an offline host is listed with its targets disabled.
-    fn spawn_hosts(&self) -> Vec<HostInputs> {
-        self.held_hosts()
+    /// first on the desktop (a phone's dormant slot is never offered), and
+    /// no host that is another's duplicate; an offline host is listed with
+    /// its targets disabled.
+    pub(crate) fn spawn_hosts(&self) -> Vec<HostInputs> {
+        self.spawn_host_keys()
             .iter()
             .map(|host| self.spawn_host_inputs(host))
+            .collect()
+    }
+
+    /// The hosts [`Self::spawn_hosts`] offers a spawn, in its order, without
+    /// building their inputs.
+    pub fn spawn_host_keys(&self) -> Vec<HostKey> {
+        self.held_hosts()
+            .into_iter()
+            .filter(|host| *host != HostKey::Local || self.shape == RootShape::Desktop)
+            .filter(|host| self.duplicate_of(host).is_none())
             .collect()
     }
 
@@ -1930,7 +1943,7 @@ impl RootView {
 
 /// The input shows the form's text and placeholder; `set_text` sends no
 /// change back.
-fn sync_field(
+pub(crate) fn sync_field(
     input: &Entity<TextInput>,
     text: &str,
     placeholder: String,
@@ -2261,7 +2274,7 @@ pub(crate) fn check_label(text: impl Into<SharedString>, under: Option<Div>) -> 
 
 /// A radio row tagged `selector`: its ring, the accent with a dot when
 /// `chosen`, ringed while `focused`, then `label`.
-fn radio_row(
+pub(crate) fn radio_row(
     selector: &str,
     chosen: bool,
     focused: bool,

@@ -75,6 +75,43 @@ impl RootView {
         request_id
     }
 
+    /// A spawn the phone's form sends to `host`: the phone shows the session
+    /// itself once it lands, so no tab or pane takes it. Returns its request
+    /// id, or `None` with nothing sent and no toast while `host` is offline.
+    pub fn phone_spawn_send(
+        &mut self,
+        host: &HostKey,
+        request: SpawnRequest,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.is_remote_offline(host) {
+            return None;
+        }
+        Some(self.spawn_on(host, request, OpenIn::Phone, cx))
+    }
+
+    /// The phone's answer to the shown checkout prompt, as the desktop's
+    /// buttons answer it. On Cancel no reply follows, so the phone's page
+    /// also calls `PhoneSpawn::checkout_cancelled`.
+    #[expect(dead_code, reason = "the phone's spawn page answers through it")]
+    pub(crate) fn answer_phone_checkout(
+        &mut self,
+        choice: CheckoutChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.answer_checkout(choice, window, cx);
+    }
+
+    /// Closes the action-failed notice the phone never draws, once the
+    /// phone has shown the refusal itself.
+    #[expect(dead_code, reason = "the phone's spawn page closes it")]
+    pub(crate) fn dismiss_phone_action_failed(&mut self, cx: &mut Context<Self>) {
+        if self.notices.close_action_failed() {
+            cx.notify();
+        }
+    }
+
     /// Whether `host` is a remote host whose connection is not open, so a
     /// request sent to it would be dropped unanswered.
     pub(crate) fn is_remote_offline(&self, host: &HostKey) -> bool {

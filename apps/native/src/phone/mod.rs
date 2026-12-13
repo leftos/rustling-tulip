@@ -60,6 +60,8 @@ mod share_inbox_selftest;
 #[cfg(target_os = "ios")]
 mod share_ios;
 pub(crate) mod sheet;
+pub(crate) mod spawn;
+pub(crate) mod spawn_view;
 mod sweep;
 mod terminal_fit;
 mod terminal_view;

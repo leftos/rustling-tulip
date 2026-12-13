@@ -25,6 +25,8 @@ pub enum OpenIn {
     NewTab,
     /// The pane the spawn was aimed at.
     Pane(PaneAim),
+    /// The phone, which shows the session itself: no tab or pane takes it.
+    Phone,
 }
 
 /// A pane a spawn is aimed at, as it was when the spawn was aimed.
@@ -154,6 +156,13 @@ impl PendingSpawns {
         sessions: &HostSessions<'_>,
     ) -> Option<SpawnPlaced> {
         let open_in = self.pending.remove(request_id)?.open_in;
+        if open_in == OpenIn::Phone {
+            return Some(SpawnPlaced {
+                messages: Vec::new(),
+                relayout: false,
+                session_host: session.host.clone(),
+            });
+        }
         if let OpenIn::Pane(aim) = &open_in
             && !tabs.closing().contains(&aim.tab_id)
             && pane_shows(tabs, aim)
@@ -161,7 +170,7 @@ impl PendingSpawns {
             return Some(into_pane(aim, session, tabs));
         }
         let placement = match &open_in {
-            OpenIn::NewTab => Placement::NewTab,
+            OpenIn::NewTab | OpenIn::Phone => Placement::NewTab,
             OpenIn::CurrentTab(tab_id) | OpenIn::Tab(tab_id) => {
                 if !tabs.closing().contains(tab_id) {
                     tabs.activate(tab_id);
@@ -1116,6 +1125,26 @@ mod tests {
         assert!(!placed.relayout);
         assert!(tabs.apply(&updated(&tab("t9", &pane("n", Some("new"))))));
         assert_eq!(tabs.active_id(), Some("t9"), "the created tab is activated");
+    }
+
+    #[test]
+    fn a_phone_spawn_places_nothing_and_ends_pending() {
+        let mut tabs = model_with(&[tab("t1", &pane("a", Some("s1")))]);
+        let mut spawns = PendingSpawns::default();
+        spawns.start(
+            HostKey::Local,
+            request(true),
+            "q1".to_owned(),
+            OpenIn::Phone,
+        );
+        let new = session("new", None, None);
+        let placed = spawns
+            .place("q1", HostedSession::local(&new), &mut tabs, &[])
+            .expect("the reply ends the pending spawn");
+        assert!(placed.messages.is_empty(), "{:?}", placed.messages);
+        assert!(!placed.relayout);
+        assert!(!spawns.has_request("q1"), "the spawn is no longer pending");
+        assert_eq!(tabs.active_id(), Some("t1"), "no tab moved");
     }
 
     #[test]

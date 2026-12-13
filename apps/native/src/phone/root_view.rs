@@ -193,6 +193,8 @@ pub struct PhoneRoot {
     pub(super) home_scroll: gpui::ScrollHandle,
     /// The sheet a long press on a Home row opened, while it is open.
     sheet: Option<Sheet>,
+    /// The spawn form, while its page is open.
+    pub(super) spawn: Option<super::spawn::PhoneSpawn>,
     /// The id of the session whose composer's Attach sheet is open, while it
     /// is.
     attach: Option<String>,
@@ -344,9 +346,9 @@ impl PhoneRoot {
         root.update(cx, |root, _| root.set_device_noun(device_noun()));
         let fetched_path = root.read(cx).ui_dir().map(|dir| dir.join(FETCHED_FILE));
         let fetched = fetched_path.as_deref().map(Index::read).unwrap_or_default();
-        let share_inbox = ShareInbox::new(root.read(cx).ui_dir());
         let mut this = Self {
             hosts: hosts_view::PhoneHosts::new(&root, cx),
+            share_inbox: ShareInbox::new(root.read(cx).ui_dir()),
             root,
             platform,
             shown: None,
@@ -366,6 +368,7 @@ impl PhoneRoot {
             tray: super::tray::Tray::default(),
             home_scroll: gpui::ScrollHandle::new(),
             sheet: None,
+            spawn: None,
             attach: None,
             sort_menu: false,
             settings: None,
@@ -402,7 +405,6 @@ impl PhoneRoot {
             browser: None,
             kept_stats: Vec::new(),
             refetching: HashMap::new(),
-            share_inbox,
             _root_changed: root_changed,
             _visibility: visibility,
         };
@@ -426,6 +428,7 @@ impl PhoneRoot {
         self.forget_gone_session(cx);
         self.keep_draft_clear_confirm(cx);
         self.take_replies(cx);
+        self.take_spawn_messages(cx);
         self.sync_sheet(cx);
         self.push_changed(cx);
         self.sweep_delivered(cx);

@@ -3464,6 +3464,12 @@ impl SpawnForm {
         }))
     }
 
+    /// Lets a refused spawn be submitted again: only the once-only guard
+    /// clears, and every field keeps what it holds.
+    pub(crate) fn reopen_submit(&mut self) {
+        self.submitted = false;
+    }
+
     /// The "Share this worktree?" confirm's focused button, while open.
     pub(crate) fn share_confirm(&self) -> Option<ShareButton> {
         self.share
@@ -4057,6 +4063,25 @@ mod tests {
             Outcome::Spawn(submission) => *submission,
             other => panic!("expected a spawn, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_refused_spawn_can_be_submitted_again() {
+        let mut form = open_repo(repo("r1"));
+        form.edit_branch("feat", &mut BranchCache::default());
+        submission(press(&mut form, &Control::Submit));
+        assert!(
+            matches!(press(&mut form, &Control::Submit), Outcome::Stay(sent) if sent.is_empty()),
+            "a spawn goes once"
+        );
+
+        form.reopen_submit();
+
+        let again = submission(press(&mut form, &Control::Submit));
+        assert!(
+            matches!(&again.request.target, SpawnTarget::Single { branch_name, .. } if branch_name == "feat"),
+            "the fields kept what they held"
+        );
     }
 
     fn worktree(path: &str, branch: &str, status: RootWorktreeStatus) -> WorktreeInfo {

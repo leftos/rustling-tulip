@@ -40,7 +40,7 @@ impl Placement {
     pub(crate) fn from_open_in(open_in: OpenIn) -> Self {
         match open_in {
             OpenIn::CurrentTab(id) | OpenIn::Tab(id) => Self::Tab(id),
-            OpenIn::NewTab | OpenIn::Pane(_) => Self::NewTab,
+            OpenIn::NewTab | OpenIn::Pane(_) | OpenIn::Phone => Self::NewTab,
         }
     }
 
