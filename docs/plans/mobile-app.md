@@ -297,6 +297,56 @@ Risks: a new SSH dependency (`russh`, pure Rust, its licence and advisories chec
 
   Waits on: MA.20, MA.12. Owner's iPhone: needed for the hand check.
 
+### Phase 7: remote operations from the phone
+
+The owner asked for three things: reconnects that keep the screen steady, creating sessions on a remote host, and updating remote installations. Each lands on `main` as its own item in release vNext. The steps are below.
+
+**Owner rulings:**
+
+- Reconnect: the two faults to fix are Home's rows reshuffling or flashing, and the open session's chat and terminal reloading from empty.
+- Spawn: the phone gets the desktop spawn form's fields exactly: no presets and no first prompt.
+- Update: Update host, a behind badge, and Update connected clients.
+- Update connected clients may be asked from a paired tailnet device, not only from the host's own PC.
+- A host is behind when its daemon is older than the newest release, which the phone reads from the releases feed itself.
+
+**Orchestrator decisions** (not owner rulings; open to the owner):
+
+- The phone's Home header and Hosts screen say Reconnecting for a host that holds rows and is closed or dialling. Offline stays for a failed attempt and for a host with no rows. The desktop sidebar is unchanged.
+- A reconnect keeps the old chat rows and terminal grid on screen until the reload's reply replaces them whole. This is shared code, so the desktop's remote panes keep theirs too.
+- The phone's `Hello` names it `ClientKind::Phone` with no `update_yourself`, so a host's Update connected clients sends it `ReloadApp`, which the native phone ignores.
+- The feed read is throttled to once every 6 h, at launch and at a return to the foreground. A failed read shows no badge and logs a warning.
+- A new additive feature flag tells the phone which hosts accept Update connected clients from the tailnet.
+- The phone spawn form is one scrolling page. Its pickers (Target, Existing worktree, Branch, Base) open as pushed sub-pages, as Settings does.
+- Spawn is reached from a New button on Home. A successful spawn opens the new session's screen.
+
+- [ ] **MA.22 Keep the phone's screen steady through a reconnect.**
+  - **Home order.** A drop no longer forgets the host's desktop layout (`phone_layouts.forget` in `RootView`'s connection-state handler). The held layout stays until a new `HostLayouts` reply replaces it.
+  - **Header word.** The header and Hosts screen say Reconnecting as decided above.
+  - **Chat.** `ChatView::reset_connection` keeps each session's items, marked stale with the new load's id. The matching `Chat` reply replaces them whole. A chat that followed the bottom stays there; otherwise the offset is kept, clamped. A refusal still clears.
+  - **Terminal.** `TerminalPane::reset_for_reconnect` keeps the old grid drawn and replays the scrollback reply into a terminal held off screen, swapped in when the reply lands. The phone's size claim follows the swap.
+
+  Proof: new phone UI specs (`ui_phone_home`, `ui_phone_session`, `ui_phone_terminal`, and `ui_chat` for the desktop pane). Each asserts the old rows, order or grid still draw between the drop and the reply.
+
+  Waits on: nothing. Owner's iPhone: the end-of-work checklist (a suspend and return).
+- [ ] **MA.23 Update hosts from the phone.**
+  - **Client kind.** The phone sends `ClientKind::Phone`, as decided above.
+  - **Feed read.** The phone reads the newest release from the releases feed through `update-core`'s feed parsing, with iOS TLS on the platform verifier.
+  - **Hosts screen.** The phone's host rows get their `RowFacts` version and update features from the connection. They show behind against the newest release, as does the Home host header.
+  - **Update host.** It opens a phone confirm page listing the host's running sessions and the release's breaks warnings. It sends `RemoteUpdate` and shows each phase and the `HostUpdateResult` as an in-window notice.
+  - **Update connected clients.** The daemon accepts it from a paired tailnet device on hosts that list the new feature flag. Each desktop's countdown names the phone as who asked.
+
+  Proof: daemon tests in `server/remote.rs`, phone UI specs modelled on `ui_connections`'s update specs, `e2e_update` with a tailnet requester, and `tools/ios/sim-run.ps1` logging the fetched version.
+
+  Waits on: nothing. Owner's iPhone: the end-of-work checklist.
+- [ ] **MA.24 The full spawn form on the phone.**
+  - **Model.** A phone view over the shared `SpawnForm` model (`spawn_form.rs`), `AgentOptions`, the spawn preview, `Combobox` and the spawn view's theme helpers. It uses the phone's own inputs and buttons.
+  - **Fields.** Every field of the desktop form except those tied to tabs and panes (Open in, the lock, the Shift-duplicate prefill and the pane entry).
+  - **Submit.** It goes through `spawn_on`. The phone tracks the request id as `PhoneReplies` does and opens the new session on the `SessionUpdated` that echoes it. An in-place checkout's confirm is a phone confirm.
+
+  Proof: a new `ui_phone_spawn` spec module, and `native-shot` views of the form, its target picker and its advanced section.
+
+  Waits on: nothing. Owner's iPhone: the end-of-work checklist.
+
 ## After the MA phases
 
 The web app's open features wait for the native app and are built there once its screens stand, each from its own issue: Linear cards (RT-142; the terminal tap is built as a bottom sheet, chat and titles (RT-2110) remain), files (RT-106, described in [native-client.md](../native-client.md) "Phone shape"), the Accounts screen (RT-112) and dictation (RT-83, which on the native app is the keyboard's own dictation key into the composer, checked in MA.16).
