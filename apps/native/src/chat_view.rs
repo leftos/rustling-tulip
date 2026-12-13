@@ -353,16 +353,16 @@ impl SessionChat {
         self.request.is_some() && !self.stale
     }
 
-    /// The host's connection was replaced: the chat keeps its rows and its
-    /// composer until the reload replaces them, and forgets every request
-    /// and mark the old connection held, so no dead send holds Send back.
+    /// The host's connection was replaced: the chat keeps its rows, its
+    /// composer and its card box until the reload replaces them, and
+    /// forgets every request and mark the old connection held, so no dead
+    /// send holds Send back.
     fn mark_stale(&mut self) {
         self.stale = true;
         self.request = None;
         self.sends = SendTracker::default();
         self.cards = CardState::default();
-        self.boxes = CardBoxes::default();
-        self.card_box = None;
+        self.boxes.forget_requests(self.stack.current());
         self.pull = DraftPull::default();
         self.clear = DraftClear::default();
         self.clear_armed = false;
@@ -3344,7 +3344,7 @@ impl RootView {
             return;
         }
         let prompt = chat.stack.current();
-        if !chat.boxes.show(prompt.map(|prompt| prompt.id.as_str())) {
+        if !chat.boxes.show_card(prompt) {
             return;
         }
         chat.card_box = None;

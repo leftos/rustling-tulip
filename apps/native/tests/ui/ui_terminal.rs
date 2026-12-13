@@ -2366,6 +2366,192 @@ fn a_reconnect_does_not_claim(cx: &mut TestAppContext) {
     assert_sized_unclaimed(&h.sent(), "s1", "a reconnect re-sizes the shell unclaimed");
 }
 
+/// Whether pane `pane`'s terminal draws the gutter for command dots.
+fn pane_shows_gutter(h: &mut Harness<'_>, pane: &str) -> bool {
+    h.root(|root, cx| {
+        root.pane_terminal(pane)
+            .map(|view| view.read(cx).shows_gutter())
+    })
+    .expect("the pane has a terminal")
+}
+
+/// How far right of pane `pane`'s grid its first cell's centre sits.
+fn first_cell_x(h: &mut Harness<'_>, pane: &str) -> gpui::Pixels {
+    h.cell_center(pane, 0, 0).x - h.bounds(&format!("pane-grid-{pane}")).origin.x
+}
+
+#[gpui::test]
+fn a_reconnect_keeps_a_stale_shell_panes_gutter_until_the_reply(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").shell("C:/work").build());
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.answer_scrollback("s1", b"OLD\r\n");
+    assert!(
+        pane_shows_gutter(&mut h, "p1"),
+        "the shell draws its gutter"
+    );
+    let attached = first_cell_x(&mut h, "p1");
+
+    // The frame between the new connection's Welcome and its session list.
+    h.send_welcome(1);
+    assert!(
+        pane_is_stale(&mut h, "p1"),
+        "the dropped connection's grid is kept"
+    );
+    assert!(
+        pane_shows_gutter(&mut h, "p1"),
+        "the stale shell keeps its gutter"
+    );
+    let stale = first_cell_x(&mut h, "p1");
+    assert!(
+        (stale - attached).abs() < px(0.01),
+        "the stale grid keeps the gutter's 14px: {stale:?} vs {attached:?}"
+    );
+
+    h.load(&fixture);
+    h.answer_scrollback("s1", b"NEW\r\n");
+    assert!(!pane_is_stale(&mut h, "p1"), "the reply replaces the grid");
+    assert!(
+        pane_shows_gutter(&mut h, "p1"),
+        "the reattached shell draws its gutter"
+    );
+    let replaced = first_cell_x(&mut h, "p1");
+    assert!(
+        (replaced - attached).abs() < px(0.01),
+        "the reply keeps the gutter's 14px: {replaced:?} vs {attached:?}"
+    );
+}
+
+#[gpui::test]
+fn a_reconnect_draws_no_gutter_on_a_stale_agent_pane(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").build());
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.answer_scrollback("s1", b"OLD\r\n");
+    assert!(
+        !pane_shows_gutter(&mut h, "p1"),
+        "an agent pane draws no gutter"
+    );
+
+    h.send_welcome(1);
+    assert!(
+        pane_is_stale(&mut h, "p1"),
+        "the dropped connection's grid is kept"
+    );
+    assert!(
+        !pane_shows_gutter(&mut h, "p1"),
+        "the stale agent pane draws no gutter"
+    );
+    h.load(&fixture);
+    h.answer_scrollback("s1", b"NEW\r\n");
+    assert!(
+        !pane_shows_gutter(&mut h, "p1"),
+        "the reattached agent pane draws no gutter"
+    );
+}
+
+#[gpui::test]
+fn a_typists_claim_due_at_a_reconnect_survives_a_slow_scrollback_reply(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").build());
+    // The click that focuses the pane is its input, at t0.
+    let mut h = attached(cx, &dir, session("s1").build());
+    h.advance(Duration::from_secs(3));
+    h.send_welcome(1);
+    h.load(&fixture);
+    let reattached = h.sent();
+    assert_eq!(
+        resize_claims(&reattached, "s1"),
+        Vec::<bool>::new(),
+        "a stale pane sends no size before the load's end: {reattached:?}"
+    );
+
+    // The reply lands past the claim window the input opened.
+    h.advance(Duration::from_secs(3));
+    h.answer_scrollback("s1", b"");
+    assert_eq!(
+        resize_claims(&h.sent(), "s1"),
+        [true],
+        "the claim due at the reconnect goes out with the load's end"
+    );
+}
+
+#[gpui::test]
+fn an_idle_panes_reconnect_sends_its_size_unclaimed(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").build());
+    let mut h = attached(cx, &dir, session("s1").build());
+    h.advance(Duration::from_secs(6));
+    h.send_welcome(1);
+    h.load(&fixture);
+    h.sent();
+
+    h.answer_scrollback("s1", b"");
+    assert_eq!(
+        resize_claims(&h.sent(), "s1"),
+        [false],
+        "no input within the claim window: the load's end sizes unclaimed"
+    );
+}
+
+#[gpui::test]
+fn typing_into_a_stale_pane_claims_the_size_at_the_loads_end(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").build());
+    let mut h = attached(cx, &dir, session("s1").build());
+    h.advance(Duration::from_secs(6));
+    h.send_welcome(1);
+    h.load(&fixture);
+    h.sent();
+
+    // The first key after an idle spell, typed while the reply is slow,
+    // which lands past the claim window the key opened.
+    h.keys("a");
+    h.advance(Duration::from_secs(6));
+    h.answer_scrollback("s1", b"");
+    assert_eq!(
+        resize_claims(&h.sent(), "s1"),
+        [true],
+        "the claim the held key carried goes out with the load's end"
+    );
+}
+
+#[gpui::test]
+fn a_non_driving_panes_pointer_input_leaves_no_claim_after_a_reconnect(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let grid = split(
+        SplitDirection::Horizontal,
+        pane("p1", Some("s1")),
+        pane("p2", Some("s1")),
+    );
+    let fixture = Fixture {
+        sessions: vec![session("s1").build()],
+        tabs: vec![tab("t1", &grid)],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.answer_scrollback("s1", b"");
+    // The pointer moves over p2, which does not drive s1's size.
+    let at = h.cell_center("p2", 0, 0);
+    h.hover(at, Modifiers::none());
+    h.hover(point(at.x + px(8.0), at.y), Modifiers::none());
+    h.advance(Duration::from_secs(3));
+    h.send_welcome(1);
+    h.load(&fixture);
+    h.answer_scrollback("s1", b"");
+    h.sent();
+
+    // Past the claim window, p2 takes over driving the size.
+    h.advance(Duration::from_secs(3));
+    h.click_on("pane-view-chat-p1");
+    let sent = h.sent();
+    assert_eq!(
+        resize_claims(&sent, "s1"),
+        [false],
+        "the pane that takes over sizes s1 unclaimed: {sent:?}"
+    );
+}
+
 #[gpui::test]
 fn a_remote_redial_keeps_the_terminal_drawn_without_a_note(cx: &mut TestAppContext) {
     let dir = TestDir::new();

@@ -92,6 +92,13 @@ pub struct TerminalPane {
     /// dropped: it is drawn as it was until the new connection's scrollback
     /// reply replaces it, and nothing is written into it meanwhile.
     stale: bool,
+    /// Whether the dropped connection's pane drew a gutter, kept while the
+    /// terminal is stale so its grid keeps its size until the reply.
+    stale_gutter: bool,
+    /// A size held while the terminal was stale would have claimed the
+    /// session: the scrollback load's end sends its size claimed. Taken by
+    /// that send, sent or not, and dropped when the pane lets its session go.
+    claim_at_load: bool,
     /// Wakes the pane when a synchronized update's timeout passes.
     sync_timer: Option<Task<()>>,
     /// Our deadline for the synchronized update that is pending, on the
@@ -752,6 +759,8 @@ impl TerminalPane {
             session: None,
             load_timer: None,
             stale: false,
+            stale_gutter: false,
+            claim_at_load: false,
             sync_timer: None,
             sync_deadline: None,
             scroll_accum: 0.0,
@@ -997,9 +1006,11 @@ impl TerminalPane {
 
     /// Whether the pane keeps a gutter for command dots: a plain shell's
     /// does, and so does an agent session's once its agent has exited back
-    /// to its shell.
+    /// to its shell. A stale pane with no session keeps the gutter the
+    /// dropped connection's pane drew.
     fn has_gutter(&self) -> bool {
-        self.session.is_some_and(SessionContext::keeps_marks)
+        self.session
+            .map_or(self.stale && self.stale_gutter, SessionContext::keeps_marks)
     }
 
     /// Whether the pane draws a gutter for command dots.
@@ -1157,7 +1168,7 @@ impl TerminalPane {
     /// showing it, else the first on screen. Taking over sends the size.
     pub fn set_drives_size(&mut self, drives: bool) {
         if self.size_gate.set_driving(drives) {
-            self.send_resize(false);
+            self.send_resize_unless_stale(false);
         }
     }
 
@@ -1186,7 +1197,7 @@ impl TerminalPane {
         }
         self.size_gate.mark_focus();
         if self.size_gate.measured {
-            self.send_resize(false);
+            self.send_resize_unless_stale(false);
         }
     }
 
@@ -1222,7 +1233,9 @@ impl TerminalPane {
         self.base_dirs = open::base_dirs(session);
         self.attachment.attach(session.id.clone(), (self.now)());
         self.size_gate.drop_resized();
-        if !self.stale {
+        if self.stale {
+            self.claim_at_load |= self.size_gate.claims((self.now)());
+        } else {
             self.send_resize(false);
         }
         self.schedule_load_tick(cx);
@@ -1350,7 +1363,7 @@ impl TerminalPane {
                 Step::Request => retry = true,
                 Step::History(bytes) => self.feed_history(&bytes, output_follows, cx),
                 Step::Live(bytes) => self.feed_live(&bytes, cx),
-                Step::Resize => self.send_resize(false),
+                Step::Resize => self.send_load_end_resize(),
             }
         }
         retry
@@ -1425,6 +1438,7 @@ impl TerminalPane {
         self.attachment.take();
         self.fresh_terminal(CursorShape::Block, false);
         self.stale = false;
+        self.claim_at_load = false;
         self.session = None;
         self.base_dirs.clear();
         self.marked = None;
@@ -1448,6 +1462,7 @@ impl TerminalPane {
         if self.attachment.take().is_some() {
             self.stale = true;
         }
+        self.stale_gutter = self.has_gutter();
         self.session = None;
         self.base_dirs.clear();
         self.marked = None;
@@ -1750,11 +1765,34 @@ impl TerminalPane {
         });
     }
 
+    /// Sends the size as [`Self::send_resize`] does, unless the terminal is
+    /// stale: then the scrollback load's end sends the one size, so nothing
+    /// sent meanwhile takes a claim that size carries.
+    /// A held size that would have claimed (a measure this client resized,
+    /// or recent input, on a pane that drives the size) marks the load's
+    /// end to claim; a focus gain or a bind waits in the size gate.
+    fn send_resize_unless_stale(&mut self, resized: bool) {
+        if !self.stale {
+            self.send_resize(resized);
+            return;
+        }
+        let claims = resized || self.size_gate.claims((self.now)());
+        self.claim_at_load |= self.size_gate.allows() && claims;
+    }
+
+    /// The scrollback load's end sends the size, claimed when a size held
+    /// while the terminal was stale would have claimed. The held claim is
+    /// taken whether or not the size goes out.
+    fn send_load_end_resize(&mut self) {
+        let claim = std::mem::take(&mut self.claim_at_load);
+        self.send_resize(claim);
+    }
+
     /// The pane had keyboard or pointer input: the first after an idle
     /// spell sends the size again, claimed, ahead of the input itself.
     fn note_input(&mut self) {
         if self.size_gate.note_input((self.now)()) {
-            self.send_resize(false);
+            self.send_resize_unless_stale(false);
         }
     }
 
@@ -1767,7 +1805,7 @@ impl TerminalPane {
             self.content_changed();
         }
         if let Some(resized) = self.size_gate.measure(changed) {
-            self.send_resize(resized);
+            self.send_resize_unless_stale(resized);
         }
         changed
     }
@@ -2331,7 +2369,7 @@ impl TerminalPane {
     /// [`Self::on_gesture_move`].
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
         if self.size_gate.note_pointer(event.position, (self.now)()) {
-            self.send_resize(false);
+            self.send_resize_unless_stale(false);
         }
         let mode = self.term.mode();
         if self.tracker.moving().is_some()

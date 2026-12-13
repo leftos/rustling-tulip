@@ -3464,6 +3464,100 @@ fn a_composer_draft_survives_a_reconnect(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&mut h).as_deref(), Some("keep me"));
 }
 
+/// The reload reply to `request_id`, its screen showing `prompt`.
+fn reply_showing(request_id: &str, prompt: ChatPrompt) -> DaemonMessage {
+    DaemonMessage::Chat {
+        session_id: "s1".to_owned(),
+        entries: vec![],
+        hidden: 0,
+        screen: ChatScreen {
+            composer: ComposerState::Dialog,
+            prompt: Some(prompt),
+        },
+        request_id: Some(request_id.to_owned()),
+        catching_up: false,
+    }
+}
+
+/// Shows question `q1`, types "mul" in its box and reconnects: the new
+/// connection's chat request id.
+fn typed_in_the_box_then_reconnected(h: &mut Harness<'_>) -> String {
+    show(h, type_something("q1"));
+    h.click_on("chat-card-box");
+    type_text(h, "mul");
+    h.send_welcome(support::PROTOCOL);
+    h.load(&Fixture::single(session("s1").build()));
+    load_request(&h.sent()).expect("the new connection asks for the chat again")
+}
+
+#[gpui::test]
+fn a_card_boxs_typed_answer_survives_a_reconnect(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    let id = typed_in_the_box_then_reconnected(&mut h);
+    assert_eq!(
+        box_text(&mut h).as_deref(),
+        Some("mul"),
+        "the stale card keeps its box until the reload"
+    );
+    h.send(reply_showing(&id, type_something("q1")));
+    assert_eq!(
+        box_text(&mut h).as_deref(),
+        Some("mul"),
+        "the reload showing the same card keeps its box"
+    );
+}
+
+#[gpui::test]
+fn a_card_box_starts_empty_when_the_reload_shows_another_card(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    let id = typed_in_the_box_then_reconnected(&mut h);
+    h.send(reply_showing(&id, other_question("q2")));
+    assert_eq!(
+        box_text(&mut h).as_deref(),
+        Some(""),
+        "another card gets a box of its own"
+    );
+}
+
+/// A question with [`type_something`]'s options about another file.
+fn other_question(id: &str) -> ChatPrompt {
+    ChatPrompt {
+        subject: "other.py".to_owned(),
+        ..type_something(id)
+    }
+}
+
+#[gpui::test]
+fn a_card_box_keeps_its_text_when_the_reload_shows_its_card_under_a_new_id(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    let id = typed_in_the_box_then_reconnected(&mut h);
+    // A restarted daemon numbers its prompts afresh.
+    h.send(reply_showing(&id, type_something("p7")));
+    assert_eq!(
+        box_text(&mut h).as_deref(),
+        Some("mul"),
+        "the same card under a new id keeps its box"
+    );
+}
+
+#[gpui::test]
+fn a_card_box_starts_empty_for_another_card_reusing_its_id(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    let id = typed_in_the_box_then_reconnected(&mut h);
+    h.send(reply_showing(&id, other_question("q1")));
+    assert_eq!(
+        box_text(&mut h).as_deref(),
+        Some(""),
+        "another card under the old id gets a box of its own"
+    );
+}
+
 #[gpui::test]
 fn a_composer_draft_survives_two_reconnects_before_the_chat_reloads(cx: &mut TestAppContext) {
     let dir = TestDir::new();

@@ -287,6 +287,10 @@ pub enum GiveBack {
 pub struct CardBoxes {
     owner: Option<String>,
     taken: VecDeque<(String, String, String)>,
+    /// The owner card's kind, subject and identity body, kept across a new
+    /// connection: a restarted daemon numbers its prompts afresh, so the
+    /// first card shown after it is matched by content, not by id.
+    kept: Option<(ChatPromptKind, String, String)>,
 }
 
 impl CardBoxes {
@@ -327,6 +331,39 @@ impl CardBoxes {
         };
         Some((text, to))
     }
+
+    /// A new connection, with `shown` the card on screen: the old one's
+    /// answers can never be refused, so their taken text is forgotten,
+    /// while the box keeps its card for [`Self::show_card`] to match.
+    pub fn forget_requests(&mut self, shown: Option<&ChatPrompt>) {
+        self.taken.clear();
+        self.kept = shown
+            .filter(|prompt| self.owner.as_deref() == Some(prompt.id.as_str()))
+            .map(card_key);
+    }
+
+    /// The screen now shows `prompt`, or none: whether the box starts
+    /// afresh, as [`Self::show`] decides. The first card shown after a new
+    /// connection keeps the box when its content matches the kept card's,
+    /// the box taking its new id, and starts afresh otherwise.
+    pub fn show_card(&mut self, prompt: Option<&ChatPrompt>) -> bool {
+        let Some(kept) = self.kept.take() else {
+            return self.show(prompt.map(|prompt| prompt.id.as_str()));
+        };
+        let same = prompt.is_some_and(|prompt| card_key(prompt) == kept);
+        self.owner = prompt.map(|prompt| prompt.id.clone());
+        !same
+    }
+}
+
+/// What names `prompt`'s card across a daemon restart: its kind, subject
+/// and identity body (see [`identity_body`]).
+fn card_key(prompt: &ChatPrompt) -> (ChatPromptKind, String, String) {
+    (
+        prompt.kind.clone(),
+        prompt.subject.clone(),
+        identity_body(prompt).to_owned(),
+    )
 }
 
 /// `refused` given back to a box now holding `current`, before it with a
@@ -2311,6 +2348,42 @@ mod tests {
         );
         assert!(boxes.show(None));
         assert!(!boxes.show(None));
+    }
+
+    #[test]
+    fn card_boxes_keep_their_card_and_forget_requests() {
+        use super::CardBoxes;
+        let q1 = prompt("q1", ChatPromptKind::Question, vec![option(1, "sub")]);
+        let renumbered = ChatPrompt {
+            id: "p7".to_owned(),
+            ..q1.clone()
+        };
+        let other = ChatPrompt {
+            subject: "other.py".to_owned(),
+            ..renumbered.clone()
+        };
+        let mut boxes = CardBoxes::default();
+        assert!(boxes.show_card(Some(&q1)), "a first card starts a box");
+        boxes.took("r1".to_owned(), "q1", "mul".to_owned());
+        boxes.forget_requests(Some(&q1));
+        assert_eq!(
+            boxes.refused("r1"),
+            None,
+            "a forgotten request gives nothing back"
+        );
+        assert!(
+            !boxes.show_card(Some(&renumbered)),
+            "the same card under a new id keeps its box"
+        );
+        assert!(
+            !boxes.show_card(Some(&renumbered)),
+            "after that first show, its new id keeps it"
+        );
+        boxes.forget_requests(Some(&renumbered));
+        assert!(
+            boxes.show_card(Some(&other)),
+            "another card under the kept id starts afresh"
+        );
     }
 
     #[test]
