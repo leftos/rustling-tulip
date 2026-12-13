@@ -9,6 +9,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The phone's Home keeps its rows in order through a reconnect, and a host says "Reconnecting…" instead of flashing Offline.
 - A terminal keeps showing its last screen through a reconnect until its history reloads, instead of going blank.
 - Chat keeps its messages, opened cards and typed text through a reconnect until the whole chat reloads, with Send paused on "Reconnecting…".
+- Chat reads the prompt box of a named session on a narrow terminal, such as the phone's, instead of saying "Can't read the prompt box right now."
 
 ## v0.21.1-alpha
 

@@ -15,6 +15,7 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::Processor;
+use unicode_width::UnicodeWidthStr;
 
 use crate::osc_title::PromptMarks;
 
@@ -300,11 +301,23 @@ impl Screen {
 
 /// Whether `row` is a horizontal rule: a row that starts and ends with the
 /// rule character, a label allowed in between, holding at least half the
-/// width in that character.
+/// width in that character, or drawn from column 0 across the whole width
+/// ([`is_labelled_rule`]).
 fn is_rule(row: &str, cols: usize) -> bool {
     let trimmed = row.trim();
     let rules = row.chars().filter(|&c| c == RULE_CHAR).count();
-    trimmed.starts_with(RULE_CHAR) && trimmed.ends_with(RULE_CHAR) && rules >= cols / 2
+    trimmed.starts_with(RULE_CHAR)
+        && trimmed.ends_with(RULE_CHAR)
+        && (rules >= cols / 2 || is_labelled_rule(row, cols))
+}
+
+/// Whether `row` spans a labelled rule's whole width from column 0: the
+/// agent draws a named session's name in the input box's top rule (`────
+/// name ─`), and a long name on a narrow screen leaves the rule under half of
+/// it.
+fn is_labelled_rule(row: &str, cols: usize) -> bool {
+    let row = row.trim_end();
+    row.starts_with("──") && UnicodeWidthStr::width(row) >= cols
 }
 
 /// The indexes of the rule rows in `rows`.
@@ -422,6 +435,29 @@ mod tests {
             screen.after_last_horizontal_rule(),
             ["  ⏵⏵ auto mode on · 1 shell"]
         );
+    }
+
+    #[test]
+    fn a_label_over_half_the_row_still_bounds_the_box() {
+        let mut screen = Screen::new(40, 10);
+        let label = " a-long-session-name-for-a-phone ─";
+        let frame = [
+            "● Done.".to_owned(),
+            format!("{}{label}", "─".repeat(40 - label.chars().count())),
+            "❯ ".to_owned(),
+            "─".repeat(40),
+            "  ? for shortcuts".to_owned(),
+        ];
+        screen.feed(frame.join("\r\n").as_bytes());
+        assert_eq!(screen.prompt_box_body(), ["❯"]);
+        assert_eq!(screen.above_prompt_box(1), ["● Done."]);
+    }
+
+    #[test]
+    fn an_indented_or_short_labelled_row_is_no_rule() {
+        let cols = 40;
+        assert!(!is_rule("  ── a heading in the transcript ───", cols));
+        assert!(!is_rule("── short ─", cols));
     }
 
     #[test]

@@ -3150,8 +3150,7 @@ fn is_rule_tail(row: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c == RULE_CHAR)
 }
 
-/// The indexes of the rule rows in `rows`: rows that start and end with the
-/// rule character and hold it in at least half the widest row's width.
+/// The indexes of the rule rows in `rows` ([`is_rule_row`]).
 fn rule_indices(rows: &[String]) -> Vec<usize> {
     let widest = rows
         .iter()
@@ -3160,13 +3159,30 @@ fn rule_indices(rows: &[String]) -> Vec<usize> {
         .unwrap_or(0);
     rows.iter()
         .enumerate()
-        .filter(|(_, row)| {
-            let text = row.trim();
-            let count = row.chars().filter(|&c| c == RULE_CHAR).count();
-            text.starts_with(RULE_CHAR) && text.ends_with(RULE_CHAR) && count * 2 >= widest
-        })
+        .filter(|(_, row)| is_rule_row(row, widest))
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Whether `row` is a rule on a screen whose widest row is `widest`: it
+/// starts and ends with the rule character and holds it in at least half
+/// that width, or it is a labelled rule ([`is_labelled_rule`]).
+fn is_rule_row(row: &str, widest: usize) -> bool {
+    let text = row.trim();
+    if !text.starts_with(RULE_CHAR) || !text.ends_with(RULE_CHAR) {
+        return false;
+    }
+    let count = row.chars().filter(|&c| c == RULE_CHAR).count();
+    count * 2 >= widest || is_labelled_rule(row, widest)
+}
+
+/// Whether `row`, which starts and ends with the rule character, is a rule
+/// carrying a label: Claude Code draws a named session's name in the input
+/// box's top rule (`──── name ─`) from column 0 across the whole width, and
+/// a long name on a narrow screen leaves the rule under half of it.
+fn is_labelled_rule(row: &str, width: usize) -> bool {
+    let row = row.trim_end();
+    row.starts_with("──") && row.chars().map(cells).sum::<usize>() >= width
 }
 
 /// The index of the first row under the last rule, or 0 with no rule. A
@@ -5585,6 +5601,32 @@ mod tests {
             screen.prompt.map(|prompt| prompt.subject),
             Some("calc.py".to_owned())
         );
+    }
+
+    #[test]
+    fn a_box_rule_whose_label_takes_most_of_a_narrow_row_still_bounds_the_box() {
+        let width = 59;
+        let label = " phone-app-reconnect-spawn-update ─";
+        let named = format!("{}{label}", "─".repeat(width - label.chars().count()));
+        let screen = vec![
+            "● Done.".to_owned(),
+            String::new(),
+            named,
+            "❯ ".to_owned(),
+            "─".repeat(width),
+            "  ? for shortcuts".to_owned(),
+        ];
+        assert_eq!(read(&screen).composer, ComposerState::Ready);
+    }
+
+    #[test]
+    fn an_indented_or_short_labelled_row_is_no_rule() {
+        let screen = vec![
+            "  ── a heading in the transcript ──────────".to_owned(),
+            "── short ─".to_owned(),
+            "─".repeat(44),
+        ];
+        assert_eq!(crate::dialogs::rule_indices(&screen), [2]);
     }
 
     #[test]
