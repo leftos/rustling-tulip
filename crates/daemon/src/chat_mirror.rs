@@ -3173,7 +3173,30 @@ fn settle_key(text: &str) -> String {
         out.push_str(gap);
         rest = next;
     }
-    image_markers_as_image(&out)
+    without_gaps_by_images(&image_markers_as_image(&out))
+}
+
+/// `text` with the whitespace on either side of each `[Image]` taken out:
+/// The agent keeps or drops the gap after an attachment's `[Image #n]` as
+/// it pleases (a pasted `path\n\ntext` lands as `[Image #1]text`), so the
+/// gaps beside an image never decide a settle.
+fn without_gaps_by_images(text: &str) -> String {
+    const IMAGE: &str = "[Image]";
+    let pieces: Vec<&str> = text.split(IMAGE).collect();
+    let last = pieces.len() - 1;
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(index, piece)| {
+            let piece = if index > 0 { piece.trim_start() } else { piece };
+            if index < last {
+                piece.trim_end()
+            } else {
+                piece
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(IMAGE)
 }
 
 /// Whether `token` is a path to a file in an `rt-uploads` folder: the
@@ -3572,6 +3595,25 @@ mod tests {
     fn two_pasted_images_settle_against_one_message() {
         let pending = r"X:\work\.tmp\rt-uploads\a.png X:\work\.tmp\rt-uploads\b.jpg";
         assert!(settles(pending, "[Image #1] [Image #2]"));
+    }
+
+    #[test]
+    fn images_then_text_settle_when_the_agent_drops_the_gap() {
+        let pending =
+            "X:\\w\\.tmp\\rt-uploads\\a.jpg X:\\w\\.tmp\\rt-uploads\\b.jpg\n\n\"Can't read \"";
+        assert!(settles(pending, "[Image #1] [Image #2]\"Can't read \""));
+        assert!(settles(
+            r"X:\w\.tmp\rt-uploads\a.jpg look",
+            "[Image #1]look"
+        ));
+    }
+
+    #[test]
+    fn text_beside_an_image_still_has_to_match() {
+        assert!(!settles(
+            r"X:\w\.tmp\rt-uploads\a.jpg look",
+            "[Image #1]looked"
+        ));
     }
 
     #[test]
