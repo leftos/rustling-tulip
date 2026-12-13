@@ -146,6 +146,10 @@ pub(crate) struct PaneSlot {
     /// tab list binds it again.
     unbound_from: Option<String>,
     attached: bool,
+    /// Whether the pane's terminal still holds a dropped connection's grid
+    /// ([`TerminalPane::is_stale`]), noted at the reset: it is drawn while
+    /// the pane waits to attach again, with no note over it.
+    stale: bool,
     /// The accent the pane's last apply resolved, `0xRRGGBB`.
     accent: u32,
     /// The window whose focus-in events the pane follows, the one that
@@ -325,6 +329,9 @@ impl RootView {
         for session in to_sync {
             self.sync_session(&session, cx);
         }
+        // A pane bound again to a session that is gone or cannot attach
+        // lets its old grid go.
+        self.sweep_stale_panes(cx);
         // Shown only while the main window is active: a session counts as
         // watched only while its window is.
         let watched = self.is_main_window(window) && window.is_window_active();
@@ -401,16 +408,16 @@ impl RootView {
                 before.is_some() && before == binding.session_id && slot.host == binding.host;
             let rehosted = slot.host != binding.host;
             let remote = binding.host != HostKey::Local;
-            slot.view.update(cx, |pane, _| {
-                pane.release();
-                if bound {
-                    pane.claim_next_size();
-                }
-                if rehosted {
-                    pane.set_sender(sender, remote);
-                }
-            });
-            slot.attached = false;
+            // Bound again to the session a new connection unbound it from,
+            // a stale pane keeps its old grid until the scrollback reply.
+            let keep_grid = rebound && slot.stale && slot.view.read(cx).is_stale();
+            Self::ready_bound_view(
+                slot,
+                keep_grid,
+                bound,
+                rehosted.then_some((sender, remote)),
+                cx,
+            );
             slot.host = binding.host;
             slot.session = binding.session_id;
             shown.extend(slot.session_ref());
@@ -422,6 +429,32 @@ impl RootView {
         // A pane-replacing bind this update did not take is not coming.
         self.tabs.settle_pane_binds();
         shown
+    }
+
+    /// Readies `slot`'s terminal for a new binding, unattached: released,
+    /// unless `keep_grid` keeps a stale grid for the session it shows
+    /// again. It claims its next size when `bound`, and sends through
+    /// `rehost`'s sender (remote or not) when the pane moved hosts.
+    fn ready_bound_view(
+        slot: &mut PaneSlot,
+        keep_grid: bool,
+        bound: bool,
+        rehost: Option<(crate::hosts::HostSender, bool)>,
+        cx: &mut App,
+    ) {
+        slot.view.update(cx, |pane, _| {
+            if !keep_grid {
+                pane.release();
+            }
+            if bound {
+                pane.claim_next_size();
+            }
+            if let Some((sender, remote)) = rehost {
+                pane.set_sender(sender, remote);
+            }
+        });
+        slot.attached = false;
+        slot.stale = keep_grid;
     }
 
     /// A terminal slot for `pane_id`, showing a session of `host`: its
@@ -451,6 +484,7 @@ impl RootView {
             session: None,
             unbound_from: None,
             attached: false,
+            stale: false,
             accent: self.sidebar.theme_base().accent,
             focus_in,
             _events: events,
@@ -1297,14 +1331,47 @@ impl RootView {
         for session in waiting {
             self.sync_session(&session, cx);
         }
+        self.sweep_stale_panes(cx);
+    }
+
+    /// Releases every stale pane its host's list since the new connection
+    /// left unattached: its session is gone, or listed but cannot attach.
+    /// Its old grid goes, as a release clears it.
+    fn sweep_stale_panes(&mut self, cx: &mut Context<Self>) {
+        let swept: Vec<String> = self
+            .panes
+            .iter()
+            .filter(|(_, slot)| slot.stale && !slot.attached && slot.session.is_some())
+            .filter(|(_, slot)| self.listed_since_welcome(&slot.host))
+            .map(|(slot_id, _)| slot_id.clone())
+            .collect();
+        for slot_id in swept {
+            let Some(slot) = self.panes.get_mut(&slot_id) else {
+                continue;
+            };
+            slot.view.update(cx, |pane, cx| {
+                pane.release();
+                cx.notify();
+            });
+            slot.stale = false;
+        }
+    }
+
+    /// Whether `slot`'s terminal is drawn: once attached, or while it
+    /// still shows a dropped connection's grid, kept until the new
+    /// connection's scrollback reply replaces it.
+    fn draws_terminal(slot: &PaneSlot) -> bool {
+        slot.attached || slot.stale
     }
 
     /// This PC's new connection starts with nothing of its own attached;
     /// the next tab list attaches every pane of This PC again. A session
     /// pop-out's terminal, which no tab list names, keeps its session and
     /// attaches with the next session list. Its chats are loaded afresh too:
-    /// each chat pane keeps its view and asks again once bound. A remote
-    /// host's terminals stay as they are: their connection did not change.
+    /// each chat pane keeps its view and asks again once bound. Each
+    /// terminal keeps drawing its old grid, stale, until its scrollback
+    /// reply replaces it or it is released. A remote host's panes are reset
+    /// by that host's own first list ([`Self::reset_host_panes`]).
     pub(crate) fn reset_panes(&mut self, cx: &mut Context<Self>) {
         self.chat.reset_connection(&HostKey::Local, cx);
         let local = self
@@ -1312,9 +1379,10 @@ impl RootView {
             .iter_mut()
             .filter(|(_, slot)| slot.host == HostKey::Local);
         for (pane_id, slot) in local {
-            slot.view.update(cx, |pane, cx| {
+            slot.stale = slot.view.update(cx, |pane, cx| {
                 pane.reset_for_reconnect();
                 cx.notify();
+                pane.is_stale()
             });
             if popouts::slot_session(pane_id).is_none() {
                 slot.unbound_from = slot.session.take();
@@ -1335,12 +1403,13 @@ impl RootView {
         for (slot_id, slot) in self.panes.iter_mut().filter(|(_, slot)| slot.host == *host) {
             // The phone's terminal claims the PTY again once it re-attaches.
             let phone = phone_slot.as_deref() == Some(slot_id.as_str());
-            slot.view.update(cx, |pane, cx| {
+            slot.stale = slot.view.update(cx, |pane, cx| {
                 pane.reset_for_reconnect();
                 if phone {
                     pane.claim_next_size();
                 }
                 cx.notify();
+                pane.is_stale()
             });
             slot.attached = false;
         }
@@ -1396,6 +1465,7 @@ impl RootView {
         slot.host = new.host.clone();
         slot.session = Some(new.id.clone());
         slot.attached = false;
+        slot.stale = false;
         self.panes.insert(new_id.clone(), slot);
         self.chat.rekey_pane(&old_id, &new_id);
         self.rekey_transcript_view(&old_id, &new_id);
@@ -2307,7 +2377,7 @@ impl RootView {
             };
         }
         match (session, self.panes.get(pane_id)) {
-            (Some(id), Some(slot)) if slot.attached => {
+            (Some(id), Some(slot)) if Self::draws_terminal(slot) => {
                 let terminal = div()
                     .flex_1()
                     .min_h(px(0.0))
@@ -2522,7 +2592,7 @@ impl RootView {
         let toolbar = popout_toolbar_row(&slot_id, title, controls, cx);
         let slot = self.panes.get(&slot_id);
         let body = match slot {
-            Some(slot) if slot.attached => {
+            Some(slot) if Self::draws_terminal(slot) => {
                 let terminal = div()
                     .flex_1()
                     .min_h(px(0.0))
@@ -2574,7 +2644,7 @@ impl RootView {
         // As the main grid draws the pane: the terminal once attached, else
         // the note for its session, gone or not yet attached.
         let body = match (session_id, self.panes.get(pane_id)) {
-            (Some(id), Some(slot)) if slot.attached => {
+            (Some(id), Some(slot)) if Self::draws_terminal(slot) => {
                 let terminal = div().flex_1().min_h(px(0.0)).size_full().child(terminal);
                 self.attached_body(pane_id, id, terminal, cx)
             }
@@ -3617,7 +3687,7 @@ impl RootView {
         if self.is_pane_popped(pane_id) {
             return Some(POPPED_OUT_NOTE);
         }
-        let slot = Some(slot).filter(|slot| !slot.attached)?;
+        let slot = Some(slot).filter(|slot| !Self::draws_terminal(slot))?;
         let session = self.sidebar.session(slot.session.as_deref()?);
         Some(body_note(session))
     }

@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - The phone's Home keeps its rows in order through a reconnect, and a host says "Reconnecting…" instead of flashing Offline.
+- A terminal keeps showing its last screen through a reconnect until its history reloads, instead of going blank.
 
 ## v0.21.1-alpha
 

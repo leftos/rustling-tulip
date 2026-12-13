@@ -88,6 +88,10 @@ pub struct TerminalPane {
     session: Option<SessionContext>,
     /// Wakes the scrollback load at its next timeout or retry.
     load_timer: Option<Task<()>>,
+    /// Whether the terminal still holds the grid of a connection that
+    /// dropped: it is drawn as it was until the new connection's scrollback
+    /// reply replaces it, and nothing is written into it meanwhile.
+    stale: bool,
     /// Wakes the pane when a synchronized update's timeout passes.
     sync_timer: Option<Task<()>>,
     /// Our deadline for the synchronized update that is pending, on the
@@ -747,6 +751,7 @@ impl TerminalPane {
             attachment: Attachment::default(),
             session: None,
             load_timer: None,
+            stale: false,
             sync_timer: None,
             sync_deadline: None,
             scroll_accum: 0.0,
@@ -1208,21 +1213,30 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         let context = SessionContext::of(session, agents);
-        self.fresh_terminal(context.default_cursor_shape(), context.keeps_marks());
+        // A stale terminal is kept until the reply, and the size goes out
+        // with the load's end.
+        if !self.stale {
+            self.fresh_terminal(context.default_cursor_shape(), context.keeps_marks());
+        }
         self.session = Some(context);
         self.base_dirs = open::base_dirs(session);
         self.attachment.attach(session.id.clone(), (self.now)());
         self.size_gate.drop_resized();
-        self.send_resize(false);
+        if !self.stale {
+            self.send_resize(false);
+        }
         self.schedule_load_tick(cx);
         cx.notify();
     }
 
     /// Starts over as an attach does, for the daemon's resync: a fresh
     /// terminal waiting for the scrollback reply in hand, so the pane shows
-    /// what a fresh attach would.
+    /// what a fresh attach would. A stale terminal is kept: only the load
+    /// starts over, and the reply replaces the terminal.
     fn reattach_for_resync(&mut self) {
-        if let Some(context) = &self.session {
+        if !self.stale
+            && let Some(context) = &self.session
+        {
             let cursor = context.default_cursor_shape();
             let keep_marks = context.keeps_marks();
             self.fresh_terminal(cursor, keep_marks);
@@ -1305,7 +1319,11 @@ impl TerminalPane {
         let Some(load) = self.attachment.load.as_mut() else {
             return;
         };
-        let steps = load.tick((self.now)());
+        let mut steps = load.tick((self.now)());
+        if self.stale {
+            // The retry lines would be written into the old grid.
+            steps.retain(|step| !matches!(step, Step::Status(_)));
+        }
         if self.run_load_steps(steps, cx) {
             self.emit_retry(cx);
         }
@@ -1406,6 +1424,7 @@ impl TerminalPane {
     pub fn release(&mut self) {
         self.attachment.take();
         self.fresh_terminal(CursorShape::Block, false);
+        self.stale = false;
         self.session = None;
         self.base_dirs.clear();
         self.marked = None;
@@ -1422,9 +1441,12 @@ impl TerminalPane {
     /// The pane's recent input is kept, so a reconnecting typist still
     /// claims the size, and so is a focus claim not sent yet, so a pane
     /// whose window gained focus claims once its host lists it.
+    ///
+    /// The terminal is kept, and marked stale, until the new connection's
+    /// scrollback reply replaces it (see [`Self::is_stale`]).
     pub fn reset_for_reconnect(&mut self) {
         if self.attachment.take().is_some() {
-            self.fresh_terminal(CursorShape::Block, false);
+            self.stale = true;
         }
         self.session = None;
         self.base_dirs.clear();
@@ -1433,6 +1455,13 @@ impl TerminalPane {
         self.sync_timer = None;
         self.sync_deadline = None;
         self.size_gate.reset_for_reconnect();
+    }
+
+    /// Whether the terminal still shows a dropped connection's grid, kept
+    /// until the new connection's scrollback reply replaces it.
+    #[must_use]
+    pub fn is_stale(&self) -> bool {
+        self.stale
     }
 
     /// Whether the attached session takes input; a composition is only
@@ -1514,10 +1543,7 @@ impl TerminalPane {
             },
         )?;
         match verdict {
-            ReplyVerdict::Accepted(steps) => {
-                self.load_timer = None;
-                self.run_load_steps(steps, cx);
-            }
+            ReplyVerdict::Accepted(steps) => self.accept_load(steps, cx),
             ReplyVerdict::Stale => tracing::debug!(
                 "dropping a scrollback reply for session {:?} to an earlier request {:?}",
                 reply.session_id,
@@ -1526,6 +1552,24 @@ impl TerminalPane {
             ReplyVerdict::NotLoading => {}
         }
         Ok(())
+    }
+
+    /// Writes an accepted scrollback reply's steps. A stale terminal is
+    /// replaced first, so the old grid is drawn until the replay is written
+    /// in one go.
+    fn accept_load(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
+        self.load_timer = None;
+        if self.stale {
+            let (cursor, keep_marks) = self
+                .session
+                .as_ref()
+                .map_or((CursorShape::Block, false), |context| {
+                    (context.default_cursor_shape(), context.keeps_marks())
+                });
+            self.fresh_terminal(cursor, keep_marks);
+        }
+        self.run_load_steps(steps, cx);
+        self.stale = false;
     }
 
     pub fn on_pty_output(

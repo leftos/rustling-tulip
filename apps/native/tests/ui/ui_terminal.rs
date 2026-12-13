@@ -24,7 +24,9 @@ use protocol::{
     SplitDirection,
 };
 use rustling_tulip_native::fonts::FontSettings;
+use rustling_tulip_native::target::Target;
 use rustling_tulip_native::ui_theme::UiTheme;
+use rustling_tulip_native::{Connection, NetEvent};
 use support::{
     Fixture, Harness, REMOTE, TestDir, pane, remote_lists, saved_remote, saved_remote_over,
     seed_ui, session, split, tab, two_tab_fixture,
@@ -2361,6 +2363,124 @@ fn a_reconnect_does_not_claim(cx: &mut TestAppContext) {
     h.load(&fixture);
     h.answer_scrollback("s1", b"");
     assert_sized_unclaimed(&h.sent(), "s1", "a reconnect re-sizes the shell unclaimed");
+}
+
+#[gpui::test]
+fn a_remote_redial_keeps_the_terminal_drawn_without_a_note(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &two_tab_fixture(), &["b1", "b2"]);
+    h.answer_scrollback("a1", b"");
+    h.host(&saved_remote())
+        .answer_scrollback("b1", b"OLD-B1\r\n");
+    assert!(h.grid_text("p2").join("\n").contains("OLD-B1"));
+
+    // The remote host's connection drops and comes back, listing again.
+    let target: Target = saved_remote();
+    let mut conn = Connection::for_target(target.clone());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    let _ = conn.on_closed("dropped".to_owned());
+    h.host(&target).event(NetEvent::State(conn));
+    h.host(&target).connect();
+    remote_lists(&mut h, &["b1", "b2"]);
+
+    let screen = h.grid_text("p2").join("\n");
+    assert!(
+        screen.contains("OLD-B1"),
+        "the old grid is kept: {screen:?}"
+    );
+    assert_eq!(h.root(|root, _| root.pane_note("p2")), None, "no note");
+    // Panics unless the pane's terminal is drawn.
+    h.bounds("pane-grid-p2");
+
+    h.host(&saved_remote())
+        .answer_scrollback("b1", b"NEW-B1\r\n");
+    let screen = h.grid_text("p2").join("\n");
+    assert!(
+        screen.contains("NEW-B1") && !screen.contains("OLD-B1"),
+        "the replay replaces it: {screen:?}"
+    );
+}
+
+#[gpui::test]
+fn a_this_pc_reconnect_keeps_the_tab_panes_grid_until_the_scrollback_reply(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").build());
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.answer_scrollback("s1", b"OLD-S1\r\n");
+    assert!(h.grid_text("p1").join("\n").contains("OLD-S1"));
+
+    h.send_welcome(1);
+    h.load(&fixture);
+
+    let screen = h.grid_text("p1").join("\n");
+    assert!(
+        screen.contains("OLD-S1"),
+        "the old grid is kept: {screen:?}"
+    );
+    assert_eq!(h.root(|root, _| root.pane_note("p1")), None, "no note");
+    // Panics unless the pane's terminal is drawn.
+    h.bounds("pane-grid-p1");
+
+    h.answer_scrollback("s1", b"NEW-S1\r\n");
+    let screen = h.grid_text("p1").join("\n");
+    assert!(
+        screen.contains("NEW-S1") && !screen.contains("OLD-S1"),
+        "the replay replaces it: {screen:?}"
+    );
+}
+
+/// Whether pane `pane`'s terminal still holds a dropped connection's grid.
+fn pane_is_stale(h: &mut Harness<'_>, pane: &str) -> bool {
+    h.root(|root, cx| {
+        root.pane_terminal(pane)
+            .map(|view| view.read(cx).is_stale())
+    })
+    .expect("the pane has a terminal")
+}
+
+#[gpui::test]
+fn a_this_pc_reconnect_attaches_a_pane_never_attached_afresh(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let listed = Fixture::single(session("s1").build());
+    let unlisted = Fixture {
+        tabs: vec![tab("t1", &pane("p1", Some("s1")))],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &unlisted);
+    assert!(!pane_is_stale(&mut h, "p1"), "nothing attached yet");
+
+    h.send_welcome(1);
+    h.load(&listed);
+
+    assert!(!pane_is_stale(&mut h, "p1"), "a fresh attach");
+    assert_eq!(h.scrollback_requests("s1").len(), 1, "attached");
+}
+
+#[gpui::test]
+fn a_this_pc_reconnect_onto_another_session_drops_the_old_grid(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let before = Fixture {
+        sessions: vec![session("s1").build(), session("s2").build()],
+        tabs: vec![tab("t1", &pane("p1", Some("s1")))],
+        ..Fixture::default()
+    };
+    let after = Fixture {
+        sessions: vec![session("s1").build(), session("s2").build()],
+        tabs: vec![tab("t1", &pane("p1", Some("s2")))],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &before);
+    h.answer_scrollback("s1", b"OLD-S1\r\n");
+
+    h.send_welcome(1);
+    h.load(&after);
+
+    let screen = h.grid_text("p1").join("\n");
+    assert!(!screen.contains("OLD-S1"), "released: {screen:?}");
+    assert!(!pane_is_stale(&mut h, "p1"));
 }
 
 #[gpui::test]

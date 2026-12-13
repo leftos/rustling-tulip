@@ -20,6 +20,7 @@ use rustling_tulip_native::phone::PhoneRoot;
 use rustling_tulip_native::target::{HostKey, Target};
 use rustling_tulip_native::{Connection, NetEvent, RootView};
 use serde_json::json;
+use std::time::Duration;
 use support::{Harness, REMOTE, TestDir, repo, saved_remote, seed_ui, session};
 
 /// `a` working with a mirrored chat, `n` working with no agent, both in r1.
@@ -131,6 +132,12 @@ fn terminal_font_size(h: &mut Harness<'_>) -> Option<f32> {
 /// The host's connection drops and comes back, saying `Welcome` and listing
 /// its sessions again.
 fn redial(h: &mut Harness<'_>) {
+    redial_listing(h, listed());
+}
+
+/// The host's connection drops and comes back, saying `Welcome` and listing
+/// `sessions`.
+fn redial_listing(h: &mut Harness<'_>, sessions: Vec<SessionSnapshot>) {
     let target: Target = saved_remote();
     let mut conn = Connection::for_target(target.clone());
     conn.on_connecting();
@@ -139,7 +146,7 @@ fn redial(h: &mut Harness<'_>) {
     h.host(&target).event(NetEvent::State(conn));
     let mut host = h.host(&target);
     host.connect();
-    host.send(DaemonMessage::Sessions { sessions: listed() });
+    host.send(DaemonMessage::Sessions { sessions });
 }
 
 #[gpui::test]
@@ -217,10 +224,61 @@ fn a_redial_claims_the_size_again(cx: &mut TestAppContext) {
 
     let sent = h.host(&saved_remote()).sent();
     assert_eq!(scrollback_loads(&sent, "a"), 1, "attached again: {sent:?}");
+    // The size goes out at the end of the load, with the reply.
+    h.host(&saved_remote()).answer_scrollback("a", b"");
+    let sent = h.host(&saved_remote()).sent();
     assert_eq!(
         first_resize_claim(&sent, "a"),
         Some(true),
         "the re-attach claims the size: {sent:?}"
+    );
+}
+
+#[gpui::test]
+fn a_redial_keeps_the_old_grid_until_the_scrollback_reply(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir, "a");
+    h.host(&saved_remote())
+        .answer_scrollback("a", b"OLD-SCREEN\r\n");
+    assert!(terminal_text(&mut h).contains("OLD-SCREEN"));
+
+    redial(&mut h);
+    // Past the reload's first timeout, which would write a retry line.
+    h.advance(Duration::from_secs(8));
+
+    let text = terminal_text(&mut h);
+    assert!(
+        text.contains("OLD-SCREEN"),
+        "the old grid is kept: {text:?}"
+    );
+    assert!(!text.contains("retrying"), "no retry line in it: {text:?}");
+
+    h.host(&saved_remote())
+        .answer_scrollback("a", b"REPLAYED\r\n");
+    let text = terminal_text(&mut h);
+    assert!(text.contains("REPLAYED"), "the replay is drawn: {text:?}");
+    assert!(
+        !text.contains("OLD-SCREEN"),
+        "the old grid is gone: {text:?}"
+    );
+}
+
+#[gpui::test]
+fn a_session_gone_after_a_redial_drops_its_old_grid(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir, "a");
+    h.host(&saved_remote())
+        .answer_scrollback("a", b"OLD-SCREEN\r\n");
+
+    // The new connection lists `a` as a session it cannot attach.
+    let mut sessions = listed();
+    sessions[0] = session("a").label("Alpha").in_repo("r1").headless().build();
+    redial_listing(&mut h, sessions);
+
+    let text = terminal_text(&mut h);
+    assert!(
+        !text.contains("OLD-SCREEN"),
+        "the old grid is dropped: {text:?}"
     );
 }
 
