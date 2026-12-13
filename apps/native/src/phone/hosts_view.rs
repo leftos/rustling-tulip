@@ -349,8 +349,9 @@ fn state_words(state: Option<&State>, attempt: u32, holds_sessions: bool) -> &'s
         }
         Some(State::Init | State::Connecting) => "Connecting…",
         Some(State::NotApproved { .. }) => "Not paired",
-        Some(State::AuthFailed { .. }) => "Stopped",
-        Some(State::Closed { .. } | State::Error { .. }) | None => "Offline",
+        Some(State::Closed { .. } | State::AuthFailed { .. } | State::Error { .. }) | None => {
+            "Offline"
+        }
     }
 }
 
@@ -1197,6 +1198,8 @@ impl PhoneRoot {
 #[expect(clippy::expect_used, reason = "a test states the rule it exercises")]
 mod tests {
     use super::*;
+    use crate::phone::home::phone_host_state;
+    use crate::sidebar_view::HostHeaderState;
     use crate::target::SshHost;
 
     /// The refusal an SSH host with no `user@` gets.
@@ -1221,18 +1224,18 @@ mod tests {
     }
 
     #[test]
-    fn an_auth_failed_row_says_stopped_with_its_reason_and_retry() {
+    fn an_auth_failed_row_says_offline_with_its_reason_and_retry() {
         let state = State::AuthFailed {
             reason: "box refused this phone's key".to_owned(),
         };
         let parts = RowParts::of(Some(&state), None, None, false, 0);
-        assert_eq!(parts.state_word, "Stopped");
+        assert_eq!(parts.state_word, "Offline");
         assert_eq!(
             parts.reason.as_deref(),
             Some("box refused this phone's key")
         );
         assert!(parts.prompt.is_none(), "nothing is pending to trust");
-        assert!(parts.retry, "a stopped host offers Retry");
+        assert!(parts.retry, "an auth-failed host offers Retry");
         assert!(!parts.redial, "its Retry is a line under its reason");
     }
 
@@ -1335,7 +1338,7 @@ mod tests {
             reason: "box offered a host key this phone has not seen: SHA256:abc".to_owned(),
         };
         let parts = RowParts::of(Some(&state), Some("SHA256:abc"), None, false, 0);
-        assert_eq!(parts.state_word, "Stopped");
+        assert_eq!(parts.state_word, "Offline");
         assert_eq!(parts.prompt.as_deref(), Some("SHA256:abc"));
         assert!(
             parts.reason.is_none(),
@@ -1419,12 +1422,65 @@ mod tests {
     }
 
     #[test]
-    fn hosts_word_for_an_auth_failed_host_is_stopped_either_way() {
+    fn hosts_word_for_an_auth_failed_host_is_offline_either_way() {
         let state = State::AuthFailed {
             reason: "refused".to_owned(),
         };
         for holds in [true, false] {
-            assert_eq!(state_words(Some(&state), 0, holds), "Stopped");
+            assert_eq!(state_words(Some(&state), 0, holds), "Offline");
+        }
+    }
+
+    /// The header the desktop's sidebar gives a host in `state`, as
+    /// `RootView::host_header_state` maps it.
+    fn desktop_header(state: Option<&State>) -> HostHeaderState {
+        match state {
+            Some(State::Open { .. }) => HostHeaderState::Online,
+            Some(State::Init | State::Connecting) => HostHeaderState::Connecting,
+            Some(State::NotApproved { .. }) => HostHeaderState::NotPaired,
+            Some(State::Closed { .. } | State::AuthFailed { .. } | State::Error { .. }) | None => {
+                HostHeaderState::Offline
+            }
+        }
+    }
+
+    #[test]
+    fn auth_failed_reads_offline_like_the_home_header() {
+        let states = [
+            State::Init,
+            State::Connecting,
+            State::Open {
+                negotiated: 26,
+                features: Vec::new(),
+                origin: None,
+                build_version: None,
+            },
+            State::Closed {
+                reason: "dropped".to_owned(),
+            },
+            State::AuthFailed {
+                reason: "refused".to_owned(),
+            },
+            State::NotApproved {
+                reason: "not approved".to_owned(),
+                had_token: false,
+            },
+            State::Error {
+                reason: "no handshake".to_owned(),
+            },
+        ];
+        let inputs = states.iter().map(Some).chain([None]);
+        for state in inputs {
+            for holds in [false, true] {
+                for attempt in [0, 2] {
+                    let home = phone_host_state(state, attempt, holds, desktop_header(state));
+                    assert_eq!(
+                        state_words(state, attempt, holds),
+                        home.label().unwrap_or("Online"),
+                        "{state:?}, holding sessions {holds}, attempt {attempt}"
+                    );
+                }
+            }
         }
     }
 
