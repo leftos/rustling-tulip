@@ -493,6 +493,9 @@
 - [ ] RT-2039 Use iOS's own edit menu and magnifier in the phone composer through the GPUI fork
 - [ ] RT-2119 Phone: give the session header's Linear chip a finger-sized tap target
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
+- [ ] RT-2369 MA.22: Keep the phone's screen steady through a reconnect · release vNext
+- [ ] RT-2370 MA.23: Update hosts from the phone: Update host, behind badge, Update connected clients · release vNext
+- [ ] RT-2371 MA.24: The full spawn form on the phone · release vNext
 
 ## Dashboard, Gates and Linear
 
@@ -819,7 +822,7 @@
 - [finished-toast.md](finished-toast.md) — RT-755, RT-757
 - [gate-log-tail.md](gate-log-tail.md) — RT-1119, RT-1120, RT-1121, RT-1122, RT-1123
 - [hook-status.md](hook-status.md) — RT-277
-- [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-363, RT-369, RT-881, RT-1735, RT-2147, RT-2274, Phone app
+- [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-363, RT-369, RT-881, RT-1735, RT-2147, RT-2274, RT-2369, RT-2370, RT-2371, Phone app
 - [mock-pane.md](mock-pane.md) — RT-318, RT-355, RT-356, RT-357, RT-358, RT-395
 - [needs-you.md](needs-you.md) — RT-277, RT-423
 - [off-orca.md](off-orca.md) — RT-85, RT-87, RT-88, RT-90, RT-91, RT-92, RT-93, RT-97, RT-98, RT-100, RT-102, RT-113, RT-114, RT-119, RT-120, RT-121, RT-122, RT-123, RT-124, RT-1111
