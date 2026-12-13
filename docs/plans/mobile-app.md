@@ -319,7 +319,7 @@ The owner asked for three things: reconnects that keep the screen steady, creati
 - The phone spawn form is one scrolling page. Its pickers (Target, Existing worktree, Branch, Base) open as pushed sub-pages, as Settings does.
 - Spawn is reached from a New button on Home. A successful spawn opens the new session's screen.
 
-- [ ] **MA.22 Keep the phone's screen steady through a reconnect.**
+- [x] **MA.22 Keep the phone's screen steady through a reconnect.**
   - **Home order.** A drop no longer forgets the host's desktop layout (`phone_layouts.forget` in `RootView`'s connection-state handler). The held layout stays until a new `HostLayouts` reply replaces it.
   - **Header word.** The header and Hosts screen say Reconnecting as decided above.
   - **Chat.** `ChatView::reset_connection` keeps each session's items, marked stale with the new load's id. The matching `Chat` reply replaces them whole. A chat that followed the bottom stays there; otherwise the offset is kept, clamped. A refusal still clears.
