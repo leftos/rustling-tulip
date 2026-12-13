@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_reply_to_the_request_out_is_kept_until_the_host_closes() {
+    fn only_the_reply_to_the_request_out_is_kept_until_the_host_is_forgotten() {
         let own = layout(
             Some("box"),
             vec![tab("t1", "Work", grid(pane("p1", Some("w1"), None)))],

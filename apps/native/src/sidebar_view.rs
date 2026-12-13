@@ -1071,6 +1071,8 @@ pub(crate) enum HostHeaderState {
     Offline,
     /// The host has not approved this device.
     NotPaired,
+    /// A host that held sessions, dialling again; only the phone says it.
+    Reconnecting,
 }
 
 impl HostHeaderState {
@@ -1081,6 +1083,7 @@ impl HostHeaderState {
             Self::Connecting => Some("Connecting…"),
             Self::Offline => Some("Offline"),
             Self::NotPaired => Some("Not paired"),
+            Self::Reconnecting => Some("Reconnecting…"),
         }
     }
 
@@ -1088,7 +1091,7 @@ impl HostHeaderState {
     pub(crate) fn dot(self, t: &UiTheme) -> u32 {
         match self {
             Self::Online => t.status_ok,
-            Self::Connecting | Self::Offline => t.status_idle,
+            Self::Connecting | Self::Reconnecting | Self::Offline => t.status_idle,
             Self::NotPaired => t.asking,
         }
     }

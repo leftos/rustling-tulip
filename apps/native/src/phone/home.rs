@@ -7,11 +7,13 @@
 //! Plain Rust over the sidebar's host groups, so the order and the marks
 //! are unit-testable without GPUI; `home_view` draws them.
 
+use crate::connection::State;
 use crate::needs_you;
 use crate::session_actions::{self, ActionState};
 use crate::sidebar::{
     Container, ContainerKind, HostGroup, Leaf, LeafKind, LeafState, SidebarModel,
 };
+use crate::sidebar_view::HostHeaderState;
 use crate::tabs::SessionRef;
 use crate::target::HostKey;
 use protocol::{ClientMessage, SessionMode, SessionSnapshot, SessionStatus};
@@ -343,6 +345,39 @@ pub(crate) fn resume(
         discards_original: !abandoned,
     };
     (msg, Some(pending))
+}
+
+/// The header state the phone shows for a host whose connection is in
+/// `state` and whose sidebar header would say `header`.
+///
+/// A host that holds sessions while it is closed or dialling again, on the
+/// first try since it dropped (`attempt` at most 1), says
+/// [`HostHeaderState::Reconnecting`]; every other host keeps `header`, so a
+/// retry that failed reads Offline again.
+///
+/// Args:
+///     `state`: The host's connection state, `None` without a connection.
+///     `attempt`: The reconnects scheduled since the connection last opened
+///         or was restarted (`Connection::attempt`); 0 without one.
+///     `holds_sessions`: Whether the sidebar lists sessions on the host.
+///     `header`: What the desktop's host header says for the host.
+///
+/// Returns:
+///     The state the phone's Home header draws.
+pub(crate) fn phone_host_state(
+    state: Option<&State>,
+    attempt: u32,
+    holds_sessions: bool,
+    header: HostHeaderState,
+) -> HostHeaderState {
+    match state {
+        Some(State::Closed { .. } | State::Init | State::Connecting)
+            if holds_sessions && attempt <= 1 =>
+        {
+            HostHeaderState::Reconnecting
+        }
+        _ => header,
+    }
 }
 
 #[cfg(test)]
@@ -767,5 +802,182 @@ mod tests {
             })
         );
         assert_eq!(pending, None, "a ResumeAbandoned carries no request id");
+    }
+    /// The header the desktop's sidebar gives a host in `state`, as
+    /// `RootView::host_header_state` maps it.
+    fn desktop_header(state: Option<&State>) -> HostHeaderState {
+        match state {
+            Some(State::Open { .. }) => HostHeaderState::Online,
+            Some(State::Init | State::Connecting) => HostHeaderState::Connecting,
+            Some(State::NotApproved { .. }) => HostHeaderState::NotPaired,
+            Some(State::Closed { .. } | State::AuthFailed { .. } | State::Error { .. }) | None => {
+                HostHeaderState::Offline
+            }
+        }
+    }
+
+    /// Home's header for a host in `state` after `attempt` scheduled
+    /// reconnects, holding sessions or not.
+    fn home_header(state: Option<&State>, attempt: u32, holds_sessions: bool) -> HostHeaderState {
+        phone_host_state(state, attempt, holds_sessions, desktop_header(state))
+    }
+
+    fn open() -> State {
+        State::Open {
+            negotiated: 26,
+            features: Vec::new(),
+            origin: None,
+            build_version: None,
+        }
+    }
+
+    fn closed() -> State {
+        State::Closed {
+            reason: "dropped".to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_open_host_is_online_with_or_without_sessions() {
+        for holds in [true, false] {
+            assert_eq!(
+                home_header(Some(&open()), 0, holds),
+                HostHeaderState::Online
+            );
+        }
+    }
+
+    #[test]
+    fn a_not_approved_host_is_not_paired_with_or_without_sessions() {
+        let state = State::NotApproved {
+            reason: "not approved".to_owned(),
+            had_token: true,
+        };
+        for holds in [true, false] {
+            assert_eq!(
+                home_header(Some(&state), 0, holds),
+                HostHeaderState::NotPaired
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_host_holding_sessions_is_reconnecting() {
+        let header = home_header(Some(&closed()), 1, true);
+        assert_eq!(header, HostHeaderState::Reconnecting);
+        assert_eq!(header.label(), Some("Reconnecting…"));
+    }
+
+    #[test]
+    fn a_closed_host_without_sessions_is_offline() {
+        assert_eq!(
+            home_header(Some(&closed()), 1, false),
+            HostHeaderState::Offline
+        );
+    }
+
+    #[test]
+    fn an_init_host_holding_sessions_is_reconnecting() {
+        assert_eq!(
+            home_header(Some(&State::Init), 0, true),
+            HostHeaderState::Reconnecting
+        );
+    }
+
+    #[test]
+    fn an_init_host_without_sessions_is_connecting() {
+        assert_eq!(
+            home_header(Some(&State::Init), 0, false),
+            HostHeaderState::Connecting
+        );
+    }
+
+    #[test]
+    fn a_connecting_host_holding_sessions_is_reconnecting() {
+        assert_eq!(
+            home_header(Some(&State::Connecting), 1, true),
+            HostHeaderState::Reconnecting
+        );
+    }
+
+    #[test]
+    fn a_connecting_host_without_sessions_is_connecting() {
+        assert_eq!(
+            home_header(Some(&State::Connecting), 1, false),
+            HostHeaderState::Connecting
+        );
+    }
+
+    #[test]
+    fn an_error_host_is_offline_with_or_without_sessions() {
+        let state = State::Error {
+            reason: "no handshake".to_owned(),
+        };
+        for holds in [true, false] {
+            assert_eq!(
+                home_header(Some(&state), 1, holds),
+                HostHeaderState::Offline
+            );
+        }
+    }
+
+    #[test]
+    fn an_auth_failed_host_is_offline_with_or_without_sessions() {
+        let state = State::AuthFailed {
+            reason: "refused".to_owned(),
+        };
+        for holds in [true, false] {
+            assert_eq!(
+                home_header(Some(&state), 0, holds),
+                HostHeaderState::Offline
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_without_a_connection_is_offline_with_or_without_sessions() {
+        for holds in [true, false] {
+            assert_eq!(home_header(None, 0, holds), HostHeaderState::Offline);
+        }
+    }
+
+    #[test]
+    fn the_first_close_after_open_is_reconnecting() {
+        assert_eq!(
+            home_header(Some(&closed()), 1, true),
+            HostHeaderState::Reconnecting
+        );
+    }
+
+    #[test]
+    fn redialling_after_the_first_close_is_reconnecting() {
+        assert_eq!(
+            home_header(Some(&State::Connecting), 1, true),
+            HostHeaderState::Reconnecting
+        );
+    }
+
+    #[test]
+    fn a_foreground_restart_is_reconnecting() {
+        assert_eq!(
+            home_header(Some(&State::Connecting), 0, true),
+            HostHeaderState::Reconnecting
+        );
+    }
+
+    #[test]
+    fn a_failed_retry_is_offline() {
+        assert_eq!(
+            home_header(Some(&closed()), 2, true),
+            HostHeaderState::Offline
+        );
+    }
+
+    #[test]
+    fn a_later_redial_is_connecting() {
+        assert_eq!(
+            home_header(Some(&State::Connecting), 2, true),
+            HostHeaderState::Connecting
+        );
     }
 }

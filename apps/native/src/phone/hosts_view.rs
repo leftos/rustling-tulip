@@ -251,10 +251,18 @@ pub(super) struct RowParts {
 impl RowParts {
     /// The parts of a row for `state`, with `pending` the fingerprint the
     /// user has not answered for and `last_error` the reason the host last
-    /// failed with. A pending host key takes the place of the reason line and
-    /// Retry: the prompt is the row's one answer.
-    fn of(state: Option<&State>, pending: Option<&str>, last_error: Option<&str>) -> Self {
-        let state_word = state_words(state);
+    /// failed with, `holds_sessions` whether the host has sessions listed and
+    /// `attempt` the reconnects scheduled since it last opened
+    /// ([`state_words`]). A pending host key takes the place of the reason
+    /// line and Retry: the prompt is the row's one answer.
+    fn of(
+        state: Option<&State>,
+        pending: Option<&str>,
+        last_error: Option<&str>,
+        holds_sessions: bool,
+        attempt: u32,
+    ) -> Self {
+        let state_word = state_words(state, attempt, holds_sessions);
         let parts = match state {
             Some(State::AuthFailed { reason }) => Some((Some(reason.clone()), true, false)),
             Some(State::Error { reason }) => Some((Some(reason.clone()), false, true)),
@@ -303,6 +311,8 @@ pub(super) fn row_parts(root: &RootView, key: &HostKey) -> RowParts {
         conn.map(Connection::state),
         root.unverified_fingerprint(key),
         conn.and_then(Connection::last_error),
+        root.holds_sessions(key),
+        conn.map_or(0, Connection::attempt),
     )
 }
 
@@ -326,10 +336,17 @@ fn typed_phone_ssh_target(host: &str, remote_command: &str) -> Result<Target, St
 }
 
 /// A connection's state in the words the sidebar's host header uses, with
-/// "Online" for an open one, which the header leaves unsaid.
-fn state_words(state: Option<&State>) -> &'static str {
+/// "Online" for an open one, which the header leaves unsaid, and
+/// "Reconnecting…" for a host that `holds_sessions` while it is closed or
+/// dialling again on the first try since it dropped (`attempt` at most 1).
+fn state_words(state: Option<&State>, attempt: u32, holds_sessions: bool) -> &'static str {
     match state {
         Some(State::Open { .. }) => "Online",
+        Some(State::Closed { .. } | State::Init | State::Connecting)
+            if holds_sessions && attempt <= 1 =>
+        {
+            "Reconnecting…"
+        }
         Some(State::Init | State::Connecting) => "Connecting…",
         Some(State::NotApproved { .. }) => "Not paired",
         Some(State::AuthFailed { .. }) => "Stopped",
@@ -1208,7 +1225,7 @@ mod tests {
         let state = State::AuthFailed {
             reason: "box refused this phone's key".to_owned(),
         };
-        let parts = RowParts::of(Some(&state), None, None);
+        let parts = RowParts::of(Some(&state), None, None, false, 0);
         assert_eq!(parts.state_word, "Stopped");
         assert_eq!(
             parts.reason.as_deref(),
@@ -1224,7 +1241,7 @@ mod tests {
         let state = State::Error {
             reason: "no handshake".to_owned(),
         };
-        let parts = RowParts::of(Some(&state), None, None);
+        let parts = RowParts::of(Some(&state), None, None, false, 0);
         assert_eq!(parts.state_word, "Offline");
         assert_eq!(parts.reason.as_deref(), Some("no handshake"));
         assert!(parts.prompt.is_none());
@@ -1240,7 +1257,7 @@ mod tests {
         let state = State::Closed {
             reason: "gone".to_owned(),
         };
-        let parts = RowParts::of(Some(&state), None, None);
+        let parts = RowParts::of(Some(&state), None, None, false, 0);
         assert_eq!(parts.state_word, "Offline");
         assert!(parts.reason.is_none(), "a closed host shows no reason");
         assert!(parts.prompt.is_none());
@@ -1254,7 +1271,7 @@ mod tests {
     #[test]
     fn a_connecting_row_offers_no_retry() {
         for state in [State::Init, State::Connecting] {
-            let parts = RowParts::of(Some(&state), None, None);
+            let parts = RowParts::of(Some(&state), None, None, false, 0);
             assert!(
                 !parts.retry && !parts.redial,
                 "{state:?} offers no Retry: it is dialling already"
@@ -1264,7 +1281,13 @@ mod tests {
 
     #[test]
     fn a_redialling_host_keeps_the_reason_it_failed_with() {
-        let parts = RowParts::of(Some(&State::Connecting), None, Some("no handshake"));
+        let parts = RowParts::of(
+            Some(&State::Connecting),
+            None,
+            Some("no handshake"),
+            false,
+            0,
+        );
         assert_eq!(parts.state_word, "Connecting…");
         assert_eq!(
             parts.reason.as_deref(),
@@ -1281,7 +1304,7 @@ mod tests {
     #[test]
     fn a_connecting_host_that_never_failed_shows_no_reason() {
         for state in [State::Init, State::Connecting] {
-            let parts = RowParts::of(Some(&state), None, None);
+            let parts = RowParts::of(Some(&state), None, None, false, 0);
             assert!(parts.reason.is_none(), "{state:?} shows no reason line");
         }
     }
@@ -1294,7 +1317,7 @@ mod tests {
             origin: None,
             build_version: None,
         };
-        let parts = RowParts::of(Some(&state), None, Some("no handshake"));
+        let parts = RowParts::of(Some(&state), None, Some("no handshake"), false, 0);
         assert_eq!(parts.state_word, "Online");
         assert!(
             parts.reason.is_none(),
@@ -1311,7 +1334,7 @@ mod tests {
         let state = State::AuthFailed {
             reason: "box offered a host key this phone has not seen: SHA256:abc".to_owned(),
         };
-        let parts = RowParts::of(Some(&state), Some("SHA256:abc"), None);
+        let parts = RowParts::of(Some(&state), Some("SHA256:abc"), None, false, 0);
         assert_eq!(parts.state_word, "Stopped");
         assert_eq!(parts.prompt.as_deref(), Some("SHA256:abc"));
         assert!(
@@ -1320,5 +1343,135 @@ mod tests {
         );
         assert!(!parts.retry, "the prompt replaces Retry");
         assert!(!parts.redial, "and the Retry in the head");
+    }
+    #[test]
+    fn hosts_word_for_an_open_host_is_online_either_way() {
+        let state = State::Open {
+            negotiated: 26,
+            features: Vec::new(),
+            origin: None,
+            build_version: None,
+        };
+        for holds in [true, false] {
+            assert_eq!(state_words(Some(&state), 0, holds), "Online");
+        }
+    }
+
+    #[test]
+    fn hosts_word_for_a_not_approved_host_is_not_paired_either_way() {
+        let state = State::NotApproved {
+            reason: "not approved".to_owned(),
+            had_token: false,
+        };
+        for holds in [true, false] {
+            assert_eq!(state_words(Some(&state), 0, holds), "Not paired");
+        }
+    }
+
+    #[test]
+    fn hosts_word_for_a_closed_host_holding_sessions_is_reconnecting() {
+        let state = State::Closed {
+            reason: "dropped".to_owned(),
+        };
+        assert_eq!(state_words(Some(&state), 1, true), "Reconnecting…");
+    }
+
+    #[test]
+    fn hosts_word_for_a_closed_host_without_sessions_is_offline() {
+        let state = State::Closed {
+            reason: "dropped".to_owned(),
+        };
+        assert_eq!(state_words(Some(&state), 1, false), "Offline");
+    }
+
+    #[test]
+    fn hosts_word_for_an_init_host_holding_sessions_is_reconnecting() {
+        assert_eq!(state_words(Some(&State::Init), 0, true), "Reconnecting…");
+    }
+
+    #[test]
+    fn hosts_word_for_an_init_host_without_sessions_is_connecting() {
+        assert_eq!(state_words(Some(&State::Init), 0, false), "Connecting…");
+    }
+
+    #[test]
+    fn hosts_word_for_a_connecting_host_holding_sessions_is_reconnecting() {
+        let parts = RowParts::of(Some(&State::Connecting), None, None, true, 1);
+        assert_eq!(parts.state_word, "Reconnecting…");
+    }
+
+    #[test]
+    fn hosts_word_for_a_connecting_host_without_sessions_is_connecting() {
+        assert_eq!(
+            state_words(Some(&State::Connecting), 1, false),
+            "Connecting…"
+        );
+    }
+
+    #[test]
+    fn hosts_word_for_an_error_host_is_offline_either_way() {
+        let state = State::Error {
+            reason: "no handshake".to_owned(),
+        };
+        for holds in [true, false] {
+            assert_eq!(state_words(Some(&state), 1, holds), "Offline");
+        }
+    }
+
+    #[test]
+    fn hosts_word_for_an_auth_failed_host_is_stopped_either_way() {
+        let state = State::AuthFailed {
+            reason: "refused".to_owned(),
+        };
+        for holds in [true, false] {
+            assert_eq!(state_words(Some(&state), 0, holds), "Stopped");
+        }
+    }
+
+    #[test]
+    fn hosts_word_without_a_connection_is_offline_either_way() {
+        for holds in [true, false] {
+            assert_eq!(state_words(None, 0, holds), "Offline");
+        }
+    }
+
+    #[test]
+    fn hosts_word_for_the_first_close_after_open_is_reconnecting() {
+        let state = State::Closed {
+            reason: "dropped".to_owned(),
+        };
+        assert_eq!(state_words(Some(&state), 1, true), "Reconnecting…");
+    }
+
+    #[test]
+    fn hosts_word_for_redialling_after_the_first_close_is_reconnecting() {
+        assert_eq!(
+            state_words(Some(&State::Connecting), 1, true),
+            "Reconnecting…"
+        );
+    }
+
+    #[test]
+    fn hosts_word_for_a_foreground_restart_is_reconnecting() {
+        assert_eq!(
+            state_words(Some(&State::Connecting), 0, true),
+            "Reconnecting…"
+        );
+    }
+
+    #[test]
+    fn hosts_word_for_a_failed_retry_is_offline() {
+        let state = State::Closed {
+            reason: "no route".to_owned(),
+        };
+        assert_eq!(state_words(Some(&state), 2, true), "Offline");
+    }
+
+    #[test]
+    fn hosts_word_for_a_later_redial_is_connecting() {
+        assert_eq!(
+            state_words(Some(&State::Connecting), 2, true),
+            "Connecting…"
+        );
     }
 }

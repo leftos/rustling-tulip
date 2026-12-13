@@ -400,6 +400,70 @@ fn rows_do_not_move_when_a_host_disconnects(cx: &mut TestAppContext) {
     assert!(drawn(&mut h, &status), "the dropped host's header says so");
 }
 
+/// The selector of `target`'s Home header word `word`.
+fn header_word(target: &Target, word: &str) -> String {
+    format!("phone-home-host-status-{}-{word}", wire(target))
+}
+
+#[gpui::test]
+fn a_dropped_host_holding_sessions_says_reconnecting(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = two_host_phone(cx, &dir);
+    open_host(&mut h, &saved_remote());
+    open_host(&mut h, &den());
+
+    drop_connection(&mut h, &den());
+    assert!(
+        drawn(&mut h, &header_word(&den(), "Reconnecting…")),
+        "a dropped host holding sessions says Reconnecting"
+    );
+    assert!(!drawn(&mut h, &header_word(&den(), "Offline")));
+
+    dialling(&mut h, &den());
+    assert!(
+        drawn(&mut h, &header_word(&den(), "Reconnecting…")),
+        "it still says Reconnecting while it dials"
+    );
+    assert!(!drawn(&mut h, &header_word(&den(), "Connecting…")));
+}
+
+#[gpui::test]
+fn a_failed_redial_of_a_host_holding_sessions_says_offline(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = two_host_phone(cx, &dir);
+    open_host(&mut h, &saved_remote());
+    open_host(&mut h, &den());
+
+    let mut conn = Connection::for_target(den());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    let _ = conn.on_closed("dropped".to_owned());
+    conn.on_connecting();
+    let _ = conn.on_closed("no route to host".to_owned());
+    h.host(&den()).event(NetEvent::State(conn));
+    h.cx.run_until_parked();
+
+    assert!(
+        drawn(&mut h, &header_word(&den(), "Offline")),
+        "a retry that failed says Offline"
+    );
+    assert!(!drawn(&mut h, &header_word(&den(), "Reconnecting…")));
+}
+
+#[gpui::test]
+fn a_first_dial_without_sessions_says_connecting(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = two_host_phone(cx, &dir);
+    open_host(&mut h, &saved_remote());
+
+    dialling(&mut h, &den());
+    assert!(
+        drawn(&mut h, &header_word(&den(), "Connecting…")),
+        "a host with no sessions dialling says Connecting"
+    );
+    assert!(!drawn(&mut h, &header_word(&den(), "Reconnecting…")));
+}
+
 #[gpui::test]
 fn home_marks_rows_refreshing_until_the_fresh_list(cx: &mut TestAppContext) {
     let dir = TestDir::new();
@@ -2084,6 +2148,65 @@ fn desktop_tabs_asks_a_host_listing_host_layouts_and_groups_its_rows_by_tab(
         drawn(&mut h, &layout_note(&den)),
         "the other host keeps its note"
     );
+}
+
+/// The tops of `target`'s rows `c`, `a` and `b`, the order [`host_layouts`]
+/// gives them.
+fn layout_order_tops(h: &mut Harness<'_>, target: &Target) -> [Pixels; 3] {
+    ["c", "a", "b"].map(|id| row_top(h, target, id))
+}
+
+/// Asserts `target`'s rows stand in the order [`host_layouts`] gives them and
+/// no note says its layout is unknown, `after` naming the step.
+fn assert_layout_order_holds(h: &mut Harness<'_>, target: &Target, after: &str) {
+    let tops = layout_order_tops(h, target);
+    assert!(
+        tops[0] < tops[1] && tops[1] < tops[2],
+        "after {after}, the rows keep the layout's order c, a, b: {tops:?}"
+    );
+    assert!(
+        !drawn(h, &layout_note(target)),
+        "after {after}, the held layout draws no note"
+    );
+}
+
+#[gpui::test]
+fn desktop_tabs_order_holds_through_a_reconnect(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = two_host_phone(cx, &dir);
+    let (remote, den) = (saved_remote(), den());
+    open_host_with(&mut h, &remote, &[FEATURE_HOST_LAYOUTS]);
+    open_host(&mut h, &den);
+    h.host(&remote).sent();
+    sort_by(&mut h, "desktop-tabs");
+    let request_id = h
+        .host(&remote)
+        .sent()
+        .into_iter()
+        .find_map(|msg| match msg {
+            ClientMessage::ListHostLayouts { request_id } => request_id,
+            _ => None,
+        })
+        .expect("the phone asks for the host's layout");
+    h.host(&remote).send(host_layouts(&request_id));
+    h.cx.run_until_parked();
+    assert_layout_order_holds(&mut h, &remote, "the reply");
+
+    drop_connection(&mut h, &remote);
+    assert_layout_order_holds(&mut h, &remote, "the drop");
+
+    dialling(&mut h, &remote);
+    assert_layout_order_holds(&mut h, &remote, "the redial");
+
+    h.host(&remote)
+        .connect_with_features(&[FEATURE_HOST_LAYOUTS]);
+    h.cx.run_until_parked();
+    assert_layout_order_holds(&mut h, &remote, "the new Welcome");
+
+    h.host(&remote)
+        .send(DaemonMessage::Sessions { sessions: listed() });
+    h.cx.run_until_parked();
+    assert_layout_order_holds(&mut h, &remote, "the fresh list");
 }
 
 /// The selector of the repo or workspace label on `target`'s row for `id`.

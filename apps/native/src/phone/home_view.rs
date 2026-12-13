@@ -12,7 +12,7 @@ use gpui::{
     Stateful, StyledText, TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
-use super::home::{Home, HomeGroup, HomeHost, HomeRow, Tone, pinned_host};
+use super::home::{Home, HomeGroup, HomeHost, HomeRow, Tone, phone_host_state, pinned_host};
 use super::hosts_view::{RowParts, phone_button, row_parts, saved_name};
 use super::long_press::long_press_area;
 use super::root_view::LIST_PANE_WIDTH;
@@ -390,17 +390,32 @@ fn pin_check(handle: ScrollHandle, headers: Vec<usize>, drawn: Option<usize>) ->
     .size_0()
 }
 
+/// `host`'s header state as the phone says it: [`phone_host_state`] over
+/// the sidebar's.
+fn header_state(root: &RootView, host: &HostKey) -> HostHeaderState {
+    let conn = root.conn_of(host);
+    phone_host_state(
+        conn.map(Connection::state),
+        conn.map_or(0, Connection::attempt),
+        root.holds_sessions(host),
+        root.host_header_state(host),
+    )
+}
+
 /// A host header's head row: its state's dot, its name and, while not
 /// online, where its connection stands, the status tagged
-/// `phone-home-{kind}-status-{tag}`; the header adds its buttons after it.
+/// `phone-home-{kind}-status-{tag}` and its word inside it
+/// `phone-home-{kind}-status-{tag}-{word}`; the header adds its buttons
+/// after it.
 fn host_head(host: &HomeHost, state: HostHeaderState, kind: &str, t: &UiTheme, cx: &App) -> Div {
     let status = state.label().map(|text| {
         let status_id = format!("phone-home-{kind}-status-{}", host_tag(&host.host));
+        let word_id = format!("{status_id}-{text}");
         div()
             .driver_id(|| status_id)
             .flex_none()
             .text_color(gpui::rgb(t.muted))
-            .child(text)
+            .child(div().driver_id(|| word_id).child(text))
     });
     div()
         .flex()
@@ -583,10 +598,7 @@ impl PhoneRoot {
             if home.host_headers {
                 let (state, parts) = {
                     let root = self.root.read(cx);
-                    (
-                        root.host_header_state(&host.host),
-                        row_parts(root, &host.host),
-                    )
+                    (header_state(root, &host.host), row_parts(root, &host.host))
                 };
                 children.push(Self::host_header(host, state, &parts, &t, cx));
             }
@@ -652,7 +664,7 @@ impl PhoneRoot {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let host = home.hosts.get(index?)?;
-        let state = self.root.read(cx).host_header_state(&host.host);
+        let state = header_state(self.root.read(cx), &host.host);
         let id = format!("phone-home-pinned-{}", host_tag(&host.host));
         Some(
             div()

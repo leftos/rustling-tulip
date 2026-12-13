@@ -3482,13 +3482,20 @@ impl RootView {
 
     /// While the phone's order is Desktop tabs, asks `host` for its layouts
     /// when its connection is open and lists `host_layouts`; the reply is
-    /// matched to the request.
+    /// matched to the request. On the phone, a host whose open connection
+    /// does not list it holds no layout: the one kept is forgotten.
     fn ask_phone_layouts(&mut self, host: &HostKey) {
+        let supports = self
+            .conn_of(host)
+            .filter(|conn| conn.is_open())
+            .map(|conn| conn.supports(protocol::FEATURE_HOST_LAYOUTS));
+        if self.shape == RootShape::Phone && supports == Some(false) {
+            self.phone_layouts.forget(host);
+            return;
+        }
         let wanted = self.shape == RootShape::Phone
             && self.sidebar.ui_state().phone_order == sidebar::PhoneOrder::DesktopTabs
-            && self
-                .conn_of(host)
-                .is_some_and(|conn| conn.supports(protocol::FEATURE_HOST_LAYOUTS));
+            && supports == Some(true);
         if !wanted {
             return;
         }
@@ -5508,7 +5515,6 @@ impl RootView {
         if !conn.is_open() {
             self.on_host_closed(host, window, cx);
             self.remote_update_dropped(host, window, cx);
-            self.phone_layouts.forget(host);
         }
         if !conn.is_open() && *host == HostKey::Local {
             self.agent_tabs.forget_applies(&HostKey::Local);
@@ -6842,6 +6848,11 @@ impl RootView {
         self.lists_since_welcome.contains(host)
     }
 
+    /// Whether `host` has sessions listed in the sidebar, kept across a drop.
+    pub(crate) fn holds_sessions(&self, host: &HostKey) -> bool {
+        !self.sidebar.sessions_of(host).is_empty()
+    }
+
     /// Whether `host` has sent its session list since the phone app last
     /// came to the foreground, or since launch when it has not left it.
     pub(crate) fn listed_since_foreground(&self, host: &HostKey) -> bool {
@@ -6883,6 +6894,7 @@ impl RootView {
         self.reset_costs_for_target(host);
         self.forget_sc_host(host);
         self.session_history.forget(host);
+        self.phone_layouts.forget(host);
         self.forget_recoveries_of(host);
         self.refresh_recover();
         self.drop_stale_session_ui(window, cx);

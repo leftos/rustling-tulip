@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- The phone's Home keeps its rows in order through a reconnect, and a host says "Reconnecting…" instead of flashing Offline.
+
 ## v0.21.1-alpha
 
 ### Fixed

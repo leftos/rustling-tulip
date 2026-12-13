@@ -370,6 +370,13 @@ impl Connection {
         self.last_error.as_deref()
     }
 
+    /// How many reconnects have been scheduled since the connection last
+    /// opened or was restarted.
+    #[must_use]
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
     fn label_and_dot(&self, session_count: usize) -> (String, DotKind) {
         let (label, dot) = match &self.state {
             State::Open { .. } if session_count == 1 => ("1 session", DotKind::Ok),
