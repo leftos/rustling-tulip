@@ -79,6 +79,7 @@ mod ui_phone_spawn;
 mod ui_phone_terminal;
 mod ui_phone_text_edit;
 mod ui_phone_two_pane;
+mod ui_phone_update;
 mod ui_phone_viewer;
 mod ui_popout;
 mod ui_presence;

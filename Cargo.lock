@@ -8761,6 +8761,7 @@ version = "0.21.1-alpha"
 dependencies = [
  "anyhow",
  "reqwest",
+ "rustls",
  "semver",
  "serde",
  "serde_json",

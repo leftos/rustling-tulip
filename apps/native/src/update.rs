@@ -73,6 +73,17 @@ pub trait Updater {
         from: semver::Version,
     ) -> futures::future::BoxFuture<'static, anyhow::Result<Option<BreaksOffer>>>;
 
+    /// The newest published release, read from the feed; `None` when the
+    /// feed lists none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the feed cannot be fetched or decoded, or in a build that
+    /// does not check for updates.
+    fn newest_release(
+        &self,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<Option<semver::Version>>>;
+
     /// Starts `ready`'s installer for an update.
     ///
     /// # Errors
@@ -194,6 +205,31 @@ impl Updater for SystemUpdater {
             spawned.context("spawning the release check")?;
             rx.await
                 .map_err(|_| anyhow!("the release check ended without an answer"))?
+        }
+        .boxed()
+    }
+
+    fn newest_release(
+        &self,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<Option<semver::Version>>> {
+        use futures::FutureExt as _;
+        if !self.active {
+            return futures::future::ready(Err(anyhow!(
+                "this build does not check for updates (a dev build needs {FEED_BASE_VAR})"
+            )))
+            .boxed();
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("update-newest".to_owned())
+            .spawn(move || {
+                // The receiver is gone only when the window closed.
+                let _ = tx.send(update_core::newest_release(&feed_base()));
+            });
+        async move {
+            spawned.context("spawning the newest release read")?;
+            rx.await
+                .map_err(|_| anyhow!("the newest release read ended without an answer"))?
         }
         .boxed()
     }

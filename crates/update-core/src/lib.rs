@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
 use tracing::{info, warn};
@@ -394,6 +395,56 @@ fn breaks_in(releases: &[Release], from: &semver::Version) -> Option<BreaksOffer
     Some(BreaksOffer { newest, breaks })
 }
 
+/// The newest release the feed `json` lists, as [`newest_release`] reads it:
+/// the newest non-draft release whose tag is `v<semver>`, pre-releases and
+/// releases without assets included; `None` when there is none.
+///
+/// # Errors
+///
+/// Fails when the feed does not decode.
+pub fn parse_newest_release(json: &str) -> anyhow::Result<Option<semver::Version>> {
+    Ok(newest_in(&decode_releases(json)?))
+}
+
+/// The newest non-draft release in `releases` whose tag is `v<semver>`,
+/// assets or not.
+fn newest_in(releases: &[Release]) -> Option<semver::Version> {
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| semver::Version::parse(release.tag_name.strip_prefix('v')?).ok())
+        .max()
+}
+
+/// Fetches the feed at `feed_base` once and returns the newest release it
+/// lists, as [`parse_newest_release`] picks it, whatever this platform. The
+/// request runs on a thread of its own with a current-thread runtime; this
+/// blocks until it finishes, so call it from a background task.
+///
+/// # Errors
+///
+/// Fails when the feed cannot be fetched or decoded.
+pub fn newest_release(feed_base: &str) -> anyhow::Result<Option<semver::Version>> {
+    let feed_base = feed_base.to_owned();
+    let worker = std::thread::Builder::new()
+        .name("update-newest".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("building the update thread's runtime")?;
+            runtime.block_on(async {
+                let http = http_client_within(&semver::Version::new(0, 0, 0), CHANGELOG_TIMEOUT)?;
+                let body = fetch_feed(&http, &feed_base).await?;
+                parse_newest_release(&body)
+            })
+        })
+        .context("spawning the update thread")?;
+    worker
+        .join()
+        .map_err(|_| anyhow!("the update thread panicked"))?
+}
+
 /// What the releases in the feed `json` after `from` break, and the newest
 /// of them, as [`breaks_since`] reads it; `None` when nothing is newer.
 ///
@@ -534,10 +585,32 @@ fn http_client(current: &semver::Version) -> anyhow::Result<reqwest::Client> {
     stalling_client(current, STALL_TIMEOUT)
 }
 
+/// The TLS client config every update HTTP client uses, once a caller set
+/// one; unset, reqwest builds its own from the OS's root certificates.
+static FEED_TLS: OnceLock<rustls::ClientConfig> = OnceLock::new();
+
+/// Makes every update HTTP client built from now on use `config` for TLS:
+/// a platform whose roots are not certificate files (iOS) hands in its
+/// platform verifier's. The first call wins; a later one is logged and
+/// ignored.
+pub fn set_tls_config(config: rustls::ClientConfig) {
+    if FEED_TLS.set(config).is_err() {
+        tracing::debug!("update: the feed's TLS config was already set; keeping the first");
+    }
+}
+
+/// `builder` on the config [`set_tls_config`] set, if any.
+fn with_feed_tls(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    match FEED_TLS.get() {
+        Some(config) => builder.use_preconfigured_tls(config.clone()),
+        None => builder,
+    }
+}
+
 /// The update HTTP client: connecting is bounded, and so is each wait for the
 /// next bytes, but not the whole transfer.
 fn stalling_client(current: &semver::Version, stall: Duration) -> anyhow::Result<reqwest::Client> {
-    reqwest::Client::builder()
+    with_feed_tls(reqwest::Client::builder())
         .user_agent(format!("rustling-tulip/{current}"))
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(stall)
@@ -550,7 +623,7 @@ fn http_client_within(
     current: &semver::Version,
     timeout: Duration,
 ) -> anyhow::Result<reqwest::Client> {
-    reqwest::Client::builder()
+    with_feed_tls(reqwest::Client::builder())
         .user_agent(format!("rustling-tulip/{current}"))
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(timeout)
@@ -958,8 +1031,8 @@ mod tests {
     use super::{
         Breaks, BreaksOffer, FEED_PATH, HASH_MISMATCH, LastResult, Offer, Platform, Ready,
         asset_name, breaks_of, breaks_since, check_and_download, download, fetch_changelog,
-        parse_changelog, parse_releases_for, parse_sha256, read_last_result, stalling_client,
-        take_last_result,
+        http_client_within, newest_release, parse_changelog, parse_releases_for, parse_sha256,
+        read_last_result, set_tls_config, stalling_client, take_last_result,
     };
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
@@ -2016,6 +2089,97 @@ mod tests {
                 breaks: Breaks::default(),
             })
         );
+    }
+
+    /// [`newest_release`] against a feed whose body is `body`, off this
+    /// thread and bounded by [`HANG_GUARD`], and the paths the feed server
+    /// was asked for.
+    fn served_newest(body: String) -> (anyhow::Result<Option<semver::Version>>, Vec<String>) {
+        let server = serve(move |_| vec![(FEED_PATH.to_owned(), body.into_bytes())]);
+        let (done_tx, done) = mpsc::channel();
+        let base = server.base.clone();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(newest_release(&base));
+        });
+        let newest = done
+            .recv_timeout(HANG_GUARD)
+            .expect("hung: newest_release never returned");
+        let requests = server.requests();
+        let paths = FeedServer::paths(&requests)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (newest, paths)
+    }
+
+    /// The newest release [`newest_release`] reads from a feed whose body is
+    /// `body`; it asserts the feed is fetched once and decodes.
+    fn fetched_newest(body: String) -> Option<semver::Version> {
+        let (newest, paths) = served_newest(body);
+        assert_eq!(paths, [FEED_PATH]);
+        newest.expect("the feed decodes")
+    }
+
+    #[test]
+    fn newest_release_is_the_newest_non_draft_semver_tag() {
+        let mut draft = complete("v9.0.0", BASE);
+        draft["draft"] = json!(true);
+        let body = feed(vec![
+            complete("v1.0.0", BASE),
+            complete("v1.2.0", BASE),
+            draft,
+            complete("nightly", BASE),
+        ]);
+
+        assert_eq!(fetched_newest(body), Some(v("1.2.0")));
+    }
+
+    #[test]
+    fn newest_release_counts_a_pre_release() {
+        let body = feed(vec![
+            complete("v1.2.0", BASE),
+            complete("v1.3.0-alpha", BASE),
+        ]);
+
+        assert_eq!(fetched_newest(body), Some(v("1.3.0-alpha")));
+    }
+
+    #[test]
+    fn newest_release_ignores_assets() {
+        let body = feed(vec![complete("v1.0.0", BASE), release("v1.1.0", &[], BASE)]);
+
+        assert_eq!(fetched_newest(body), Some(v("1.1.0")));
+    }
+
+    #[test]
+    fn a_feed_that_does_not_decode_is_a_newest_release_error() {
+        let (newest, paths) = served_newest("not a feed".to_owned());
+
+        assert_eq!(paths, [FEED_PATH]);
+        assert!(newest.is_err(), "{newest:?}");
+    }
+
+    #[test]
+    fn newest_release_reads_nothing_from_an_empty_feed() {
+        assert_eq!(fetched_newest(feed(Vec::new())), None);
+    }
+
+    /// The only test that sets the process-wide config.
+    #[test]
+    fn set_tls_config_is_applied_to_both_clients() {
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("the default protocol versions")
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+
+        set_tls_config(config);
+
+        let stalling = stalling_client(&v("1.0.0"), HANG_GUARD);
+        assert!(stalling.is_ok(), "{:?}", stalling.err());
+        let within = http_client_within(&v("1.0.0"), HANG_GUARD);
+        assert!(within.is_ok(), "{:?}", within.err());
     }
 
     #[test]

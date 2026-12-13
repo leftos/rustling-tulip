@@ -48,6 +48,12 @@ pub mod push;
 mod push_ios;
 pub mod quick_replies;
 mod quick_replies_view;
+mod release_feed;
+#[cfg_attr(
+    not(target_os = "ios"),
+    expect(dead_code, reason = "only the iOS app runs the self-test")
+)]
+mod release_feed_selftest;
 mod reorder;
 mod root_view;
 mod session;
@@ -100,6 +106,8 @@ pub fn run(register_delegates: impl FnOnce(), on_start: impl FnOnce(&mut App) + 
         .try_init();
     register_delegates();
     #[cfg(target_os = "ios")]
+    install_feed_tls();
+    #[cfg(target_os = "ios")]
     push_ios::add_wake_method();
     #[cfg(target_os = "ios")]
     push_ios::add_tap_delegate();
@@ -137,6 +145,8 @@ pub fn run(register_delegates: impl FnOnce(), on_start: impl FnOnce(&mut App) + 
             keychain_selftest();
             #[cfg(target_os = "ios")]
             share_inbox_selftest();
+            #[cfg(target_os = "ios")]
+            release_feed_selftest();
         });
 }
 
@@ -313,6 +323,15 @@ fn share_inbox_selftest() {
     }
 }
 
+/// Launched with [`release_feed_selftest::RELEASE_FEED_SELFTEST_ARG`], reads
+/// the newest release from the release feed once, off the main thread.
+#[cfg(target_os = "ios")]
+fn release_feed_selftest() {
+    if std::env::args().any(|arg| arg == release_feed_selftest::RELEASE_FEED_SELFTEST_ARG) {
+        release_feed_selftest::start();
+    }
+}
+
 /// The phone's push on iOS; launched with
 /// [`push_ios::PUSH_PROVISIONAL_ARG`] it asks for provisional notification
 /// permission and the device token at once, else nothing until a switch asks.
@@ -332,10 +351,31 @@ fn push_platform(_cx: &mut App) -> Arc<dyn PushPlatform> {
     Arc::new(push::UnsupportedPlatform)
 }
 
+/// Makes the release feed's reads trust the system's roots through the
+/// platform verifier, as the tailnet dial does: iOS keeps no certificate
+/// files for reqwest to load. Without it a read fails and the phone knows no
+/// newest release.
+#[cfg_attr(
+    not(target_os = "ios"),
+    expect(
+        dead_code,
+        reason = "other platforms' feed reads load the OS's root certificates"
+    )
+)]
+fn install_feed_tls() {
+    match crate::net::os_tls_config() {
+        Ok(config) => update_core::set_tls_config((*config).clone()),
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "phone: the release feed has no platform TLS config");
+        }
+    }
+}
+
 /// What the phone's root view talks to: the live network thread, token
 /// store and config dir, the desktop's notification, sound, toast and badge
-/// seams silent, and an updater that never checks (a phone app does not
-/// update itself).
+/// seams silent, and an updater that reads the feed for the newest release
+/// where this build checks for updates (it never installs one: a phone app
+/// does not update itself).
 fn phone_deps() -> RootDeps {
     let LiveSeams {
         open_host,
@@ -362,7 +402,7 @@ fn phone_deps() -> RootDeps {
         tokens,
         updater: Arc::new(crate::update::SystemUpdater::new(
             daemon_client::updates_dir().map_err(|err| format!("{err:#}")),
-            false,
+            update_core::checks_allowed(),
         )),
         start_mode: crate::start_guard::StartMode::Normal,
         shape: RootShape::Phone,

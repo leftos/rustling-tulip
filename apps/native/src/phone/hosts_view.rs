@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::mem::Discriminant;
+use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight, MouseButton, MouseDownEvent,
@@ -15,6 +16,7 @@ use super::PhoneRoot;
 use super::home_view::TOUCH_TARGET;
 use super::pasteboard::PasteSpot;
 use super::push::{NOTIFICATIONS_LABEL, SwitchView, switch_view};
+use super::release_feed::ReleaseFeed;
 use super::session_view::record_paste_bounds;
 use super::settings::{Page, Settings, SubPage};
 use crate::buttons::{ButtonKind, ButtonSize, Layer, button, button_look};
@@ -100,6 +102,11 @@ pub(crate) struct PhoneHosts {
     was_open: bool,
     not_paired: HashSet<String>,
     seen: SeenStates,
+    /// The newest release the release feed listed, and when it is next due.
+    pub(super) release: ReleaseFeed,
+    /// The wall clock the release feed's wait is timed on, in milliseconds
+    /// since the Unix epoch.
+    pub(super) wall: Rc<dyn Fn() -> i64>,
 }
 
 impl PhoneHosts {
@@ -119,6 +126,8 @@ impl PhoneHosts {
             was_open: false,
             not_paired: HashSet::new(),
             seen: Vec::new(),
+            release: ReleaseFeed::default(),
+            wall: Rc::new(super::root_view::now_ms),
         };
         hosts.read_tokens(root.read(cx));
         hosts

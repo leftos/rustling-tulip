@@ -96,7 +96,7 @@ pub struct NetDeps {
 /// A client config trusting the OS certificate store's roots, on the `ring`
 /// provider. An empty store fails: there is no fallback.
 #[cfg(not(target_os = "ios"))]
-fn os_tls_config() -> Result<Arc<ClientConfig>> {
+pub(crate) fn os_tls_config() -> Result<Arc<ClientConfig>> {
     let loaded = rustls_native_certs::load_native_certs();
     if !loaded.errors.is_empty() {
         warn!(errors = ?loaded.errors, "some OS root certificates could not be loaded");
@@ -108,7 +108,7 @@ fn os_tls_config() -> Result<Arc<ClientConfig>> {
 /// the `ring` provider. iOS keeps no certificate files, so its trust comes
 /// from the platform verifier.
 #[cfg(target_os = "ios")]
-fn os_tls_config() -> Result<Arc<ClientConfig>> {
+pub(crate) fn os_tls_config() -> Result<Arc<ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt as _;
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());

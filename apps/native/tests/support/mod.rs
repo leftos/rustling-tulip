@@ -2543,6 +2543,16 @@ pub struct UpdaterRecorder {
     /// The release checks waiting while held.
     breaks_waiting:
         Mutex<Vec<futures::channel::oneshot::Sender<anyhow::Result<Option<BreaksOffer>>>>>,
+    /// How many newest release reads ran.
+    newest_calls: AtomicUsize,
+    /// The answer a newest release read gives.
+    newest_answer: Mutex<Result<Option<semver::Version>, String>>,
+    /// While set, newest release reads wait for
+    /// [`UpdaterRecorder::release_newest`].
+    newest_held: AtomicBool,
+    /// The newest release reads waiting while held.
+    newest_waiting:
+        Mutex<Vec<futures::channel::oneshot::Sender<anyhow::Result<Option<semver::Version>>>>>,
     checks: AtomicUsize,
     /// While set, update checks wait for [`UpdaterRecorder::release_checks`].
     checks_held: AtomicBool,
@@ -2569,6 +2579,10 @@ impl Default for UpdaterRecorder {
             breaks_answer: Mutex::new(Ok(None)),
             breaks_held: AtomicBool::new(false),
             breaks_waiting: Mutex::new(Vec::new()),
+            newest_calls: AtomicUsize::new(0),
+            newest_answer: Mutex::new(Ok(None)),
+            newest_held: AtomicBool::new(false),
+            newest_waiting: Mutex::new(Vec::new()),
             checks: AtomicUsize::new(0),
             checks_held: AtomicBool::new(false),
             checks_waiting: Mutex::new(Vec::new()),
@@ -2666,6 +2680,44 @@ impl UpdaterRecorder {
 
     fn answer_breaks(&self) -> anyhow::Result<Option<BreaksOffer>> {
         locked(&self.breaks_answer)
+            .clone()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    /// Newest release reads find `version`.
+    pub fn offer_newest(&self, version: &str) {
+        let answer = semver::Version::parse(version)
+            .map(Some)
+            .map_err(|err| format!("the spec's version {version:?} is not semver: {err}"));
+        *locked(&self.newest_answer) = answer;
+    }
+
+    /// Newest release reads fail with `error`.
+    pub fn fail_newest(&self, error: &str) {
+        *locked(&self.newest_answer) = Err(error.to_owned());
+    }
+
+    /// Newest release reads wait until [`Self::release_newest`].
+    pub fn hold_newest(&self) {
+        self.newest_held.store(true, Ordering::SeqCst);
+    }
+
+    /// Every waiting newest release read answers, and later ones answer at
+    /// once.
+    pub fn release_newest(&self) {
+        self.newest_held.store(false, Ordering::SeqCst);
+        for waiting in std::mem::take(&mut *locked(&self.newest_waiting)) {
+            let _ = waiting.send(self.answer_newest());
+        }
+    }
+
+    /// How many newest release reads ran.
+    pub fn newest_reads(&self) -> usize {
+        self.newest_calls.load(Ordering::SeqCst)
+    }
+
+    fn answer_newest(&self) -> anyhow::Result<Option<semver::Version>> {
+        locked(&self.newest_answer)
             .clone()
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
@@ -2778,6 +2830,23 @@ impl Updater for UpdaterRecorder {
         async move {
             rx.await
                 .map_err(|_| anyhow::anyhow!("the held release check was dropped"))?
+        }
+        .boxed()
+    }
+
+    fn newest_release(
+        &self,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<Option<semver::Version>>> {
+        use futures::FutureExt as _;
+        self.newest_calls.fetch_add(1, Ordering::SeqCst);
+        if !self.newest_held.load(Ordering::SeqCst) {
+            return futures::future::ready(self.answer_newest()).boxed();
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        locked(&self.newest_waiting).push(tx);
+        async move {
+            rx.await
+                .map_err(|_| anyhow::anyhow!("the held newest release read was dropped"))?
         }
         .boxed()
     }

@@ -3400,6 +3400,11 @@ impl Updater for ShotUpdater {
         futures::future::ready(Ok(self.breaks.clone())).boxed()
     }
 
+    /// Every shot's feed lists 0.99.0 as its newest release.
+    fn newest_release(&self) -> BoxFuture<'static, Result<Option<semver::Version>>> {
+        futures::future::ready(Ok(Some(semver::Version::new(0, 99, 0)))).boxed()
+    }
+
     fn check(&self, _current: &semver::Version) -> BoxFuture<'static, Result<Option<Ready>>> {
         if !self.offers {
             return futures::future::ready(Ok(None)).boxed();

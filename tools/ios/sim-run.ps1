@@ -7,11 +7,14 @@
 # a pass and .tmp/ios/* on a failure. On the Mac (-OnMac) it builds the
 # simulator bundle (tools/ios/build.ps1), boots the simulator -Device names on
 # iOS 27.0 unless it is already booted, installs and launches the app with
-# --keychain-selftest and --share-inbox-selftest, waits for its "phone app
-# started" log line with the background-wake method's line before it, then for
-# the Keychain self-test's "phone: keychain self-test passed" line and then the
-# share inbox self-test's "phone: share inbox self-test passed" line (each
-# failing on its "failed" line or after 60 s), checks that pluginkit lists the
+# --keychain-selftest, --share-inbox-selftest and --release-feed-selftest,
+# waits for its "phone app started" log line with the background-wake method's
+# line before it, then for the Keychain self-test's "phone: keychain self-test
+# passed" line, the share inbox self-test's "phone: share inbox self-test
+# passed" line and then the release feed self-test's "phone: release feed
+# self-test passed (<version>)" line, which names the newest release read over
+# the platform TLS verifier (each failing on its "failed" line or after 60 s),
+# checks that pluginkit lists the
 # share extension (dev.leftos.rustling-tulip.phone.share), takes
 # .tmp/ios/sim-first.png, then stops the app and shuts the simulator down again
 # if this run booted it.
@@ -50,6 +53,10 @@ $KeychainFailLine = 'phone: keychain self-test failed'
 $ShareInboxArg = '--share-inbox-selftest'
 $ShareInboxPassLine = 'phone: share inbox self-test passed'
 $ShareInboxFailLine = 'phone: share inbox self-test failed'
+# The app's read of the newest release from the release feed over the platform TLS verifier.
+$ReleaseFeedArg = '--release-feed-selftest'
+$ReleaseFeedPassLine = 'phone: release feed self-test passed'
+$ReleaseFeedFailLine = 'phone: release feed self-test failed'
 # The share extension the installed bundle must register with the system.
 $ShareId = 'dev.leftos.rustling-tulip.phone.share'
 $OutDir = Join-Path $RepoRoot '.tmp/ios'
@@ -211,11 +218,12 @@ function Invoke-OnMac {
         $logs = @((Join-Path $OutDir 'app.log'), (Join-Path $OutDir 'app-err.log'))
         $launch = Start-Process -FilePath 'xcrun' -PassThru -RedirectStandardOutput $logs[0] -RedirectStandardError $logs[1] `
             -ArgumentList @('simctl', 'launch', '--console-pty', '--terminate-running-process', $udid, $BundleId, $KeychainArg,
-            $ShareInboxArg)
+            $ShareInboxArg, $ReleaseFeedArg)
         Wait-ForReadyLine $logs $launch
         Assert-WakeLineBeforeReady $logs
         Wait-ForSelfTest $logs $launch 'Keychain' $KeychainPassLine $KeychainFailLine
         Wait-ForSelfTest $logs $launch 'share inbox' $ShareInboxPassLine $ShareInboxFailLine
+        Wait-ForSelfTest $logs $launch 'release feed' $ReleaseFeedPassLine $ReleaseFeedFailLine
         Test-ShareExtension $udid
         & xcrun simctl io $udid screenshot $Shot
         Assert-LastExit "xcrun simctl io $udid screenshot"

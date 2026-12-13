@@ -131,7 +131,7 @@ impl ShareInbox {
 }
 
 /// The wall-clock time in milliseconds since the Unix epoch; 0 before it.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {
@@ -412,11 +412,33 @@ impl PhoneRoot {
         this
     }
 
-    /// Deletes the fetched copies past their retention time, then reads the
-    /// share inbox.
+    /// Launch and foreground housekeeping: deletes the fetched copies past
+    /// their retention time, reads the share inbox, and reads the release
+    /// feed when a read is due.
     fn sweep_files(&mut self, cx: &mut Context<Self>) {
         self.sweep_fetched(cx);
         self.read_inbox(cx);
+        self.read_release_feed(cx);
+    }
+
+    /// Reads the newest release from the feed when a read is due
+    /// (`ReleaseFeed::due`); the answer lands in the hosts' feed state.
+    fn read_release_feed(&mut self, cx: &mut Context<Self>) {
+        let now = (self.hosts.wall)();
+        if !self.hosts.release.due(now) {
+            return;
+        }
+        self.hosts.release.start();
+        let fetch = self.root.read(cx).updater().newest_release();
+        cx.spawn(async move |this, cx| {
+            let found = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                let now = (this.hosts.wall)();
+                this.hosts.release.finish(found, now);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The root view changed: the phone takes what it queued and keeps its
@@ -866,6 +888,12 @@ impl PhoneRoot {
     pub fn with_camera(mut self, camera: Arc<dyn CameraPicker>) -> Self {
         self.camera = camera;
         self
+    }
+
+    /// Times the release feed's six-hour wait on `clock` (wall milliseconds
+    /// since the Unix epoch) instead of the system's wall clock: for tests.
+    pub fn set_wall_clock(&mut self, clock: impl Fn() -> i64 + 'static) {
+        self.hosts.wall = Rc::new(clock);
     }
 
     /// Takes photos through `camera` from now on.
