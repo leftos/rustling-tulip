@@ -4,6 +4,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.21.1-alpha
+
 ### Fixed
 
 - Question, permission, folder-trust, rewind and side-question prompts show their cards again on Claude Code 2.1.346, which draws dialog key hints lowercase.
