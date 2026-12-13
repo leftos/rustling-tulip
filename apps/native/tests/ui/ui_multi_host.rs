@@ -4093,6 +4093,7 @@ fn chat_reply(session: &str, request_id: &str) -> DaemonMessage {
             prompt: None,
         },
         request_id: Some(request_id.to_owned()),
+        catching_up: false,
     }
 }
 

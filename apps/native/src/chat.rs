@@ -1881,6 +1881,8 @@ pub enum ComposerNote {
     Overlay(Option<String>),
     /// The screen's prompt box cannot be read.
     Unknown,
+    /// The host's connection came back and the chat's reload is awaited.
+    Reconnecting,
 }
 
 impl ComposerNote {
@@ -1900,13 +1902,17 @@ impl ComposerNote {
                 "A full-screen view is open in the terminal. Close it there to send.".to_owned()
             }
             Self::Unknown => "Can't read the prompt box right now.".to_owned(),
+            Self::Reconnecting => "Reconnecting\u{2026}".to_owned(),
         }
     }
 
     /// Whether the composer takes no input while it shows this.
     #[must_use]
     pub fn disables(&self) -> bool {
-        matches!(self, Self::NotConnected | Self::Overlay(_))
+        matches!(
+            self,
+            Self::NotConnected | Self::Overlay(_) | Self::Reconnecting
+        )
     }
 }
 

@@ -198,6 +198,7 @@ fn answer_loads(h: &mut Harness<'_>, id: &str) -> Vec<ClientMessage> {
                         prompt: None,
                     },
                     request_id,
+                    catching_up: false,
                 });
             }
             other => rest.push(other),
@@ -343,6 +344,7 @@ fn picking_a_session_not_loaded_opens_it_then_uploads(cx: &mut TestAppContext) {
                     prompt: None,
                 },
                 request_id,
+                catching_up: false,
             });
         }
     }

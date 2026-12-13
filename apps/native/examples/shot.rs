@@ -6055,6 +6055,7 @@ fn phone_chat_reply(session_id: &str, request_id: Option<String>) -> DaemonMessa
             prompt: None,
         },
         request_id,
+        catching_up: false,
     }
 }
 
@@ -6137,6 +6138,7 @@ fn chat_reply(session_id: &str, request_id: Option<String>, screen: ChatScreen) 
         hidden: 0,
         screen,
         request_id,
+        catching_up: false,
     }
 }
 

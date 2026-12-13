@@ -475,6 +475,7 @@ fn escape_after_the_armed_run_ended_is_not_swallowed(cx: &mut TestAppContext) {
             prompt: None,
         },
         request_id: load,
+        catching_up: false,
     });
     h.send(DaemonMessage::ChatScreenChanged {
         session_id: "s1".to_owned(),

@@ -113,6 +113,7 @@ fn chat_reply(id: &str, request_id: Option<String>, entries: Vec<ChatEntry>) -> 
             prompt: None,
         },
         request_id,
+        catching_up: false,
     }
 }
 

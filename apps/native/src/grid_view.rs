@@ -178,6 +178,12 @@ impl PaneSlot {
         self.session.as_deref()
     }
 
+    /// The session a new connection unbound the pane from, until the next
+    /// tab list binds it again.
+    pub(crate) fn unbound_from(&self) -> Option<&str> {
+        self.unbound_from.as_deref()
+    }
+
     /// The session the pane shows, with its host.
     pub(crate) fn session_ref(&self) -> Option<SessionRef> {
         self.session

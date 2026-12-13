@@ -1526,6 +1526,7 @@ fn opening_the_terminal_with_the_prompt_put_away_sends_one_size(
             prompt: Some(question_prompt("q1")),
         },
         request_id: request.flatten(),
+        catching_up: false,
     });
     h.cx.run_until_parked();
     drag_sheet(&mut h, px(60.0), 5);
@@ -1669,6 +1670,7 @@ fn question_on_terminal<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harnes
             prompt: None,
         },
         request_id: request.flatten(),
+        catching_up: false,
     });
     h.click_on("phone-session-toggle");
     assert!(drawn(&mut h, "phone-session-terminal"));
@@ -2269,6 +2271,7 @@ fn chat_on_paths_page<'a>(cx: &'a mut TestAppContext, dir: &TestDir, text: &str)
             prompt: None,
         },
         request_id,
+        catching_up: false,
     });
     h.cx.run_until_parked();
     h.host(&saved_remote()).sent();

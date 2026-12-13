@@ -86,6 +86,7 @@ fn chat_reply(request_id: &str, entries: Vec<ChatEntry>) -> DaemonMessage {
             prompt: None,
         },
         request_id: Some(request_id.to_owned()),
+        catching_up: false,
     }
 }
 

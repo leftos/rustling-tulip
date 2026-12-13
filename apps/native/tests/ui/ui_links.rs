@@ -2507,6 +2507,7 @@ fn chat_in<'a>(
             prompt: None,
         },
         request_id: Some(request_id),
+        catching_up: false,
     });
     h
 }

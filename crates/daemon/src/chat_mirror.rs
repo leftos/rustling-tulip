@@ -1689,6 +1689,17 @@ impl SessionMirror {
             LoadKind::Chat => self.chat_message(session_id, request_id),
             LoadKind::Summary => self.summary_message(session_id, request_id),
         };
+        // A reply that is not yet the whole chat promises the whole chat
+        // when the read ends, even a read that changes no row.
+        if matches!(
+            reply,
+            DaemonMessage::Chat {
+                catching_up: true,
+                ..
+            }
+        ) {
+            self.chat.stale = true;
+        }
         let loader = self.loaders.entry(connection).or_insert_with(|| Loader {
             out: out_tx.clone(),
             floor,
@@ -1863,6 +1874,7 @@ impl SessionMirror {
             entries,
             hidden,
             screen: self.screen.shown.clone(),
+            catching_up: request_id.is_some() && self.chat.catching_up,
             request_id,
         }
     }
@@ -3442,6 +3454,82 @@ mod tests {
             mirror.pending.len(),
             1,
             "an old line with the send's text is not its record"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_load_answered_while_catching_up_says_so() {
+        let (mut mirror, mut sent) = loaded_mirror();
+        mirror.chat = ChatState::starting_with(None, true);
+        let (out, _other) = mpsc::unbounded_channel();
+        let reply = mirror.register(LoadKind::Chat, "s1", Some("r1".to_owned()), 8, &out);
+        assert!(
+            matches!(
+                reply,
+                DaemonMessage::Chat {
+                    catching_up: true,
+                    request_id: Some(_),
+                    ..
+                }
+            ),
+            "a reply sent before the read ends says it is not the whole chat: {reply:?}"
+        );
+        tail(&mut mirror, &prompt("u-1", 1, None, "hello"));
+        if mirror.chat.catch_up() {
+            mirror.reset("s1");
+        }
+        let mut whole = None;
+        while let Ok(msg) = sent.try_recv() {
+            if let DaemonMessage::Chat {
+                request_id: None,
+                catching_up,
+                ..
+            } = msg
+            {
+                whole = Some(catching_up);
+            }
+        }
+        assert_eq!(
+            whole,
+            Some(false),
+            "the whole chat sent when the read ends is the whole chat"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_that_changes_no_row_still_sends_the_whole_chat() {
+        let (mut mirror, mut sent) = loaded_mirror();
+        mirror.chat = ChatState::starting_with(None, true);
+        let (out, _other) = mpsc::unbounded_channel();
+        let reply = mirror.register(LoadKind::Chat, "s1", Some("r1".to_owned()), 8, &out);
+        assert!(
+            matches!(
+                reply,
+                DaemonMessage::Chat {
+                    catching_up: true,
+                    ..
+                }
+            ),
+            "the reply is sent before the read ends: {reply:?}"
+        );
+        if mirror.chat.catch_up() {
+            mirror.reset("s1");
+        }
+        let mut whole = None;
+        while let Ok(msg) = sent.try_recv() {
+            if let DaemonMessage::Chat {
+                request_id: None,
+                catching_up,
+                ..
+            } = msg
+            {
+                whole = Some(catching_up);
+            }
+        }
+        assert_eq!(
+            whole,
+            Some(false),
+            "a read that changed no row still sends the whole chat it promised"
         );
     }
 

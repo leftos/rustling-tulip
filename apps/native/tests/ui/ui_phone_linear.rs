@@ -551,6 +551,7 @@ fn chat_terminal<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
             prompt: None,
         },
         request_id: request.flatten(),
+        catching_up: false,
     });
     h.click_on("phone-session-toggle");
     h.host(&saved_remote()).pty("a", b"RT-12 now\r\n");
@@ -701,6 +702,7 @@ fn chat_page<'a>(
             prompt: None,
         },
         request_id: request.flatten(),
+        catching_up: false,
     });
     h.cx.run_until_parked();
     h.host(&saved_remote()).sent();

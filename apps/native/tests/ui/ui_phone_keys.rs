@@ -258,6 +258,7 @@ fn dock_open(h: &mut Harness<'_>) {
             prompt: None,
         },
         request_id: request.flatten(),
+        catching_up: false,
     });
     h.cx.run_until_parked();
     h.click_on("phone-composer-keys");

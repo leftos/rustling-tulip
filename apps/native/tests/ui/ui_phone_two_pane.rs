@@ -483,6 +483,7 @@ fn pose_question(h: &mut Harness<'_>) {
             prompt: None,
         },
         request_id: request,
+        catching_up: false,
     });
     host.send(DaemonMessage::ChatScreenChanged {
         session_id: "a".to_owned(),

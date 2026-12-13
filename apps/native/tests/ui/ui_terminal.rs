@@ -1389,6 +1389,7 @@ fn with_click_through_off_a_click_on_an_unfocused_chat_pane_focuses_it(cx: &mut 
             prompt: None,
         },
         request_id: request,
+        catching_up: false,
     });
     set_click_through_off(&mut h);
 

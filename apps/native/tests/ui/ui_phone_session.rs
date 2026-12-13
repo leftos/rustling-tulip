@@ -168,6 +168,7 @@ fn chat_reply(id: &str, request_id: Option<String>, entries: Vec<ChatEntry>) -> 
             prompt: None,
         },
         request_id,
+        catching_up: false,
     }
 }
 
@@ -419,10 +420,9 @@ fn closing_the_session_unloads_its_chat(cx: &mut TestAppContext) {
     assert_eq!(unloads, 1, "Back unloads the chat: {sent:?}");
 }
 
-#[gpui::test]
-fn a_reconnect_loads_the_chat_again(cx: &mut TestAppContext) {
-    let dir = TestDir::new();
-    let mut h = chat_loaded(cx, &dir, vec![user("u1")]);
+/// Drops the saved host's connection and dials it again: the new
+/// connection's Welcome, then its session list.
+fn drop_and_redial(h: &mut Harness<'_>) {
     let target: Target = saved_remote();
     let mut conn = Connection::for_target(target.clone());
     conn.on_connecting();
@@ -433,6 +433,28 @@ fn a_reconnect_loads_the_chat_again(cx: &mut TestAppContext) {
     let mut host = h.host(&target);
     host.connect();
     host.send(DaemonMessage::Sessions { sessions: listed() });
+}
+
+/// `msg`, a `Chat`, sent while the daemon's mirror is still reading the
+/// transcript.
+fn catching_up(mut msg: DaemonMessage) -> DaemonMessage {
+    if let DaemonMessage::Chat { catching_up, .. } = &mut msg {
+        *catching_up = true;
+    }
+    msg
+}
+
+/// The entries session `a`'s chat holds.
+fn chat_rows(h: &mut Harness<'_>) -> Vec<ChatEntry> {
+    h.root(|root, _| root.chat_rows("a"))
+}
+
+#[gpui::test]
+fn a_reconnect_loads_the_chat_again(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded(cx, &dir, vec![user("u1")]);
+    let target: Target = saved_remote();
+    drop_and_redial(&mut h);
 
     let sent = h.host(&target).sent();
     assert_eq!(
@@ -440,6 +462,71 @@ fn a_reconnect_loads_the_chat_again(cx: &mut TestAppContext) {
         1,
         "the new connection loads the chat: {sent:?}"
     );
+}
+
+#[gpui::test]
+fn a_reconnect_keeps_the_old_rows_until_the_reload_catches_up(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded(cx, &dir, vec![user("u1"), answer("a1")]);
+    h.host(&saved_remote()).sent();
+    drop_and_redial(&mut h);
+    let request = loads_of(&h.host(&saved_remote()).sent(), "a")
+        .pop()
+        .expect("the new connection loads the chat");
+    assert_eq!(
+        chat_rows(&mut h),
+        vec![user("u1"), answer("a1")],
+        "the old rows stay through the reconnect"
+    );
+    assert!(
+        !phone_rows(&mut h, "a").is_empty(),
+        "and the phone draws them"
+    );
+
+    h.host(&saved_remote())
+        .send(catching_up(chat_reply("a", request, Vec::new())));
+    assert_eq!(
+        chat_rows(&mut h),
+        vec![user("u1"), answer("a1")],
+        "a reply still catching up leaves them"
+    );
+
+    h.host(&saved_remote())
+        .send(chat_reply("a", None, vec![user("u2")]));
+    assert_eq!(
+        chat_rows(&mut h),
+        vec![user("u2")],
+        "the whole chat that follows replaces them"
+    );
+}
+
+#[gpui::test]
+fn a_stale_chat_disables_send_with_a_reconnecting_note(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = typed_composer(cx, &dir, "hello");
+    h.host(&saved_remote()).sent();
+    drop_and_redial(&mut h);
+    h.cx.run_until_parked();
+
+    assert!(!send_enabled(&mut h), "a stale chat cannot send");
+    assert_eq!(
+        composer_note(&mut h).as_deref(),
+        Some("Reconnecting\u{2026}")
+    );
+    assert!(drawn(&mut h, "phone-composer-note"), "the note says why");
+    assert_eq!(
+        composer_text(&mut h).as_deref(),
+        Some("hello"),
+        "the composer keeps its text"
+    );
+
+    let request = loads_of(&h.host(&saved_remote()).sent(), "a")
+        .pop()
+        .expect("the new connection loads the chat");
+    h.host(&saved_remote())
+        .send(chat_reply("a", request, vec![user("u1")]));
+    assert!(send_enabled(&mut h), "the reloaded chat sends again");
+    assert_eq!(composer_note(&mut h), None);
 }
 
 /// Session `a`'s page with its chat's load refused as an agent offering no
@@ -1517,6 +1604,7 @@ fn back_while_the_chat_loads_does_not_dismiss_a_prompt(cx: &mut TestAppContext) 
             prompt: Some(question_prompt("q1")),
         },
         request_id: request,
+        catching_up: false,
     });
     h.cx.run_until_parked();
 
@@ -2054,6 +2142,11 @@ fn a_composer_quick_reply_is_disabled_while_the_host_is_disconnected(cx: &mut Te
     host.connect();
     host.send(DaemonMessage::Sessions { sessions: listed() });
     h.cx.run_until_parked();
+    let request = loads_of(&h.host(&target).sent(), "a")
+        .pop()
+        .expect("the new connection loads the chat");
+    h.host(&target)
+        .send(chat_reply("a", request, vec![user("u1")]));
     assert!(
         h.root(|root, _| root.chat_send_enabled("a", "continue")),
         "the lost reply leaves no send in flight, so the reconnected host can send"

@@ -8467,6 +8467,11 @@ pub enum DaemonMessage {
         screen: ChatScreen,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
+        /// True when the daemon's mirror is still reading the transcript, so
+        /// this reply is not yet the whole chat; the full chat follows
+        /// without a `request_id`.
+        #[serde(default)]
+        catching_up: bool,
     },
     /// Chat rows that arrived after the load, sent to loaders only. An entry
     /// whose id is already known replaces it. `removed` names the entries
@@ -20541,6 +20546,7 @@ mod tests {
             hidden: 3,
             screen: sample_chat_screen(),
             request_id: Some("req-chat".to_string()),
+            catching_up: false,
         };
         let json = serde_json::to_string(&msg).expect("serialize");
         assert!(json.contains(r#""type":"chat""#));
@@ -20552,6 +20558,7 @@ mod tests {
                 hidden,
                 screen,
                 request_id,
+                ..
             } => {
                 assert_eq!(session_id, "s1");
                 assert_eq!(entries, sample_chat_entries());
@@ -21095,6 +21102,7 @@ mod tests {
                 hidden,
                 screen,
                 request_id,
+                ..
             } => {
                 assert_eq!(session_id, "s1");
                 assert_eq!(entries, Vec::<ChatEntry>::new());

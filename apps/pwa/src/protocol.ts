@@ -6799,8 +6799,12 @@ export type DaemonMessage =
    * its `request_id`: the session's chat as it stands. `hidden` counts the
    * rows the display cap dropped in front of `entries`; `screen` is the
    * composer and dialog as they are now.
+   *
+   * `catching_up`: True when the daemon's mirror is still reading the transcript, so
+   * this reply is not yet the whole chat; the full chat follows
+   * without a `request_id`.
    */
-  | { type: "chat"; session_id: string; entries?: ChatEntry[]; hidden?: number; screen: ChatScreen; request_id?: string | null }
+  | { type: "chat"; session_id: string; entries?: ChatEntry[]; hidden?: number; screen: ChatScreen; request_id?: string | null; catching_up?: boolean }
   /**
    * Chat rows that arrived after the load, sent to loaders only. An entry
    * whose id is already known replaces it. `removed` names the entries

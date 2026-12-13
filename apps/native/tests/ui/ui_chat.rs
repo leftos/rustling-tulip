@@ -89,6 +89,7 @@ fn reply(request_id: Option<&str>, entries: Vec<ChatEntry>) -> DaemonMessage {
         hidden: 0,
         screen: screen(),
         request_id: request_id.map(str::to_owned),
+        catching_up: false,
     }
 }
 
@@ -3526,7 +3527,170 @@ fn remote_reply(request_id: &str) -> DaemonMessage {
         hidden: 0,
         screen: screen(),
         request_id: Some(request_id.to_owned()),
+        catching_up: false,
     }
+}
+
+/// `b1`'s chat as the saved host sends it: `entries`, answering
+/// `request_id` when one is given.
+fn remote_chat(request_id: Option<&str>, entries: Vec<ChatEntry>) -> DaemonMessage {
+    DaemonMessage::Chat {
+        session_id: "b1".to_owned(),
+        entries,
+        hidden: 0,
+        screen: screen(),
+        request_id: request_id.map(str::to_owned),
+        catching_up: false,
+    }
+}
+
+/// `msg`, a `Chat`, sent while the daemon's mirror is still reading the
+/// transcript.
+fn catching_up(mut msg: DaemonMessage) -> DaemonMessage {
+    if let DaemonMessage::Chat { catching_up, .. } = &mut msg {
+        *catching_up = true;
+    }
+    msg
+}
+
+#[gpui::test]
+fn a_reconnect_keeps_the_chat_rows_until_the_reload_catches_up(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = opened(cx, &dir);
+    h.send(reply(Some(&id), vec![user("u1")]));
+    h.send_welcome(support::PROTOCOL);
+    h.load(&Fixture::single(session("s1").build()));
+    let load = load_request(&h.sent()).expect("the new connection asks for the chat");
+    assert_eq!(
+        row_ids(&mut h),
+        ["u1"],
+        "the rows stay through the reconnect"
+    );
+    h.send(catching_up(reply(Some(&load), Vec::new())));
+    assert_eq!(
+        row_ids(&mut h),
+        ["u1"],
+        "a reply still catching up leaves them"
+    );
+    h.send(reply(None, vec![user("u2")]));
+    assert_eq!(
+        row_ids(&mut h),
+        ["u2"],
+        "the whole chat that follows replaces them"
+    );
+}
+
+/// The request ids of the last `LoadChat` and `LoadSummary` for `b1` sent
+/// to the saved host since the last drain.
+fn remote_loads(h: &mut Harness<'_>) -> (Option<String>, Option<String>) {
+    let sent = h.host(&support::saved_remote()).sent();
+    let chat = sent.iter().rev().find_map(|msg| match msg {
+        ClientMessage::LoadChat {
+            session_id,
+            request_id,
+        } if session_id == "b1" => request_id.clone(),
+        _ => None,
+    });
+    let summary = sent.iter().rev().find_map(|msg| match msg {
+        ClientMessage::LoadSummary {
+            session_id,
+            request_id,
+        } if session_id == "b1" => request_id.clone(),
+        _ => None,
+    });
+    (chat, summary)
+}
+
+/// The saved host's refusal of the load that went out under `request_id`.
+fn remote_refusal(request_id: String) -> DaemonMessage {
+    DaemonMessage::Error {
+        message: "session `b1` not found".to_owned(),
+        request_id: Some(request_id),
+        code: Some("not_found".to_owned()),
+    }
+}
+
+#[gpui::test]
+fn a_refused_reload_of_a_stale_chat_shows_no_error_toast(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h =
+        support::remote_in_pane(cx, &dir, &serde_json::json!({}), &[], session("b1").build());
+    h.click_on("pane-view-summary-p2");
+    let chat = remote_loads(&mut h)
+        .0
+        .expect("the summary pane asks its host for the chat");
+    h.host(&support::saved_remote()).send(remote_reply(&chat));
+    h.host(&support::saved_remote()).connect();
+    support::remote_lists(&mut h, &["b1"]);
+    let (chat, summary) = remote_loads(&mut h);
+    let chat = chat.expect("the new connection asks for the chat again");
+    let summary = summary.expect("and for the summary");
+    for request_id in [summary, chat] {
+        h.host(&support::saved_remote())
+            .send(remote_refusal(request_id));
+    }
+    assert!(
+        h.root(|root, _| root.toasts().is_empty()),
+        "the pane's note is the only word of the refusals"
+    );
+}
+
+#[gpui::test]
+fn a_refused_reload_keeps_the_composer_text_as_a_draft(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h =
+        support::remote_in_pane(cx, &dir, &serde_json::json!({}), &[], session("b1").build());
+    h.click_on("pane-view-chat-p2");
+    let id = remote_load_request(&mut h).expect("the pane asks its host for the chat");
+    h.host(&support::saved_remote()).send(remote_reply(&id));
+    h.click_on("chat-composer");
+    type_text(&mut h, "keep me");
+    h.host(&support::saved_remote()).connect();
+    support::remote_lists(&mut h, &["b1"]);
+    let again = remote_load_request(&mut h).expect("the host's new connection asks again");
+    h.host(&support::saved_remote()).send(remote_refusal(again));
+    h.click_on("pane-view-chat-p2");
+    let third = remote_load_request(&mut h).expect("a later toggle asks for the chat again");
+    h.host(&support::saved_remote()).send(remote_reply(&third));
+    assert_eq!(
+        h.root(|root, cx| root.chat_composer_text("b1", cx))
+            .as_deref(),
+        Some("keep me")
+    );
+}
+
+#[gpui::test]
+fn a_remote_reconnect_keeps_the_chat_rows_until_the_reload_catches_up(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h =
+        support::remote_in_pane(cx, &dir, &serde_json::json!({}), &[], session("b1").build());
+    h.click_on("pane-view-chat-p2");
+    let id = remote_load_request(&mut h).expect("the pane asks its host for the chat");
+    h.host(&support::saved_remote())
+        .send(remote_chat(Some(&id), vec![user("u1")]));
+    h.host(&support::saved_remote()).connect();
+    support::remote_lists(&mut h, &["b1"]);
+    let again = remote_load_request(&mut h).expect("the host's new connection asks again");
+    let rows = |h: &mut Harness<'_>| h.root(|root, _| root.chat_rows("b1"));
+    assert_eq!(
+        rows(&mut h),
+        vec![user("u1")],
+        "the rows stay through the reconnect"
+    );
+    h.host(&support::saved_remote())
+        .send(catching_up(remote_reply(&again)));
+    assert_eq!(
+        rows(&mut h),
+        vec![user("u1")],
+        "a reply still catching up leaves them"
+    );
+    h.host(&support::saved_remote())
+        .send(remote_chat(None, vec![user("u2")]));
+    assert_eq!(
+        rows(&mut h),
+        vec![user("u2")],
+        "the whole chat that follows replaces them"
+    );
 }
 
 #[gpui::test]
@@ -5556,7 +5720,7 @@ fn a_reconnect_keeps_an_open_tail_when_the_reload_reply_is_empty(cx: &mut TestAp
     h.send_welcome(support::PROTOCOL);
     h.load(&Fixture::single(session("s1").build()));
     let load = load_request(&h.sent()).expect("the new connection asks for the chat");
-    h.send(reply(Some(&load), Vec::new()));
+    h.send(catching_up(reply(Some(&load), Vec::new())));
     assert_eq!(untails(&h.sent()), 0, "the follow just asked for stays");
     assert!(tail_lines(&mut h).is_some(), "the box stays open");
     h.send(reply(None, vec![user("u1"), tailing_tool("t1")]));
@@ -5990,7 +6154,7 @@ fn show_all_works_again_after_a_reconnect_while_loading(cx: &mut TestAppContext)
         vec![user("u1"), tool("t1", Some(CUT_RESULT))],
     ));
     h.sent();
-    h.click_on("chat-tool-done-p1-t1");
+    // The card the user opened stays open across the reconnect.
     assert!(
         painted(&mut h, SHOW_ALL),
         "the card offers the rest once more"

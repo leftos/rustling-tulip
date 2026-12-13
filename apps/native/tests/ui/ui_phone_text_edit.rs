@@ -95,6 +95,7 @@ fn chat_page<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
             prompt: None,
         },
         request_id: request,
+        catching_up: false,
     });
     h
 }
@@ -443,6 +444,7 @@ fn desktop_chat<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
             prompt: None,
         },
         request_id: Some(request),
+        catching_up: false,
     });
     h.sent();
     h

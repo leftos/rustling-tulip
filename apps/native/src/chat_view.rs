@@ -162,6 +162,9 @@ pub(crate) struct SessionChat {
     log: ChatLog,
     stack: PromptStack,
     request: Option<String>,
+    /// Whether the rows are a dropped connection's, kept on screen until
+    /// the reload's whole chat replaces them.
+    stale: bool,
     /// By answer id, its parsed document and what it was parsed at.
     docs: AnswerDocs,
     /// The Linear context its answers link issue identifiers against, as its
@@ -257,6 +260,15 @@ pub(crate) struct Composer {
 }
 
 impl Composer {
+    /// The connection its file search and catalog request went to was
+    /// replaced: both are forgotten, with the rows they gave.
+    fn forget_requests(&mut self) {
+        self.file_timer = None;
+        self.files = FileSearch::default();
+        self.commands = CommandCatalog::default();
+        self.completion.set_items(Vec::new());
+    }
+
     /// Tells the input whether the popup is open, so its keys go to it; the
     /// phone's tap-only strip never takes its keys.
     fn sync_completion(&self, cx: &mut App) {
@@ -335,9 +347,29 @@ impl SessionChat {
         &self.log
     }
 
-    /// Whether the reply to this chat's load is still awaited.
+    /// Whether the reply to this chat's load is still awaited with no rows
+    /// to show: a stale chat shows its old rows while it reloads.
     pub(crate) fn is_loading(&self) -> bool {
-        self.request.is_some()
+        self.request.is_some() && !self.stale
+    }
+
+    /// The host's connection was replaced: the chat keeps its rows and its
+    /// composer until the reload replaces them, and forgets every request
+    /// and mark the old connection held, so no dead send holds Send back.
+    fn mark_stale(&mut self) {
+        self.stale = true;
+        self.request = None;
+        self.sends = SendTracker::default();
+        self.cards = CardState::default();
+        self.boxes = CardBoxes::default();
+        self.card_box = None;
+        self.pull = DraftPull::default();
+        self.clear = DraftClear::default();
+        self.clear_armed = false;
+        self.interrupt_sent = false;
+        if let Some(composer) = self.composer.as_mut() {
+            composer.forget_requests();
+        }
     }
 
     /// The work running beside the chat.
@@ -486,44 +518,14 @@ impl SessionChat {
         self.handle_drag = None;
     }
 
-    /// Applies one chat message: a `Chat` that answers this chat's load or
-    /// that the daemon sent unasked (a reset that keeps open cards open), an
+    /// Applies one chat message: a `Chat` ([`Self::apply_chat`]), an
     /// append, a screen change, the running work, or the session's model. A
-    /// reply to an older load changes nothing. Returns whether it applied.
+    /// stale chat drops appends until its whole chat comes. Returns whether
+    /// it applied.
     fn apply(&mut self, msg: DaemonMessage, now: Instant) -> bool {
         match msg {
-            DaemonMessage::Chat {
-                entries,
-                hidden,
-                screen,
-                request_id,
-                ..
-            } => {
-                let reset = match request_id {
-                    Some(id) if self.request.as_deref() == Some(id.as_str()) => {
-                        self.request = None;
-                        self.log.load(entries, hidden);
-                        false
-                    }
-                    Some(_) => return false,
-                    None => {
-                        self.log.reset(entries, hidden);
-                        // The chat started over: its agent's commands may
-                        // have changed, so the next `/` asks again.
-                        if let Some(composer) = self.composer.as_mut() {
-                            composer.commands.forget();
-                        }
-                        true
-                    }
-                };
-                self.take_screen(&screen, now);
-                if reset {
-                    // After the screen, whose dropped prompt would
-                    // otherwise read as answered elsewhere again.
-                    self.cards.on_new_entry();
-                }
-                self.refresh_docs();
-            }
+            msg @ DaemonMessage::Chat { .. } => return self.apply_chat(msg, now),
+            DaemonMessage::ChatAppend { .. } if self.stale => return false,
             DaemonMessage::ChatAppend {
                 entries, removed, ..
             } => {
@@ -558,6 +560,61 @@ impl SessionChat {
                 self.switch_command = switch_command;
             }
             _ => return false,
+        }
+        true
+    }
+
+    /// Applies a `Chat` that answers this chat's load or that the daemon
+    /// sent unasked (a reset that keeps open cards open). A stale chat keeps
+    /// its rows through a reply sent while the daemon still reads the
+    /// transcript, and takes the next whole chat as a reset. A reply to an
+    /// older load changes nothing. Returns whether it applied.
+    fn apply_chat(&mut self, msg: DaemonMessage, now: Instant) -> bool {
+        let DaemonMessage::Chat {
+            entries,
+            hidden,
+            screen,
+            request_id,
+            catching_up,
+            ..
+        } = msg
+        else {
+            return false;
+        };
+        let reset = match request_id {
+            Some(id) if self.request.as_deref() == Some(id.as_str()) => {
+                self.request = None;
+                if !self.stale {
+                    self.log.load(entries, hidden);
+                    false
+                } else if catching_up {
+                    false
+                } else {
+                    self.replace_rows(entries, hidden)
+                }
+            }
+            Some(_) => return false,
+            None => self.replace_rows(entries, hidden),
+        };
+        self.take_screen(&screen, now);
+        if reset {
+            // After the screen, whose dropped prompt would otherwise read
+            // as answered elsewhere again.
+            self.cards.on_new_entry();
+        }
+        self.refresh_docs();
+        true
+    }
+
+    /// Replaces every row with a whole chat as a reset does, the cards the
+    /// user opened kept open, and ends the chat's staleness. The chat
+    /// started over: its agent's commands may have changed, so the next `/`
+    /// asks again. Returns true, the reset it was.
+    fn replace_rows(&mut self, entries: Vec<ChatEntry>, hidden: u32) -> bool {
+        self.log.reset(entries, hidden);
+        self.stale = false;
+        if let Some(composer) = self.composer.as_mut() {
+            composer.commands.forget();
         }
         true
     }
@@ -1145,9 +1202,11 @@ impl ChatPanes {
     }
 
     /// `host`'s new connection has loaded no chat: every chat pane of that
-    /// host asks again once its pane is bound to its session, its composer
-    /// text kept as the draft, and so does each of its open Tail boxes once
-    /// its chat loads again.
+    /// host asks again once its pane is bound to its session, and so does
+    /// each of its open Tail boxes once its chat loads again. A loaded chat
+    /// stays, stale, its rows and composer kept until the reload replaces
+    /// them; one still awaiting its first reply is forgotten, its draft
+    /// kept.
     pub(crate) fn reset_connection(&mut self, host: &HostKey, cx: &App) {
         self.tails.reset_host(host);
         self.full_results.forget_pending_on(host);
@@ -1165,15 +1224,34 @@ impl ChatPanes {
             .map(|(session_id, _)| session_id.clone())
             .collect();
         for session_id in gone {
+            self.forget_summary_load(&session_id);
+            if self.keep_stale(&session_id) {
+                continue;
+            }
             self.stash_draft(&session_id, cx);
             self.forget_chat_load(&session_id);
-            self.forget_summary_load(&session_id);
             self.hosts.remove(&session_id);
         }
         self.refused_loads.clear();
         if self.sessions.is_empty() {
             self.work_strip_timer = None;
         }
+    }
+
+    /// Marks session `session_id`'s chat stale for a new connection, its
+    /// load forgotten, when it has rows to keep: loaded, or stale already.
+    /// Returns whether it was kept.
+    fn keep_stale(&mut self, session_id: &str) -> bool {
+        let Some(chat) = self
+            .sessions
+            .get_mut(session_id)
+            .filter(|chat| chat.stale || chat.request.is_none())
+        else {
+            return false;
+        };
+        chat.mark_stale();
+        self.loads.forget(session_id);
+        true
     }
 
     /// The host whose connection session `session_id`'s chat requests take.
@@ -1195,20 +1273,25 @@ impl ChatPanes {
     /// The daemon refused session `session_id`'s chat load (`chat_refused`)
     /// or its summary load: that load is forgotten with nothing to unload,
     /// and so is the session's other load while its reply is still awaited,
-    /// its request id kept so its own refusal is taken without a word.
-    fn forget_refused_load(&mut self, session_id: &str, chat_refused: bool) {
+    /// its request id kept so its own refusal is taken without a word. A
+    /// forgotten chat's composer text is kept as its draft.
+    fn forget_refused_load(&mut self, session_id: &str, chat_refused: bool, cx: &App) {
         let other_pending = if chat_refused {
             self.summaries
                 .get(session_id)
                 .is_some_and(SummaryLog::is_loading)
         } else {
+            // A stale chat's reload is pending though its rows show.
             self.sessions
                 .get(session_id)
-                .is_some_and(SessionChat::is_loading)
+                .is_some_and(|chat| chat.request.is_some())
         };
-        let chat = (chat_refused || other_pending)
-            .then(|| self.forget_chat_load(session_id))
-            .flatten();
+        let chat = if chat_refused || other_pending {
+            self.stash_draft(session_id, cx);
+            self.forget_chat_load(session_id)
+        } else {
+            None
+        };
         let summary = (!chat_refused || other_pending)
             .then(|| self.forget_summary_load(session_id))
             .flatten();
@@ -1754,6 +1837,72 @@ impl RootView {
         }
     }
 
+    /// Sends `LoadChat` for session `session_id` under a fresh request id: a
+    /// stale chat takes the new id and keeps its rows until the reply, any
+    /// other starts empty.
+    fn start_chat_load(&mut self, session_id: String) {
+        let request_id = new_request_id();
+        let host = self.chat.host_of(&session_id);
+        let issues = self.issue_context_of(&host);
+        if let Some(chat) = self
+            .chat
+            .sessions
+            .get_mut(&session_id)
+            .filter(|chat| chat.stale)
+        {
+            chat.request = Some(request_id.clone());
+            chat.set_issue_context(issues);
+        } else {
+            let mut chat = SessionChat {
+                request: Some(request_id.clone()),
+                ..SessionChat::default()
+            };
+            chat.set_issue_context(issues);
+            self.chat.sessions.insert(session_id.clone(), chat);
+        }
+        self.send_to(
+            &host,
+            ClientMessage::LoadChat {
+                session_id,
+                request_id: Some(request_id),
+            },
+        );
+    }
+
+    /// Drops each stale chat whose session no pane wants (`wanted`) after a
+    /// reconnect, nor waits to be bound to again: its composer text kept as
+    /// the draft and its Tail boxes closed. Its load went with the old
+    /// connection, so nothing unloads.
+    fn sweep_stale_chats(&mut self, wanted: &BTreeSet<String>, cx: &App) {
+        let waiting: BTreeSet<&str> = self
+            .panes
+            .iter()
+            .filter_map(|(pane_id, slot)| {
+                let session_id = slot.unbound_from()?;
+                self.view_shown(pane_id, Some(session_id))
+                    .hides_terminal()
+                    .then_some(session_id)
+            })
+            .collect();
+        let swept: Vec<String> = self
+            .chat
+            .sessions
+            .iter()
+            .filter(|(session_id, chat)| {
+                chat.stale
+                    && !wanted.contains(*session_id)
+                    && !waiting.contains(session_id.as_str())
+            })
+            .map(|(session_id, _)| session_id.clone())
+            .collect();
+        for session_id in swept {
+            self.chat.stash_draft(&session_id, cx);
+            self.chat.sessions.remove(&session_id);
+            let untails = self.chat.tails.close_session(&session_id);
+            self.send_untails(untails);
+        }
+    }
+
     /// Brings the loaded chats and summaries in line with the panes:
     /// `LoadChat` for a session the first chat or summary pane (in any
     /// window) now shows, `LoadSummary` for one the first summary pane now
@@ -1791,6 +1940,7 @@ impl RootView {
                 .map(|(_, session_id, view, _)| (session_id.as_str(), *view)),
         );
         self.sync_summary_loads(wanted.summary);
+        self.sweep_stale_chats(&wanted.chat, cx);
         let changes = self.chat.loads.diff(wanted.chat);
         for session_id in changes.unload {
             self.chat.stash_draft(&session_id, cx);
@@ -1801,22 +1951,7 @@ impl RootView {
             self.send_to(&host, ClientMessage::UnloadChat { session_id });
         }
         for session_id in changes.load {
-            let request_id = new_request_id();
-            let host = self.chat.host_of(&session_id);
-            let issues = self.issue_context_of(&host);
-            let mut chat = SessionChat {
-                request: Some(request_id.clone()),
-                ..SessionChat::default()
-            };
-            chat.set_issue_context(issues);
-            self.chat.sessions.insert(session_id.clone(), chat);
-            self.send_to(
-                &host,
-                ClientMessage::LoadChat {
-                    session_id,
-                    request_id: Some(request_id),
-                },
-            );
+            self.start_chat_load(session_id);
         }
         self.sync_follow_tabs();
         let listed = self.follow_tab_sessions_ready();
@@ -2599,20 +2734,26 @@ impl RootView {
             _ => return,
         };
         let work = matches!(msg, DaemonMessage::ChatWork { .. });
-        // Only an unasked reset says a card left: the reply to a load, after
-        // a reconnect, may be empty while the transcript is read again.
-        let full = matches!(
+        // Only a whole chat says a card left: an unasked reset, or the
+        // reload that replaces a stale chat's rows. A reply sent while the
+        // transcript is read again may be empty.
+        let unasked = matches!(
             msg,
             DaemonMessage::Chat {
                 request_id: None,
                 ..
             }
         );
+        let stale = |chats: &HashMap<String, SessionChat>| {
+            chats.get(&session_id).is_some_and(|chat| chat.stale)
+        };
+        let was_stale = stale(&self.chat.sessions);
         let applied = self
             .chat
             .sessions
             .get_mut(&session_id)
             .is_some_and(|chat| chat.apply(msg, now));
+        let full = unasked || (was_stale && !stale(&self.chat.sessions));
         if applied {
             if work {
                 self.arm_work_strip_repaint(cx);
@@ -2714,7 +2855,7 @@ impl RootView {
             format!("{LOAD_FAILED_NOTE}{message}")
         };
         self.chat
-            .forget_refused_load(&session_id, chat_refused.is_some());
+            .forget_refused_load(&session_id, chat_refused.is_some(), cx);
         self.chat.refuse_phone(&session_id, &note);
         let panes: Vec<String> = self
             .panes
@@ -2772,7 +2913,7 @@ impl RootView {
             .chat
             .sessions
             .get(session_id)
-            .is_some_and(|chat| chat.request.is_none() && chat.composer.is_none());
+            .is_some_and(|chat| !chat.is_loading() && chat.composer.is_none());
         if !wanted {
             return;
         }
@@ -3199,7 +3340,7 @@ impl RootView {
         let Some(chat) = self.chat.sessions.get_mut(session_id) else {
             return;
         };
-        if chat.request.is_some() {
+        if chat.is_loading() {
             return;
         }
         let prompt = chat.stack.current();
@@ -3675,6 +3816,9 @@ impl RootView {
         let open = self
             .conn_of(&self.chat.host_of(session_id))
             .is_some_and(crate::connection::Connection::is_open);
+        if open && chat.stale {
+            return Some(ComposerNote::Reconnecting);
+        }
         chat::composer_note(
             open,
             chat.composer_state.as_ref(),
@@ -3844,7 +3988,7 @@ impl RootView {
     /// is not loaded (still loading or gone).
     pub(crate) fn loaded_chat_host(&self, session_id: &str) -> Option<HostKey> {
         let chat = self.chat.sessions.get(session_id)?;
-        if chat.request.is_some() {
+        if chat.is_loading() {
             return None;
         }
         self.chat.hosts.get(session_id).cloned()
@@ -4254,7 +4398,7 @@ impl RootView {
             ..self.row_look(pane_id, session_id, cx)
         };
         let (main, strip) = self.rows_and_strip(&look, cx);
-        let loaded = chat.filter(|chat| chat.request.is_none());
+        let loaded = chat.filter(|chat| !chat.is_loading());
         let cards = loaded.and_then(|chat| self.card_area(session_id, chat, cx));
         let composer = loaded.and_then(|chat| self.composer_row(session_id, chat, cx));
         let keys_for = session_id.to_owned();
@@ -4310,7 +4454,7 @@ impl RootView {
         let main = if let Some(chat) = rows {
             chat_column(look, chat.rows(), self.chat.scrolls.get(look.pane_id), cx)
         } else {
-            let loading = chat.is_none_or(|chat| chat.request.is_some());
+            let loading = chat.is_none_or(SessionChat::is_loading);
             let note = if loading { LOADING_NOTE } else { EMPTY_NOTE };
             chat_note(look.text_offset, note, &look.theme).into_any_element()
         };
@@ -4501,7 +4645,7 @@ impl RootView {
             .chat
             .sessions
             .get(session_id)
-            .filter(|chat| chat.request.is_none())?;
+            .filter(|chat| !chat.is_loading())?;
         self.card_area_on(session_id, chat, LinkRoute::Phone, cx)
     }
 
@@ -4511,7 +4655,7 @@ impl RootView {
         self.chat
             .sessions
             .get(session_id)
-            .filter(|chat| chat.request.is_none())?
+            .filter(|chat| !chat.is_loading())?
             .stack
             .current()
             .map(|prompt| prompt.id.as_str())
