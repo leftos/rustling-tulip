@@ -91,7 +91,7 @@ It is alpha software.
 - Connections and Settings show the release each host runs and mark an older one Behind. Update it from Connections, over Tailscale or SSH, and a notice follows it until it is back; a release that ends sessions or breaks the connection is named before you confirm.
 - Unbind every session of one host from Connections, the jump palette or its header: they keep running there. Rebind them into new tabs by grid, side by side, stacked, or following that host's own layout, or bind only the sessions that have no pane yet and leave your tabs as they are.
 - The status bar shows CPU and RAM for This PC and any hosts you pick by right-clicking its pills, and a busy machine turns amber.
-- From This PC's row in Connections, tell every connected client to update: each counts down 10 seconds with Cancel, and phones reload. When another device updates this PC, the app counts down the same way and reopens after the update.
+- From This PC's row in Connections, or from a device paired over the tailnet, tell every connected client to update: each counts down 10 seconds, naming the device that asked, with Cancel, and phones reload. When another device updates this PC, the app counts down the same way and reopens after the update.
 
 ![This PC's group in the sidebar with its + Repo and + Shell, a remote session's pane marked with its host "box" beside a local one, and the footer counting 2/3 hosts online](docs/images/multi-host.png)
 
