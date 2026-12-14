@@ -1,7 +1,7 @@
 //! The push trigger: which session changes raise a push (Needs you,
-//! Finished), the declarative payload each one carries, and the delivery
-//! round that encrypts and posts it to every subscribed device and acts on
-//! the push services' answers (`docs/plans/mobile-app.md`, "Push").
+//! Finished), the notice each one carries, and the delivery round that
+//! encrypts and posts it to every subscribed device through the push relay
+//! and acts on the relay's answers (`docs/plans/mobile-app.md`, "Push").
 //!
 //! A round takes `Hub::devices` then `Hub::push` to collect its targets and
 //! releases `devices` as soon as it holds `push`, so the push state's file
@@ -10,7 +10,6 @@
 //! push service dropped.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -40,9 +39,6 @@ const PRODUCT_NAME: &str = "Rustling Tulip";
 
 /// The most characters of a session's name a push carries.
 const LABEL_MOST: usize = 200;
-
-/// The declarative Web Push magic number (`"web_push": 8030`).
-const DECLARATIVE_WEB_PUSH: u16 = 8030;
 
 /// How long a Finished push waits for its session to stay finished on a
 /// device whose subscription sets no grace of its own: the default of the
@@ -440,53 +436,6 @@ pub(crate) fn label(snapshot: &SessionSnapshot) -> String {
     cut
 }
 
-/// The phone app's origin, `https://{name}:{port}` (no port at 443), while
-/// the tailnet listener is serving; `None` otherwise, when the phone could
-/// not open a push's link.
-pub(crate) fn origin(state: &RemoteState) -> Option<String> {
-    match state {
-        RemoteState::Serving {
-            name, port: 443, ..
-        } => Some(format!("https://{name}")),
-        RemoteState::Serving { name, port, .. } => Some(format!("https://{name}:{port}")),
-        _ => None,
-    }
-}
-
-/// `text` as one URL path segment: every byte but the unreserved ones
-/// percent-encoded.
-fn path_segment(text: &str) -> String {
-    let mut encoded = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
-/// The declarative Web Push message: the title, the session's label, the
-/// session's page on the phone app and the Needs you count as a string.
-pub(crate) fn payload(
-    kind: PushKind,
-    label: &str,
-    origin: &str,
-    session_id: &str,
-    count: u32,
-) -> serde_json::Value {
-    serde_json::json!({
-        "web_push": DECLARATIVE_WEB_PUSH,
-        "notification": {
-            "title": kind.title(),
-            "body": label,
-            "navigate": format!("{origin}/s/{}", path_segment(session_id)),
-            "app_badge": count.to_string(),
-        },
-    })
-}
-
 /// The tailnet name the listener serves under, without the port: the
 /// `host` of a relay push. `None` while the listener is not serving.
 fn host_name(state: &RemoteState) -> Option<&str> {
@@ -496,8 +445,7 @@ fn host_name(state: &RemoteState) -> Option<&str> {
     }
 }
 
-/// The relay push's plaintext for the same alert [`payload`] carries: the
-/// title, the session's label ([`label`]), its id, the tailnet `host` and
+/// The relay push's plaintext for an alert: the title, the session's label ([`label`]), its id, the tailnet `host` and
 /// the Needs you count as the badge; a Needs you notice also carries the
 /// session's `status_since`, when its wait began, and the sessions
 /// `waiting` names as still in Needs you.
@@ -564,72 +512,42 @@ fn notice_bytes(notice: &PushNotice) -> Option<Vec<u8>> {
     }
 }
 
-/// Which plaintext a target is sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plaintext {
-    /// The declarative Web Push JSON ([`payload`]).
-    WebPush,
-    /// The relay's [`PushNotice`] JSON ([`notice`]).
-    Notice,
-}
-
-/// A round's plaintexts, built once: the declarative JSON only while the
-/// listener serves the phone app's origin, the notice unless it failed to
-/// serialize.
+/// A round's plaintext, built once: the relay's [`PushNotice`] JSON, unless
+/// it failed to serialize.
 struct Plaintexts {
-    web_push: Option<Vec<u8>>,
     notice: Option<Vec<u8>>,
 }
 
 impl Plaintexts {
-    /// Both plaintexts for `alert`, the declarative one under `origin`.
-    fn of(alert: Alert<'_>, origin: Option<&str>, remote: &RemoteState) -> Self {
-        let session = alert.session;
-        let web_push = origin.map(|origin| {
-            payload(
-                alert.kind,
-                &label(session),
-                origin,
-                &session.id,
-                alert.count,
-            )
-            .to_string()
-            .into_bytes()
-        });
+    /// The [`notice`] for `alert`.
+    fn of(alert: Alert<'_>, remote: &RemoteState) -> Self {
         let notice = notice_bytes(&notice(
             alert.kind,
-            session,
+            alert.session,
             host_name(remote),
             alert.count,
             alert.waiting,
         ));
-        Self { web_push, notice }
+        Self { notice }
     }
 
-    /// A clear round's plaintexts: the relay's [`cleared_notice`] only, so
-    /// no Web Push target is sent anything.
+    /// A clear round's plaintext: the [`cleared_notice`].
     fn cleared(clear: &Clear, remote: &RemoteState) -> Self {
         Self {
-            web_push: None,
             notice: notice_bytes(&cleared_notice(clear, host_name(remote))),
         }
     }
 
-    /// A fallback round's plaintexts: the relay's only, the fixed
-    /// [`FALLBACK_PLAINTEXT`].
+    /// A fallback round's plaintext: the fixed [`FALLBACK_PLAINTEXT`].
     fn fallback() -> Self {
         Self {
-            web_push: None,
             notice: Some(FALLBACK_PLAINTEXT.to_vec()),
         }
     }
 
-    /// The plaintext a target of `kind` is sent, if the round has it.
-    fn get(&self, kind: Plaintext) -> Option<&[u8]> {
-        match kind {
-            Plaintext::WebPush => self.web_push.as_deref(),
-            Plaintext::Notice => self.notice.as_deref(),
-        }
+    /// The plaintext every target is sent, if the round has it.
+    fn get(&self) -> Option<&[u8]> {
+        self.notice.as_deref()
     }
 }
 
@@ -731,33 +649,29 @@ pub(crate) struct Delivery {
 /// locks are released.
 struct Target {
     device_id: String,
-    /// The endpoint or token the subscription is reached at: the key its
-    /// failures and a late "gone" are recorded under.
+    /// The token the subscription is reached at: the key its failures and a
+    /// late "gone" are recorded under.
     address: String,
     url: Url,
-    /// The push service's or the relay's origin: the JWT's audience, and
-    /// what a round's accepted pushes are counted by for the failure rule.
+    /// The relay's origin: the JWT's audience, and what a round's accepted
+    /// pushes are counted by for the failure rule.
     audience: String,
-    /// The key the back-off is kept under: the audience for Web Push, so a
-    /// push service is backed off as one; the audience and the token's
-    /// [`relay::fingerprint`] for a relay target, so one phone's throttling
-    /// pauses no other phone. Never logged.
+    /// The key the back-off is kept under: the audience and the token's
+    /// [`relay::fingerprint`], so one phone's throttling pauses no other
+    /// phone. Never logged.
     backoff_key: String,
-    /// Which of the round's plaintexts it is sent.
-    plaintext: Plaintext,
     subscriber: Subscriber,
     jwt: String,
 }
 
 /// Where a target's push goes and how it is signed, before its keys are
 /// read: one arm of [`Trigger::target`].
-struct Route<'a> {
+struct Route {
     url: Url,
     audience: String,
     backoff_key: String,
-    plaintext: Plaintext,
     /// The JWT's `sub`.
-    subject: &'a str,
+    subject: &'static str,
 }
 
 /// A round's targets, the daemon's VAPID public key, how many targets the
@@ -770,14 +684,11 @@ struct Round {
 }
 
 /// What a round signs its JWTs with: the daemon's key, its public point
-/// (base64url, computed once a round), the phone app's origin as a Web Push
-/// subject (`None` while the listener is not serving, when no Web Push
-/// target is built), the relay's origin (`None` when [`send::check_relay`]
-/// refused it, when no relay target is built), and the time.
+/// (base64url, computed once a round), the relay's origin (`None` when
+/// [`send::check_relay`] refused it, when no target is built), and the time.
 struct Signer<'a> {
     key: &'a VapidKey,
     public_key: &'a str,
-    origin: Option<&'a str>,
     relay: Option<&'a Url>,
     now: DateTime<Utc>,
 }
@@ -800,37 +711,8 @@ fn checked_relay(origin: &Url, policy: PushPolicy) -> Option<Url> {
 /// The p256dh and auth keys of any channel.
 fn channel_keys(channel: &Channel) -> (&str, &str) {
     match channel {
-        Channel::WebPush { p256dh, auth, .. }
-        | Channel::Apns { p256dh, auth, .. }
-        | Channel::Fcm { p256dh, auth, .. } => (p256dh, auth),
+        Channel::Apns { p256dh, auth, .. } | Channel::Fcm { p256dh, auth, .. } => (p256dh, auth),
     }
-}
-
-/// A Web Push subscription's route: its endpoint checked, its push service's
-/// origin as audience and back-off key, the phone app's origin as subject.
-/// `None`, with a debug line, while the listener is not serving.
-fn web_push_route<'a>(
-    signer: &Signer<'a>,
-    device_id: &str,
-    endpoint: &str,
-    policy: PushPolicy,
-) -> anyhow::Result<Option<Route<'a>>> {
-    let Some(origin) = signer.origin else {
-        tracing::debug!(
-            %device_id,
-            "push: the tailnet listener is not serving; the Web Push subscription is skipped"
-        );
-        return Ok(None);
-    };
-    let url = send::check_endpoint(endpoint, policy)?;
-    let audience = url.origin().ascii_serialization();
-    Ok(Some(Route {
-        url,
-        backoff_key: audience.clone(),
-        audience,
-        plaintext: Plaintext::WebPush,
-        subject: origin,
-    }))
 }
 
 /// A relay subscription's route: the relay URL for its token, the relay's
@@ -838,7 +720,7 @@ fn web_push_route<'a>(
 /// subject. `None` when the round's relay origin was refused, and for an
 /// `fcm` subscription until the relay sends FCM (it answers 404 there, which
 /// would delete the subscription).
-fn relay_route(signer: &Signer<'_>, device_id: &str, channel: &Channel) -> Option<Route<'static>> {
+fn relay_route(signer: &Signer<'_>, device_id: &str, channel: &Channel) -> Option<Route> {
     if matches!(channel, Channel::Fcm { .. }) {
         tracing::debug!(
             %device_id,
@@ -854,7 +736,6 @@ fn relay_route(signer: &Signer<'_>, device_id: &str, channel: &Channel) -> Optio
         url,
         audience,
         backoff_key,
-        plaintext: Plaintext::Notice,
         subject: relay::SUBJECT,
     })
 }
@@ -865,19 +746,10 @@ fn relay_backoff_key(audience: &str, channel: &Channel) -> String {
     format!("{audience}#{}", relay::fingerprint(channel.address()))
 }
 
-/// The back-off key a stored subscription's targets have: its endpoint's
-/// origin for Web Push, [`relay_backoff_key`] under `relay_origin` for a
-/// relay channel. `None` for an endpoint that is not a URL.
-fn backoff_key_of(channel: &Channel, relay_origin: &Url) -> Option<String> {
-    match channel {
-        Channel::WebPush { endpoint, .. } => Url::parse(endpoint)
-            .ok()
-            .map(|url| url.origin().ascii_serialization()),
-        Channel::Apns { .. } | Channel::Fcm { .. } => Some(relay_backoff_key(
-            &relay_origin.origin().ascii_serialization(),
-            channel,
-        )),
-    }
+/// The back-off key a stored subscription's targets have:
+/// [`relay_backoff_key`] under `relay_origin`.
+fn backoff_key_of(channel: &Channel, relay_origin: &Url) -> String {
+    relay_backoff_key(&relay_origin.origin().ascii_serialization(), channel)
 }
 
 /// What the store holds, whichever subscriptions a round pushes to: the
@@ -896,7 +768,7 @@ impl Live {
         let mut live = Self::default();
         for (device_id, subscription) in subs {
             let channel = &subscription.channel;
-            live.keys.extend(backoff_key_of(channel, relay_origin));
+            live.keys.insert(backoff_key_of(channel, relay_origin));
             live.addresses
                 .insert((device_id.to_owned(), channel.address().to_owned()));
         }
@@ -1008,8 +880,7 @@ impl Trigger {
     /// Push `alert` to every subscribed device whose switch for its kind is
     /// on, signing at `now`, and act on the answers: a dropped subscription
     /// is deleted, a throttled or failing push service or relay token is
-    /// backed off. While `remote` is not serving, only the relay targets are
-    /// pushed. Returns each answer.
+    /// backed off. Returns each answer.
     pub(crate) async fn deliver(
         &mut self,
         stores: Stores<'_>,
@@ -1017,20 +888,13 @@ impl Trigger {
         alert: Alert<'_>,
         now: DateTime<Utc>,
     ) -> Vec<Delivery> {
-        let origin = origin(remote);
-        if origin.is_none() {
-            tracing::debug!(
-                kind = ?alert.kind,
-                "push: the tailnet listener is not serving; only relay pushes are sent"
-            );
-        }
         let pick = Pick::Alert {
             kind: alert.kind,
             at_desk: alert.at_desk,
             only_held: alert.only_held,
             devices: alert.devices,
         };
-        let Some(mut round) = self.collect(stores, pick, origin.as_deref(), now) else {
+        let Some(mut round) = self.collect(stores, pick, now) else {
             return Vec::new();
         };
         if alert.kind == PushKind::NeedsYou && round.held > 0 {
@@ -1038,7 +902,7 @@ impl Trigger {
         }
         let live = std::mem::take(&mut round.live);
         self.failures.retain(|key, _| live.addresses.contains(key));
-        let plaintexts = Plaintexts::of(alert, origin.as_deref(), remote);
+        let plaintexts = Plaintexts::of(alert, remote);
         let answers = self
             .send_all(
                 round,
@@ -1056,8 +920,7 @@ impl Trigger {
     /// [`cleared_notice`] under the session's topic, with a `TTL` of 0, so
     /// it is never stored for a phone that is offline. When the wait's push
     /// was still held at the desk, the subscriptions that hold at the desk
-    /// never got it and are left out. Web Push subscriptions get nothing, and
-    /// a backed-off token is skipped. A gone answer deletes the subscription;
+    /// never got it and are left out. A backed-off token is skipped. A gone answer deletes the subscription;
     /// no answer starts or extends a back-off or counts as a failure.
     pub(crate) async fn deliver_clear(
         &mut self,
@@ -1069,7 +932,7 @@ impl Trigger {
         let pick = Pick::Clear {
             skip_held: clear.held_at_desk,
         };
-        let Some(mut round) = self.collect(stores, pick, None, now) else {
+        let Some(mut round) = self.collect(stores, pick, now) else {
             return Vec::new();
         };
         tracing::debug!(
@@ -1095,8 +958,7 @@ impl Trigger {
     /// Push every stored relay subscription one push its phone cannot open,
     /// signing at `now`: [`FALLBACK_PLAINTEXT`] sealed to a throwaway key
     /// under [`FALLBACK_TOPIC`], whatever the switches and the desk say, so
-    /// the relay's fallback alert shows. Web Push subscriptions get nothing.
-    /// The answers are acted on as [`Trigger::deliver`] acts on them.
+    /// the relay's fallback alert shows. The answers are acted on as [`Trigger::deliver`] acts on them.
     pub(crate) async fn deliver_fallback(
         &mut self,
         stores: Stores<'_>,
@@ -1112,7 +974,7 @@ impl Trigger {
                 return FallbackOutcome::default();
             }
         };
-        let Some(mut round) = self.collect(stores, Pick::Fallback, None, now) else {
+        let Some(mut round) = self.collect(stores, Pick::Fallback, now) else {
             return FallbackOutcome::default();
         };
         let live = std::mem::take(&mut round.live);
@@ -1156,13 +1018,7 @@ impl Trigger {
     /// holds at the desk is left out while the owner is at it, and counted in
     /// [`Round::held`], so its session can be delivered when the owner
     /// leaves. `None` when the push state does not load.
-    fn collect(
-        &mut self,
-        stores: Stores<'_>,
-        pick: Pick<'_>,
-        origin: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Option<Round> {
+    fn collect(&mut self, stores: Stores<'_>, pick: Pick<'_>, now: DateTime<Utc>) -> Option<Round> {
         // A push request stores a subscription under `push` alone and
         // undoes it if the device was revoked meanwhile; until it does, the
         // subscription of a device that is not an unrevoked record is skipped.
@@ -1184,7 +1040,6 @@ impl Trigger {
         let signer = Signer {
             key: &loaded.key,
             public_key: &public_key,
-            origin,
             relay: relay.as_ref(),
             now,
         };
@@ -1201,7 +1056,7 @@ impl Trigger {
             if !pick.takes(device_id, subscription, &mut held) {
                 continue;
             }
-            match self.target(&signer, device_id, subscription, policy) {
+            match self.target(&signer, device_id, subscription) {
                 Ok(Some(target)) => targets.push(target),
                 Ok(None) => {}
                 Err(err) => tracing::warn!(
@@ -1238,25 +1093,17 @@ impl Trigger {
             .collect()
     }
 
-    /// One subscription as a target: a Web Push endpoint checked or a relay
-    /// URL built for its token, its keys read and the JWT for the audience.
-    /// A Web Push subscription while the listener is not serving, and a relay
-    /// one while the relay origin is refused, are skipped (`Ok(None)`).
+    /// One subscription as a target: the relay URL built for its token, its
+    /// keys read and the JWT for the audience. A subscription is skipped
+    /// (`Ok(None)`) while the relay origin is refused.
     fn target(
         &mut self,
         signer: &Signer<'_>,
         device_id: &str,
         subscription: &Subscription,
-        policy: PushPolicy,
     ) -> anyhow::Result<Option<Target>> {
         let channel = &subscription.channel;
-        let route = match channel {
-            Channel::WebPush { endpoint, .. } => {
-                web_push_route(signer, device_id, endpoint, policy)?
-            }
-            Channel::Apns { .. } | Channel::Fcm { .. } => relay_route(signer, device_id, channel),
-        };
-        let Some(route) = route else {
+        let Some(route) = relay_route(signer, device_id, channel) else {
             return Ok(None);
         };
         let (p256dh, auth) = channel_keys(channel);
@@ -1274,7 +1121,6 @@ impl Trigger {
             url: route.url,
             audience: route.audience,
             backoff_key: route.backoff_key,
-            plaintext: route.plaintext,
             subscriber,
             jwt,
         }))
@@ -1327,8 +1173,8 @@ impl Trigger {
     }
 
     /// The targets to post, each with its body: a target whose back-off key
-    /// is backed off is skipped, and so is one whose plaintext the round has
-    /// not got.
+    /// is backed off is skipped, and every target when the round has no
+    /// plaintext.
     fn prepare(&self, targets: Vec<Target>, plaintexts: &Plaintexts) -> Vec<(Target, Vec<u8>)> {
         let mut prepared = Vec::new();
         for target in targets {
@@ -1336,8 +1182,8 @@ impl Trigger {
                 tracing::debug!(device_id = %target.device_id, push_service = %target.audience, "push: the push service is backed off; skipped");
                 continue;
             }
-            let Some(plaintext) = plaintexts.get(target.plaintext) else {
-                tracing::debug!(device_id = %target.device_id, plaintext = ?target.plaintext, "push: no plaintext for the target; skipped");
+            let Some(plaintext) = plaintexts.get() else {
+                tracing::debug!(device_id = %target.device_id, "push: no plaintext for the target; skipped");
                 continue;
             };
             match push_crypto::encrypt(&target.subscriber, plaintext) {
@@ -1858,7 +1704,7 @@ mod tests {
         Alert, BACKOFF_FIRST, BACKOFF_MOST, Backoff, Clear, Delivery, FALLBACK_TOPIC,
         FINISHED_GRACE, FallbackOutcome, FinishedHolds, PushKind, Sources, Step, Stores, Tracker,
         Trigger, WAITING_MOST, Waiting, cleared_notice, deliver_finished, deliver_held, label,
-        lock_push, needs_you_count, notice, origin, payload, run, spawn,
+        lock_push, needs_you_count, notice, run, spawn,
     };
     use crate::devices::DeviceStore;
     use crate::paths::Dirs;
@@ -1870,8 +1716,9 @@ mod tests {
         ApnsEnvironment, Channel, SUBSCRIPTIONS_FILE, Subscription, SubscriptionStore,
     };
     use crate::push::test_fake::{
-        Fake, Server, TESTS, fake_push_service, fake_push_service_by_path, fake_push_service_gated,
-        fake_push_service_hooked, fake_push_service_with, origin_of,
+        Fake, Server, TESTS, fake_push_service, fake_push_service_by_path,
+        fake_push_service_hooked, fake_push_service_in_turn, fake_push_service_with,
+        fake_relay_holding, origin_of,
     };
     use crate::server::test_support::idle_record;
     use crate::session::{SessionEvent, SessionRegistry};
@@ -2052,53 +1899,7 @@ mod tests {
         assert_eq!(label(&only_id), "Rustling Tulip");
     }
 
-    #[test]
-    fn origin_comes_only_from_a_serving_listener() {
-        let serving = |port| RemoteState::Serving {
-            name: "host.tail1234.ts.net".to_owned(),
-            port,
-            cert_expires_at: None,
-            cli_slow: false,
-        };
-        assert_eq!(
-            origin(&serving(8787)).as_deref(),
-            Some("https://host.tail1234.ts.net:8787")
-        );
-        assert_eq!(
-            origin(&serving(443)).as_deref(),
-            Some("https://host.tail1234.ts.net")
-        );
-        assert_eq!(origin(&RemoteState::Unknown), None);
-    }
-
-    #[test]
-    fn payload_is_the_declarative_push() {
-        let built = payload(
-            PushKind::NeedsYou,
-            "fix the parser",
-            "https://host.tail1234.ts.net:8787",
-            "a b/c",
-            3,
-        );
-        assert_eq!(
-            built,
-            serde_json::json!({
-                "web_push": 8030,
-                "notification": {
-                    "title": "Needs you",
-                    "body": "fix the parser",
-                    "navigate": "https://host.tail1234.ts.net:8787/s/a%20b%2Fc",
-                    "app_badge": "3",
-                },
-            })
-        );
-        let finished = payload(PushKind::Finished, "parser", "https://h", "s1", 0);
-        assert_eq!(finished["notification"]["title"], "Finished");
-        assert_eq!(finished["notification"]["navigate"], "https://h/s/s1");
-        assert_eq!(finished["notification"]["app_badge"], "0");
-    }
-
-    // ---- delivery against the fake push service ----
+    // ---- delivery against the fake relay ----
 
     /// A devices store and a push state over a scratch folder, removed on drop.
     struct Setup {
@@ -2156,8 +1957,15 @@ mod tests {
                 .is_some()
         }
 
-        fn subscribe(&self, device_id: &str, endpoint: &str, needs_you: bool, finished: bool) {
-            self.subscribe_holding(device_id, endpoint, needs_you, finished, true);
+        /// Post relay pushes to the fake relay at `url` from now on.
+        fn relay_to(&self, url: &Url) {
+            *lock(&self.push) = PushState::new(Some(self.dir.join("push")), TESTS, origin_of(url));
+        }
+
+        /// Store an `apns` subscription for `token` with the given switches,
+        /// held at the desk.
+        fn subscribe(&self, device_id: &str, token: &str, needs_you: bool, finished: bool) {
+            self.subscribe_holding(device_id, token, needs_you, finished, true);
         }
 
         /// Set `device_id`'s stored Finished grace.
@@ -2181,7 +1989,7 @@ mod tests {
         fn subscribe_holding(
             &self,
             device_id: &str,
-            endpoint: &str,
+            token: &str,
             needs_you: bool,
             finished: bool,
             hold_at_desk: bool,
@@ -2190,7 +1998,7 @@ mod tests {
                 &self.devices,
                 &self.push,
                 device_id,
-                endpoint,
+                token,
                 needs_you,
                 finished,
                 hold_at_desk,
@@ -2344,11 +2152,12 @@ mod tests {
         lock(push).remove_device(device_id);
     }
 
+    /// Store an `apns` subscription for `token` with fresh keys.
     fn put(
         devices: &Mutex<DeviceStore>,
         push: &Mutex<PushState>,
         device_id: &str,
-        endpoint: &str,
+        token: &str,
         needs_you: bool,
         finished: bool,
         hold_at_desk: bool,
@@ -2364,8 +2173,9 @@ mod tests {
             .put(
                 device_id,
                 Subscription {
-                    channel: Channel::WebPush {
-                        endpoint: endpoint.to_owned(),
+                    channel: Channel::Apns {
+                        token: token.to_owned(),
+                        environment: ApnsEnvironment::Production,
                         p256dh,
                         auth,
                     },
@@ -2474,27 +2284,33 @@ mod tests {
         Trigger::new(client().expect("a client"))
     }
 
-    /// A paired device subscribed with both switches on to a fake answering
-    /// `code`.
+    /// The token most tests' devices subscribe with.
+    const PHONE: &str = "a1b2c3d4";
+
+    /// Two devices' tokens, for tests that tell their posts apart.
+    const FIRST: &str = "aa01";
+    const SECOND: &str = "bb02";
+
+    /// A paired device subscribed for [`PHONE`] with both switches on, on a
+    /// fake relay answering `code`.
     async fn one_device(tag: &str, code: u16) -> (Setup, String, Url, Arc<Fake>, Server) {
-        let setup = setup(tag);
-        let device = setup.pair(1);
         let (url, fake, server) = fake_push_service(code, "").await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        let setup = relay_setup(tag, &origin_of(&url));
+        let device = setup.pair(1);
+        setup.subscribe(&device, PHONE, true, true);
         (setup, device, url, fake, server)
     }
 
-    /// Two paired devices, each on its own fake push service: the first held
-    /// at the desk, the second not. Drives one round with `at_desk` and
-    /// returns how many POSTs each fake saw.
+    /// Two paired devices on one fake relay: the first held at the desk, the
+    /// second not. Drives one round with `at_desk` and returns how many POSTs
+    /// each device's token got.
     async fn posts_at_the_desk(tag: &str, at_desk: bool) -> (usize, usize) {
-        let setup = setup(tag);
+        let (url, fake, _server) = fake_push_service(201, "").await;
+        let setup = relay_setup(tag, &origin_of(&url));
         let held = setup.pair(1);
         let sent = setup.pair(2);
-        let (held_url, held_fake, _held_server) = fake_push_service(201, "").await;
-        let (sent_url, sent_fake, _sent_server) = fake_push_service(201, "").await;
-        setup.subscribe_holding(&held, held_url.as_str(), true, true, true);
-        setup.subscribe_holding(&sent, sent_url.as_str(), true, true, false);
+        setup.subscribe_holding(&held, FIRST, true, true, true);
+        setup.subscribe_holding(&sent, SECOND, true, true, false);
 
         let session = session();
         trigger()
@@ -2514,10 +2330,7 @@ mod tests {
             )
             .await;
 
-        (
-            held_fake.seen.lock().expect("unpoisoned").len(),
-            sent_fake.seen.lock().expect("unpoisoned").len(),
-        )
+        (fake.posts_to(FIRST), fake.posts_to(SECOND))
     }
 
     #[tokio::test]
@@ -2557,7 +2370,8 @@ mod tests {
             Box::new(move || sessions.remove(&second))
         };
         let (url, fake, _server) = fake_push_service_hooked(201, hook).await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, true);
         let remote: Arc<dyn Fn() -> RemoteState + Send + Sync> = Arc::new(serving);
 
         deliver_held(&mut trigger, &sessions, setup.stores(), &remote).await;
@@ -2570,7 +2384,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_created_push_carries_the_web_push_headers() {
+    async fn a_created_push_carries_the_push_headers() {
         let (setup, device, _url, fake, _server) = one_device("created", 201).await;
 
         let delivered = round(&mut trigger(), &setup, &serving(), PushKind::NeedsYou).await;
@@ -2607,18 +2421,9 @@ mod tests {
         let quiet = setup.pair(1);
         let loud = setup.pair(2);
         let (url, fake, _server) = fake_push_service(201, "").await;
-        setup.subscribe(
-            &quiet,
-            url.join("quiet").expect("a URL").as_str(),
-            false,
-            true,
-        );
-        setup.subscribe(
-            &loud,
-            url.join("loud").expect("a URL").as_str(),
-            true,
-            false,
-        );
+        setup.relay_to(&url);
+        setup.subscribe(&quiet, FIRST, false, true);
+        setup.subscribe(&loud, SECOND, true, false);
 
         let needs_you = round(&mut trigger(), &setup, &serving(), PushKind::NeedsYou).await;
         assert_eq!(
@@ -2669,10 +2474,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_gone_answer_keeps_an_endpoint_registered_during_the_post() {
+    async fn a_gone_answer_keeps_a_token_registered_during_the_post() {
         let setup = setup("gone-race");
         let device = setup.pair(1);
-        let fresh = "http://127.0.0.1:9/push/fresh";
+        let fresh = "fresh";
         let hook = {
             let devices = Arc::clone(&setup.devices);
             let push = Arc::clone(&setup.push);
@@ -2680,7 +2485,8 @@ mod tests {
             Box::new(move || put(&devices, &push, &device, fresh, true, true, true))
         };
         let (url, fake, _server) = fake_push_service_hooked(410, hook).await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, true);
 
         let delivered = round(&mut trigger(), &setup, &serving(), PushKind::NeedsYou).await;
 
@@ -2690,7 +2496,7 @@ mod tests {
         assert_eq!(
             setup.endpoint_of(&device).as_deref(),
             Some(fresh),
-            "the re-registered endpoint stays"
+            "the re-registered token stays"
         );
     }
 
@@ -2751,7 +2557,8 @@ mod tests {
             Box::new(move || block(&devices, &push, &device))
         };
         let (url, fake, _server) = fake_push_service_hooked(code, hook).await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, true);
         let mut trigger = trigger();
 
         let delivered = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
@@ -2797,8 +2604,9 @@ mod tests {
             })
         };
         let (url, fake, _server) = fake_push_service_hooked(410, hook).await;
-        setup.subscribe(&resting, url.as_str(), false, true);
-        setup.subscribe(&target, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&resting, FIRST, false, true);
+        setup.subscribe(&target, SECOND, true, true);
 
         let delivered = round(&mut trigger(), &setup, &serving(), PushKind::NeedsYou).await;
 
@@ -2833,7 +2641,8 @@ mod tests {
             })
         };
         let (url, fake, _server) = fake_push_service_hooked(201, hook).await;
-        setup.subscribe(&old, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&old, PHONE, true, true);
         let mut trigger = trigger();
 
         let delivered = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
@@ -2852,7 +2661,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_forbidden_push_keeps_the_subscription() {
-        let (setup, device, url, fake, _server) = one_device("forbidden", 403).await;
+        let (setup, device, _url, fake, _server) = one_device("forbidden", 403).await;
 
         let delivered = round(&mut trigger(), &setup, &serving(), PushKind::NeedsYou).await;
 
@@ -2863,14 +2672,14 @@ mod tests {
         assert_eq!(fake.posts(), 1);
         assert_eq!(
             setup.endpoint_of(&device).as_deref(),
-            Some(url.as_str()),
+            Some(PHONE),
             "a 403 is the sender's fault"
         );
     }
 
     #[tokio::test]
-    async fn too_many_requests_backs_the_host_off() {
-        let (setup, device, url, fake, _server) = one_device("throttled", 429).await;
+    async fn too_many_requests_backs_the_token_off() {
+        let (setup, device, _url, fake, _server) = one_device("throttled", 429).await;
         let mut trigger = trigger();
 
         let first = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
@@ -2886,31 +2695,27 @@ mod tests {
         );
         let second = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
 
-        assert_eq!(second, Vec::new(), "the host is backed off");
+        assert_eq!(second, Vec::new(), "the token is backed off");
         assert_eq!(fake.posts(), 1, "no second POST inside the back-off");
-        assert_eq!(setup.endpoint_of(&device).as_deref(), Some(url.as_str()));
+        assert_eq!(setup.endpoint_of(&device).as_deref(), Some(PHONE));
     }
 
     #[tokio::test]
-    async fn a_slow_push_service_holds_no_other_device() {
-        let setup = setup("slow-service");
+    async fn a_slow_answer_holds_no_other_device() {
+        let setup = setup("slow-answer");
         let first = setup.pair(1);
         let second = setup.pair(2);
         // A round posts in device-id order and the ids are random, so the
-        // gated service goes on whichever device sorts first.
+        // held token goes on whichever device sorts first.
         let (gated_device, other_device) = if first < second {
             (first, second)
         } else {
             (second, first)
         };
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let (gated_url, gated_fake, _gated_server) =
-            fake_push_service_gated(201, Arc::clone(&gate)).await;
-        let released = Arc::clone(&gate);
-        let (url, fake, _server) =
-            fake_push_service_hooked(201, Box::new(move || released.notify_one())).await;
-        setup.subscribe(&gated_device, gated_url.as_str(), true, true);
-        setup.subscribe(&other_device, url.as_str(), true, true);
+        let (url, fake, _server) = fake_relay_holding(201, FIRST).await;
+        setup.relay_to(&url);
+        setup.subscribe(&gated_device, FIRST, true, true);
+        setup.subscribe(&other_device, SECOND, true, true);
 
         let delivered = round(&mut trigger(), &setup, &serving(), PushKind::NeedsYou).await;
 
@@ -2929,21 +2734,32 @@ mod tests {
             [gated_device.as_str(), other_device.as_str()],
             "the answers come back in target order, though the first one answered last"
         );
-        assert_eq!(gated_fake.posts(), 1, "the gated service was posted to");
-        assert_eq!(fake.posts(), 1, "the other device got its POST too");
+        assert_eq!(fake.posts_to(FIRST), 1, "the held token was posted to");
+        assert_eq!(
+            fake.posts_to(SECOND),
+            1,
+            "the other device got its POST too"
+        );
+    }
+
+    /// The back-off key of `token`'s pushes to the fake relay at `url`.
+    fn backoff_key(url: &Url, token: &str) -> String {
+        format!(
+            "{}#{}",
+            url.origin().ascii_serialization(),
+            relay::fingerprint(token)
+        )
     }
 
     #[tokio::test]
-    async fn a_sent_and_a_throttled_answer_back_the_service_off() {
+    async fn a_sent_and_a_throttled_answer_back_the_token_off() {
         let setup = setup("sent-and-throttled");
         let first = setup.pair(1);
         let second = setup.pair(2);
-        let (url, fake, _server) =
-            fake_push_service_by_path(&[("one", 201, &[]), ("two", 429, &[])]).await;
-        let one = url.join("one").expect("a URL");
-        let two = url.join("two").expect("a URL");
-        setup.subscribe(&first, one.as_str(), true, true);
-        setup.subscribe(&second, two.as_str(), true, true);
+        let (url, fake, _server) = fake_push_service_in_turn(&[(201, &[]), (429, &[])]).await;
+        setup.relay_to(&url);
+        setup.subscribe(&first, PHONE, true, true);
+        setup.subscribe(&second, PHONE, true, true);
         let mut trigger = trigger();
 
         let delivered = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
@@ -2952,8 +2768,8 @@ mod tests {
         assert_eq!(fake.posts(), 2);
         let backoff = trigger
             .backoff
-            .get(&audience(&url))
-            .expect("the push service is backed off");
+            .get(&backoff_key(&url, PHONE))
+            .expect("the token is backed off");
         assert_eq!(
             backoff.delay, BACKOFF_FIRST,
             "a throttled answer wins over a sent one"
@@ -2965,15 +2781,14 @@ mod tests {
         let setup = setup("longest-retry-after");
         let first = setup.pair(1);
         let second = setup.pair(2);
-        let (url, fake, _server) = fake_push_service_by_path(&[
-            ("one", 429, &[("retry-after", "60")]),
-            ("two", 429, &[("retry-after", "120")]),
+        let (url, fake, _server) = fake_push_service_in_turn(&[
+            (429, &[("retry-after", "60")]),
+            (429, &[("retry-after", "120")]),
         ])
         .await;
-        let one = url.join("one").expect("a URL");
-        let two = url.join("two").expect("a URL");
-        setup.subscribe(&first, one.as_str(), true, true);
-        setup.subscribe(&second, two.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&first, PHONE, true, true);
+        setup.subscribe(&second, PHONE, true, true);
         let mut trigger = trigger();
 
         let before = Instant::now();
@@ -2983,8 +2798,8 @@ mod tests {
         assert_eq!(fake.posts(), 2);
         let backoff = trigger
             .backoff
-            .get(&audience(&url))
-            .expect("the push service is backed off");
+            .get(&backoff_key(&url, PHONE))
+            .expect("the token is backed off");
         assert!(
             backoff.until >= before + Duration::from_secs(120),
             "the longest retry-after decides the wait"
@@ -2992,15 +2807,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_throttled_answers_on_one_push_service_back_it_off_once() {
+    async fn two_throttled_answers_on_one_token_back_it_off_once() {
         let setup = setup("throttled-twice");
         let first = setup.pair(1);
         let second = setup.pair(2);
         let (url, fake, _server) = fake_push_service(429, "").await;
-        let one = url.join("one").expect("a URL");
-        let two = url.join("two").expect("a URL");
-        setup.subscribe(&first, one.as_str(), true, true);
-        setup.subscribe(&second, two.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&first, PHONE, true, true);
+        setup.subscribe(&second, PHONE, true, true);
         let mut trigger = trigger();
 
         let delivered = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
@@ -3009,32 +2823,12 @@ mod tests {
         assert_eq!(fake.posts(), 2);
         let backoff = trigger
             .backoff
-            .get(&audience(&url))
-            .expect("the push service is backed off");
+            .get(&backoff_key(&url, PHONE))
+            .expect("the token is backed off");
         assert_eq!(
             backoff.delay, BACKOFF_FIRST,
             "one back-off for the round, not one per answer"
         );
-    }
-
-    #[tokio::test]
-    async fn no_origin_sends_nothing() {
-        let (setup, _device, _url, fake, _server) = one_device("no-origin", 201).await;
-
-        let delivered = round(
-            &mut trigger(),
-            &setup,
-            &RemoteState::Unknown,
-            PushKind::NeedsYou,
-        )
-        .await;
-
-        assert_eq!(delivered, Vec::new());
-        assert_eq!(fake.posts(), 0);
-    }
-
-    fn audience(url: &Url) -> String {
-        url.origin().ascii_serialization()
     }
 
     // ---- relay pushes against a fake relay ----
@@ -3110,9 +2904,10 @@ mod tests {
         let setup = setup("backoff-skipped");
         let device = setup.pair(1);
         let (url, fake, _server) = fake_push_service(429, "").await;
-        setup.subscribe(&device, url.as_str(), true, false);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, false);
         let mut trigger = trigger();
-        let service = audience(&url);
+        let service = backoff_key(&url, PHONE);
         round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
         trigger.backoff.get_mut(&service).expect("backed off").until = Instant::now();
 
@@ -3134,29 +2929,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failure_count_survives_a_round_without_a_serving_listener() {
-        let setup = setup("failures-not-serving");
+    async fn a_failure_count_survives_a_round_that_skips_its_subscription() {
+        let setup = setup("failures-skipped");
         let first = setup.pair(1);
         let second = setup.pair(2);
         let (url, fake, _server) =
-            fake_push_service_by_path(&[("one", 201, &[]), ("two", 400, &[])]).await;
-        let two = url.join("two").expect("a URL");
-        setup.subscribe(&first, url.join("one").expect("a URL").as_str(), true, true);
-        setup.subscribe(&second, two.as_str(), true, true);
+            fake_push_service_by_path(&[(FIRST, 201, &[]), (SECOND, 400, &[])]).await;
+        setup.relay_to(&url);
+        setup.subscribe(&first, FIRST, true, false);
+        setup.subscribe(&second, SECOND, true, false);
         let mut trigger = trigger();
         round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
-        let key = (second.clone(), two.as_str().to_owned());
+        let key = (second.clone(), SECOND.to_owned());
         assert_eq!(trigger.failures.get(&key), Some(&1), "a counted failure");
 
-        let delivered = round(
-            &mut trigger,
-            &setup,
-            &RemoteState::Unknown,
-            PushKind::NeedsYou,
-        )
-        .await;
+        let delivered = round(&mut trigger, &setup, &serving(), PushKind::Finished).await;
 
-        assert_eq!(delivered, Vec::new());
+        assert_eq!(delivered, Vec::new(), "the finished switches are off");
         assert_eq!(fake.posts(), 2);
         assert_eq!(
             trigger.failures.get(&key),
@@ -3189,11 +2978,9 @@ mod tests {
         let setup = relay_setup("fallback-round", &origin_of(&url));
         let apns = setup.pair(1);
         let fcm = setup.pair(2);
-        let web = setup.pair(3);
         // Both switches off, held at the desk: the fallback round ignores them.
         let keys = setup.put_apns_quiet(&apns, TOKEN_A);
         setup.put_fcm(&fcm, "cZ1:APA91bHPRgkF");
-        setup.subscribe(&web, url.as_str(), true, true);
 
         let outcome = trigger().deliver_fallback(setup.stores(), Utc::now()).await;
 
@@ -3201,7 +2988,7 @@ mod tests {
         assert_eq!(
             fake.paths(),
             [format!("/v1/apns/production/{TOKEN_A}")],
-            "one post, to the APNs phone; none to the fcm route or the Web Push endpoint"
+            "one post, to the APNs phone; none to the fcm route"
         );
         let seen = fake.seen.lock().expect("unpoisoned");
         let (headers, body) = &seen[0];
@@ -3224,11 +3011,6 @@ mod tests {
             setup.endpoint_of(&fcm).as_deref(),
             Some("cZ1:APA91bHPRgkF"),
             "the fcm subscription is kept"
-        );
-        assert_eq!(
-            setup.endpoint_of(&web).as_deref(),
-            Some(url.as_str()),
-            "the Web Push subscription is kept"
         );
     }
 
@@ -3327,11 +3109,9 @@ mod tests {
         let wanted = setup.pair(1);
         let quiet = setup.pair(2);
         let fcm = setup.pair(3);
-        let web = setup.pair(4);
         let keys = setup.put_apns(&wanted, TOKEN_A);
         setup.put_apns_quiet(&quiet, TOKEN_B);
         setup.put_fcm(&fcm, "cZ1:APA91bHPRgkF");
-        setup.subscribe(&web, url.as_str(), true, true);
         let since = "2026-11-14T12:00:00Z".parse().expect("a timestamp");
         let ended = Clear {
             waited_since: Some(since),
@@ -3547,41 +3327,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_relay_503_leaves_web_push_targets_alone() {
-        let (relay_url, relay_fake, _relay_server) = fake_push_service(503, "").await;
-        let (url, fake, _server) = fake_push_service(201, "").await;
-        let setup = relay_setup("relay-503", &origin_of(&relay_url));
-        let phone = setup.pair(1);
-        let browser = setup.pair(2);
-        setup.put_apns(&phone, TOKEN_A);
-        setup.subscribe(&browser, url.as_str(), true, true);
-        let mut trigger = trigger();
-
-        let first = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
-        assert_eq!(first.len(), 2, "{first:?}");
-
-        let second = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
-
-        assert_eq!(
-            second,
-            vec![Delivery {
-                device_id: browser,
-                outcome: Outcome::Sent
-            }]
-        );
-        assert_eq!(relay_fake.posts(), 1, "the relay token is backed off");
-        assert_eq!(fake.posts(), 2, "the Web Push target is still posted");
-    }
-
-    #[tokio::test]
-    async fn with_the_listener_not_serving_only_relay_targets_are_pushed() {
+    async fn with_the_listener_not_serving_a_relay_push_names_no_host() {
         let (relay_url, relay_fake, _relay_server) = fake_push_service(201, "").await;
-        let (url, fake, _server) = fake_push_service(201, "").await;
         let setup = relay_setup("relay-not-serving", &origin_of(&relay_url));
         let phone = setup.pair(1);
-        let browser = setup.pair(2);
         let keys = setup.put_apns(&phone, TOKEN_A);
-        setup.subscribe(&browser, url.as_str(), true, true);
 
         let delivered = round(
             &mut trigger(),
@@ -3597,11 +3347,6 @@ mod tests {
                 device_id: phone,
                 outcome: Outcome::Sent
             }]
-        );
-        assert_eq!(
-            fake.posts(),
-            0,
-            "no Web Push without the phone app's origin"
         );
         assert_eq!(relay_fake.posts(), 1);
         let seen = relay_fake.seen.lock().expect("unpoisoned");
@@ -3687,7 +3432,8 @@ mod tests {
         let device = setup.pair(1);
         let (url, fake, _server) =
             fake_push_service_with(429, "", &[("retry-after", "18446744073709551615")]).await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, true);
         let mut trigger = trigger();
 
         let delivered = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
@@ -3699,8 +3445,8 @@ mod tests {
         assert_eq!(fake.posts(), 1);
         let backoff = trigger
             .backoff
-            .get(&audience(&url))
-            .expect("the push service is backed off");
+            .get(&backoff_key(&url, PHONE))
+            .expect("the token is backed off");
         assert!(
             backoff.until <= Instant::now() + BACKOFF_MOST,
             "backed off past ten minutes"
@@ -3715,14 +3461,14 @@ mod tests {
 
         assert_eq!(cut.chars().count(), 200, "{cut}");
         assert!(cut.ends_with('…'), "{cut}");
-        let body = payload(
+        let body = serde_json::to_vec(&notice(
             PushKind::NeedsYou,
-            &cut,
-            "https://host.tail1234.ts.net:8787",
-            "0b6f3c1e-58a3-4c86-9d7e-2f0f7b3a9c41",
+            &long,
+            Some("host.tail1234.ts.net"),
             999,
-        )
-        .to_string();
+            None,
+        ))
+        .expect("the notice serializes");
         let secret = p256::SecretKey::try_generate().expect("a P-256 key");
         let subscriber = Subscriber {
             p256dh: secret
@@ -3733,7 +3479,7 @@ mod tests {
                 .expect("65 octets"),
             auth: [7; 16],
         };
-        push_crypto::encrypt(&subscriber, body.as_bytes()).expect("the payload fits one record");
+        push_crypto::encrypt(&subscriber, &body).expect("the payload fits one record");
     }
 
     #[tokio::test]
@@ -3745,7 +3491,8 @@ mod tests {
             Box::new(move || lock(&push).unload())
         };
         let (url, fake, _server) = fake_push_service_hooked(410, hook).await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, true);
 
         let delivered = round(&mut trigger(), &setup, &serving(), PushKind::NeedsYou).await;
 
@@ -3771,7 +3518,7 @@ mod tests {
     async fn any_answer_clears_the_back_off() {
         let (setup, device, url, fake, _server) = one_device("answer-clears", 503).await;
         let mut trigger = trigger();
-        let service = audience(&url);
+        let service = backoff_key(&url, PHONE);
 
         round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
         let backoff = trigger.backoff.get_mut(&service).expect("backed off");
@@ -3782,7 +3529,7 @@ mod tests {
         let gone = round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
         assert_eq!(gone[0].outcome, Outcome::Gone);
 
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.subscribe(&device, PHONE, true, true);
         fake.set_status(503);
         round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
 
@@ -3799,19 +3546,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_failure_counter_forgets_a_replaced_endpoint() {
-        let (setup, device, url, _fake, _server) = one_device("failures-pruned", 201).await;
+    async fn the_failure_counter_forgets_a_replaced_token() {
+        let (setup, device, _url, _fake, _server) = one_device("failures-pruned", 201).await;
         let mut trigger = trigger();
-        let replaced = (device.clone(), "http://127.0.0.1:9/push/old".to_owned());
+        let replaced = (device.clone(), "old".to_owned());
         trigger.failures.insert(replaced.clone(), 1);
 
         round(&mut trigger, &setup, &serving(), PushKind::NeedsYou).await;
 
         assert!(
             !trigger.failures.contains_key(&replaced),
-            "the old endpoint's count is dropped"
+            "the old token's count is dropped"
         );
-        assert!(!trigger.failures.contains_key(&(device, url.to_string())));
+        assert!(!trigger.failures.contains_key(&(device, PHONE.to_owned())));
     }
 
     // ---- the event step ----
@@ -3911,7 +3658,7 @@ mod tests {
     /// default grace.
     fn holding_finished(setup: &Setup, sessions: &SessionRegistry) -> Trigger {
         let device = setup.pair(1);
-        setup.subscribe(&device, "https://push.example/one", true, true);
+        setup.subscribe(&device, PHONE, true, true);
         raise_finished(setup, sessions)
     }
 
@@ -3999,7 +3746,7 @@ mod tests {
         let setup = setup("grace-twenty");
         let sessions = registry(&setup);
         let device = setup.pair(1);
-        setup.subscribe(&device, "https://push.example/one", true, true);
+        setup.subscribe(&device, PHONE, true, true);
         setup.set_grace(&device, Some(20));
         let start = Instant::now();
         let mut trigger = raise_finished(&setup, &sessions);
@@ -4021,7 +3768,7 @@ mod tests {
         let setup = setup("grace-absent");
         let sessions = registry(&setup);
         let device = setup.pair(1);
-        setup.subscribe(&device, "https://push.example/one", true, true);
+        setup.subscribe(&device, PHONE, true, true);
         let start = Instant::now();
         let mut trigger = raise_finished(&setup, &sessions);
 
@@ -4043,7 +3790,7 @@ mod tests {
         let setup = setup("grace-works-again");
         let sessions = registry(&setup);
         let device = setup.pair(1);
-        setup.subscribe(&device, "https://push.example/one", true, true);
+        setup.subscribe(&device, PHONE, true, true);
         setup.set_grace(&device, Some(20));
         let mut trigger = raise_finished(&setup, &sessions);
 
@@ -4065,10 +3812,10 @@ mod tests {
         let setup = setup("grace-two");
         let at_once = setup.pair(1);
         let later = setup.pair(2);
-        let (at_once_url, at_once_fake, _at_once_server) = fake_push_service(201, "").await;
-        let (later_url, later_fake, _later_server) = fake_push_service(201, "").await;
-        setup.subscribe(&at_once, at_once_url.as_str(), true, true);
-        setup.subscribe(&later, later_url.as_str(), true, true);
+        let (url, fake, _server) = fake_push_service(201, "").await;
+        setup.relay_to(&url);
+        setup.subscribe(&at_once, FIRST, true, true);
+        setup.subscribe(&later, SECOND, true, true);
         setup.set_grace(&at_once, Some(0));
         setup.set_grace(&later, Some(20));
         let sessions = registry(&setup);
@@ -4079,7 +3826,7 @@ mod tests {
 
         deliver_finished(&mut trigger, &sessions, setup.stores(), &presence, &remote).await;
         assert_eq!(
-            (at_once_fake.posts(), later_fake.posts()),
+            (fake.posts_to(FIRST), fake.posts_to(SECOND)),
             (1, 0),
             "only the zero-grace device gets it now"
         );
@@ -4436,6 +4183,18 @@ mod tests {
 
     // ---- the task ----
 
+    /// Wait until the fake has seen `want` POSTs to `token`; the hang guard
+    /// fails the test as hung.
+    async fn wait_for_posts_to(fake: &Fake, token: &str, want: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.posts_to(token) < want {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the push arrives");
+    }
+
     /// Wait until the fake has seen `want` POSTs; the hang guard fails the
     /// test as hung.
     async fn wait_for_posts(fake: &Fake, want: usize) {
@@ -4500,7 +4259,8 @@ mod tests {
         let setup = setup("task-pushes");
         let device = setup.pair(1);
         let (url, fake, _server) = fake_push_service(201, "").await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, true);
         let sessions = registry(&setup);
         let presence = Arc::new(Presence::default());
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -4543,7 +4303,8 @@ mod tests {
         let setup = setup("task-first-seen");
         let device = setup.pair(1);
         let (url, fake, _server) = fake_push_service(201, "").await;
-        setup.subscribe(&device, url.as_str(), true, true);
+        setup.relay_to(&url);
+        setup.subscribe(&device, PHONE, true, true);
         let sessions = registry(&setup);
         let presence = Arc::new(Presence::default());
         sessions.insert(idle_record("s1"));
@@ -4555,9 +4316,25 @@ mod tests {
 
         sessions.update("s1", |record| record.status = SessionStatus::Working);
         sessions.update("s1", |record| record.status = SessionStatus::Idle);
-        wait_for_posts(&fake, 1).await;
+        // Leaving the wait also sends the phone a background clear; only
+        // alerts, which carry no push type, count here.
+        let alerts = || {
+            fake.seen
+                .lock()
+                .expect("unpoisoned")
+                .iter()
+                .filter(|(headers, _)| !headers.contains_key("x-rt-push-type"))
+                .count()
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while alerts() < 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the push arrives");
 
-        assert_eq!(fake.posts(), 1, "the start state raised nothing");
+        assert_eq!(alerts(), 1, "the start state raised nothing");
 
         shutdown_tx.send_replace(true);
         let joined = tokio::time::timeout(Duration::from_secs(10), handle)
@@ -4571,10 +4348,10 @@ mod tests {
         let setup = setup("task-held-left");
         let holding = setup.pair(1);
         let other = setup.pair(2);
-        let (held_url, held_fake, _held_server) = fake_push_service(201, "").await;
-        let (other_url, other_fake, _other_server) = fake_push_service(201, "").await;
-        setup.subscribe_holding(&holding, held_url.as_str(), true, true, true);
-        setup.subscribe_holding(&other, other_url.as_str(), true, true, false);
+        let (url, fake, _server) = fake_push_service(201, "").await;
+        setup.relay_to(&url);
+        setup.subscribe_holding(&holding, FIRST, true, true, true);
+        setup.subscribe_holding(&other, SECOND, true, true, false);
         let sessions = registry(&setup);
         let presence = Arc::new(Presence::default());
         presence.report(1, true);
@@ -4588,25 +4365,34 @@ mod tests {
         sessions.update("s1", |record| record.status = SessionStatus::AwaitingInput);
         // The other device's push proves the round ran while the owner was at
         // the desk, where the held device got nothing.
-        wait_for_posts(&other_fake, 1).await;
+        wait_for_posts_to(&fake, SECOND, 1).await;
         assert_eq!(
-            held_fake.posts(),
+            fake.posts_to(FIRST),
             0,
             "the push is held while the owner is at the desk"
         );
 
         presence.report(1, false);
 
-        wait_for_posts(&held_fake, 1).await;
-        assert_eq!(held_fake.posts(), 1, "the held push arrives once he leaves");
+        wait_for_posts_to(&fake, FIRST, 1).await;
         assert_eq!(
-            other_fake.posts(),
+            fake.posts_to(FIRST),
+            1,
+            "the held push arrives once he leaves"
+        );
+        assert_eq!(
+            fake.posts_to(SECOND),
             1,
             "the other device is not pushed twice"
         );
         let header = {
-            let seen = held_fake.seen.lock().expect("unpoisoned");
-            seen[0]
+            let held_at = fake
+                .paths()
+                .iter()
+                .position(|path| path.ends_with(&format!("/{FIRST}")))
+                .expect("the held push arrived");
+            let seen = fake.seen.lock().expect("unpoisoned");
+            seen[held_at]
                 .0
                 .get("topic")
                 .and_then(|value| value.to_str().ok())
@@ -4630,10 +4416,10 @@ mod tests {
         let setup = setup("task-held-answered");
         let holding = setup.pair(1);
         let other = setup.pair(2);
-        let (held_url, held_fake, _held_server) = fake_push_service(201, "").await;
-        let (other_url, other_fake, _other_server) = fake_push_service(201, "").await;
-        setup.subscribe_holding(&holding, held_url.as_str(), true, true, true);
-        setup.subscribe_holding(&other, other_url.as_str(), true, true, false);
+        let (url, fake, _server) = fake_push_service(201, "").await;
+        setup.relay_to(&url);
+        setup.subscribe_holding(&holding, FIRST, true, true, true);
+        setup.subscribe_holding(&other, SECOND, true, true, false);
         let sessions = registry(&setup);
         let presence = Arc::new(Presence::default());
         presence.report(1, true);
@@ -4647,7 +4433,7 @@ mod tests {
         sessions.update("s1", |record| record.status = SessionStatus::AwaitingInput);
         // The other device's push proves the round ran while the owner was at
         // the desk; then the session is answered, all before he leaves.
-        wait_for_posts(&other_fake, 1).await;
+        wait_for_posts_to(&fake, SECOND, 1).await;
         sessions.update("s1", |record| record.status = SessionStatus::Working);
         presence.report(1, false);
 
@@ -4656,10 +4442,10 @@ mod tests {
         sessions.insert(idle_record("s2"));
         sessions.update("s2", |record| record.status = SessionStatus::Working);
         sessions.update("s2", |record| record.status = SessionStatus::AwaitingInput);
-        wait_for_posts(&held_fake, 1).await;
+        wait_for_posts_to(&fake, FIRST, 1).await;
 
         assert_eq!(
-            held_fake.posts(),
+            fake.posts_to(FIRST),
             1,
             "only the later session's push arrives; the answered one never did"
         );
@@ -4676,10 +4462,10 @@ mod tests {
         let setup = setup("task-late-held-only");
         let holding = setup.pair(1);
         let other = setup.pair(2);
-        let (held_url, held_fake, _held_server) = fake_push_service(201, "").await;
-        let (other_url, other_fake, _other_server) = fake_push_service(201, "").await;
-        setup.subscribe_holding(&holding, held_url.as_str(), true, true, true);
-        setup.subscribe_holding(&other, other_url.as_str(), true, true, false);
+        let (url, fake, _server) = fake_push_service(201, "").await;
+        setup.relay_to(&url);
+        setup.subscribe_holding(&holding, FIRST, true, true, true);
+        setup.subscribe_holding(&other, SECOND, true, true, false);
         let sessions = registry(&setup);
         let presence = Arc::new(Presence::default());
         presence.report(1, true);
@@ -4691,18 +4477,18 @@ mod tests {
         sessions.insert(idle_record("s1"));
         sessions.update("s1", |record| record.status = SessionStatus::Working);
         sessions.update("s1", |record| record.status = SessionStatus::AwaitingInput);
-        wait_for_posts(&other_fake, 1).await;
+        wait_for_posts_to(&fake, SECOND, 1).await;
         assert_eq!(
-            held_fake.posts(),
+            fake.posts_to(FIRST),
             0,
             "the first push reaches only the device that is not held"
         );
 
         presence.report(1, false);
 
-        wait_for_posts(&held_fake, 1).await;
+        wait_for_posts_to(&fake, FIRST, 1).await;
         assert_eq!(
-            (held_fake.posts(), other_fake.posts()),
+            (fake.posts_to(FIRST), fake.posts_to(SECOND)),
             (1, 1),
             "the leaving sends one more, to the held device only"
         );

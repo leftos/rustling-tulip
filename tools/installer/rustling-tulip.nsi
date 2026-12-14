@@ -1,9 +1,9 @@
 ; rustling-tulip per-user installer (NSIS 3, Modern UI 2).
 ;
-; Installs the three release binaries and the phone app's built files, a Start
-; menu shortcut, an optional desktop shortcut and the optional daemon autostart
-; entry, puts its folder on the user PATH, then registers itself in HKCU's
-; uninstall list. No elevation: everything lives under $LOCALAPPDATA and HKCU.
+; Stages the three release binaries in $INSTDIR\.staging, where the staged daemon's `apply-update` swaps them in and
+; removes the pwa folders older releases installed; adds a Start menu shortcut, an optional desktop shortcut and the
+; optional daemon autostart entry, puts its folder on the user PATH, then registers itself in HKCU's uninstall list.
+; No elevation: everything lives under $LOCALAPPDATA and HKCU.
 ;
 ; Built by `.\rt.ps1 installer`, which passes VERSION, NUMVERSION, BINDIR and
 ; OUTFILE; see tools/installer/README.md.
@@ -178,8 +178,8 @@ FunctionEnd
 ; own `apply-update` (crates/daemon/src/cli_apply_update.rs): it takes the
 ; update mutex, waits for the client to exit, stops the running daemon before
 ; writing anything, refuses while anything still runs from $INSTDIR, swaps
-; each file in with the client last and the staged `pwa` folder whole, rolls
-; every swap back on a failure, writes last-result.json and, under /RELAUNCH or
+; each staged file in with the client last, removes the pwa folders older
+; releases installed, rolls every swap back on a failure, writes last-result.json and, under /RELAUNCH or
 ; /RESTARTDAEMON, starts the client or the installed daemon again.
 ; Leaves its exit code in $0 ("error" when it could not be started) and its
 ; output in $1, sets $ApplyUpdateRan to 1 when it ran, then removes the
@@ -387,13 +387,6 @@ Section "rustling-tulip" SEC_APP
   File "${BINDIR}\${TRACEREXE}"
   File "${BINDIR}\${APPEXE}"
   File "${__FILEDIR__}\user-path.ps1"
-  ; The phone app the daemon serves over the tailnet. Its contents go straight
-  ; into `.staging\pwa`, leaving the staged folder for `apply-update` to move
-  ; whole; a missing or empty folder fails the build here (`/WX`) rather than
-  ; shipping a daemon that answers 503.
-  SetOutPath "$INSTDIR\.staging\pwa"
-  File /r "${BINDIR}\pwa\*.*"
-  SetOutPath "$INSTDIR\.staging"
   WriteUninstaller "$INSTDIR\.staging\uninstall.exe"
   ${If} ${Errors}
     SetOutPath "$INSTDIR"
@@ -485,6 +478,7 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   Delete "$INSTDIR\*.old"
   Delete "$INSTDIR\*.new"
+  ; These clear a folder older releases installed.
   RMDir /r "$INSTDIR\pwa"
   RMDir /r "$INSTDIR\pwa.old"
   RMDir /r "$INSTDIR\pwa.new"

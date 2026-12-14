@@ -1,6 +1,6 @@
 # Push relay (RT-1137)
 
-A small hosted service, run by the owner, that holds the Apple and Firebase push keys and forwards a daemon's alerts to the native phone app on its users' phones. It is outbound only: a daemon posts to it, nothing comes in to the PC, and the daemon still accepts network connections only from the tailnet ([architecture.md](../architecture.md#non-goals)). The phone app it serves is RT-1266's GPUI app; the PWA keeps its direct Web Push ([mobile-app.md](./mobile-app.md), "Push").
+A small hosted service, run by the owner, that holds the Apple and Firebase push keys and forwards a daemon's alerts to the native phone app on its users' phones. It is outbound only: a daemon posts to it, nothing comes in to the PC, and the daemon still accepts network connections only from the tailnet ([architecture.md](../architecture.md#non-goals)). The phone app it serves is RT-1266's GPUI app; the daemon sends no other push, since the web app and its direct Web Push were retired ([mobile-app.md](./mobile-app.md), "Push").
 
 ## The problem
 
@@ -79,9 +79,9 @@ The relay accepts a push whose VAPID JWT verifies against the `k=` public key in
 
 Reason: a relay that served any self-hosted daemon would have to accept any registration, so a registration step would add a round trip, a relay-side table and a credential to lose, and buy no assurance a self-certifying key does not. The real abuse limits are per device token and per sender (below), not who may register.
 
-The JWT's `sub` for a relay target is a fixed product URL (`https://github.com/leftos/rustling-tulip`), not the PWA origin the Web Push JWT carries, so the host's `*.ts.net` name never reaches the relay.
+The JWT's `sub` for a relay target is a fixed product URL (`https://github.com/leftos/rustling-tulip`), so the host's `*.ts.net` name never reaches the relay.
 
-**Revocation:** the relay keeps a deny list in Workers KV of SHA-256 hashes of sender public keys and of device tokens. A denied sender is answered 403, which the daemon logs and never prunes on (as today's 403); a denied token is answered 410, which deletes that subscription. The owner adds entries with `wrangler kv key put`; there is no admin route. A daemon's owner who wants a new identity deletes the push folder, which also resets Web Push (already the documented reset).
+**Revocation:** the relay keeps a deny list in Workers KV of SHA-256 hashes of sender public keys and of device tokens. A denied sender is answered 403, which the daemon logs and never prunes on (as today's 403); a denied token is answered 410, which deletes that subscription. The owner adds entries with `wrangler kv key put`; there is no admin route. A daemon's owner who wants a new identity deletes the push folder, which also resets the push key (already the documented reset).
 
 ### Rate limits and abuse
 
@@ -110,7 +110,7 @@ The source lives in this repo at `services/push-relay/` (TypeScript, pnpm, Wrang
 
 `PushRegistration` (`crates/protocol`) is already `kind`-tagged with a `#[serde(other)] Unknown`; it gains `Apns { token: Secret, environment: ApnsEnvironment, p256dh: String, auth: Secret }` and `Fcm { token: Secret, p256dh: String, auth: Secret }`, and `ApnsEnvironment` is `production`, `sandbox` and `#[serde(other)] Unknown`.
 
-`PushStatus` gains an optional `device_token: Option<Secret>`, set for an `apns` or `fcm` subscription, so the native app compares and re-registers as the PWA does with `endpoint`. `Welcome.features` gains `relay_push` once the daemon sends relay pushes. All of it is additive: no protocol bump.
+`PushStatus` gains an optional `device_token: Option<Secret>`, set for an `apns` or `fcm` subscription, so the native app compares and re-registers by token. `Welcome.features` gains `relay_push` once the daemon sends relay pushes. All of it is additive: no protocol bump.
 
 The daemon refuses an `apns` or `fcm` registration whose token is empty, over 512 characters, or (APNs) not hexadecimal, and one whose environment is `Unknown`, with `invalid_request`.
 
@@ -118,9 +118,9 @@ The daemon refuses an `apns` or `fcm` registration whose token is empty, over 51
 
 A `web_push` subscription is written exactly as the released `v0.12` shape (`kind: "web_push"` beside flat `endpoint`, `p256dh`, `auth`), so released files load unchanged, and a test loads a file in that shape. `remove_if_endpoint` becomes `remove_if_address`, the address being the endpoint or the token.
 
-**In the round,** `Target` carries the URL, the audience (the push service's origin, or the relay's), the subscriber keys and the JWT, as today, and `collect` builds a relay target's URL from `RELAY_ORIGIN` and the token. Each target names which plaintext it takes: the declarative JSON for Web Push, the `PushNotice` for the relay. Only Web Push targets need the PWA origin, so a round no longer sends nothing when the tailnet listener is not serving: it skips just the Web Push targets.
+**In the round,** `Target` carries the URL, the audience (the relay's origin), the subscriber keys and the JWT, and `collect` builds a relay target's URL from `RELAY_ORIGIN` and the token. Every target takes the `PushNotice`, so a round sends relay pushes whether or not the tailnet listener is serving (the declarative Web Push JSON and its PWA-origin gate went with the web app).
 
-`send::check_relay` admits the relay origin, while `check_endpoint` still guards Web Push endpoints and registrations and does not; tests reach a loopback fake relay through the `PushPolicy` and a relay origin passed into `PushState`, never by a setting or environment variable.
+`send::check_relay` admits the relay origin; tests reach a loopback fake relay through the `PushPolicy` and a relay origin passed into `PushState`, never by a setting or environment variable.
 
 ### Failure handling
 
@@ -137,7 +137,7 @@ The relay answers with RFC 8030's statuses, so the daemon's existing `Outcome` m
 
 The relay's own credential failures (APNs `InvalidProviderToken`, `ExpiredProviderToken`, an FCM 401) answer 502, never 403, so a daemon never mistakes the relay's fault for its own; the relay logs them.
 
-When the relay is down or unreachable, the relay's origin is backed off like any push service (30 seconds doubling to ten minutes), and a push that was not taken is not queued, as with Web Push today: a stale alert is worse than none, the platform's own `TTL` covers a phone that is offline, and the app shows every session's state when it opens.
+When the relay is down or unreachable, the relay's origin is backed off like any push service (30 seconds doubling to ten minutes), and a push that was not taken is not queued: a stale alert is worse than none, the platform's own `TTL` covers a phone that is offline, and the app shows every session's state when it opens.
 
 ### Opt-in and privacy
 
@@ -146,7 +146,7 @@ The daemon contacts the relay only for an `apns` or `fcm` subscription, which ex
 ### What stays out
 
 - **Any inbound path.** The relay never connects to a daemon, and a daemon never listens for it; exposing the daemon to the internet or reaching it through an inbound relay stays a non-goal ([architecture.md](../architecture.md#non-goals)).
-- **The PWA.** It keeps direct Web Push with no relay; the web app is frozen.
+- **The PWA.** Retired: it was the only client of direct Web Push, which the daemon no longer sends, so the relay is the one push path.
 - **Push for a phone reached over SSH.** Push registration is keyed by a tailnet device record, and an SSH bridge connection is `Local` (`server/connection.rs` `AuthKind`), which the push handler refuses. The native app requires the Tailscale app and registers over its tailnet connection, so a phone that reaches the PC over SSH adds the PC as a tailnet host too for push; SSH connections get no device identity (`docs/plans/mobile-app.md`, the push decision).
 - **UnifiedPush and other push services.** Android waits on the GPUI spike's verdict; when it starts, FCM through the relay is the path, since UnifiedPush needs a distributor app on the phone.
 - **Delivery receipts, notification actions and a relay dashboard.** None is needed to deliver an alert.

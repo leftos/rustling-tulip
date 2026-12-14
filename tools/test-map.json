@@ -71,28 +71,7 @@
       "paths": [
         "crates/protocol/**"
       ],
-      "filter": "rdeps(protocol) | package(protocol-ts)",
-      "pwa": true
-    },
-    {
-      "paths": [
-        "tools/protocol-ts/**"
-      ],
-      "filter": "package(protocol-ts)",
-      "pwa": true
-    },
-    {
-      "paths": [
-        "apps/pwa/src/protocol.ts"
-      ],
-      "filter": "package(protocol-ts)",
-      "pwa": true
-    },
-    {
-      "paths": [
-        "apps/pwa/**"
-      ],
-      "pwa": true
+      "filter": "rdeps(protocol)"
     },
     {
       "paths": [
@@ -162,10 +141,9 @@
     },
     {
       "paths": [
-        "crates/daemon/src/server/pwa_static.rs",
         "crates/daemon/src/server/remote.rs"
       ],
-      "filter": "package(daemon) & (test(/^server::pwa_static::/) | test(/^server::remote::/))"
+      "filter": "package(daemon) & (test(/^server::remote::/))"
     },
     {
       "paths": [

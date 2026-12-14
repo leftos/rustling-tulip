@@ -1,4 +1,4 @@
-//! A fake push service for the push tests: a loopback HTTP server that
+//! A fake push relay for the push tests: a loopback HTTP server that
 //! answers every POST with one status and keeps what it was sent.
 
 #![expect(
@@ -6,7 +6,7 @@
     reason = "test helpers assert preconditions with expect; failure messages aid debugging"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::IntoFuture;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,7 @@ use reqwest::Url;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use super::send::{PushPolicy, check_endpoint};
+use super::send::PushPolicy;
 
 /// The policy the tests post under: loopback `http` is admitted.
 pub(crate) const TESTS: PushPolicy = PushPolicy {
@@ -36,6 +36,10 @@ type ReplyHeaders = Vec<(&'static str, String)>;
 /// Per-endpoint answers, by the endpoint's last path segment.
 type ByPath = HashMap<String, (u16, ReplyHeaders)>;
 
+/// The answers [`fake_push_service_in_turn`] gives, in arrival order: each
+/// one's status and its reply headers.
+pub(crate) type TurnAnswers<'a> = &'a [(u16, &'a [(&'static str, &'static str)])];
+
 /// The answers [`fake_push_service_by_path`] serves: for each path segment,
 /// its status and its reply headers.
 pub(crate) type PathAnswers<'a> = &'a [(&'a str, u16, &'a [(&'static str, &'static str)])];
@@ -47,10 +51,14 @@ pub(crate) struct Fake {
     reply_headers: Vec<(&'static str, String)>,
     /// Run once, on the first POST, before the answer goes back.
     before_answer: Mutex<Option<Hook>>,
-    /// Answered only once this is notified, when set.
-    gate: Option<Arc<Notify>>,
     /// Per-endpoint answers, by the endpoint's last path segment.
     by_path: ByPath,
+    /// A token whose POSTs are answered only once a POST to another token
+    /// has arrived, and the signal that one did.
+    hold: Option<(String, Arc<Notify>)>,
+    /// Answers given to POSTs in arrival order, each once, before the
+    /// fake's own status.
+    in_turn: Mutex<VecDeque<(u16, ReplyHeaders)>>,
     /// Every POST's headers and body, in arrival order.
     pub seen: Mutex<Vec<(HeaderMap, Bytes)>>,
     /// Every POST's path as it arrived (percent-encoded), in the order of
@@ -67,6 +75,14 @@ impl Fake {
     /// Every POST's path, in arrival order.
     pub(crate) fn paths(&self) -> Vec<String> {
         self.paths.lock().expect("unpoisoned").clone()
+    }
+
+    /// How many POSTs went to `token`, their path's last segment.
+    pub(crate) fn posts_to(&self, token: &str) -> usize {
+        self.paths()
+            .iter()
+            .filter(|path| path.rsplit('/').next() == Some(token))
+            .count()
     }
 
     /// Answer every later POST with `status`.
@@ -92,12 +108,18 @@ async fn answer(
     if let Some(hook) = hook {
         hook();
     }
-    if let Some(gate) = &fake.gate {
-        gate.notified().await;
+    if let Some((held, arrived)) = &fake.hold {
+        if *held == id {
+            arrived.notified().await;
+        } else {
+            arrived.notify_one();
+        }
     }
-    let (status, reply, wanted_headers) = match fake.by_path.get(&id) {
-        Some((status, headers)) => (*status, String::new(), headers.clone()),
-        None => (
+    let turn = fake.in_turn.lock().expect("unpoisoned").pop_front();
+    let (status, reply, wanted_headers) = match (fake.by_path.get(&id), turn) {
+        (Some((status, headers)), _) => (*status, String::new(), headers.clone()),
+        (None, Some((status, headers))) => (status, String::new(), headers),
+        (None, None) => (
             fake.status.load(Ordering::SeqCst),
             fake.reply.clone(),
             fake.reply_headers.clone(),
@@ -135,21 +157,59 @@ pub(crate) async fn fake_push_service_with(
     reply: &str,
     reply_headers: &[(&'static str, &str)],
 ) -> (Url, Arc<Fake>, Server) {
-    serve(status, reply, reply_headers, None, None).await
+    serve(status, reply, reply_headers, None).await
 }
 
 /// A fake answering `status` that runs `hook` when the first POST arrives,
 /// before it answers.
 pub(crate) async fn fake_push_service_hooked(status: u16, hook: Hook) -> (Url, Arc<Fake>, Server) {
-    serve(status, "", &[], Some(hook), None).await
+    serve(status, "", &[], Some(hook)).await
 }
 
-/// A fake answering `status` only once `gate` is notified.
-pub(crate) async fn fake_push_service_gated(
-    status: u16,
-    gate: Arc<Notify>,
+/// A fake answering `status` that holds every POST to `held`, its path's
+/// last segment, until a POST to another token has arrived.
+pub(crate) async fn fake_relay_holding(status: u16, held: &str) -> (Url, Arc<Fake>, Server) {
+    let fake = Arc::new(Fake {
+        status: AtomicU16::new(status),
+        reply: String::new(),
+        reply_headers: Vec::new(),
+        before_answer: Mutex::new(None),
+        by_path: HashMap::new(),
+        hold: Some((held.to_owned(), Arc::new(Notify::new()))),
+        in_turn: Mutex::new(VecDeque::new()),
+        seen: Mutex::new(Vec::new()),
+        paths: Mutex::new(Vec::new()),
+    });
+    serve_fake(fake).await
+}
+
+/// A fake answering its POSTs in arrival order with `answers`' statuses and
+/// reply headers, each once; any POST past the last answers 500.
+pub(crate) async fn fake_push_service_in_turn(
+    answers: TurnAnswers<'_>,
 ) -> (Url, Arc<Fake>, Server) {
-    serve(status, "", &[], None, Some(gate)).await
+    let in_turn = answers
+        .iter()
+        .map(|(status, headers)| {
+            let headers = headers
+                .iter()
+                .map(|(name, value)| (*name, (*value).to_owned()))
+                .collect();
+            (*status, headers)
+        })
+        .collect();
+    let fake = Arc::new(Fake {
+        status: AtomicU16::new(500),
+        reply: String::new(),
+        reply_headers: Vec::new(),
+        before_answer: Mutex::new(None),
+        by_path: HashMap::new(),
+        hold: None,
+        in_turn: Mutex::new(in_turn),
+        seen: Mutex::new(Vec::new()),
+        paths: Mutex::new(Vec::new()),
+    });
+    serve_fake(fake).await
 }
 
 /// A fake whose answer depends on the endpoint's last path segment: each
@@ -173,8 +233,9 @@ pub(crate) async fn fake_push_service_by_path(
         reply: String::new(),
         reply_headers: Vec::new(),
         before_answer: Mutex::new(None),
-        gate: None,
         by_path,
+        hold: None,
+        in_turn: Mutex::new(VecDeque::new()),
         seen: Mutex::new(Vec::new()),
         paths: Mutex::new(Vec::new()),
     });
@@ -186,7 +247,6 @@ async fn serve(
     reply: &str,
     reply_headers: &[(&'static str, &str)],
     hook: Option<Hook>,
-    gate: Option<Arc<Notify>>,
 ) -> (Url, Arc<Fake>, Server) {
     let fake = Arc::new(Fake {
         status: AtomicU16::new(status),
@@ -196,8 +256,9 @@ async fn serve(
             .map(|(name, value)| (*name, (*value).to_owned()))
             .collect(),
         before_answer: Mutex::new(hook),
-        gate,
         by_path: HashMap::new(),
+        hold: None,
+        in_turn: Mutex::new(VecDeque::new()),
         seen: Mutex::new(Vec::new()),
         paths: Mutex::new(Vec::new()),
     });
@@ -228,6 +289,6 @@ async fn serve_fake(fake: Arc<Fake>) -> (Url, Arc<Fake>, Server) {
             .await
             .expect("the fake push service serves");
     });
-    let url = check_endpoint(&format!("http://{addr}/push/abc"), TESTS).expect("loopback");
+    let url = Url::parse(&format!("http://{addr}/push/abc")).expect("a loopback URL");
     (url, fake, Server(task))
 }

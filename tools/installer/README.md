@@ -1,6 +1,6 @@
 # Windows installer
 
-`rustling-tulip.nsi` is a hand-written NSIS 3 script (Modern UI 2) that packages the three release binaries and the phone app's built files into a per-user setup exe. `.\rt.ps1 installer` builds the binaries and the phone app and runs `makensis`; it needs Node.js and pnpm (`.\rt.ps1 setup` installs them) and fails without pnpm or when the app's build fails. The three binaries and the setup exe are code-signed (see "Code signing"); the uninstaller NSIS writes at install time is not yet.
+`rustling-tulip.nsi` is a hand-written NSIS 3 script (Modern UI 2) that packages the three release binaries into a per-user setup exe. `.\rt.ps1 installer` builds the binaries and runs `makensis`; it needs NSIS and the Rust build only, with no Node.js or pnpm. The three binaries and the setup exe are code-signed (see "Code signing"); the uninstaller NSIS writes at install time is not yet.
 
 ## What it installs
 
@@ -9,7 +9,6 @@ A per-user install, no elevation: every path and registry key is under the curre
 | Installed | Where |
 |---|---|
 | `rustling-tulip-native.exe` (the GPUI client), `rustling-tulipd.exe` (the daemon), `rt-tracer.exe` (the per-session PTY supervisor) | `%LOCALAPPDATA%\Programs\rustling-tulip\` |
-| `pwa\` (the phone app's built files, from `apps/pwa/dist`; the daemon's tailnet listener serves them) | `%LOCALAPPDATA%\Programs\rustling-tulip\` |
 | Uninstaller | `%LOCALAPPDATA%\Programs\rustling-tulip\uninstall.exe` |
 | Start menu shortcut | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\rustling-tulip.lnk`; the installed client rewrites it at each start with the app id `leftos.RustlingTulip` and the toast activator CLSID `{354BE9DC-6D82-4269-8883-D13CE3E38648}`, so toast buttons pressed from Action Center reach it |
 | Toast activator (written by the installed client, not the installer) | `HKCU\Software\Classes\CLSID\{354BE9DC-6D82-4269-8883-D13CE3E38648}\LocalServer32`, default `"<install dir>\rustling-tulip-native.exe" -ToastActivated` |
@@ -33,7 +32,7 @@ The finish page offers "Run rustling-tulip", which starts the client unelevated.
 
 ## Staging and updates
 
-Every install extracts its files, and the `pwa` folder (`File /r`; `makensis` fails without it), into `$INSTDIR\.staging` and runs the staged daemon's `rustling-tulipd apply-update --from <staging> --to $INSTDIR`, which stops the daemon and swaps the files in with rollback (`docs/auto-update.md`); the script removes `.staging` afterwards, and a non-zero exit shows `apply-update`'s message and aborts.
+Every install extracts its files into `$INSTDIR\.staging` and runs the staged daemon's `rustling-tulipd apply-update --from <staging> --to $INSTDIR`, which stops the daemon and swaps the files in with rollback (`docs/auto-update.md`); the script removes `.staging` afterwards, and a non-zero exit shows `apply-update`'s message and aborts.
 
 The app's `Restart to update` runs the downloaded setup as `/S /UPDATE /RELAUNCH`: `/UPDATE` writes only the uninstall key's `DisplayVersion`, leaving the autostart value, the desktop shortcut and the PATH entry as they are, and `/RELAUNCH` has `apply-update` start the client again afterwards.
 
@@ -53,7 +52,7 @@ Every `rt-tracer.exe` supervisor survives, so a reinstall over a client with ses
 
 ## What uninstall removes and keeps
 
-Removed: the three exes, the `pwa` folder (and a leftover `pwa.old` or `pwa.new`), `user-path.ps1`, `uninstall.exe`, the install directory, both shortcuts, the `rustling-tulip-daemon` autostart value, the toast activator's `HKCU\Software\Classes\CLSID\{354BE9DC-…}` key, the uninstall registry key and the scheduled task `\leftos\rustling-tulip\daemon-{user SID}` that `rustling-tulipd bridge` may have registered (deleted right after the daemon is stopped; none is not an error).
+Removed: the three exes, a `pwa`, `pwa.old` or `pwa.new` folder an older release installed, `user-path.ps1`, `uninstall.exe`, the install directory, both shortcuts, the `rustling-tulip-daemon` autostart value, the toast activator's `HKCU\Software\Classes\CLSID\{354BE9DC-…}` key, the uninstall registry key and the scheduled task `\leftos\rustling-tulip\daemon-{user SID}` that `rustling-tulipd bridge` may have registered (deleted right after the daemon is stopped; none is not an error).
 
 Before it deletes the files, the uninstaller runs `user-path.ps1 -Remove`, which removes every user PATH entry naming the install directory (same comparison), leaves every other entry and its order as they were, deletes the `Path` value if nothing is left, and broadcasts `WM_SETTINGCHANGE`. It prints `Removed <dir> from the user PATH.` or `<dir> is not on the user PATH.`; a failure is logged the same way as on install and the uninstall carries on.
 
@@ -113,14 +112,14 @@ It is built from the SVGs in `icon/`: `icon.svg` for 24 px and up, and `icon-16.
 
 ## macOS app and disk image
 
-`pack-macos.ps1` builds the macOS app bundle `rustling-tulip.app` (Apple Silicon, arm64 only), a disk image holding it and the zip the app's updater downloads. It runs on a Mac with PowerShell 7 (`pwsh`), Rust, the Xcode command-line tools, Node and pnpm: it builds the phone app with pnpm and puts it in the bundle at `Contents/Resources/pwa`, where a Mac daemon looks for it; it refuses to run anywhere else. From another machine over SSH, copy or clone the tree to the Mac first and run it there:
+`pack-macos.ps1` builds the macOS app bundle `rustling-tulip.app` (Apple Silicon, arm64 only), a disk image holding it and the zip the app's updater downloads. It runs on a Mac with PowerShell 7 (`pwsh`), Rust and the Xcode command-line tools, with no Node or pnpm; it refuses to run anywhere else. From another machine over SSH, copy or clone the tree to the Mac first and run it there:
 
 ```sh
 pwsh -NoProfile -File tools/installer/pack-macos.ps1 [-OutDir <dir>] [-SkipBuild] [-Sign]
 ```
 
 - `-OutDir <dir>`: where the staging folder and the assets go; default `target/installer` under the repo root.
-- `-SkipBuild`: use the binaries already in `target/release` and the phone app already built in `apps/pwa/dist`, instead of running `cargo build --release -p rustling-tulip-native -p daemon -p tracer` and the phone app's pnpm install and build.
+- `-SkipBuild`: use the binaries already in `target/release` instead of running `cargo build --release -p rustling-tulip-native -p daemon -p tracer`.
 - `-Sign`: sign with the Developer ID, notarize and staple instead of ad-hoc signing ("macOS code signing" below).
 
 The script stops at the first native command that fails. It assembles the bundle in a fresh `macos-staging/dmg-root/` under `-OutDir`:
@@ -129,7 +128,6 @@ The script stops at the first native command that fails. It assembles the bundle
 |---|---|
 | `Contents/MacOS/rustling-tulip-native` | the client, the bundle's executable |
 | `Contents/MacOS/rustling-tulipd`, `Contents/MacOS/rt-tracer` | the daemon and the tracer, beside the client, where the client looks for them |
-| `Contents/Resources/pwa` | the phone app's built files, from `apps/pwa/dist` (`index.html`, `assets/`, `sw.js`); the daemon's tailnet listener serves them |
 | `Contents/Resources/icon.icns` | the app icon, built with `sips` and `iconutil` from `icon/icon-1024.png` |
 | `Contents/Info.plist` | from `macos/Info.plist.template`: bundle id `dev.leftos.rustling-tulip`, minimum macOS 13.0, both version keys set to the numeric part of the workspace version (`0.9.0` for `0.9.0-alpha`) |
 

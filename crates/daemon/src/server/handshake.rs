@@ -291,7 +291,6 @@ const DAEMON_FEATURES: &[&str] = &[
     protocol::FEATURE_DEFAULT_SHELL,
     protocol::FEATURE_SUBAGENT_LISTING,
     protocol::FEATURE_AGENT_USER_HOOKS,
-    protocol::FEATURE_WEB_PUSH,
     protocol::FEATURE_RELAY_PUSH,
     protocol::FEATURE_FALLBACK_PUSH,
     protocol::FEATURE_UPLOAD_FILE,
@@ -938,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn welcome_lists_web_push() {
+    fn welcome_does_not_list_web_push() {
         let welcome = welcome_message(
             22,
             TEST_DAEMON_ID,
@@ -949,7 +948,7 @@ mod tests {
             matches!(
                 &welcome,
                 DaemonMessage::Welcome { features, .. }
-                    if features.iter().any(|f| f == protocol::FEATURE_WEB_PUSH)
+                    if !features.iter().any(|f| f == "web_push")
             ),
             "{welcome:?}"
         );

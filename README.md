@@ -104,7 +104,7 @@ It is alpha software.
 - Ctrl+click a folder path to fetch the whole folder, with progress and Cancel, leaving out `.git`, `node_modules` and caches. A fetched file's notice offers Fetch whole folder, and a fetched folder's offers Reveal.
 - When a host's session count changed since your last visit, the app offers to keep your layout, open all its sessions or start empty.
 - Paste an image with Ctrl+V, or drop files onto a terminal, in a session on another computer: they are copied there and their paths pasted.
-- An iPhone on the tailnet can open the same sessions as a Home Screen web app: each session as a chat or a live terminal, a Needs you tray, push notifications that wait while you are at your computer, and Launch last, presets and a `/nextup` New session from Home; see [the phone app guide](docs/phone-app.md).
+- The native iPhone app, over the tailnet, opens the same sessions: each as a chat or a live terminal, a Needs you tray you can answer from, a New session page, and push notifications that wait while you are at your computer; see [the phone app guide](docs/phone-app.md).
 
 ### Remote access over SSH
 

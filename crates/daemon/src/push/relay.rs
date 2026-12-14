@@ -1,6 +1,6 @@
 //! The push relay (`docs/plans/push-relay.md`): where a native phone's push
-//! goes, and who the daemon says it is there. The relay takes the same
-//! VAPID-signed, `aes128gcm`-encrypted POST a Web Push service takes, at a
+//! goes, and who the daemon says it is there. The relay takes a
+//! VAPID-signed, `aes128gcm`-encrypted POST (RFC 8030 and RFC 8291), at a
 //! path that names the platform and the device token.
 
 use std::fmt::Write as _;
@@ -22,15 +22,14 @@ const FINGERPRINT_CHARS: usize = 12;
 
 /// The relay URL a relay channel's push is posted to, under `origin`:
 /// `/v1/apns/{production|sandbox}/{token}` or `/v1/fcm/{token}`, each segment
-/// percent-encoded as a URL path segment. `None` for a Web Push channel, which
-/// goes to its own endpoint, or an `origin` that cannot take a path.
+/// percent-encoded as a URL path segment. `None` for an `origin` that cannot
+/// take a path.
 pub(crate) fn relay_url(origin: &Url, channel: &Channel) -> Option<Url> {
     let segments: Vec<&str> = match channel {
         Channel::Apns {
             token, environment, ..
         } => vec!["v1", "apns", environment_name(*environment), token.as_str()],
         Channel::Fcm { token, .. } => vec!["v1", "fcm", token.as_str()],
-        Channel::WebPush { .. } => return None,
     };
     let mut url = origin.clone();
     url.path_segments_mut().ok()?.clear().extend(segments);
@@ -122,17 +121,6 @@ mod tests {
             "a `:` is a path character; `/`, `%` and a space are encoded"
         );
         assert_eq!(url.path_segments().map(Iterator::count), Some(3));
-    }
-
-    #[test]
-    fn web_push_has_no_relay_url() {
-        let channel = Channel::WebPush {
-            endpoint: "https://web.push.apple.com/abc".to_owned(),
-            p256dh: String::new(),
-            auth: String::new(),
-        };
-
-        assert_eq!(relay_url(&origin(), &channel), None);
     }
 
     #[test]

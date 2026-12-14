@@ -21,7 +21,6 @@ members = [
     "apps/ios-share",
     "tools/rt-driver-mcp",
     "tools/folder-bench",
-    "tools/protocol-ts",
 ]
 
 [workspace.package]

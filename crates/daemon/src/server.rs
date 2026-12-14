@@ -41,7 +41,6 @@ pub(crate) mod live_devices;
 mod pairing;
 mod perf;
 mod push;
-mod pwa_static;
 mod recovery;
 mod screen;
 mod settings;

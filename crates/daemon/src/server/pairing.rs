@@ -1848,8 +1848,9 @@ mod tests {
                 .put(
                     &old_id,
                     crate::push::store::Subscription {
-                        channel: crate::push::store::Channel::WebPush {
-                            endpoint: "https://web.push.apple.com/send/abc".to_owned(),
+                        channel: crate::push::store::Channel::Apns {
+                            token: "a1b2c3d4".to_owned(),
+                            environment: crate::push::store::ApnsEnvironment::Production,
                             p256dh: "p256dh".to_owned(),
                             auth: "auth".to_owned(),
                         },

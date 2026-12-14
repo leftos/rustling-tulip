@@ -1,5 +1,5 @@
-# pnpm settings for this workspace, as apps/pwa/pnpm-workspace.yaml: no
-# dependency published in the last day, and no package runs an install script.
+# pnpm settings for this workspace: no dependency published in the last day,
+# and no package runs an install script.
 minimumReleaseAge: 1440
 ignoreScripts: true
 # The two packages that ship install scripts, refused by name so pnpm does not

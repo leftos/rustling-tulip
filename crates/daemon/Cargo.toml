@@ -81,7 +81,6 @@ which = "8.0"
 shell-words = "1.1"
 tower = "0.5"
 # `fs` serves the phone app's files from the tailnet router's fallback.
-tower-http = { version = "0.6", features = ["trace", "cors", "fs"] }
 notify = "8"
 notify-debouncer-full = "0.7"
 regex = "1.11"

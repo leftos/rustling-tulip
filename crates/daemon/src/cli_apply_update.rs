@@ -7,9 +7,9 @@
 //! while any exe but the daemon's still runs from the install folder, stops the
 //! running daemon before anything is written, waits for bridges to leave,
 //! refuses while anything still runs from the install folder, swaps each file
-//! in through `<name>.new` and `<name>.old` and each folder [`STAGED_DIRS`]
-//! names whole by rename (the client last, every swap rolled back on a
-//! failure), and records the outcome in `last-result.json` (and, under
+//! in through `<name>.new` and `<name>.old` (the client last, every swap
+//! rolled back on a failure), removes the folders [`RETIRED_DIRS`] names, and
+//! records the outcome in `last-result.json` (and, under
 //! `--restart-daemon`, in `host-update-result.json` for the daemon too). A
 //! wait that gives up says which process stayed.
 //!
@@ -52,9 +52,8 @@ pub const DAEMON_EXE: &str = "rustling-tulipd";
 /// The folder inside an installed `.app` bundle that holds its executables.
 const BUNDLE_EXECUTABLES: [&str; 2] = ["Contents", "MacOS"];
 
-/// The folders a staging may ship and this command moves whole. A fixed list,
-/// so a stray staged folder cannot replace an arbitrary install subfolder.
-const STAGED_DIRS: [&str; 1] = ["pwa"];
+/// Folders older releases installed that this one no longer ships; an update removes them.
+const RETIRED_DIRS: [&str; 3] = ["pwa", "pwa.old", "pwa.new"];
 
 /// The probe file an update creates in a bundle's parent folder to prove it can
 /// put a bundle there.
@@ -262,9 +261,8 @@ pub struct Hooks<'a> {
 /// record the outcome in `result_file` (and, under `--restart-daemon`, in
 /// [`HOST_RESULT_FILE`] beside it) and return the exit code: `0` applied,
 /// `2` the daemon did not stop, `3` something still runs from the install
-/// folder, `4` another update holds the lock, `5` a file or a staged folder
-/// could not be swapped (every swap was rolled back). When `to` is an `.app`
-/// bundle, the whole bundle is swapped by rename instead of each entry, and
+/// folder, `4` another update holds the lock, `5` a file could not be swapped (every swap was rolled back). When `to` is an `.app`
+/// bundle, the whole bundle is swapped by rename instead of each file, and
 /// the old app is put back when that fails. Afterwards, once it tried the
 /// stop, it starts the installed daemon when the stop stopped one, when the
 /// stop failed, or under `--restart-daemon`, and waits for its handshake; then
@@ -620,6 +618,7 @@ fn swap(request: &Request, bundle: bool, out: &mut impl Write) -> Outcome {
     match swap_all(&request.from, &request.to) {
         Ok(swapped) => {
             clean_up(&request.from, &swapped, out);
+            remove_retired(&request.to, out);
             updated()
         }
         Err(message) => Outcome::failed(SWAP_FAILED_CODE, message),
@@ -742,13 +741,11 @@ fn is_daemon(name: Option<&OsStr>) -> bool {
     name.is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(DAEMON_EXE))
 }
 
-/// One entry put in place: the installed path, and where its old copy went
+/// One file put in place: the installed path, and where its old copy went
 /// when there was one.
 struct Swap {
     target: PathBuf,
     old: Option<PathBuf>,
-    /// A folder moved whole: it is put back or deleted with all it holds.
-    dir: bool,
 }
 
 /// A swap that failed, with the part of it that needs rolling back.
@@ -757,28 +754,24 @@ struct SwapError {
     partial: Option<Swap>,
 }
 
-/// Swap every staged entry in `from` into `to`: the staged folders first, then
-/// the files, the client last. On a failure, every swap made is rolled back
-/// and every `.new` entry deleted, and the error is the line to report.
+/// Swap every staged file in `from` into `to`, the client last. On a
+/// failure, every swap made is rolled back and every `.new` file deleted, and
+/// the error is the line to report.
 fn swap_all(from: &Path, to: &Path) -> Result<Vec<Swap>, String> {
-    let plan = staged_plan(from).map_err(|err| {
+    let names = staged_names(from).map(swap_order).map_err(|err| {
         format!(
             "could not read {}: {err}; nothing was changed",
             from.display()
         )
     })?;
     let mut done = Vec::new();
-    for (name, kind) in &plan {
-        let swapped = match kind {
-            Staged::Dir => swap_dir(from, to, name),
-            Staged::File => swap_one(from, to, name),
-        };
-        match swapped {
+    for name in &names {
+        match swap_one(from, to, name) {
             Ok(swap) => done.push(swap),
             Err(SwapError { err, partial }) => {
                 done.extend(partial);
                 let mut stuck = roll_back(&done);
-                stuck.extend(remove_new(to, &plan));
+                stuck.extend(remove_new(to, &names));
                 let name = name.display();
                 return Err(if stuck.is_empty() {
                     format!("could not replace {name}: {err}; every file was put back")
@@ -794,32 +787,8 @@ fn swap_all(from: &Path, to: &Path) -> Result<Vec<Swap>, String> {
     Ok(done)
 }
 
-/// One staged entry to put in place, and how.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Staged {
-    /// A regular file, copied through `<name>.new`.
-    File,
-    /// A folder of [`STAGED_DIRS`], moved whole by rename.
-    Dir,
-}
-
-/// The staged entries in `from` to put in place: each [`STAGED_DIRS`] folder
-/// present, then the regular files in swap order. Any other folder in the
+/// The names of the regular files directly in `from`; any folder in the
 /// staging is ignored.
-fn staged_plan(from: &Path) -> std::io::Result<Vec<(OsString, Staged)>> {
-    let mut plan = Vec::new();
-    for name in STAGED_DIRS {
-        if from.join(name).is_dir() {
-            plan.push((OsString::from(name), Staged::Dir));
-        }
-    }
-    for name in swap_order(staged_names(from)?) {
-        plan.push((name, Staged::File));
-    }
-    Ok(plan)
-}
-
-/// The names of the regular files directly in `from`.
 fn staged_names(from: &Path) -> std::io::Result<Vec<OsString>> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(from)? {
@@ -853,7 +822,6 @@ fn swap_one(from: &Path, to: &Path, name: &OsStr) -> Result<Swap, SwapError> {
     let swap = Swap {
         target,
         old: had_old.then_some(old),
-        dir: false,
     };
     match std::fs::rename(&new, &swap.target) {
         Ok(()) => Ok(swap),
@@ -861,52 +829,6 @@ fn swap_one(from: &Path, to: &Path, name: &OsStr) -> Result<Swap, SwapError> {
             err,
             partial: Some(swap),
         }),
-    }
-}
-
-/// Move the staged folder `from/name` into `to/name` whole: a leftover `.new`
-/// or `.old` is removed first, the staged folder is renamed to `.new`, the
-/// installed one to `.old`, and `.new` into place.
-fn swap_dir(from: &Path, to: &Path, name: &OsStr) -> Result<Swap, SwapError> {
-    let target = to.join(name);
-    let new = sibling(&target, "new");
-    let old = sibling(&target, "old");
-    remove_dir(&new).map_err(|err| SwapError { err, partial: None })?;
-    remove_dir(&old).map_err(|err| SwapError { err, partial: None })?;
-    std::fs::rename(from.join(name), &new).map_err(|err| SwapError { err, partial: None })?;
-    let had_old = match std::fs::rename(&target, &old) {
-        Ok(()) => true,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => return Err(SwapError { err, partial: None }),
-    };
-    let swap = Swap {
-        target,
-        old: had_old.then_some(old),
-        dir: true,
-    };
-    match std::fs::rename(&new, &swap.target) {
-        Ok(()) => Ok(swap),
-        Err(err) => Err(SwapError {
-            err,
-            partial: Some(swap),
-        }),
-    }
-}
-
-/// Move the folder at `path` aside to its `.new` name, where [`remove_new`]
-/// clears it; an absent folder has nothing to move.
-fn move_aside(path: &Path) -> std::io::Result<()> {
-    match std::fs::rename(path, sibling(path, "new")) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
-/// Remove the folder at `path` with everything in it; absent is fine.
-fn remove_dir(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
     }
 }
 
@@ -918,20 +840,13 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Undo `done`, newest first: each old copy goes back into place, and an entry
-/// that had none is deleted. A folder's swapped copy is moved aside to
-/// `<name>.new` first, never deleted, so [`remove_new`] clears it and a failure
-/// anywhere leaves the install with a whole folder. Returns the paths that
-/// could not be restored.
+/// Undo `done`, newest first: each old copy goes back into place, and a file
+/// that had none is deleted. Returns the paths that could not be restored.
 fn roll_back(done: &[Swap]) -> Vec<String> {
     let mut stuck = Vec::new();
     for swap in done.iter().rev() {
         let restored = match &swap.old {
-            Some(old) if swap.dir => {
-                move_aside(&swap.target).and_then(|()| std::fs::rename(old, &swap.target))
-            }
             Some(old) => std::fs::rename(old, &swap.target),
-            None if swap.dir => move_aside(&swap.target),
             None => match std::fs::remove_file(&swap.target) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 other => other,
@@ -944,24 +859,44 @@ fn roll_back(done: &[Swap]) -> Vec<String> {
     stuck
 }
 
-/// Delete every `<name>.new` entry the plan could have made in `to`; returns
+/// Delete every `<name>.new` file the swap could have made in `to`; returns
 /// those that could not be.
-fn remove_new(to: &Path, plan: &[(OsString, Staged)]) -> Vec<String> {
+fn remove_new(to: &Path, names: &[OsString]) -> Vec<String> {
     let mut stuck = Vec::new();
-    for (name, kind) in plan {
+    for name in names {
         let new = sibling(&to.join(name), "new");
-        let removed = match kind {
-            Staged::Dir => remove_dir(&new),
-            Staged::File => match std::fs::remove_file(&new) {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                other => other,
-            },
-        };
-        if let Err(err) = removed {
-            stuck.push(format!("{} ({err})", new.display()));
+        match std::fs::remove_file(&new) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                stuck.push(format!("{} ({err})", new.display()));
+            }
+            _ => {}
         }
     }
     stuck
+}
+
+/// Remove each folder of [`RETIRED_DIRS`] in `to` that is there. A link or
+/// junction is never followed: it is left, as is an entry that is not a
+/// folder. What is left or cannot be removed is said and never fails the update.
+fn remove_retired(to: &Path, out: &mut impl Write) {
+    for name in RETIRED_DIRS {
+        let path = to.join(name);
+        let kind = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta.file_type(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                say(out, &format!("could not remove {name}: {err}"));
+                continue;
+            }
+        };
+        if kind.is_symlink() || !kind.is_dir() {
+            say(out, &format!("left {name}: not a plain folder"));
+            continue;
+        }
+        if let Err(err) = std::fs::remove_dir_all(&path) {
+            say(out, &format!("could not remove {name}: {err}"));
+        }
+    }
 }
 
 /// True when `path` names an `.app` bundle, whatever the case of its extension.
@@ -1088,12 +1023,7 @@ fn clean_up(from: &Path, swapped: &[Swap], out: &mut impl Write) {
         let Some(old) = swap.old.as_ref() else {
             continue;
         };
-        let removed = if swap.dir {
-            std::fs::remove_dir_all(old)
-        } else {
-            std::fs::remove_file(old)
-        };
-        if let Err(err) = removed {
+        if let Err(err) = std::fs::remove_file(old) {
             say(out, &format!("could not remove {}: {err}", old.display()));
         }
     }
@@ -1685,16 +1615,6 @@ mod tests {
             write_pwa(&self.to, "old");
         }
 
-        /// Gives the staging folder a `pwa` holding a new index and asset.
-        fn with_staged_pwa(&self) {
-            write_pwa(&self.from, "new");
-        }
-
-        /// The install folder's `pwa/<relative>`, when it exists.
-        fn installed_pwa(&self, relative: &str) -> Option<String> {
-            std::fs::read_to_string(self.to.join("pwa").join(relative)).ok()
-        }
-
         /// The install folder still holds the old release, no new file and no
         /// `.new` file, and the staging folder is untouched.
         fn assert_unchanged(&self) {
@@ -2092,197 +2012,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_moves_the_staged_pwa_folder_into_place_replacing_the_old_one() {
-        let fixture = Fixture::new("apply-update-pwa-swap");
+    async fn an_update_removes_the_folders_older_releases_installed() {
+        let fixture = Fixture::new("apply-update-retired-dirs");
         fixture.with_installed_pwa();
-        fixture.with_staged_pwa();
-
-        let (code, out) = apply(
-            &fixture,
-            &fixture.request(false),
-            &Processes(Vec::new()),
-            &Daemon::stopping(),
-            &Launches::default(),
-        )
-        .await;
-
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(
-            fixture.installed_pwa("index.html").as_deref(),
-            Some("new index"),
-            "the new index is in place"
-        );
-        let assets = fixture.to.join("pwa").join("assets");
-        assert!(
-            !assets.join("old.js").exists(),
-            "the old asset is gone, not merged"
-        );
-        assert!(assets.join("new.js").is_file(), "the new asset is there");
-        assert_eq!(fixture.leftovers(".new"), Vec::<String>::new());
-        assert_eq!(fixture.leftovers(".old"), Vec::<String>::new());
-        assert!(!fixture.from.exists(), "the staging folder is removed");
-        assert_eq!(
-            fixture.installed(CLIENT_EXE).as_deref(),
-            Some(format!("new {CLIENT_EXE}").as_str()),
-            "the client was swapped too"
-        );
-
-        let order = Fixture::new("apply-update-pwa-order");
-        order.with_staged_pwa();
-        let plan = staged_plan(&order.from).expect("the staging folder reads");
-        assert_eq!(
-            plan.first().map(|(name, kind)| (name.clone(), *kind)),
-            Some((OsString::from("pwa"), Staged::Dir)),
-            "a folder goes in first: {plan:?}"
-        );
-        assert_eq!(
-            plan.last().map(|(name, kind)| (name.clone(), *kind)),
-            Some((OsString::from(CLIENT_EXE), Staged::File)),
-            "the client is swapped last: {plan:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn apply_installs_the_pwa_folder_when_none_was_installed() {
-        let fixture = Fixture::new("apply-update-pwa-first-install");
-        fixture.with_staged_pwa();
-
-        let (code, out) = apply(
-            &fixture,
-            &fixture.request(false),
-            &Processes(Vec::new()),
-            &Daemon::stopping(),
-            &Launches::default(),
-        )
-        .await;
-
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(
-            fixture.installed_pwa("index.html").as_deref(),
-            Some("new index")
-        );
-        assert!(
-            fixture
-                .to
-                .join("pwa")
-                .join("assets")
-                .join("new.js")
-                .is_file()
-        );
-        assert_eq!(fixture.leftovers(".old"), Vec::<String>::new());
-        assert_eq!(fixture.leftovers(".new"), Vec::<String>::new());
-    }
-
-    #[tokio::test]
-    async fn apply_keeps_the_installed_pwa_folder_when_the_staging_has_none() {
-        let fixture = Fixture::new("apply-update-pwa-keep");
-        fixture.with_installed_pwa();
-
-        let (code, out) = apply(
-            &fixture,
-            &fixture.request(false),
-            &Processes(Vec::new()),
-            &Daemon::stopping(),
-            &Launches::default(),
-        )
-        .await;
-
-        assert_eq!(code, 0, "{out}");
-        assert_eq!(
-            fixture.installed_pwa("index.html").as_deref(),
-            Some("old index"),
-            "the installed folder is untouched"
-        );
-        assert!(
-            fixture
-                .to
-                .join("pwa")
-                .join("assets")
-                .join("old.js")
-                .is_file()
-        );
-        assert_eq!(fixture.leftovers(".old"), Vec::<String>::new());
-        assert_eq!(fixture.leftovers(".new"), Vec::<String>::new());
-    }
-
-    #[tokio::test]
-    async fn a_failed_rename_puts_the_old_pwa_folder_back() {
-        let fixture = Fixture::new("apply-update-pwa-rollback");
-        fixture.with_installed_pwa();
-        fixture.with_staged_pwa();
-        // A folder where the client's `.old` goes makes its rename fail after
-        // the pwa folder was swapped.
-        let blocker = fixture.to.join(format!("{CLIENT_EXE}.old"));
-        std::fs::create_dir_all(&blocker).expect("create the blocking folder");
-        std::fs::write(blocker.join("keep"), "keep").expect("fill the blocking folder");
-
-        let (code, out) = apply(
-            &fixture,
-            &fixture.request(false),
-            &Processes(Vec::new()),
-            &Daemon::stopping(),
-            &Launches::default(),
-        )
-        .await;
-
-        assert_eq!(code, 5, "{out}");
-        assert!(out.ends_with("; every file was put back\n"), "{out}");
-        assert_eq!(
-            fixture.installed_pwa("index.html").as_deref(),
-            Some("old index"),
-            "the old folder is back"
-        );
-        let assets = fixture.to.join("pwa").join("assets");
-        assert!(assets.join("old.js").is_file(), "the old asset is back");
-        assert!(!assets.join("new.js").exists(), "no new asset was left");
-        assert!(!fixture.to.join("pwa.new").exists(), "no new copy was left");
-        assert!(
-            !fixture.to.join("pwa.old").exists(),
-            "nothing was left aside"
-        );
-        fixture.assert_unchanged();
-        assert_eq!(fixture.result_json()["ok"], false);
-    }
-
-    #[tokio::test]
-    async fn a_failed_first_install_leaves_no_pwa_folder() {
-        let fixture = Fixture::new("apply-update-pwa-first-install-rollback");
-        fixture.with_staged_pwa();
-        // The client's swap fails after the pwa folder went in, so the folder
-        // has to come out again with nothing to put back.
-        let blocker = fixture.to.join(format!("{CLIENT_EXE}.old"));
-        std::fs::create_dir_all(&blocker).expect("create the blocking folder");
-        std::fs::write(blocker.join("keep"), "keep").expect("fill the blocking folder");
-
-        let (code, out) = apply(
-            &fixture,
-            &fixture.request(false),
-            &Processes(Vec::new()),
-            &Daemon::stopping(),
-            &Launches::default(),
-        )
-        .await;
-
-        assert_eq!(code, 5, "{out}");
-        assert!(
-            !fixture.to.join("pwa").exists(),
-            "no half-installed folder is left"
-        );
-        assert!(
-            !fixture.to.join("pwa.new").exists(),
-            "the swapped copy is cleared"
-        );
-        fixture.assert_unchanged();
-    }
-
-    #[tokio::test]
-    async fn a_stale_pwa_old_folder_does_not_block_the_swap() {
-        let fixture = Fixture::new("apply-update-pwa-stale-old");
-        fixture.with_installed_pwa();
-        fixture.with_staged_pwa();
         let stale = fixture.to.join("pwa.old");
         std::fs::create_dir_all(&stale).expect("create the stale folder");
-        std::fs::write(stale.join("junk"), "junk").expect("fill the stale folder");
 
         let (code, out) = apply(
             &fixture,
@@ -2294,18 +2028,94 @@ mod tests {
         .await;
 
         assert_eq!(code, 0, "{out}");
-        assert_eq!(
-            fixture.installed_pwa("index.html").as_deref(),
-            Some("new index")
+        assert!(
+            !fixture.to.join("pwa").exists(),
+            "the old pwa folder is removed"
         );
-        assert!(!stale.exists(), "the stale copy is removed");
-        assert!(!fixture.to.join("pwa.new").exists());
+        assert!(!stale.exists(), "the stale pwa.old folder is removed");
+        for name in [DAEMON, TRACER, CLIENT_EXE, SCRIPT] {
+            assert_eq!(
+                fixture.installed(name).as_deref(),
+                Some(format!("new {name}").as_str()),
+                "{name} is the new file"
+            );
+        }
+        assert_eq!(fixture.leftovers(".new"), Vec::<String>::new());
+        assert_eq!(fixture.leftovers(".old"), Vec::<String>::new());
     }
 
     #[tokio::test]
-    async fn only_the_pwa_folder_is_swapped_from_the_staging() {
-        let fixture = Fixture::new("apply-update-pwa-whitelist");
-        fixture.with_staged_pwa();
+    async fn an_update_leaves_a_retired_name_that_is_not_a_folder() {
+        let fixture = Fixture::new("apply-update-retired-file");
+        std::fs::write(fixture.to.join("pwa"), "a file").expect("write a file named pwa");
+
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(false),
+            &Processes(Vec::new()),
+            &Daemon::stopping(),
+            &Launches::default(),
+        )
+        .await;
+
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("apply-update: left pwa: not a plain folder\n"),
+            "{out}"
+        );
+        assert!(fixture.to.join("pwa").is_file(), "the file is left");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_update_leaves_a_retired_name_that_is_a_junction() {
+        let fixture = Fixture::new("apply-update-retired-junction");
+        let outside = fixture
+            .to
+            .parent()
+            .expect("the install folder has a parent")
+            .join("outside");
+        std::fs::create_dir_all(&outside).expect("create the junction's target");
+        let kept = outside.join("keep.txt");
+        std::fs::write(&kept, "kept").expect("write a file in the target");
+        let junction = fixture.to.join("pwa");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .output()
+            .expect("run mklink");
+        assert!(
+            made.status.success(),
+            "mklink /J failed: {}{}",
+            String::from_utf8_lossy(&made.stdout),
+            String::from_utf8_lossy(&made.stderr)
+        );
+
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(false),
+            &Processes(Vec::new()),
+            &Daemon::stopping(),
+            &Launches::default(),
+        )
+        .await;
+
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("apply-update: left pwa: not a plain folder\n"),
+            "{out}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&junction).is_ok(),
+            "the junction is left"
+        );
+        assert!(kept.is_file(), "the junction's target keeps its file");
+    }
+
+    #[tokio::test]
+    async fn a_staged_folder_is_not_moved() {
+        let fixture = Fixture::new("apply-update-staged-folder");
         let evil = fixture.from.join("evil");
         std::fs::create_dir_all(&evil).expect("create another staged folder");
         std::fs::write(evil.join("payload"), "payload").expect("fill it");
@@ -2320,10 +2130,9 @@ mod tests {
         .await;
 
         assert_eq!(code, 0, "{out}");
-        assert!(fixture.installed_pwa("index.html").is_some());
         assert!(
             !fixture.to.join("evil").exists(),
-            "another staged folder is not moved"
+            "a staged folder is not moved"
         );
     }
 

@@ -155,11 +155,6 @@ pub const FEATURE_HOST_LAYOUTS: &str = "host_layouts";
 /// when the connected daemon lists it.
 pub const FEATURE_DISPATCH_RUNS: &str = "dispatch_runs";
 
-/// `Welcome.features` entry: the daemon sends pushes to a registered phone
-/// ([`ClientMessage::GetPushStatus`], [`ClientMessage::RegisterPush`],
-/// [`ClientMessage::UnregisterPush`]).
-pub const FEATURE_WEB_PUSH: &str = "web_push";
-
 /// `Welcome.features` entry: the daemon sends relay pushes to `apns` and
 /// `fcm` subscriptions ([`PushRegistration`]). A daemon lists it once it sends relay pushes.
 pub const FEATURE_RELAY_PUSH: &str = "relay_push";
@@ -3532,14 +3527,6 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PushRegistration {
-    /// A browser's Web Push subscription (RFC 8030): its endpoint and the
-    /// `p256dh` and `auth` keys, base64url as `PushSubscription.toJSON()`
-    /// gives them. `endpoint` and `auth` never print in `{:?}`.
-    WebPush {
-        endpoint: Secret,
-        p256dh: String,
-        auth: Secret,
-    },
     /// An APNs registration from the native phone app: its device token, the
     /// APNs environment the token came from, and the `p256dh` and `auth` keys
     /// of the key pair the relay push is encrypted to. `token` and `auth`
@@ -4133,7 +4120,7 @@ pub enum ConnectionOrigin {
 pub enum ClientKind {
     /// The desktop client.
     Native,
-    /// A phone app: the web app or the native one.
+    /// The phone app.
     Phone,
     /// Forward-compat fallback: a kind the current build doesn't know.
     #[serde(other)]
@@ -6254,7 +6241,7 @@ pub enum ClientMessage {
     ForgetDevice {
         device_id: String,
     },
-    // Web push
+    // Push
     /// Asks for this device's push state and the daemon's VAPID public key,
     /// answered by [`DaemonMessage::PushStatus`]. Tailnet devices only; a
     /// daemon that serves push makes its VAPID key pair on the first ask.
@@ -8436,15 +8423,15 @@ pub enum DaemonMessage {
     Devices {
         devices: Vec<DeviceInfo>,
     },
-    /// This device's push state: the daemon's VAPID public key (base64url,
-    /// the page's `applicationServerKey`), the registered endpoint (`None`
-    /// when none; never printed in `{:?}`), and the two switches.
+    /// This device's push state: the daemon's VAPID public key (base64url),
+    /// `endpoint`, which no channel this daemon stores has, so it is always
+    /// `None` (never printed in `{:?}`), and the two switches.
     PushStatus {
         vapid_public_key: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<Secret>,
-        /// The registered APNs or FCM device token (`None` for a Web Push
-        /// subscription or none; never printed in `{:?}`), which the native
+        /// The registered APNs or FCM device token (`None` when none is
+        /// registered; never printed in `{:?}`), which the native
         /// app compares with its current token to re-register.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_token: Option<Secret>,
@@ -9316,52 +9303,6 @@ mod tests {
     }
 
     #[test]
-    fn push_registration_round_trips() {
-        let msg = ClientMessage::RegisterPush {
-            registration: PushRegistration::WebPush {
-                endpoint: Secret("https://push.example.com/send/abc".to_owned()),
-                p256dh: "BPubKey".to_owned(),
-                auth: Secret("authsecret".to_owned()),
-            },
-            needs_you: true,
-            finished: false,
-            hold_at_desk: true,
-            finished_grace_secs: None,
-            request_id: "r1".to_owned(),
-        };
-        let wire: serde_json::Value = serde_json::to_value(&msg).expect("serializes");
-        assert_eq!(
-            wire["registration"]["endpoint"], "https://push.example.com/send/abc",
-            "the endpoint is a plain string on the wire"
-        );
-        let json = serde_json::to_string(&msg).expect("serializes");
-        assert!(json.contains(r#""type":"register_push""#), "{json}");
-        assert!(json.contains(r#""kind":"web_push""#), "{json}");
-        let decoded = InboundClientMessage::from_json_str(&json).expect("decodes");
-        let InboundClientMessage::Known(back) = decoded else {
-            panic!("{json} decodes as a known message");
-        };
-        let ClientMessage::RegisterPush { registration, .. } = &back else {
-            panic!("{json} decodes as RegisterPush");
-        };
-        let ClientMessage::RegisterPush {
-            registration: sent, ..
-        } = &msg
-        else {
-            panic!("the sent message is RegisterPush");
-        };
-        assert_eq!(registration, sent);
-        assert_eq!(
-            serde_json::to_value(&back).expect("serializes"),
-            serde_json::to_value(&msg).expect("serializes"),
-        );
-        let printed = format!("{msg:?}");
-        assert!(!printed.contains("authsecret"), "{printed}");
-        assert!(!printed.contains("push.example.com"), "{printed}");
-        assert!(printed.contains("Secret(<redacted>)"), "{printed}");
-    }
-
-    #[test]
     fn an_unknown_push_kind_decodes_as_unknown() {
         let json = r#"{"type":"register_push","registration":{"kind":"carrier_pigeon","token":"x"},"needs_you":true,"finished":false,"request_id":"r"}"#;
         let decoded = InboundClientMessage::from_json_str(json).expect("decodes");
@@ -9421,7 +9362,7 @@ mod tests {
 
     #[test]
     fn register_push_without_hold_at_desk_reads_true() {
-        let json = r#"{"type":"register_push","registration":{"kind":"web_push","endpoint":"https://web.push.apple.com/send/abc","p256dh":"BPubKey","auth":"authsecret"},"needs_you":true,"finished":false,"request_id":"r1"}"#;
+        let json = r#"{"type":"register_push","registration":{"kind":"apns","token":"a1b2c3d4e5f6","environment":"production","p256dh":"BPubKey","auth":"authsecret"},"needs_you":true,"finished":false,"request_id":"r1"}"#;
         let decoded = InboundClientMessage::from_json_str(json).expect("decodes");
         let InboundClientMessage::Known(ClientMessage::RegisterPush { hold_at_desk, .. }) = decoded
         else {
@@ -9432,7 +9373,7 @@ mod tests {
 
     #[test]
     fn register_push_without_finished_grace_reads_none() {
-        let json = r#"{"type":"register_push","registration":{"kind":"web_push","endpoint":"https://web.push.apple.com/send/abc","p256dh":"BPubKey","auth":"authsecret"},"needs_you":true,"finished":true,"request_id":"r1"}"#;
+        let json = r#"{"type":"register_push","registration":{"kind":"apns","token":"a1b2c3d4e5f6","environment":"production","p256dh":"BPubKey","auth":"authsecret"},"needs_you":true,"finished":true,"request_id":"r1"}"#;
         let decoded = InboundClientMessage::from_json_str(json).expect("decodes");
         let InboundClientMessage::Known(ClientMessage::RegisterPush {
             finished_grace_secs,
@@ -9450,8 +9391,9 @@ mod tests {
     #[test]
     fn register_push_round_trips_finished_grace() {
         let msg = ClientMessage::RegisterPush {
-            registration: PushRegistration::WebPush {
-                endpoint: Secret("https://push.example.com/send/abc".to_owned()),
+            registration: PushRegistration::Apns {
+                token: Secret("a1b2c3d4e5f6".to_owned()),
+                environment: ApnsEnvironment::Production,
                 p256dh: "BPubKey".to_owned(),
                 auth: Secret("authsecret".to_owned()),
             },

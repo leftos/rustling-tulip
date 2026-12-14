@@ -1,4 +1,4 @@
-//! The phone's Web Push requests: its push status, and its one subscription
+//! The phone's push requests: its push status, and its one subscription
 //! registered, replaced or removed, keyed by the device record its tailnet
 //! stable id resolves to (`docs/plans/mobile-app.md`, "Push").
 use super::Hub;
@@ -144,7 +144,6 @@ fn write(
     request_id: &str,
 ) -> Result<(DaemonMessage, bool), Refusal> {
     let mut push = crate::sync::lock(&hub.push);
-    let policy = push.policy();
     let new_subscription = match msg {
         ClientMessage::RegisterPush {
             registration,
@@ -154,7 +153,7 @@ fn write(
             finished_grace_secs,
             ..
         } => {
-            let mut new = subscription(registration, *needs_you, *finished, *hold_at_desk, policy)?;
+            let mut new = subscription(registration, *needs_you, *finished, *hold_at_desk)?;
             new.finished_grace_secs = finished_grace_secs
                 .map(|secs| secs.min(crate::push::store::FINISHED_GRACE_MOST_SECS));
             Some(new)
@@ -191,8 +190,8 @@ fn store(
                     .and_then(|stored| stored.finished_grace_secs)
             });
             // The same address is the same subscription with new switches:
-            // it keeps when it was first stored. A replacement token or
-            // endpoint is a new subscription.
+            // it keeps when it was first stored. A replacement token is a
+            // new subscription.
             if let Some(stored) = loaded.subs.get(device_id)
                 && stored.channel.address() == new.channel.address()
             {
@@ -245,23 +244,16 @@ fn confirm(
 /// The longest relay token a registration may carry.
 const MAX_RELAY_TOKEN: usize = 512;
 
-/// The subscription a `RegisterPush` asks for, checked: a Web Push
-/// subscription's endpoint is `https` to a known push service, a relay
-/// channel's token and environment are as the relay addresses them, and
-/// every kind's keys decode.
+/// The subscription a `RegisterPush` asks for, checked: a relay channel's
+/// token and environment are as the relay addresses them, and its keys
+/// decode.
 fn subscription(
     registration: &PushRegistration,
     needs_you: bool,
     finished: bool,
     hold_at_desk: bool,
-    policy: crate::push::send::PushPolicy,
 ) -> Result<Subscription, Refusal> {
     let channel = match registration {
-        PushRegistration::WebPush {
-            endpoint,
-            p256dh,
-            auth,
-        } => web_push_channel(endpoint, p256dh, auth, policy)?,
         PushRegistration::Apns {
             token,
             environment,
@@ -286,26 +278,6 @@ fn subscription(
         hold_at_desk,
         finished_grace_secs: None,
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    })
-}
-
-/// A Web Push subscription's channel: the endpoint is `https` to a known
-/// push service and the keys decode. The refusals name the host or the key at
-/// fault, never the endpoint or the secret itself.
-fn web_push_channel(
-    endpoint: &Secret,
-    p256dh: &str,
-    auth: &Secret,
-    policy: crate::push::send::PushPolicy,
-) -> Result<Channel, Refusal> {
-    crate::push::send::check_endpoint(&endpoint.0, policy)
-        .map_err(|err| Refusal::invalid(err.to_string()))?;
-    push_crypto::Subscriber::from_b64url(p256dh, &auth.0)
-        .map_err(|err| Refusal::invalid(err.to_string()))?;
-    Ok(Channel::WebPush {
-        endpoint: endpoint.0.clone(),
-        p256dh: p256dh.to_owned(),
-        auth: auth.0.clone(),
     })
 }
 
@@ -367,20 +339,16 @@ fn check_relay_token(token: &str) -> Result<(), Refusal> {
 }
 
 /// `device_id`'s push status: the daemon's key and the device's
-/// subscription, or no endpoint and both switches off without one. Only a
-/// Web Push subscription has an endpoint; a relay channel answers its
-/// `device_token` instead, which the phone app compares with its own token.
+/// subscription, or no token and both switches off without one. No channel
+/// has an endpoint; a relay channel answers its `device_token`, which the
+/// phone app compares with its own token.
 fn push_status(loaded: &Loaded, device_id: &str, request_id: &str) -> DaemonMessage {
     let stored = loaded.subs.get(device_id);
     DaemonMessage::PushStatus {
         vapid_public_key: loaded.key.public_b64url(),
-        endpoint: stored.and_then(|sub| match &sub.channel {
-            Channel::WebPush { endpoint, .. } => Some(Secret(endpoint.clone())),
-            Channel::Apns { .. } | Channel::Fcm { .. } => None,
-        }),
-        device_token: stored.and_then(|sub| match &sub.channel {
-            Channel::Apns { token, .. } | Channel::Fcm { token, .. } => Some(Secret(token.clone())),
-            Channel::WebPush { .. } => None,
+        endpoint: None,
+        device_token: stored.map(|sub| match &sub.channel {
+            Channel::Apns { token, .. } | Channel::Fcm { token, .. } => Secret(token.clone()),
         }),
         needs_you: stored.is_some_and(|sub| sub.needs_you),
         finished: stored.is_some_and(|sub| sub.finished),
@@ -405,7 +373,8 @@ mod tests {
     use p256::elliptic_curve::Generate as _;
     use p256::elliptic_curve::sec1::ToSec1Point as _;
 
-    const APPLE: &str = "https://web.push.apple.com/send/abc";
+    /// The APNs token most registrations carry.
+    const TOKEN: &str = "a1b2c3d4e5f6";
 
     fn get_push_status() -> ClientMessage {
         ClientMessage::GetPushStatus {
@@ -433,24 +402,14 @@ mod tests {
         (p256dh, URL_SAFE_NO_PAD.encode(auth))
     }
 
-    fn register_with(endpoint: &str, p256dh: String, auth: String) -> ClientMessage {
-        ClientMessage::RegisterPush {
-            registration: protocol::PushRegistration::WebPush {
-                endpoint: protocol::Secret(endpoint.to_owned()),
-                p256dh,
-                auth: protocol::Secret(auth),
-            },
-            needs_you: true,
-            finished: false,
-            hold_at_desk: true,
-            finished_grace_secs: None,
-            request_id: "p2".to_owned(),
-        }
+    /// An APNs registration for `token` in the production environment.
+    fn register_with(token: &str, p256dh: String, auth: String) -> ClientMessage {
+        register_apns(token, protocol::ApnsEnvironment::Production, p256dh, auth)
     }
 
-    fn register(endpoint: &str) -> ClientMessage {
+    fn register(token: &str) -> ClientMessage {
         let (p256dh, auth) = keys();
-        register_with(endpoint, p256dh, auth)
+        register_with(token, p256dh, auth)
     }
 
     fn register_apns(
@@ -525,13 +484,14 @@ mod tests {
             .clone()
     }
 
-    /// The reply's `PushStatus` fields, failing on anything else.
+    /// The reply's `PushStatus` fields, its `device_token` second, failing on
+    /// anything else and on an `endpoint`, which no channel has.
     fn status(reply: &DaemonMessage, want_id: &str) -> (String, Option<String>, bool, bool, bool) {
         match reply {
             DaemonMessage::PushStatus {
                 vapid_public_key,
                 endpoint,
-                device_token: _,
+                device_token,
                 needs_you,
                 finished,
                 hold_at_desk,
@@ -539,9 +499,10 @@ mod tests {
                 request_id,
             } => {
                 assert_eq!(request_id.as_deref(), Some(want_id), "{reply:?}");
+                assert!(endpoint.is_none(), "no channel has an endpoint: {reply:?}");
                 (
                     vapid_public_key.clone(),
-                    endpoint.as_ref().map(|e| e.0.clone()),
+                    device_token.as_ref().map(|token| token.0.clone()),
                     *needs_you,
                     *finished,
                     *hold_at_desk,
@@ -688,19 +649,19 @@ mod tests {
         let device_id = pair(&hub);
 
         let first = status(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             "p2",
         );
         assert_eq!(
             (first.1.as_deref(), first.2, first.3),
-            (Some(APPLE), true, false)
+            (Some(TOKEN), true, false)
         );
-        let other = "https://fcm.googleapis.com/fcm/send/xyz";
+        let other = "f6e5d4c3b2a1";
         let second = status(
             &dispatch_one_as(&hub, register(other), &tailnet()).await,
             "p2",
         );
-        assert_eq!(second.1.as_deref(), Some(other), "the endpoint is replaced");
+        assert_eq!(second.1.as_deref(), Some(other), "the token is replaced");
         assert_eq!(
             stored_ids(&scratch),
             vec![device_id],
@@ -713,7 +674,7 @@ mod tests {
         let (hub, scratch) = test_hub("push-hold-at-desk");
         let device_id = pair(&hub);
         let (p256dh, auth) = keys();
-        let mut msg = register_with(APPLE, p256dh, auth);
+        let mut msg = register_with(TOKEN, p256dh, auth);
         if let ClientMessage::RegisterPush { hold_at_desk, .. } = &mut msg {
             *hold_at_desk = false;
         }
@@ -743,7 +704,7 @@ mod tests {
         let device_id = pair(&hub);
         let with_grace = |secs: Option<u32>| {
             let (p256dh, auth) = keys();
-            let mut msg = register_with(APPLE, p256dh, auth);
+            let mut msg = register_with(TOKEN, p256dh, auth);
             if let ClientMessage::RegisterPush {
                 finished_grace_secs,
                 ..
@@ -794,7 +755,7 @@ mod tests {
         let (hub, scratch) = test_hub("push-unregister");
         pair(&hub);
         status(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             "p2",
         );
 
@@ -826,24 +787,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_endpoint_off_the_allowlist_is_refused_without_echoing_it() {
-        let (hub, scratch) = test_hub("push-bad-endpoint");
-        pair(&hub);
-        for endpoint in [
-            "http://web.push.apple.com/send/secret-path",
-            "https://push.example.com/send/secret-path",
-        ] {
-            let message = refused(
-                &dispatch_one_as(&hub, register(endpoint), &tailnet()).await,
-                error_codes::INVALID_REQUEST,
-                "p2",
-            );
-            assert!(!message.contains("secret-path"), "{message}");
-        }
-        assert!(stored_ids(&scratch).is_empty(), "nothing is stored");
-    }
-
-    #[tokio::test]
     async fn a_bad_p256dh_is_refused_without_echoing_auth() {
         let (hub, _scratch) = test_hub("push-bad-key");
         pair(&hub);
@@ -851,7 +794,7 @@ mod tests {
         let message = refused(
             &dispatch_one_as(
                 &hub,
-                register_with(APPLE, "not-a-key".to_owned(), auth.clone()),
+                register_with(TOKEN, "not-a-key".to_owned(), auth.clone()),
                 &tailnet(),
             )
             .await,
@@ -859,7 +802,7 @@ mod tests {
             "p2",
         );
         assert!(!message.contains(&auth), "{message}");
-        assert!(!message.contains("send/abc"), "{message}");
+        assert!(!message.contains(TOKEN), "{message}");
     }
 
     #[tokio::test]
@@ -873,7 +816,11 @@ mod tests {
 
         assert_eq!(token_of(&reply, "p2").as_deref(), Some(token.as_str()));
         let echoed = status(&reply, "p2");
-        assert_eq!(echoed.1, None, "an APNs channel has no endpoint");
+        assert_eq!(
+            echoed.1.as_deref(),
+            Some(token.as_str()),
+            "the status echoes the token"
+        );
         assert_eq!((echoed.2, echoed.3), (true, false), "the switches echo");
         assert!(
             matches!(
@@ -898,9 +845,9 @@ mod tests {
 
         assert_eq!(token_of(&reply, "p2").as_deref(), Some(token.as_str()));
         assert_eq!(
-            status(&reply, "p2").1,
-            None,
-            "an FCM channel has no endpoint"
+            status(&reply, "p2").1.as_deref(),
+            Some(token.as_str()),
+            "the status echoes the token"
         );
         assert!(matches!(
             stored_channel(&scratch, &device_id),
@@ -995,7 +942,7 @@ mod tests {
         let (hub, scratch) = test_hub("push-block");
         let device_id = pair(&hub);
         status(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             "p2",
         );
 
@@ -1008,7 +955,7 @@ mod tests {
         let (hub, scratch) = test_hub("push-forget");
         let device_id = pair(&hub);
         status(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             "p2",
         );
 
@@ -1027,7 +974,7 @@ mod tests {
         std::fs::write(&file, corrupted).expect("write a corrupt file");
 
         let message = refused(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             error_codes::INTERNAL,
             "p2",
         );
@@ -1043,7 +990,7 @@ mod tests {
         let (hub, scratch) = test_hub("push-block-save-fails");
         let device_id = pair(&hub);
         status(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             "p2",
         );
         // A folder where the file belongs makes every save fail.
@@ -1060,11 +1007,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registering_the_same_endpoint_keeps_its_created_at() {
-        let (hub, _scratch) = test_hub("push-same-endpoint");
+    async fn registering_the_same_token_keeps_its_created_at() {
+        let (hub, _scratch) = test_hub("push-same-token");
         let device_id = pair(&hub);
         status(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             "p2",
         );
         let old = "2020-01-01T00:00:00Z";
@@ -1093,7 +1040,7 @@ mod tests {
         };
 
         let (p256dh, auth) = keys();
-        let mut again = register_with(APPLE, p256dh, auth);
+        let mut again = register_with(TOKEN, p256dh, auth);
         if let ClientMessage::RegisterPush {
             needs_you,
             finished,
@@ -1109,22 +1056,14 @@ mod tests {
             (false, true),
             "the switches change"
         );
-        assert_eq!(
-            created_at(&hub),
-            old,
-            "the same endpoint keeps its created_at"
-        );
+        assert_eq!(created_at(&hub), old, "the same token keeps its created_at");
 
-        let other = "https://fcm.googleapis.com/fcm/send/xyz";
+        let other = "f6e5d4c3b2a1";
         status(
             &dispatch_one_as(&hub, register(other), &tailnet()).await,
             "p2",
         );
-        assert_ne!(
-            created_at(&hub),
-            old,
-            "a new endpoint is a new subscription"
-        );
+        assert_ne!(created_at(&hub), old, "a new token is a new subscription");
     }
 
     #[tokio::test]
@@ -1139,8 +1078,9 @@ mod tests {
                 .put(
                     id,
                     Subscription {
-                        channel: Channel::WebPush {
-                            endpoint: APPLE.to_owned(),
+                        channel: Channel::Apns {
+                            token: TOKEN.to_owned(),
+                            environment: ApnsEnvironment::Production,
                             p256dh: p256dh.clone(),
                             auth: auth.clone(),
                         },
@@ -1160,7 +1100,7 @@ mod tests {
         );
         assert_eq!(
             loaded.1.as_deref(),
-            Some(APPLE),
+            Some(TOKEN),
             "the paired device's stays"
         );
         assert_eq!(
@@ -1211,7 +1151,7 @@ mod tests {
         // `block_device`'s store calls, on a state not loaded yet.
         crate::sync::lock(&hub.devices).revoke(&id).expect("revoke");
         crate::sync::lock(&hub.push).remove_device(&id);
-        let (_, registered) = served(write(&hub, &register(APPLE), &id, "p2"));
+        let (_, registered) = served(write(&hub, &register(TOKEN), &id, "p2"));
         not_paired(confirm(&hub, &peer, &id, registered));
 
         assert!(!stored_ids(&scratch).contains(&device_id), "none on disk");
@@ -1227,7 +1167,7 @@ mod tests {
         std::fs::create_dir(push_dir(&scratch).join(SUBSCRIPTIONS_FILE))
             .expect("make a folder in the file's place");
 
-        let Err(refusal) = write(&hub, &register(APPLE), &device_id, "p2") else {
+        let Err(refusal) = write(&hub, &register(TOKEN), &device_id, "p2") else {
             panic!("want the save to fail");
         };
 
@@ -1245,7 +1185,7 @@ mod tests {
         let peer = test_peer();
 
         let id = served(lookup(&hub, &peer));
-        let (_, registered) = served(write(&hub, &register(APPLE), &id, "p2"));
+        let (_, registered) = served(write(&hub, &register(TOKEN), &id, "p2"));
         assert!(registered, "the register wrote a subscription");
         crate::server::pairing::block_device(&hub, &id).expect("block");
         not_paired(confirm(&hub, &peer, &id, registered));
@@ -1263,7 +1203,7 @@ mod tests {
         let id = served(lookup(&hub, &peer));
         crate::sync::lock(&hub.devices).forget(&id).expect("forget");
         crate::sync::lock(&hub.push).remove_device(&id);
-        let (_, registered) = served(write(&hub, &register(APPLE), &id, "p2"));
+        let (_, registered) = served(write(&hub, &register(TOKEN), &id, "p2"));
         not_paired(confirm(&hub, &peer, &id, registered));
 
         assert!(!stored_ids(&scratch).contains(&device_id), "none on disk");
@@ -1279,7 +1219,7 @@ mod tests {
         let id = served(lookup(&hub, &peer));
         let new_id = pair(&hub);
         crate::sync::lock(&hub.push).remove_device(&id);
-        let (_, registered) = served(write(&hub, &register(APPLE), &id, "p2"));
+        let (_, registered) = served(write(&hub, &register(TOKEN), &id, "p2"));
         not_paired(confirm(&hub, &peer, &id, registered));
 
         assert_ne!(new_id, old_id, "the re-pair made a new device id");
@@ -1292,7 +1232,7 @@ mod tests {
         let (hub, scratch) = test_hub("push-race-unregister");
         let device_id = pair(&hub);
         status(
-            &dispatch_one_as(&hub, register(APPLE), &tailnet()).await,
+            &dispatch_one_as(&hub, register(TOKEN), &tailnet()).await,
             "p2",
         );
         let peer = test_peer();

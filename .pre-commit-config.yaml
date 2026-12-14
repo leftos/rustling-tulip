@@ -69,23 +69,6 @@ repos:
         types: [rust]
         pass_filenames: false
 
-      # The phone app's lint and format checks, scoped to its own tree.
-      - id: pwa-oxlint
-        name: pwa oxlint
-        entry: pwsh -NoProfile -File tools/pwa-hook.ps1 lint
-        language: system
-        files: '^apps/pwa/'
-        pass_filenames: false
-        stages: [pre-commit]
-
-      - id: pwa-oxfmt
-        name: pwa oxfmt --check
-        entry: pwsh -NoProfile -File tools/pwa-hook.ps1 fmt
-        language: system
-        files: '^apps/pwa/'
-        pass_filenames: false
-        stages: [pre-commit]
-
       - id: check-agent-names
         name: agent names stay behind the seam
         entry: pwsh -NoProfile -File tools/check-agent-names.ps1

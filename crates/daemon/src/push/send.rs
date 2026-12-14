@@ -1,6 +1,6 @@
-//! Delivering one encrypted push message: the endpoint allowlist, the
-//! per-session `Topic`, and the POST with the push service's answer sorted
-//! into an [`Outcome`].
+//! Delivering one encrypted push message to the push relay: the relay origin
+//! check, the per-session `Topic`, and the POST with the relay's answer
+//! sorted into an [`Outcome`].
 
 use std::time::Duration;
 
@@ -84,50 +84,17 @@ pub(crate) fn topic(session_id: &str) -> String {
     format!("rt-{}", &digest[..12])
 }
 
-/// Which endpoints a push may go to besides the push services.
+/// Which relay origins a push may go to besides `https` ones.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PushPolicy {
-    /// Admit `http://127.0.0.1:{port}/…`, for the tests' fake push service.
+    /// Admit `http://127.0.0.1:{port}/…`, for the tests' fake relay.
     /// Always `false` in the daemon.
     pub allow_loopback_http: bool,
 }
 
-/// Whether `host` is one of the browsers' push services.
-fn is_push_service(host: &str) -> bool {
-    host == "web.push.apple.com"
-        || host.ends_with(".push.apple.com")
-        || host == "fcm.googleapis.com"
-        || host.ends_with(".push.services.mozilla.com")
-        || host.ends_with(".notify.windows.com")
-}
-
-/// Checks a subscription's endpoint before the daemon posts to it: the
-/// endpoint comes from a paired device, so only `https` to a known push
-/// service passes (and, under `policy`, plain `http` to `127.0.0.1`).
-///
-/// # Errors
-///
-/// `endpoint` is not a URL, or is not `https` to a push service; the message
-/// names its host.
-pub(crate) fn check_endpoint(endpoint: &str, policy: PushPolicy) -> anyhow::Result<Url> {
-    let url = Url::parse(endpoint).context("the push endpoint is not a URL")?;
-    let host = url.host_str().unwrap_or_default();
-    let allowed = match url.scheme() {
-        "https" => is_push_service(host),
-        "http" => policy.allow_loopback_http && host == "127.0.0.1",
-        _ => false,
-    };
-    if !allowed {
-        bail!("refused the push endpoint on host {host:?}: not https to a known push service");
-    }
-    Ok(url)
-}
-
 /// Checks the push relay's origin before a round posts a relay push to it:
 /// `https` with a host, or, under `policy`, plain `http` to `127.0.0.1` for
-/// the tests' fake relay. It is a separate check from [`check_endpoint`],
-/// which guards Web Push endpoints a phone registers and never admits the
-/// relay.
+/// the tests' fake relay.
 ///
 /// # Errors
 ///
@@ -167,7 +134,7 @@ pub(crate) enum Outcome {
 }
 
 /// The HTTP client pushes go out on. It follows no redirect and uses no
-/// proxy, so a push reaches only the host [`check_endpoint`] approved.
+/// proxy, so a push reaches only the relay [`check_relay`] approved.
 ///
 /// # Errors
 ///
@@ -196,8 +163,8 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
 }
 
 /// Posts `body`, already encrypted for the subscription, to `endpoint`
-/// (checked by [`check_endpoint`]) with `post`'s headers, and sorts the
-/// answer.
+/// (a relay URL under an origin [`check_relay`] approved) with `post`'s
+/// headers, and sorts the answer.
 ///
 /// # Errors
 ///
@@ -272,8 +239,7 @@ pub(crate) async fn send(
 mod tests {
     use super::super::test_fake::{TESTS, fake_push_service, fake_push_service_with};
     use super::{
-        Duration, Outcome, Post, Profile, PushPolicy, Url, check_endpoint, check_relay, client,
-        send, topic,
+        Duration, Outcome, Post, Profile, PushPolicy, Url, check_relay, client, send, topic,
     };
 
     /// The headers every test POST carries: an alert's.
@@ -307,66 +273,6 @@ mod tests {
     const PRODUCTION: PushPolicy = PushPolicy {
         allow_loopback_http: false,
     };
-
-    #[test]
-    fn push_service_endpoints_pass() {
-        for endpoint in [
-            "https://web.push.apple.com/QGuQyavXutnMtA",
-            "https://api.push.apple.com/3/device/abc",
-            "https://fcm.googleapis.com/fcm/send/abc:def",
-            "https://updates.push.services.mozilla.com/wpush/v2/gAAAA",
-            "https://wns2-by3p.notify.windows.com/w/?token=BQYAAA",
-        ] {
-            let url = check_endpoint(endpoint, PRODUCTION).expect(endpoint);
-            assert_eq!(url.as_str(), endpoint);
-        }
-    }
-
-    #[test]
-    fn lookalike_hosts_are_refused_by_name() {
-        for (endpoint, host) in [
-            (
-                "https://web.push.apple.com.evil.example/x",
-                "web.push.apple.com.evil.example",
-            ),
-            ("https://evilpush.apple.com/x", "evilpush.apple.com"),
-            ("https://push.apple.com/x", "push.apple.com"),
-            (
-                "https://fcm.googleapis.com.evil.example/x",
-                "fcm.googleapis.com.evil.example",
-            ),
-            ("https://evilfcm.googleapis.com/x", "evilfcm.googleapis.com"),
-            (
-                "https://push.services.mozilla.com.evil.example/x",
-                "push.services.mozilla.com.evil.example",
-            ),
-            ("https://evilnotify.windows.com/x", "evilnotify.windows.com"),
-            ("https://127.0.0.1:8443/x", "127.0.0.1"),
-        ] {
-            let err = check_endpoint(endpoint, TESTS).expect_err(endpoint);
-            assert!(err.to_string().contains(host), "{endpoint}: {err}");
-        }
-    }
-
-    #[test]
-    fn plain_http_to_a_push_service_is_refused() {
-        for endpoint in [
-            "http://web.push.apple.com/QGuQyavXutnMtA",
-            "http://fcm.googleapis.com/fcm/send/abc",
-        ] {
-            check_endpoint(endpoint, TESTS).expect_err(endpoint);
-        }
-    }
-
-    #[test]
-    fn loopback_http_passes_only_under_the_test_policy() {
-        let endpoint = "http://127.0.0.1:8080/push/abc";
-        let err = check_endpoint(endpoint, PRODUCTION).expect_err("production refuses it");
-        assert!(err.to_string().contains("127.0.0.1"), "{err}");
-        check_endpoint(endpoint, TESTS).expect("the tests' policy admits it");
-        check_endpoint("http://localhost:8080/push/abc", TESTS)
-            .expect_err("only the literal loopback address");
-    }
 
     fn url(text: &str) -> Url {
         Url::parse(text).expect(text)
@@ -426,11 +332,9 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
         let port = listener.local_addr().expect("its address").port();
         drop(listener);
-        let url = check_endpoint(
-            &format!("http://127.0.0.1:{port}/v1/apns/production/feedfacecafe"),
-            TESTS,
-        )
-        .expect("loopback");
+        let url = url(&format!(
+            "http://127.0.0.1:{port}/v1/apns/production/feedfacecafe"
+        ));
 
         let err = send(&client().expect("a client"), &url, BODY.to_vec(), POST)
             .await

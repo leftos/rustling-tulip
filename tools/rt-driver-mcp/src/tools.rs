@@ -21,13 +21,12 @@ const SESSION_DOC: &str =
     "The session name `launch` returned; pass it on every call (there is no default session).";
 
 /// The variables `launch`'s `env` may set: the agent and tailnet CLIs and the
-/// phone app's folder. No isolation folder and no agent home is settable. The
+/// tailnet folder. No isolation folder and no agent home is settable. The
 /// one folder on the list, `RUSTLING_TULIP_TAILNET_DIR`, must sit under `.tmp`
 /// like the isolation folders.
 const ALLOWED_ENV: &[&str] = &[
     "RUSTLING_TULIP_CLAUDE",
     "RUSTLING_TULIP_TAILSCALE",
-    "RUSTLING_TULIP_PWA_DIR",
     "RUSTLING_TULIP_TAILNET_DIR",
 ];
 
@@ -74,7 +73,7 @@ pub fn list() -> Value {
                 "build_dir": {"type": "string", "description": "The folder holding the driver build; default <repo_root>/target/test-release."},
                 "repo_root": {"type": "string", "description": "The checkout to run from; default the server's --repo-root."},
                 "shell": {"type": "string", "enum": ["cmd", "default"], "description": "The isolated daemon's shell: cmd (default) for a fixed prompt and echo, or default to leave it to the Default shell setting with shell integration on."},
-                "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Variables set on the isolated daemon and the client after the isolation ones, for a run against a real Claude or the phone app; only RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE, RUSTLING_TULIP_PWA_DIR and RUSTLING_TULIP_TAILNET_DIR are accepted. The config, binaries and worktrees folders and each agent's home stay isolated under .tmp whatever is set."},
+                "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Variables set on the isolated daemon and the client after the isolation ones, for a run against a real Claude; only RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE and RUSTLING_TULIP_TAILNET_DIR are accepted. The config, binaries and worktrees folders and each agent's home stay isolated under .tmp whatever is set."},
                 "remote_host": {"type": "boolean", "description": "Default false. True starts a second isolated daemon (fake agents only, no env rows) that the client reaches as the saved SSH host devbox through tools/e2e/fake-ssh; the client alone gets RUSTLING_TULIP_SSH and RUSTLING_TULIP_FAKE_SSH_STATE."},
             }),
             &["session"],
@@ -897,7 +896,6 @@ mod tests {
         let env = json!({
             "RUSTLING_TULIP_TAILNET_DIR": tailnet,
             "RUSTLING_TULIP_CLAUDE": "C:\\tmp\\claude.exe",
-            "RUSTLING_TULIP_PWA_DIR": "C:\\tmp\\pwa",
             "RUSTLING_TULIP_TAILSCALE": "C:\\tmp\\tailscale.exe",
         });
         let rows = launch_env(&env_args(env.clone())).expect("every name is allowed");
@@ -925,8 +923,8 @@ mod tests {
         let refused = launch_env(&args).expect_err("an isolation variable is not settable");
         assert_eq!(
             refused,
-            "env may only set RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE, \
-             RUSTLING_TULIP_PWA_DIR or RUSTLING_TULIP_TAILNET_DIR, not \"RUSTLING_TULIP_CONFIG_DIR\""
+            "env may only set RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE \
+             or RUSTLING_TULIP_TAILNET_DIR, not \"RUSTLING_TULIP_CONFIG_DIR\""
         );
     }
 
@@ -937,8 +935,8 @@ mod tests {
         let refused = launch_env(&args).expect_err("the agent's home is not settable");
         assert_eq!(
             refused,
-            "env may only set RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE, \
-             RUSTLING_TULIP_PWA_DIR or RUSTLING_TULIP_TAILNET_DIR, not \"CLAUDE_CONFIG_DIR\""
+            "env may only set RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE \
+             or RUSTLING_TULIP_TAILNET_DIR, not \"CLAUDE_CONFIG_DIR\""
         );
     }
 
@@ -954,11 +952,11 @@ mod tests {
 
     #[test]
     fn launch_env_refuses_an_empty_value() {
-        let args = env_args(json!({"RUSTLING_TULIP_PWA_DIR": ""}));
+        let args = env_args(json!({"RUSTLING_TULIP_TAILNET_DIR": ""}));
         let refused = launch_env(&args).expect_err("an empty value is refused");
         assert_eq!(
             refused,
-            "env value for RUSTLING_TULIP_PWA_DIR must not be empty"
+            "env value for RUSTLING_TULIP_TAILNET_DIR must not be empty"
         );
     }
 
@@ -1076,8 +1074,8 @@ mod tests {
                 assert_eq!(
                     text,
                     format!(
-                        "env may only set RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE, \
-                         RUSTLING_TULIP_PWA_DIR or RUSTLING_TULIP_TAILNET_DIR, not {name:?}"
+                        "env may only set RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE \
+                         or RUSTLING_TULIP_TAILNET_DIR, not {name:?}"
                     ),
                     "remote_host {remote_host}"
                 );

@@ -19,7 +19,7 @@ Today a session no pane shows is "unbound": its sidebar row carries an `unbound`
 
 ## Steps
 
-- [ ] The daemon message: protocol types, `DAEMON_FEATURES`, the handler in `crates/daemon/src/server/tabs.rs` over a pure function in `crates/daemon/src/tabs.rs`, the generated `apps/pwa/src/protocol.ts`, `docs/wire-protocol.md`.
+- [ ] The daemon message: protocol types, `DAEMON_FEATURES`, the handler in `crates/daemon/src/server/tabs.rs` over a pure function in `crates/daemon/src/tabs.rs`, `docs/wire-protocol.md`.
 - [ ] The client action: the chooser reused for this action (`apps/native/src/layout_chooser.rs`), the three entry points (`session_menu.rs` `MenuContainer` for the Unbound group, the host header in `sidebar_view.rs`, `quick_jump.rs` rows), the reply's toast on refusal, specs in `ui_sidebar.rs`, `ui_layout_chooser.rs` and the jump palette's spec, and a `native-shot` view.
 
 ## Related

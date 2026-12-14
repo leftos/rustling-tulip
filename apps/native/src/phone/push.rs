@@ -23,8 +23,7 @@ use crate::target::HostKey;
 /// The switch's label.
 pub const NOTIFICATIONS_LABEL: &str = "Notifications";
 
-/// The line under the switch when the phone's settings block notifications,
-/// the phone web app's wording.
+/// The line under the switch when the phone's settings block notifications.
 pub const BLOCKED: &str =
     "Notifications are blocked for this app. Turn them on in Settings, then come back.";
 

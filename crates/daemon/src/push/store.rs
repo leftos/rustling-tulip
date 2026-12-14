@@ -39,21 +39,11 @@ impl std::fmt::Debug for ApnsEnvironment {
 }
 
 /// Where a subscription's pushes go, written flattened beside its switches
-/// and tagged by `kind`: a Web Push endpoint, or the token the push relay
-/// addresses. Its `Debug` redacts the address and both keys, `auth` being
+/// and tagged by `kind`: the token the push relay addresses. Its `Debug` redacts the address and both keys, `auth` being
 /// the RFC 8291 secret, so no log carries them.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Channel {
-    /// A Web Push endpoint in the phone app's service worker.
-    WebPush {
-        /// The push service endpoint the POST goes to.
-        endpoint: String,
-        /// The device's public key, base64url (RFC 8291 `p256dh`).
-        p256dh: String,
-        /// The device's auth secret, base64url (RFC 8291 `auth`).
-        auth: String,
-    },
     /// An APNs device token, sent through the push relay.
     Apns {
         /// The device token the relay addresses.
@@ -81,19 +71,16 @@ impl Channel {
     #[must_use]
     pub(crate) fn kind(&self) -> &'static str {
         match self {
-            Self::WebPush { .. } => "web_push",
             Self::Apns { .. } => "apns",
             Self::Fcm { .. } => "fcm",
         }
     }
 
-    /// The address the subscription is reached at: the endpoint, or the
-    /// token. It is what a late answer for a dropped subscription is
+    /// The address the subscription is reached at: its token. It is what a late answer for a dropped subscription is
     /// compared against, never a secret the log may show.
     #[must_use]
     pub(crate) fn address(&self) -> &str {
         match self {
-            Self::WebPush { endpoint, .. } => endpoint,
             Self::Apns { token, .. } | Self::Fcm { token, .. } => token,
         }
     }
@@ -103,12 +90,6 @@ impl std::fmt::Debug for Channel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const REDACTED: &str = "<redacted>";
         match self {
-            Self::WebPush { .. } => f
-                .debug_struct("WebPush")
-                .field("endpoint", &REDACTED)
-                .field("p256dh", &REDACTED)
-                .field("auth", &REDACTED)
-                .finish(),
             Self::Apns { environment, .. } => f
                 .debug_struct("Apns")
                 .field("token", &REDACTED)
@@ -170,7 +151,8 @@ impl std::fmt::Debug for Subscription {
 
 /// One device's entry in `subscriptions.json`: the subscription this build
 /// reads, or the raw JSON of one it cannot (a newer build's channel kind or
-/// environment), kept so a save writes it back as it was read.
+/// environment, or a retired kind such as `web_push`), kept so a save writes
+/// it back as it was read.
 #[derive(Clone)]
 enum Entry {
     Known(Subscription),
@@ -205,14 +187,23 @@ fn entry_kind(value: &serde_json::Value) -> &str {
 }
 
 /// Decode one device's entry, keeping a value this build cannot read as it
-/// was with a warning that names the device and its `kind` only.
+/// was: a `web_push` entry from the retired web app is noted at info, any
+/// other with a warning; both name the device (and the warning its `kind`)
+/// only.
 fn decode_entry(device_id: &str, value: serde_json::Value) -> Entry {
     let Ok(subscription) = serde_json::from_value::<Subscription>(value.clone()) else {
-        tracing::warn!(
-            %device_id,
-            kind = entry_kind(&value),
-            "push: subscriptions.json holds an entry this build cannot read; it is kept as it is and served no pushes"
-        );
+        if entry_kind(&value) == "web_push" {
+            tracing::info!(
+                %device_id,
+                "push: a saved web_push entry is from the retired web app; it is kept and served no pushes"
+            );
+        } else {
+            tracing::warn!(
+                %device_id,
+                kind = entry_kind(&value),
+                "push: subscriptions.json holds an entry this build cannot read; it is kept as it is and served no pushes"
+            );
+        }
         return Entry::Raw(value);
     };
     Entry::Known(subscription)
@@ -346,7 +337,7 @@ impl SubscriptionStore {
     /// Delete `device_id`'s subscription only while its address is still
     /// `address`, and save; `Ok(false)` when the device has none or has
     /// since registered another address, so a push service's late "gone" for
-    /// the old endpoint or token never deletes the new one.
+    /// the old token never deletes the new one.
     ///
     /// # Errors
     ///
@@ -463,10 +454,11 @@ mod tests {
         }
     }
 
-    fn subscription(endpoint: &str, needs_you: bool, finished: bool) -> Subscription {
+    fn subscription(token: &str, needs_you: bool, finished: bool) -> Subscription {
         Subscription {
-            channel: Channel::WebPush {
-                endpoint: endpoint.to_owned(),
+            channel: Channel::Apns {
+                token: token.to_owned(),
+                environment: ApnsEnvironment::Production,
                 p256dh: "p256dh-key".to_owned(),
                 auth: "auth-secret".to_owned(),
             },
@@ -549,7 +541,7 @@ mod tests {
         let scratch = Scratch::new("hold-default");
         std::fs::write(
             scratch.file(),
-            r#"{"devices":{"dev-1":{"kind":"web_push","endpoint":"https://push.example/one","p256dh":"p256dh-key","auth":"auth-secret","needs_you":true,"finished":false,"created_at":"2026-11-07T00:00:00Z"}}}"#,
+            r#"{"devices":{"dev-1":{"kind":"apns","token":"aa11bb22","environment":"production","p256dh":"p256dh-key","auth":"auth-secret","needs_you":true,"finished":false,"created_at":"2026-11-07T00:00:00Z"}}}"#,
         )
         .expect("write the subscriptions file");
 
@@ -567,7 +559,7 @@ mod tests {
         let scratch = Scratch::new("grace-default");
         std::fs::write(
             scratch.file(),
-            r#"{"devices":{"dev-1":{"kind":"web_push","endpoint":"https://push.example/one","p256dh":"p256dh-key","auth":"auth-secret","needs_you":true,"finished":true,"hold_at_desk":true,"created_at":"2026-11-07T00:00:00Z"}}}"#,
+            r#"{"devices":{"dev-1":{"kind":"apns","token":"aa11bb22","environment":"production","p256dh":"p256dh-key","auth":"auth-secret","needs_you":true,"finished":true,"hold_at_desk":true,"created_at":"2026-11-07T00:00:00Z"}}}"#,
         )
         .expect("write the subscriptions file");
 
@@ -585,36 +577,27 @@ mod tests {
         let scratch = Scratch::new("reload");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/one", true, false),
-            )
+            .put("dev-1", subscription("aa11cc01", true, false))
             .expect("store the subscription");
 
         let reloaded = scratch.store();
 
         let stored = reloaded.get("dev-1").expect("the device's subscription");
-        assert_eq!(stored.channel.address(), "https://push.example/one");
-        assert_eq!(stored.channel.kind(), "web_push");
+        assert_eq!(stored.channel.address(), "aa11cc01");
+        assert_eq!(stored.channel.kind(), "apns");
         assert!(stored.needs_you);
         assert!(!stored.finished);
     }
 
     #[test]
-    fn a_second_put_for_one_device_replaces_its_endpoint() {
+    fn a_second_put_for_one_device_replaces_its_token() {
         let scratch = Scratch::new("replace");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/one", true, false),
-            )
+            .put("dev-1", subscription("aa11cc01", true, false))
             .expect("store the first subscription");
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/two", false, true),
-            )
+            .put("dev-1", subscription("aa11cc02", false, true))
             .expect("store the replacement");
 
         let reloaded = scratch.store();
@@ -625,7 +608,7 @@ mod tests {
             "one entry per device"
         );
         let stored = reloaded.get("dev-1").expect("the device's subscription");
-        assert_eq!(stored.channel.address(), "https://push.example/two");
+        assert_eq!(stored.channel.address(), "aa11cc02");
         assert!(
             stored.finished,
             "the switches come from the replacement too"
@@ -637,16 +620,10 @@ mod tests {
         let scratch = Scratch::new("switches");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/one", true, false),
-            )
+            .put("dev-1", subscription("aa11cc01", true, false))
             .expect("store the phone's subscription");
         store
-            .put(
-                "dev-2",
-                subscription("https://push.example/two", false, true),
-            )
+            .put("dev-2", subscription("aa11cc02", false, true))
             .expect("store the second device's subscription");
 
         let reloaded = scratch.store();
@@ -667,10 +644,7 @@ mod tests {
         let scratch = Scratch::new("remove");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/one", true, false),
-            )
+            .put("dev-1", subscription("aa11cc01", true, false))
             .expect("store the subscription");
 
         assert!(store.remove("dev-1").expect("remove it"));
@@ -689,15 +663,12 @@ mod tests {
         let scratch = Scratch::new("remove-if-address");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/one", true, false),
-            )
+            .put("dev-1", subscription("aa11cc01", true, false))
             .expect("store the subscription");
 
         assert!(
             store
-                .remove_if_address("dev-1", "https://push.example/one")
+                .remove_if_address("dev-1", "aa11cc01")
                 .expect("remove it")
         );
         assert!(
@@ -706,7 +677,7 @@ mod tests {
         );
         assert!(
             !store
-                .remove_if_address("dev-1", "https://push.example/one")
+                .remove_if_address("dev-1", "aa11cc01")
                 .expect("remove again"),
             "a second removal has nothing to delete"
         );
@@ -717,26 +688,23 @@ mod tests {
         let scratch = Scratch::new("remove-if-address-stale");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/two", true, false),
-            )
+            .put("dev-1", subscription("aa11cc02", true, false))
             .expect("store the re-registered subscription");
 
         assert!(
             !store
-                .remove_if_address("dev-1", "https://push.example/one")
+                .remove_if_address("dev-1", "aa11cc01")
                 .expect("compare"),
             "a stale address deletes nothing"
         );
         let kept = scratch.store();
         assert_eq!(
             kept.get("dev-1").expect("still stored").channel.address(),
-            "https://push.example/two"
+            "aa11cc02"
         );
         assert!(
             !store
-                .remove_if_address("dev-2", "https://push.example/two")
+                .remove_if_address("dev-2", "aa11cc02")
                 .expect("compare"),
             "a device with no subscription deletes nothing"
         );
@@ -747,16 +715,10 @@ mod tests {
         let scratch = Scratch::new("retain");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/one", true, false),
-            )
+            .put("dev-1", subscription("aa11cc01", true, false))
             .expect("store the known device's subscription");
         store
-            .put(
-                "dev-2",
-                subscription("https://push.example/two", true, false),
-            )
+            .put("dev-2", subscription("aa11cc02", true, false))
             .expect("store the orphan's subscription");
         let known: HashSet<String> = ["dev-1".to_owned()].into_iter().collect();
 
@@ -783,19 +745,13 @@ mod tests {
         let scratch = Scratch::new("save-failure");
         let mut store = scratch.store();
         store
-            .put(
-                "dev-1",
-                subscription("https://push.example/one", true, false),
-            )
+            .put("dev-1", subscription("aa11cc01", true, false))
             .expect("store the subscription");
         // A folder where the file belongs makes every save fail.
         std::fs::remove_file(scratch.file()).expect("remove the file");
         std::fs::create_dir(scratch.file()).expect("make a folder in its place");
 
-        let Err(err) = store.put(
-            "dev-1",
-            subscription("https://push.example/two", false, true),
-        ) else {
+        let Err(err) = store.put("dev-1", subscription("aa11cc02", false, true)) else {
             panic!("a save that cannot write the file is an error");
         };
         assert!(
@@ -805,12 +761,9 @@ mod tests {
         let kept = store
             .get("dev-1")
             .expect("the earlier subscription is still served");
-        assert_eq!(kept.channel.address(), "https://push.example/one");
+        assert_eq!(kept.channel.address(), "aa11cc01");
 
-        let Err(_) = store.put(
-            "dev-2",
-            subscription("https://push.example/two", true, false),
-        ) else {
+        let Err(_) = store.put("dev-2", subscription("aa11cc02", true, false)) else {
             panic!("a save that cannot write the file is an error");
         };
         assert!(
@@ -819,27 +772,12 @@ mod tests {
         );
     }
 
+    /// A subscription the retired web app registered stays on disk as it was
+    /// written, and its device is served no pushes.
     #[test]
-    fn debug_shows_no_endpoint_and_no_key() {
-        let mut stored = subscription("https://web.push.apple.com/one", true, false);
-        stored.channel = Channel::WebPush {
-            endpoint: "https://web.push.apple.com/send/capability".to_owned(),
-            p256dh: "BPublicKeyValue".to_owned(),
-            auth: "AuthSecretValue".to_owned(),
-        };
-
-        let shown = format!("{stored:?}");
-
-        for secret in ["send/capability", "BPublicKeyValue", "AuthSecretValue"] {
-            assert!(!shown.contains(secret), "{shown} shows {secret}");
-        }
-        assert!(shown.contains("needs_you: true"), "{shown}");
-    }
-
-    #[test]
-    fn a_v0_12_web_push_file_loads_and_saves_back_in_its_shape() {
-        let scratch = Scratch::new("v0-12-shape");
-        let released = serde_json::json!({
+    fn a_saved_web_push_entry_is_kept_and_served_no_pushes() {
+        let scratch = Scratch::new("retired-web-push");
+        let web_push = serde_json::json!({
             "kind": "web_push",
             "endpoint": "https://web.push.apple.com/x",
             "p256dh": "BK",
@@ -849,44 +787,52 @@ mod tests {
             "hold_at_desk": true,
             "created_at": "2026-10-01T00:00:00Z",
         });
+        let phone = serde_json::json!({
+            "kind": "apns",
+            "token": "aa11bb22",
+            "environment": "production",
+            "p256dh": "BK",
+            "auth": "au",
+            "needs_you": true,
+            "finished": false,
+            "hold_at_desk": true,
+            "created_at": "2026-10-01T00:00:00Z",
+        });
         std::fs::write(
             scratch.file(),
-            serde_json::json!({ "devices": { "d1": released.clone() } }).to_string(),
+            serde_json::json!({ "devices": { "d1": web_push.clone(), "d2": phone } }).to_string(),
         )
-        .expect("write a released subscriptions file");
+        .expect("write a subscriptions file with a web_push entry");
 
         let mut store = scratch.store();
 
-        let stored = store.get("d1").expect("the device's subscription");
         assert!(
             !store.is_corrupt(),
-            "a file the released daemon wrote is not corrupt"
+            "a web_push entry does not make the file corrupt"
         );
-        assert_eq!(stored.channel.kind(), "web_push");
-        assert_eq!(stored.channel.address(), "https://web.push.apple.com/x");
+        assert!(
+            store.get("d1").is_none(),
+            "the web_push device has no readable subscription"
+        );
         assert_eq!(
-            stored.channel,
-            Channel::WebPush {
-                endpoint: "https://web.push.apple.com/x".to_owned(),
-                p256dh: "BK".to_owned(),
-                auth: "au".to_owned(),
-            }
+            store
+                .get("d2")
+                .expect("the apns device's subscription")
+                .channel
+                .address(),
+            "aa11bb22"
         );
-        assert!(stored.needs_you);
-        assert!(!stored.finished);
-        assert!(stored.hold_at_desk);
-        assert_eq!(stored.created_at, "2026-10-01T00:00:00Z");
 
         store
-            .put("d2", subscription("https://push.example/two", true, false))
+            .put("d3", apns("cc33dd44", ApnsEnvironment::Production))
             .expect("store another device's subscription");
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(scratch.file()).expect("read the file back"))
                 .expect("the saved file is JSON");
         assert_eq!(
-            saved["devices"]["d1"], released,
-            "a released entry is written back in its own shape"
+            saved["devices"]["d1"], web_push,
+            "the web_push entry is written back unchanged"
         );
     }
 
@@ -951,9 +897,10 @@ mod tests {
     #[test]
     fn an_entry_from_a_newer_build_is_kept_and_written_back() {
         let scratch = Scratch::new("newer-entry");
-        let web_push = serde_json::json!({
-            "kind": "web_push",
-            "endpoint": "https://web.push.apple.com/x",
+        let known = serde_json::json!({
+            "kind": "apns",
+            "token": "aa11bb22",
+            "environment": "production",
             "p256dh": "BK",
             "auth": "au",
             "needs_you": true,
@@ -982,7 +929,7 @@ mod tests {
         std::fs::write(
             scratch.file(),
             serde_json::json!({
-                "devices": { "d1": web_push, "d2": pigeon.clone(), "d3": staging.clone() },
+                "devices": { "d1": known, "d2": pigeon.clone(), "d3": staging.clone() },
             })
             .to_string(),
         )
@@ -1005,7 +952,7 @@ mod tests {
         );
 
         store
-            .put("d4", subscription("https://push.example/two", true, false))
+            .put("d4", subscription("aa11cc02", true, false))
             .expect("store another device's subscription");
 
         let saved: serde_json::Value =
@@ -1091,10 +1038,7 @@ mod tests {
 
         assert!(store.is_corrupt(), "the undecodable file is flagged");
         assert_eq!(ids(&store), Vec::<String>::new(), "nothing is served");
-        let Err(err) = store.put(
-            "dev-1",
-            subscription("https://push.example/one", true, false),
-        ) else {
+        let Err(err) = store.put("dev-1", subscription("aa11cc01", true, false)) else {
             panic!("a corrupt store refuses to save");
         };
         assert!(

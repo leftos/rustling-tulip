@@ -611,7 +611,10 @@ mod tests {
         const SENTINEL: &str = "sentinel-driver-token-7a1c";
         let mut spec = unit_spec("ssh", true);
         spec.daemon_only_env = vec![(TOKEN_ENV, OsString::from(SENTINEL))];
-        spec.env = vec![("RUSTLING_TULIP_PWA_DIR", OsString::from("C:\\tmp\\pwa"))];
+        spec.env = vec![(
+            "RUSTLING_TULIP_TAILNET_DIR",
+            OsString::from("C:\\tmp\\tailnet"),
+        )];
         let bin = spec.scratch.join("bin");
         let home = dev_daemon::spawn_envs(&daemon_spec(&spec, &bin)).expect("the home env builds");
         let remote_spec = remote_daemon_spec(&spec, &bin);
@@ -627,7 +630,8 @@ mod tests {
             !remote
                 .daemon
                 .iter()
-                .any(|(name, value)| *name == "RUSTLING_TULIP_PWA_DIR"
+                .any(|(name, value)| (*name == "RUSTLING_TULIP_TAILNET_DIR"
+                    && value.to_str() == Some("C:\\tmp\\tailnet"))
                     || value.to_str() == Some(SENTINEL)),
             "the remote daemon got the home spec's rows"
         );
