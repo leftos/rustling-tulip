@@ -4,7 +4,7 @@
 
 ## Do first
 
-- [ ] RT-59 Split the oversized daemon, protocol and native UI source files — High · Backlog
+- [ ] RT-59 Split the oversized daemon, protocol and native UI source files · release vNext+1 — High · Backlog
 
 ## Session status and screen reading
 
@@ -58,6 +58,7 @@
 - [ ] RT-2289 Make the update mutex exclude updaters in other Windows sessions
 - [ ] RT-2292 Accept an older daemon in apply-update's handshake wait, and word its give-up line by what follows
 - [ ] RT-2299 Record a host update's result when its installer aborts before apply-update
+- [ ] RT-2380 Say only what phones do after Update connected clients
 
 ## Session lifecycle and daemon CLI
 
@@ -154,6 +155,7 @@
 - [ ] RT-2251 Re-read docs/tracer-abi.md against the tracer client changes
 - [ ] RT-2255 Split testflight.ps1 Read-SigningSet under the complexity limit
 - [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end
+- [ ] RT-2379 Map the Costs tab files in the test map
 
 ## Elevated daemon and security
 
@@ -207,7 +209,6 @@
 - [ ] RT-2176 Leave no Answered elsewhere line when an overlay card closes in the terminal
 - [ ] RT-2265 Read a running script row whose chips follow its #number
 - [ ] RT-2360 Capture and read a Claude Code 2.1.339 AskUserQuestion step whose options carry previews
-- [ ] RT-2376 Keep a question card's typed answer through a reconnect
 
 ## Settings and themes
 
@@ -307,7 +308,7 @@
 - [ ] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
 - [ ] RT-2019 Keep colon prompts and relative listings from joining a full-width path row
-- [ ] RT-2372 Say when terminal input is dropped while its host is reconnecting
+- [ ] RT-2382 Word the Input not sent toast by whether the host will redial
 
 ## Spawn, launch and shells
 
@@ -332,6 +333,7 @@
 - [ ] RT-1455 Keep the spawn dialog's entries when a spawn is refused for a reserved argument
 - [ ] RT-1461 Keep a refused launch out of a container's last launch
 - [ ] RT-1482 Check that a direct-launch first prompt named like a Claude subcommand starts a session
+- [ ] RT-2381 Name the host's own secret store in the spawn form's secret note
 
 ## Remote hosts and connections
 
@@ -495,22 +497,20 @@
 - [ ] RT-2039 Use iOS's own edit menu and magnifier in the phone composer through the GPUI fork
 - [ ] RT-2119 Phone: give the session header's Linear chip a finger-sized tap target
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
-- [ ] RT-2370 MA.23: Update hosts from the phone: Update host, behind badge, Update connected clients · release vNext
-- [ ] RT-2371 MA.24: The full spawn form on the phone · release vNext
-- [ ] RT-2373 Use one word for a refused host's key on the phone's Home and Hosts screens
+- [ ] RT-2383 Show Input not sent on the phone
 
 ## Dashboard, Gates and Linear
 
 - [ ] RT-1969 Show no Linear card on Ctrl for an identifier that moved from under the pointer
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
-- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
-  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
-  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
+- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext+1
+  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext+1
+  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext+1
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
-- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
-  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext
+- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext+1
+  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext+1
 - [ ] RT-721 Show whether LINEAR_API_KEY is found on the Dashboard settings tab
 - [ ] RT-742 Keep an ended session's activity track for its two hours
 - [ ] RT-743 Name a workspace session's track lane from its workspace, not its label
@@ -540,7 +540,7 @@
 - [ ] RT-1509 Nest a dispatch run under its session by the live-run file's session id (DB.21)
 - [ ] RT-1574 Keep a finished dispatch run's Dashboard node and track while its session's turn lasts
 - [ ] RT-2137 Key the Dashboard's rows and ask answers by host and session
-- [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext
+- [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext+1
 - [ ] RT-2330 Give the Dashboard header a compact form below about a 465 px body
 - [ ] RT-2335 Draw the Dashboard header's columns only once its width is measured
 - [ ] RT-2343 Show the daily briefing runs' cost as a row in the Costs tab
@@ -807,8 +807,6 @@
 - [ ] RT-2333 Prune the Dashboard's folder commits cache to the folders a pass lists
 - [ ] RT-2334 Keep a session's commit issues when its worktree folder is missing
 - [ ] RT-2358 Remove the dead This PC branches of the costs and dashboard target resets
-- [ ] RT-2374 Keep a stale terminal's gutter while it waits for the scrollback reply
-- [ ] RT-2375 Carry a typist's size claim across a reconnect's scrollback load
 
 ## Design files
 
@@ -826,7 +824,7 @@
 - [finished-toast.md](finished-toast.md) — RT-755, RT-757
 - [gate-log-tail.md](gate-log-tail.md) — RT-1119, RT-1120, RT-1121, RT-1122, RT-1123
 - [hook-status.md](hook-status.md) — RT-277
-- [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-363, RT-369, RT-881, RT-1735, RT-2147, RT-2274, RT-2370, RT-2371, Phone app
+- [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-363, RT-369, RT-881, RT-1735, RT-2147, RT-2274, Phone app
 - [mock-pane.md](mock-pane.md) — RT-318, RT-355, RT-356, RT-357, RT-358, RT-395
 - [needs-you.md](needs-you.md) — RT-277, RT-423
 - [off-orca.md](off-orca.md) — RT-85, RT-87, RT-88, RT-90, RT-91, RT-92, RT-93, RT-97, RT-98, RT-100, RT-102, RT-113, RT-114, RT-119, RT-120, RT-121, RT-122, RT-123, RT-124, RT-1111
