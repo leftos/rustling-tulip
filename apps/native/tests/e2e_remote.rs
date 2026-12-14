@@ -425,9 +425,9 @@ fn the_fake_update_feed_serves_its_release_and_installer() {
 }
 
 /// A paired tailnet device's remote update is refused by a live daemon,
-/// which runs from no install of its own, before it downloads anything;
-/// its request to update the connected clients is refused as local-only, and
-/// the daemon stays up with the device connected.
+/// which runs from no install of its own, before it downloads anything; the
+/// device may still ask the host's clients to update, which the host answers
+/// with its counts; and the daemon stays up with the device connected.
 #[gpui::test]
 #[ignore = "e2e: run via .\\rt.ps1 native-e2e"]
 fn a_remote_update_from_the_tailnet_is_refused_by_a_daemon_with_no_install_of_its_own(
@@ -454,17 +454,17 @@ fn a_remote_update_from_the_tailnet_is_refused_by_a_daemon_with_no_install_of_it
     device_client.send(ClientMessage::UpdateConnectedClients {
         request_id: Some("ucc-1".to_owned()),
     });
-    let local_only = |msg: &DaemonMessage| {
+    let notified = |msg: &DaemonMessage| {
         matches!(
             msg,
-            DaemonMessage::Error { message, .. } if message == "updating connected clients is local-only"
+            DaemonMessage::ConnectedClientsNotified { request_id: Some(id), .. } if id == "ucc-1"
         )
         .then_some(())
     };
     let mut refusal = None;
     device.wait_until("the host to answer both requests", |_| {
         refusal = device_client.find_message_from(from, |msg| update_refusal(msg, "ru-1"));
-        refusal.is_some() && device_client.find_message_from(from, local_only).is_some()
+        refusal.is_some() && device_client.find_message_from(from, notified).is_some()
     });
     let (code, message) = refusal.expect("the wait just found it");
     assert_no_install_refusal(code.as_deref(), &message);

@@ -380,7 +380,7 @@ impl RootView {
         }
         if let Some((host, id)) = self.remote_updates.take_self_update() {
             tracing::info!(?host, request_id = %id, "update: the host runs the new release; this app updates next");
-            self.client_update_scheduled(&host, &id, cx);
+            self.client_update_scheduled(&host, &id, None, cx);
         }
     }
 

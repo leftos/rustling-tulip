@@ -311,6 +311,7 @@ const DAEMON_FEATURES: &[&str] = &[
     protocol::FEATURE_REMOTE_UPDATE,
     protocol::FEATURE_HOST_LAYOUTS,
     protocol::FEATURE_CLIENT_UPDATE,
+    protocol::FEATURE_CLIENT_UPDATE_REMOTE,
     protocol::FEATURE_LINEAR_LINKS,
     protocol::FEATURE_LINEAR_SETTINGS,
 ];
@@ -894,6 +895,25 @@ mod tests {
                 &welcome,
                 DaemonMessage::Welcome { features, .. }
                     if features.iter().any(|f| f == protocol::FEATURE_CLIENT_UPDATE)
+            ),
+            "{welcome:?}"
+        );
+    }
+
+    #[test]
+    fn welcome_lists_client_update_remote() {
+        let welcome = welcome_message(
+            22,
+            TEST_DAEMON_ID,
+            ConnectionOrigin::Remote,
+            HeldServices::default(),
+        );
+        assert!(
+            matches!(
+                &welcome,
+                DaemonMessage::Welcome { features, .. }
+                    if features.iter().any(|f| f == protocol::FEATURE_CLIENT_UPDATE)
+                        && features.iter().any(|f| f == protocol::FEATURE_CLIENT_UPDATE_REMOTE)
             ),
             "{welcome:?}"
         );

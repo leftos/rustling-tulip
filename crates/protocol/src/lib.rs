@@ -278,6 +278,15 @@ pub const NO_COMMON_PROTOCOL_REASON: &str = "no compatible protocol version";
 /// themselves ([`ClientMessage::UpdateConnectedClients`]).
 pub const FEATURE_CLIENT_UPDATE: &str = "client_update";
 
+/// `Welcome.features` entry: the daemon accepts
+/// [`ClientMessage::UpdateConnectedClients`] from a paired tailnet device, not
+/// only from this PC. Always listed together with [`FEATURE_CLIENT_UPDATE`].
+pub const FEATURE_CLIENT_UPDATE_REMOTE: &str = "client_update_remote";
+
+/// The `requested_by` a daemon sends for a request from its own PC or over
+/// SSH.
+pub const THIS_PC_REQUESTER: &str = "a connection on this PC";
+
 /// `Hello.client_features` entry: this client updates itself when a host asks
 /// it to ([`DaemonMessage::UpdateYourself`]).
 pub const CLIENT_FEATURE_UPDATE_YOURSELF: &str = "update_yourself";
@@ -4124,7 +4133,7 @@ pub enum ConnectionOrigin {
 pub enum ClientKind {
     /// The desktop client.
     Native,
-    /// The phone app served to the tailnet.
+    /// A phone app: the web app or the native one.
     Phone,
     /// Forward-compat fallback: a kind the current build doesn't know.
     #[serde(other)]
@@ -5444,8 +5453,8 @@ pub enum ClientMessage {
     /// native client that advertises `update_yourself` gets
     /// [`DaemonMessage::UpdateYourself`], a phone gets
     /// [`DaemonMessage::ReloadApp`]. Answered by
-    /// [`DaemonMessage::ConnectedClientsNotified`]. Local-only: refused on a
-    /// tailnet connection.
+    /// [`DaemonMessage::ConnectedClientsNotified`]. A tailnet connection may
+    /// ask it when the daemon lists `client_update_remote`.
     UpdateConnectedClients {
         /// Client-assigned request id, echoed on the answer.
         request_id: Option<String>,
@@ -10789,7 +10798,7 @@ mod tests {
     fn update_yourself_round_trips() {
         let msg = DaemonMessage::UpdateYourself {
             update_id: "client-update-1".to_owned(),
-            requested_by: "a connection on this PC".to_owned(),
+            requested_by: crate::THIS_PC_REQUESTER.to_owned(),
         };
         let json = serde_json::to_string(&msg).expect("serializes");
         assert!(json.contains(r#""type":"update_yourself""#), "{json}");
@@ -10799,7 +10808,7 @@ mod tests {
                 &back,
                 DaemonMessage::UpdateYourself { update_id, requested_by }
                     if update_id == "client-update-1"
-                        && requested_by == "a connection on this PC"
+                        && requested_by == crate::THIS_PC_REQUESTER
             ),
             "{json}"
         );

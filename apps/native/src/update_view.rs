@@ -716,8 +716,11 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         match msg {
-            DaemonMessage::UpdateYourself { update_id, .. } => {
-                self.client_update_scheduled(host, update_id, cx);
+            DaemonMessage::UpdateYourself {
+                update_id,
+                requested_by,
+            } => {
+                self.client_update_scheduled(host, update_id, Some(requested_by), cx);
             }
             DaemonMessage::ConnectedClientsNotified {
                 native,
@@ -734,11 +737,16 @@ impl RootView {
 
     /// `host` asked this app to update itself: `update_id` counts down, in
     /// place of any countdown already running. A repeat of the id already
-    /// counting down is ignored.
+    /// counting down is ignored. The countdown names `requested_by`, the
+    /// device that asked the host, only when the host lists
+    /// `client_update_remote` (an older daemon put the local requester's own
+    /// client name there) and it is neither empty nor this PC; otherwise it
+    /// names the host.
     pub(crate) fn client_update_scheduled(
         &mut self,
         host: &HostKey,
         update_id: &str,
+        requested_by: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         if self
@@ -755,7 +763,12 @@ impl RootView {
         if let Some(old) = self.client_update.take() {
             self.dismiss_toast_key(&client_update_toast_key(&old.countdown.update_id), cx);
         }
-        let asked_by = self.host_label(host);
+        let names_requester = self
+            .conn_of(host)
+            .is_some_and(|conn| conn.supports(protocol::FEATURE_CLIENT_UPDATE_REMOTE));
+        let asked_by = requested_by
+            .filter(|who| names_requester && !who.is_empty() && *who != protocol::THIS_PC_REQUESTER)
+            .map_or_else(|| self.host_label(host), str::to_owned);
         tracing::info!(
             update_id,
             asked_by,

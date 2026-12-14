@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- A device paired over the tailnet can tell a host's apps to update, and each app's countdown names the device that asked.
+
 ### Fixed
 
 - The phone's Home keeps its rows in order through a reconnect, and a host says "Reconnecting…" instead of flashing Offline.

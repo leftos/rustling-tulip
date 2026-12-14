@@ -2789,7 +2789,7 @@ mod tests {
         let notices = [
             DaemonMessage::HostUpdateScheduled {
                 update_id: id(),
-                requested_by: "a connection on this PC".to_owned(),
+                requested_by: protocol::THIS_PC_REQUESTER.to_owned(),
                 version: "0.99.0".to_owned(),
                 seconds: 10,
             },

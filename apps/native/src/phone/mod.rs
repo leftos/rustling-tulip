@@ -382,7 +382,7 @@ fn phone_deps() -> RootDeps {
         ui_dir,
         paths,
         tokens,
-    } = crate::live_seams();
+    } = crate::live_seams(protocol::ClientKind::Phone);
     RootDeps {
         open_host,
         ui_dir,

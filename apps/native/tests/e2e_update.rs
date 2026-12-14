@@ -50,8 +50,6 @@ const LAUNCH_RECORD: &str = "e2e-host-update-launch.json";
 /// The installer's arguments for an update with the app not running
 /// (`INSTALLER_ARGS` in `crates/daemon/src/server/update.rs`).
 const INSTALLER_ARGS: [&str; 3] = ["/S", "/UPDATE", "/RESTARTDAEMON"];
-/// Who asked, for a request from this PC (`THIS_PC` in the same file).
-const THIS_PC: &str = "a connection on this PC";
 /// The tailnet device's name: the fake tailscale's `whois` node name,
 /// without its trailing dot.
 const DEVICE_NAME: &str = "e2e-peer";
@@ -322,8 +320,9 @@ fn a_sandboxed_update_over_ssh_counts_down_for_the_ssh_requester(ssh_cx: &mut Te
     // only local connections, and a requester that is not local launches
     // with no notice at all, so the notice alone shows the SSH requester
     // counted as local.
-    let notice =
-        client.find_message_from(from, |msg| scheduled(msg).filter(|(_, by)| by == THIS_PC));
+    let notice = client.find_message_from(from, |msg| {
+        scheduled(msg).filter(|(_, by)| by == protocol::THIS_PC_REQUESTER)
+    });
     assert!(
         notice.is_some(),
         "the SSH requester's own connection was told the countdown"
@@ -432,6 +431,80 @@ fn a_host_tells_its_connected_clients_to_update_each_by_its_kind(
     );
 
     cancel_self_update(&mut device);
+    assert!(daemon.answers_health(), "the host is still up");
+    let _ = phone.close(None);
+    let _ = old_native.close(None);
+}
+
+/// A paired tailnet device's `UpdateConnectedClients` is not refused: the
+/// host's own app, a native client that updates itself, counts down naming
+/// the device; a phone is told `ReloadApp`; a native client without the
+/// capability is counted as too old; the device, the requester, is skipped
+/// and hears the three counts. The host's Cancel ends its countdown, so
+/// nothing installs, and the host stays up.
+#[gpui::test]
+#[ignore = "e2e: run via .\\rt.ps1 native-e2e"]
+fn a_paired_tailnet_device_tells_the_hosts_clients_to_update_and_the_countdown_names_it(
+    host_cx: &mut TestAppContext,
+    device_cx: &mut TestAppContext,
+) {
+    // The home daemon starts first, as in the spec above.
+    let home = LiveDaemon::start("update-clients-tailnet-home");
+    let feed = UpdateFeed::start(FEED_VERSION, INSTALLER);
+    let daemon = LiveDaemon::start_update_host("update-clients-tailnet", &feed, None, true);
+    let (mut host, host_client) = Harness::open_live(host_cx, &daemon);
+    let port = serve_remote(&mut host, &host_client, &daemon);
+    assert_same_daemon(&daemon);
+    let tokens = Arc::new(MemoryTokens::default());
+    let (mut device, device_client) = open_device(device_cx, &home, &daemon, port, &tokens);
+    wait_not_approved(&mut device, &device_client, 0);
+    pair(&mut host, &host_client, &mut device, &device_client);
+    let mut phone = connect_as(&daemon, PHONE_ID, ClientKind::Phone);
+    let mut old_native = connect_as(&daemon, OLD_NATIVE_ID, ClientKind::Native);
+
+    let from = device_client.message_count();
+    device_client.send(ClientMessage::UpdateConnectedClients {
+        request_id: Some("ucc-t1".to_owned()),
+    });
+    let mut counts = None;
+    device.wait_until("the host to answer ucc-t1", |_| {
+        counts = device_client.find_message_from(from, |msg| notified(msg, "ucc-t1"));
+        counts.is_some()
+    });
+    let (native, phones, too_old) = counts.expect("the wait just found it");
+    assert_eq!(native, 1, "the host's own app updates itself");
+    assert_eq!(phones, 1, "the phone socket");
+    assert_eq!(too_old, 1, "the old native socket");
+    let refused = device_client.find_message_from(from, |msg| match msg {
+        DaemonMessage::Error { code, message, .. }
+            if code.as_deref() == Some(protocol::error_codes::LOCAL_ONLY) =>
+        {
+            Some(message.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(refused, None, "the device is refused nothing");
+
+    let frames = read_until(&mut phone, "\"type\":\"reload_app\"");
+    let last: Value = serde_json::from_str(frames.last().expect("read_until returns the match"))
+        .expect("a JSON daemon message");
+    assert_eq!(last["type"], "reload_app", "the phone is told to reload");
+
+    let mut detail = None;
+    host.wait_until("the host's app to count its own update down", |h| {
+        detail = self_update_toasts(h)
+            .iter()
+            .find(|toast| toast.title.starts_with(SELF_UPDATE_TITLE))
+            .and_then(|toast| toast.detail.clone());
+        detail.is_some()
+    });
+    let detail = detail.expect("the wait just found it");
+    assert!(
+        detail.starts_with(DEVICE_NAME) && !detail.starts_with("This PC"),
+        "the countdown names the device: {detail:?}"
+    );
+
+    cancel_self_update(&mut host);
     assert!(daemon.answers_health(), "the host is still up");
     let _ = phone.close(None);
     let _ = old_native.close(None);

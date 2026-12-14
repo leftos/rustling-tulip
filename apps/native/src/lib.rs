@@ -735,8 +735,9 @@ pub(crate) struct LiveSeams {
     pub(crate) tokens: Arc<dyn DeviceTokenStore>,
 }
 
-/// The live seams over the config dir and the system's token store.
-pub(crate) fn live_seams() -> LiveSeams {
+/// The live seams over the config dir and the system's token store, the
+/// network thread saying it is `kind` in `Hello`.
+pub(crate) fn live_seams(kind: protocol::ClientKind) -> LiveSeams {
     let config_dir = daemon_client::config_dir();
     let ui_dir = match &config_dir {
         Ok(dir) => Some(dir.clone()),
@@ -750,7 +751,7 @@ pub(crate) fn live_seams() -> LiveSeams {
     let open_host: Transport = Rc::new(move |target: &target::Target| {
         let (out_tx, out_rx) = unbounded();
         let (in_tx, in_rx) = unbounded();
-        net::spawn(target.clone(), Arc::clone(&net_tokens), out_rx, in_tx);
+        net::spawn(target.clone(), Arc::clone(&net_tokens), out_rx, in_tx, kind);
         (out_tx, in_rx)
     });
     LiveSeams {
@@ -1771,7 +1772,7 @@ impl RootView {
             ui_dir,
             paths,
             tokens,
-        } = live_seams();
+        } = live_seams(protocol::ClientKind::Native);
         let deps = RootDeps {
             open_host,
             ui_dir,

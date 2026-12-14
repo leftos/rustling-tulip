@@ -777,6 +777,7 @@ fn shutdown_drains_the_daemon_then_quits(cx: &mut TestAppContext) {
     let ensures = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&ensures);
     let net = NetDeps {
+        client_kind: protocol::ClientKind::Native,
         ensure: Box::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {

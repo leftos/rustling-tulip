@@ -526,10 +526,8 @@ pub(super) fn host_only_refusal(msg: &ClientMessage, auth: &AuthKind) -> Option<
         ClientMessage::SetLinearKey { .. } => Some("the Linear key is set on this host's own PC"),
         // Asking for a host update stays open to every origin.
         ClientMessage::CancelHostUpdate { .. } => Some("cancelling a host update is local-only"),
-        // Telling every client of the host to update stays on this PC.
-        ClientMessage::UpdateConnectedClients { .. } => {
-            Some("updating connected clients is local-only")
-        }
+        // Telling every client of the host to update is open to every origin
+        // (feature client_update_remote).
         _ => None,
     }
 }
@@ -625,13 +623,13 @@ mod tests {
     }
 
     #[test]
-    fn a_tailnet_connection_is_refused_update_connected_clients() {
+    fn a_tailnet_connection_is_not_refused_update_connected_clients() {
         let msg = ClientMessage::UpdateConnectedClients {
             request_id: Some("u1".to_owned()),
         };
         assert_eq!(
             host_only_refusal(&msg, &AuthKind::Tailnet(test_peer())),
-            Some("updating connected clients is local-only"),
+            None,
             "{msg:?}"
         );
     }

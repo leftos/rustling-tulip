@@ -47,7 +47,7 @@ use crate::cli_apply_update::{
 };
 use crate::sync::lock;
 use protocol::error_codes::{BUSY, INTERNAL, NOT_FOUND, UPDATE_CANCELED, UPDATE_REFUSED};
-use protocol::{ClientMessage, DaemonMessage};
+use protocol::{ClientMessage, DaemonMessage, THIS_PC_REQUESTER};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,9 +69,6 @@ const APP_QUIT_WAIT: Duration = Duration::from_secs(30);
 
 /// How often the launch looks for the app while it waits.
 const APP_POLL: Duration = Duration::from_millis(500);
-
-/// Who asked, for a request that came from this PC.
-const THIS_PC: &str = "a connection on this PC";
 
 /// The longest device name shown as who asked.
 const REQUESTER_CHARS: usize = 64;
@@ -533,7 +530,7 @@ impl HostUpdate {
     #[cfg(test)]
     pub(crate) fn begin_test_countdown(&self, events: &broadcast::Sender<StateEvent>) -> String {
         let update_id = mint_update_id();
-        let _canceled = self.begin_counting(events, &update_id, THIS_PC, "0.99.0");
+        let _canceled = self.begin_counting(events, &update_id, THIS_PC_REQUESTER, "0.99.0");
         update_id
     }
 
@@ -814,9 +811,9 @@ fn cancel(hub: &Hub, update_id: &str, out_tx: &mpsc::UnboundedSender<DaemonMessa
 
 /// Who asked, as display text: a tailnet device's name (bounded, control
 /// characters dropped), else this PC.
-fn requested_by(auth: &AuthKind) -> String {
+pub(super) fn requested_by(auth: &AuthKind) -> String {
     match auth {
-        AuthKind::Local => THIS_PC.to_owned(),
+        AuthKind::Local => THIS_PC_REQUESTER.to_owned(),
         AuthKind::Tailnet(peer) => peer
             .name
             .chars()
@@ -2437,7 +2434,7 @@ mod tests {
         };
         assert_eq!(
             (requested_by.as_str(), version.as_str(), seconds),
-            (THIS_PC, "0.99.0", 10)
+            (THIS_PC_REQUESTER, "0.99.0", 10)
         );
         assert_ne!(update_id, "u1", "the daemon's own id, not the request's");
         let launched = next_notice(&mut events).await;

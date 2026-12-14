@@ -16,7 +16,8 @@ use daemon_client::{ClientIdentity, Proof, ProvenConnectError};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::{Sink, SinkExt as _, Stream, StreamExt as _};
 use protocol::{
-    ClientMessage, DaemonHandshake, DaemonMessage, DevicePairOutcome, InboundDaemonMessage,
+    ClientKind, ClientMessage, DaemonHandshake, DaemonMessage, DevicePairOutcome,
+    InboundDaemonMessage,
 };
 use rustls::ClientConfig;
 #[cfg(any(not(target_os = "ios"), test))]
@@ -91,6 +92,9 @@ pub struct NetDeps {
     /// value, builds one from the OS certificate store on first use; only
     /// tests set it, to trust a test CA.
     pub tls: Option<Arc<ClientConfig>>,
+    /// What this client says it is in `Hello`: the desktop is Native, the
+    /// phone Phone.
+    pub client_kind: ClientKind,
 }
 
 /// A client config trusting the OS certificate store's roots, on the `ring`
@@ -141,9 +145,17 @@ fn tls_config_trusting(certs: Vec<CertificateDer<'static>>) -> Result<Arc<Client
 
 impl NetDeps {
     /// The daemon under the config dir, reused when compatible, with this
-    /// client's identity and the device tokens in `tokens`.
+    /// client's identity and the device tokens in `tokens`, as the desktop
+    /// client.
     #[must_use]
     pub fn production(tokens: Arc<dyn DeviceTokenStore>) -> Self {
+        Self::production_for(tokens, ClientKind::Native)
+    }
+
+    /// [`NetDeps::production`] for a client that says it is `kind` in
+    /// `Hello`.
+    #[must_use]
+    pub fn production_for(tokens: Arc<dyn DeviceTokenStore>, kind: ClientKind) -> Self {
         let identity = daemon_client::client_identity(CLIENT_ID_FILE)
             .inspect_err(|err| {
                 warn!("loading the client identity, connecting without one: {err:#}");
@@ -161,6 +173,7 @@ impl NetDeps {
             stop: Box::new(|| Box::pin(daemon_client::stop())),
             tokens,
             tls: None,
+            client_kind: kind,
         }
     }
 
@@ -343,15 +356,21 @@ pub enum NetEvent {
 }
 
 /// Spawns the network thread on the production [`NetDeps`] holding the
-/// device tokens in `tokens`, connecting to `target` first. It runs until the
-/// view drops its command sender.
+/// device tokens in `tokens` and saying it is `kind`, connecting to
+/// `target` first. It runs until the view drops its command sender.
 pub fn spawn(
     target: Target,
     tokens: Arc<dyn DeviceTokenStore>,
     commands: UnboundedReceiver<NetCommand>,
     events: UnboundedSender<NetEvent>,
+    kind: ClientKind,
 ) {
-    spawn_with(NetDeps::production(tokens), target, commands, events);
+    spawn_with(
+        NetDeps::production_for(tokens, kind),
+        target,
+        commands,
+        events,
+    );
 }
 
 /// Spawns the network thread on `deps`, connecting to `target` first: a
@@ -798,8 +817,12 @@ impl Net {
                 .as_ref()
                 .and_then(|id| id.client_name.clone()),
             client_version: Some(protocol::BUILD_VERSION.to_owned()),
-            client_kind: Some(protocol::ClientKind::Native),
-            client_features: vec![protocol::CLIENT_FEATURE_UPDATE_YOURSELF.to_owned()],
+            client_kind: Some(self.deps.client_kind),
+            client_features: if self.deps.client_kind == ClientKind::Native {
+                vec![protocol::CLIENT_FEATURE_UPDATE_YOURSELF.to_owned()]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -1456,6 +1479,7 @@ mod tests {
     /// identity and never stop.
     fn deps(ensure: fn() -> EnsureFuture) -> NetDeps {
         NetDeps {
+            client_kind: protocol::ClientKind::Native,
             ensure: Box::new(ensure),
             open_local: plain_open(),
             open_ssh: no_ssh(),
@@ -1997,6 +2021,48 @@ mod tests {
         );
     }
 
+    /// The `Hello` a client saying it is a phone sends.
+    fn phone_hello() -> ClientMessage {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build a test runtime");
+        runtime.block_on(async {
+            let (_commands_tx, commands) = unbounded();
+            let (events, _events_rx) = unbounded();
+            let mut phone = deps(ensure_silent_server);
+            phone.client_kind = protocol::ClientKind::Phone;
+            let net = Net::new(commands, events, phone, Target::Local, WELCOME_TIMEOUT);
+            net.hello("test-token".to_owned())
+        })
+    }
+
+    #[test]
+    fn a_phone_hello_carries_the_phone_kind() {
+        let hello = phone_hello();
+        let ClientMessage::Hello { client_kind, .. } = &hello else {
+            unreachable!("hello() builds a Hello, got {hello:?}");
+        };
+        assert_eq!(*client_kind, Some(protocol::ClientKind::Phone));
+        let json = serde_json::to_string(&hello).expect("the hello serializes");
+        assert!(json.contains(r#""client_kind":"phone""#), "{json}");
+    }
+
+    #[test]
+    fn a_phone_hello_lists_no_update_yourself() {
+        let hello = phone_hello();
+        let ClientMessage::Hello {
+            client_features, ..
+        } = &hello
+        else {
+            unreachable!("hello() builds a Hello, got {hello:?}");
+        };
+        assert!(
+            client_features.is_empty(),
+            "a phone app does not update itself: {client_features:?}"
+        );
+    }
+
     #[test]
     fn a_host_welcome_keeps_its_build_version() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2518,6 +2584,7 @@ mod tests {
     /// [`TLS_HOST`] and none for any other host; a stop is counted.
     fn tailnet_deps(ca: &TestCa, token: Option<&'static str>) -> NetDeps {
         NetDeps {
+            client_kind: protocol::ClientKind::Native,
             ensure: Box::new(ensure_must_not_run),
             open_local: plain_open(),
             open_ssh: no_ssh(),

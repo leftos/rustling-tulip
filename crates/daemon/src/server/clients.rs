@@ -11,9 +11,6 @@ use tracing::{debug, info};
 /// The id the next client update request takes.
 static NEXT_CLIENT_UPDATE: AtomicU64 = AtomicU64::new(1);
 
-/// Who asked, for a request that came from this PC.
-const THIS_PC: &str = "a connection on this PC";
-
 /// What the daemon knows about one served connection.
 #[derive(Clone, Debug)]
 pub(crate) struct ClientEntry {
@@ -151,12 +148,10 @@ fn can_update(features: &[String]) -> bool {
         .any(|feature| feature == protocol::CLIENT_FEATURE_UPDATE_YOURSELF)
 }
 
-/// Who asked, as display text: the client's own name if it sent one, else
-/// this PC, since a tailnet connection is refused this message before it
-/// reaches here.
+/// Who asked, as display text: a paired tailnet device's node name, else
+/// this PC.
 fn requested_by(ctx: &ConnCtx<'_>) -> String {
-    ctx.client_name
-        .map_or_else(|| THIS_PC.to_owned(), str::to_owned)
+    super::update::requested_by(ctx.auth)
 }
 
 /// A fresh client update id: unique in this daemon run, and carrying the
@@ -178,7 +173,8 @@ fn send(out_tx: &mpsc::UnboundedSender<DaemonMessage>, message: DaemonMessage) {
 )]
 mod tests {
     use super::*;
-    use crate::server::test_support::{dispatch_one_as, test_hub};
+    use crate::server::test_support::{dispatch_one_as, test_hub, test_peer};
+    use protocol::THIS_PC_REQUESTER;
 
     /// One registered connection and the channel its messages arrive on.
     struct Registered {
@@ -211,14 +207,90 @@ mod tests {
     /// Dispatch the request over the helper's connection 1 and return its
     /// answer.
     async fn update_connected_clients(hub: &Hub) -> DaemonMessage {
+        update_connected_clients_as(hub, &AuthKind::Local).await
+    }
+
+    /// Dispatch the request over the helper's connection 1, a connection of
+    /// `auth`, and return its answer.
+    async fn update_connected_clients_as(hub: &Hub, auth: &AuthKind) -> DaemonMessage {
         dispatch_one_as(
             hub,
             ClientMessage::UpdateConnectedClients {
                 request_id: Some("req-1".to_owned()),
             },
-            &AuthKind::Local,
+            auth,
         )
         .await
+    }
+
+    /// The `requested_by` of the `UpdateYourself` a native client that
+    /// updates itself is told when a connection of `auth` asks, and the
+    /// requester's answer.
+    async fn told_by(name: &str, auth: &AuthKind) -> (String, DaemonMessage) {
+        let (hub, _scratch) = test_hub(name);
+        let mut native = register(
+            &hub,
+            2,
+            Some(ClientKind::Native),
+            &[protocol::CLIENT_FEATURE_UPDATE_YOURSELF],
+        );
+        let reply = update_connected_clients_as(&hub, auth).await;
+        let update = native.rx.try_recv().expect("the native client is told");
+        let DaemonMessage::UpdateYourself { requested_by, .. } = update else {
+            unreachable!("the native client is told UpdateYourself, got {update:?}");
+        };
+        (requested_by, reply)
+    }
+
+    #[tokio::test]
+    async fn a_tailnet_requester_is_named_by_its_node() {
+        let (requested_by, reply) =
+            told_by("clients-tailnet", &AuthKind::Tailnet(test_peer())).await;
+        assert_eq!(requested_by, "laptop.tail1234.ts.net");
+        assert!(
+            matches!(
+                &reply,
+                DaemonMessage::ConnectedClientsNotified {
+                    native: 1,
+                    phones: 0,
+                    too_old: 0,
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_requester_is_still_named_this_pc() {
+        let (requested_by, _reply) = told_by("clients-local", &AuthKind::Local).await;
+        assert_eq!(requested_by, THIS_PC_REQUESTER);
+    }
+
+    #[tokio::test]
+    async fn a_native_phone_is_told_to_reload_and_counted() {
+        let (hub, _scratch) = test_hub("clients-native-phone");
+        // What the native phone's Hello registers: the phone kind, no features.
+        let mut phone = register(&hub, 2, Some(ClientKind::Phone), &[]);
+
+        let reply = update_connected_clients_as(&hub, &AuthKind::Tailnet(test_peer())).await;
+
+        assert!(
+            matches!(phone.rx.try_recv(), Ok(DaemonMessage::ReloadApp)),
+            "the phone is told to reload"
+        );
+        assert!(
+            matches!(
+                &reply,
+                DaemonMessage::ConnectedClientsNotified {
+                    native: 0,
+                    phones: 1,
+                    too_old: 0,
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
     }
 
     #[tokio::test]
@@ -240,7 +312,7 @@ mod tests {
                 &update,
                 DaemonMessage::UpdateYourself { update_id, requested_by }
                     if update_id.starts_with("client-update-")
-                        && requested_by == THIS_PC
+                        && requested_by == THIS_PC_REQUESTER
             ),
             "{update:?}"
         );

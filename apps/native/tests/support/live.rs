@@ -1311,6 +1311,7 @@ fn live_deps(
     let ensure_dir = config.to_path_buf();
     let stop_dir = config.to_path_buf();
     NetDeps {
+        client_kind: protocol::ClientKind::Native,
         ensure: Box::new(move || {
             let dir = ensure_dir.clone();
             Box::pin(async move { daemon_client::read_handshake_in(&dir) })

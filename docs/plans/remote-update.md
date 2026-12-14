@@ -23,7 +23,7 @@ The check is the one the client's updater makes: the release's `.sha256`, from t
 ## Orchestrator decisions
 
 - **Another OS:** the host picks its own asset. A host with no asset for its OS (only Linux and Intel macOS now; macOS on Apple silicon updates by staging the app bundle and running the staged daemon's `apply-update`) or with no install (a dev build) answers with why, and the requester shows that instead of offering an update.
-- **Version and kind on the wire:** `Welcome` gains the daemon's build version, and `Hello` gains the client's version and kind, all additive, so each side can see who is behind and a phone is told apart from a native client. The PWA sends its kind too.
+- **Version and kind on the wire:** `Welcome` gains the daemon's build version, and `Hello` gains the client's version and kind, all additive, so each side can see who is behind and a phone is told apart from a native client. The PWA and the native phone app send their kind too (`phone`).
 - **Failure:** the new daemon sends the requester, and only it, the result from `host-update-result.json` after it starts. A requester whose host does not come back on the new version in a bounded time says so.
 - **Refusals:** the new messages are allowed to a tailnet device on purpose. `host_only_refusal` stays a deny-list, so the review checks that this is deliberate rather than a gap.
 

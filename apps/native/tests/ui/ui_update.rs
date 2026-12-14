@@ -1022,13 +1022,22 @@ fn countdown_toasts(h: &mut Harness<'_>) -> Vec<Toast> {
 const CLIENT_UPDATE_CANCEL: &str = "client-update-cancel";
 const SELF_UPDATE_BODY: &str = "This PC asked this app to update. It downloads the newest release and reopens; your sessions keep running.";
 const REMOTE_SELF_UPDATE_BODY: &str = "box asked this app to update. It downloads the newest release and reopens; your sessions keep running.";
+const TAILNET_SELF_UPDATE_BODY: &str = concat!(
+    "iphone.tail1234.ts.net asked this app to update. ",
+    "It downloads the newest release and reopens; your sessions keep running."
+);
 const ALREADY_NEWEST: &str = "This app is already on the newest release.";
 const CANNOT_UPDATE: &str = "This build can't update itself.";
 
 fn update_yourself(update_id: &str) -> DaemonMessage {
+    update_yourself_from(update_id, protocol::THIS_PC_REQUESTER)
+}
+
+/// An `UpdateYourself` the host sends because `requested_by` asked.
+fn update_yourself_from(update_id: &str, requested_by: &str) -> DaemonMessage {
     DaemonMessage::UpdateYourself {
         update_id: update_id.to_owned(),
-        requested_by: "a connection on this PC".to_owned(),
+        requested_by: requested_by.to_owned(),
     }
 }
 
@@ -1252,6 +1261,61 @@ fn update_yourself_counts_down_naming_the_host(cx: &mut TestAppContext) {
         self_update_toasts(&mut h).len(),
         1,
         "one toast, updated in place"
+    );
+}
+
+#[gpui::test]
+fn update_yourself_counts_down_naming_a_tailnet_requester(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = opened(cx, &dir, &updater);
+    h.reconnect_with_features(&[protocol::FEATURE_CLIENT_UPDATE_REMOTE]);
+
+    h.send(update_yourself_from("c1", "iphone.tail1234.ts.net"));
+    assert!(
+        toasts(&mut h).contains(&(
+            "Updating this app in 10 s".to_owned(),
+            Some(TAILNET_SELF_UPDATE_BODY.to_owned())
+        )),
+        "{:?}",
+        toasts(&mut h)
+    );
+}
+
+#[gpui::test]
+fn an_older_host_never_names_the_requester(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    // This PC's daemon does not list client_update_remote: an older release
+    // put the local requester's own client name in requested_by.
+    let mut h = opened(cx, &dir, &updater);
+
+    h.send(update_yourself_from("c1", "IT Support"));
+    assert!(
+        toasts(&mut h).contains(&(
+            "Updating this app in 10 s".to_owned(),
+            Some(SELF_UPDATE_BODY.to_owned())
+        )),
+        "{:?}",
+        toasts(&mut h)
+    );
+}
+
+#[gpui::test]
+fn an_empty_requester_names_the_host(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = opened(cx, &dir, &updater);
+    h.reconnect_with_features(&[protocol::FEATURE_CLIENT_UPDATE_REMOTE]);
+
+    h.send(update_yourself_from("c1", ""));
+    assert!(
+        toasts(&mut h).contains(&(
+            "Updating this app in 10 s".to_owned(),
+            Some(SELF_UPDATE_BODY.to_owned())
+        )),
+        "{:?}",
+        toasts(&mut h)
     );
 }
 

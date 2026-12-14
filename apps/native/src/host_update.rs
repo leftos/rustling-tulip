@@ -80,13 +80,14 @@ pub(crate) fn toast_key(update_id: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClientUpdateCountdown {
     pub(crate) update_id: String,
-    /// The host that asked, as its Connections row names it.
+    /// Who asked: the device that asked the host, or the host as its
+    /// Connections row names it.
     asked_by: String,
     ends_at: Instant,
 }
 
 impl ClientUpdateCountdown {
-    /// The countdown `update_id`, `asked_by` naming the host that asked,
+    /// The countdown `update_id`, `asked_by` naming who asked,
     /// `seconds` long from `now`.
     pub(crate) fn scheduled(
         update_id: String,

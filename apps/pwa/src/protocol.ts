@@ -351,6 +351,19 @@ export const NO_COMMON_PROTOCOL_REASON = "no compatible protocol version";
 export const FEATURE_CLIENT_UPDATE = "client_update";
 
 /**
+ * `Welcome.features` entry: the daemon accepts
+ * [`ClientMessage::UpdateConnectedClients`] from a paired tailnet device, not
+ * only from this PC. Always listed together with [`FEATURE_CLIENT_UPDATE`].
+ */
+export const FEATURE_CLIENT_UPDATE_REMOTE = "client_update_remote";
+
+/**
+ * The `requested_by` a daemon sends for a request from its own PC or over
+ * SSH.
+ */
+export const THIS_PC_REQUESTER = "a connection on this PC";
+
+/**
  * `Hello.client_features` entry: this client updates itself when a host asks
  * it to ([`DaemonMessage::UpdateYourself`]).
  */
@@ -3227,7 +3240,7 @@ export type ConnectionOrigin =
 export type ClientKind =
   /** The desktop client. */
   | "native"
-  /** The phone app served to the tailnet. */
+  /** A phone app: the web app or the native one. */
   | "phone";
 
 /** How an account signs in. */
@@ -4340,8 +4353,8 @@ export type ClientMessage =
    * native client that advertises `update_yourself` gets
    * [`DaemonMessage::UpdateYourself`], a phone gets
    * [`DaemonMessage::ReloadApp`]. Answered by
-   * [`DaemonMessage::ConnectedClientsNotified`]. Local-only: refused on a
-   * tailnet connection.
+   * [`DaemonMessage::ConnectedClientsNotified`]. A tailnet connection may
+   * ask it when the daemon lists `client_update_remote`.
    *
    * `request_id`: Client-assigned request id, echoed on the answer.
    */
