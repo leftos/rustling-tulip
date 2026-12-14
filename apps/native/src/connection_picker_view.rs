@@ -44,7 +44,11 @@ use crate::ui_theme::{UiTheme, theme};
 
 const TITLE: &str = "Connections";
 /// This PC's button that tells every other client to update itself.
-const CLIENT_UPDATE_LABEL: &str = "Update connected clients";
+pub(crate) const CLIENT_UPDATE_LABEL: &str = "Update connected clients";
+/// The Update host button's label.
+pub(crate) const UPDATE_HOST_LABEL: &str = "Update host";
+/// The tag on a host that runs an older release than it could.
+pub(crate) const BEHIND_LABEL: &str = "Behind";
 const NAME_PLACEHOLDER: &str = "box.tail1234.ts.net";
 const SSH_HOST_PLACEHOLDER: &str = "devbox or user@host";
 /// The room the panel leaves above and below it, so it never reaches the
@@ -1474,7 +1478,7 @@ fn host_row(
                 crate::fonts::ui_text_size(cx),
                 crate::fonts::ui_weight_shift(cx),
                 format!("connections-behind-{}", row.key()),
-                "Behind".to_owned(),
+                BEHIND_LABEL.to_owned(),
                 &t,
             ))
         })
@@ -1587,7 +1591,7 @@ fn row_actions(
             draw,
             cx,
         )
-        .child("Update host")
+        .child(UPDATE_HOST_LABEL)
     });
     let update_clients = controls.client_update.then(|| {
         control_button(

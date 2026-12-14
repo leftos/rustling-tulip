@@ -74,7 +74,14 @@
 //! as groups, each row naming its repo.
 //! `phone-home-hosts` shows the same Home with a second saved host, "lab",
 //! listing one repo of fourteen sessions under it, scrolled to its end:
-//! "lab"'s header pinned over the list's top, and each row's host chip.
+//! "lab"'s header pinned over the list's top, and each row's host chip;
+//! both hosts run a release older than the feed's newest, so each header
+//! carries its Behind badge.
+//! `phone-update-host` shows the phone's Update host page over Settings'
+//! Hosts page for "box", a host behind the feed's newest that can update on
+//! request: the question, its sessions and Update and Cancel; and
+//! `phone-update-host-breaks` the same page whose release check finds a
+//! release that ends sessions and breaks the protocol, with both warnings.
 //! `phone-home-linear` shows the same Home with its working session titled
 //! [`PHONE_TITLE_LINE`]: the row's title leading with the `RT-12` chip
 //! behind a dot, the rest of the title after it, and no card raised.
@@ -474,6 +481,8 @@ enum View {
     PhoneHome,
     PhoneHomeSorted,
     PhoneHomeHosts,
+    PhoneUpdateHost,
+    PhoneUpdateHostBreaks,
     PhoneHomeLinear,
     PhoneSheet,
     PhoneSession,
@@ -503,7 +512,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 88] = [
+    const ALL: [Self; 90] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -566,6 +575,8 @@ impl View {
         Self::PhoneHome,
         Self::PhoneHomeSorted,
         Self::PhoneHomeHosts,
+        Self::PhoneUpdateHost,
+        Self::PhoneUpdateHostBreaks,
         Self::PhoneHomeLinear,
         Self::PhoneSheet,
         Self::PhoneSession,
@@ -601,6 +612,8 @@ impl View {
             Self::PhoneHome
                 | Self::PhoneHomeSorted
                 | Self::PhoneHomeHosts
+                | Self::PhoneUpdateHost
+                | Self::PhoneUpdateHostBreaks
                 | Self::PhoneHomeLinear
                 | Self::PhoneSheet
                 | Self::PhoneSession
@@ -751,6 +764,8 @@ impl View {
             Self::PhoneHome => "phone-home",
             Self::PhoneHomeSorted => "phone-home-sorted",
             Self::PhoneHomeHosts => "phone-home-hosts",
+            Self::PhoneUpdateHost => "phone-update-host",
+            Self::PhoneUpdateHostBreaks => "phone-update-host-breaks",
             Self::PhoneHomeLinear => "phone-home-linear",
             Self::PhoneSheet => "phone-sheet",
             Self::PhoneSession => "phone-session",
@@ -836,6 +851,8 @@ impl View {
             Self::PhoneHome
             | Self::PhoneHomeSorted
             | Self::PhoneHomeHosts
+            | Self::PhoneUpdateHost
+            | Self::PhoneUpdateHostBreaks
             | Self::PhoneHomeLinear
             | Self::PhoneSheet
             | Self::PhoneSession
@@ -908,6 +925,8 @@ impl View {
             | Self::PhoneHome
             | Self::PhoneHomeSorted
             | Self::PhoneHomeHosts
+            | Self::PhoneUpdateHost
+            | Self::PhoneUpdateHostBreaks
             | Self::PhoneHomeLinear
             | Self::PhoneSheet
             | Self::PhoneSession
@@ -1230,6 +1249,8 @@ impl Shot {
             | View::PhoneHome
             | View::PhoneHomeSorted
             | View::PhoneHomeHosts
+            | View::PhoneUpdateHost
+            | View::PhoneUpdateHostBreaks
             | View::PhoneHomeLinear
             | View::PhoneSheet
             | View::PhoneSession
@@ -1840,13 +1861,15 @@ fn deps(view: View, local: HostPair, remote: Option<HostPair>, ui_dir: &Path) ->
         updater: Arc::new(ShotUpdater {
             installer: ui_dir.join(SHOT_INSTALLER),
             offers: matches!(view, View::Update | View::UpdateNotes),
-            breaks: (view == View::UpdateHostBreaks).then(|| BreaksOffer {
-                newest: semver::Version::new(0, 99, 0),
-                breaks: Breaks {
-                    sessions: true,
-                    protocol: true,
+            breaks: matches!(view, View::UpdateHostBreaks | View::PhoneUpdateHostBreaks).then(
+                || BreaksOffer {
+                    newest: semver::Version::new(0, 99, 0),
+                    breaks: Breaks {
+                        sessions: true,
+                        protocol: true,
+                    },
                 },
-            }),
+            ),
         }),
         shape: if view.is_phone() {
             rustling_tulip_native::RootShape::Phone
@@ -2763,6 +2786,16 @@ async fn open_phone_screen(
         View::PhoneTerminal => open_phone_terminal(handle, cx).await,
         View::PhoneLinear => raise_phone_linear_card(handle, cx).await,
         View::PhoneLandscapeTerminal => open_landscape_terminal(handle, cx).await,
+        View::PhoneUpdateHost | View::PhoneUpdateHostBreaks => {
+            let opened = handle.update(cx, |phone, window, cx| {
+                phone.open_update_host(SHOT_TAILNET_HOST, window, cx)
+            })?;
+            if !opened {
+                bail!("the {} view's host offers no Update host", view.name());
+            }
+            cx.background_executor().timer(DRIVE_WAIT).await;
+            Ok(())
+        }
         View::PhoneSettings => {
             handle.update(cx, |phone, _, cx| phone.open_settings(cx))?;
             cx.background_executor().timer(DRIVE_WAIT).await;
@@ -2990,6 +3023,10 @@ fn local_features(view: View) -> Vec<String> {
     if view == View::SettingsLinear {
         features.push(protocol::FEATURE_LINEAR_SETTINGS.to_owned());
     }
+    // Only the phone's update-host shots' host can update on request.
+    if matches!(view, View::PhoneUpdateHost | View::PhoneUpdateHostBreaks) {
+        features.push(protocol::FEATURE_REMOTE_UPDATE.to_owned());
+    }
     // Only the perf shot's This PC reports CPU and RAM.
     if view == View::Perf {
         features.push(protocol::FEATURE_PERF_MONITOR.to_owned());
@@ -3060,6 +3097,8 @@ fn drive(
         | View::PhoneHome
         | View::PhoneHomeSorted
         | View::PhoneHomeHosts
+        | View::PhoneUpdateHost
+        | View::PhoneUpdateHostBreaks
         | View::PhoneHomeLinear
         | View::PhoneSheet
         | View::PhoneSession
@@ -4886,7 +4925,10 @@ impl FakeDaemon {
         // perf shot's reports CPU and RAM, and only the host-rebind shot's
         // lists its layouts.
         let features = match self.view {
-            View::UpdateHost | View::UpdateHostBreaks => {
+            View::UpdateHost
+            | View::UpdateHostBreaks
+            | View::PhoneUpdateHost
+            | View::PhoneUpdateHostBreaks => {
                 vec![protocol::FEATURE_REMOTE_UPDATE.to_owned()]
             }
             View::Perf => vec![protocol::FEATURE_PERF_MONITOR.to_owned()],

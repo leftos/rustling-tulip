@@ -52,13 +52,6 @@ impl ReleaseFeed {
     }
 
     /// The newest release the last successful read found.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the hosts screen's behind badge is the reader to come"
-        )
-    )]
     pub(crate) fn newest(&self) -> Option<&semver::Version> {
         self.newest.as_ref()
     }

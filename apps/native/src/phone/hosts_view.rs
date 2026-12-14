@@ -22,8 +22,10 @@ use super::settings::{Page, Settings, SubPage};
 use crate::buttons::{ButtonKind, ButtonSize, Layer, button, button_look};
 use crate::connection::{Connection, State};
 use crate::connection_picker::{
-    LiveState, RowFacts, RowHost, SavedHost, offers_pair, typed_ssh_target, typed_target,
+    LiveState, RowFacts, RowHost, SavedHost, behind_newest, offers_client_update_from_phone,
+    offers_pair, offers_update_to, typed_ssh_target, typed_target,
 };
+use crate::connection_picker_view::{BEHIND_LABEL, CLIENT_UPDATE_LABEL, UPDATE_HOST_LABEL, tag};
 use crate::driver_id::DriverId as _;
 use crate::target::{DEFAULT_TAILNET_PORT, HostKey, TailnetHost, Target};
 use crate::text_input::TextInput;
@@ -236,6 +238,10 @@ struct HostRow {
     key: HostKey,
     parts: RowParts,
     pair: bool,
+    /// The row offers Update host: no update of the host is pending.
+    update: bool,
+    /// The row offers Update connected clients.
+    clients: bool,
 }
 
 /// What a host shows beside and under its head: the state word always, and
@@ -255,6 +261,9 @@ pub(super) struct RowParts {
     /// Home header and of its card on the hosts screen, so neither grows as
     /// it redials.
     pub(super) redial: bool,
+    /// Whether the host runs an older release than the newest the release
+    /// feed lists, which a Behind badge beside its state word says.
+    pub(super) behind: bool,
 }
 
 impl RowParts {
@@ -290,6 +299,7 @@ impl RowParts {
                 prompt: None,
                 retry: false,
                 redial: false,
+                behind: false,
             };
         };
         match pending {
@@ -299,6 +309,7 @@ impl RowParts {
                 prompt: Some(fingerprint.to_owned()),
                 retry: false,
                 redial: false,
+                behind: false,
             },
             None => Self {
                 state_word,
@@ -306,6 +317,7 @@ impl RowParts {
                 prompt: None,
                 retry,
                 redial,
+                behind: false,
             },
         }
     }
@@ -313,15 +325,37 @@ impl RowParts {
 
 /// What a host's row on the hosts screen, or its header on Home, shows
 /// besides its name: the parts its connection's state and any host key
-/// still waiting on the user call for.
-pub(super) fn row_parts(root: &RootView, key: &HostKey) -> RowParts {
+/// still waiting on the user call for, and whether it is behind `newest`,
+/// the newest release the release feed lists (none until it answers).
+pub(super) fn row_parts(
+    root: &RootView,
+    key: &HostKey,
+    newest: Option<&semver::Version>,
+) -> RowParts {
     let conn = root.conn_of(key);
-    RowParts::of(
-        conn.map(Connection::state),
-        root.unverified_fingerprint(key),
-        conn.and_then(Connection::last_error),
-        root.holds_sessions(key),
-        conn.map_or(0, Connection::attempt),
+    let behind = newest
+        .is_some_and(|newest| behind_newest(conn.and_then(Connection::build_version), newest));
+    RowParts {
+        behind,
+        ..RowParts::of(
+            conn.map(Connection::state),
+            root.unverified_fingerprint(key),
+            conn.and_then(Connection::last_error),
+            root.holds_sessions(key),
+            conn.map_or(0, Connection::attempt),
+        )
+    }
+}
+
+/// The Behind badge tagged `selector`: the desktop's tag, drawn beside a
+/// host's state word, no taller than its line.
+pub(super) fn behind_badge(selector: String, t: &UiTheme, cx: &App) -> Div {
+    tag(
+        crate::fonts::ui_text_size(cx),
+        crate::fonts::ui_weight_shift(cx),
+        selector,
+        BEHIND_LABEL.to_owned(),
+        t,
     )
 }
 
@@ -434,8 +468,13 @@ fn push_switch_view(root: &RootView, host: &SavedHost, supported: bool) -> Optio
 
 /// `host`'s row: Pair shows exactly when the desktop picker's row offers
 /// it, for a held tailnet host that refused this device or that it holds
-/// no token for (`not_paired`).
-fn host_row(root: &RootView, host: &SavedHost, not_paired: &HashSet<String>) -> Option<HostRow> {
+/// no token for (`not_paired`); `newest` is the release feed's newest.
+fn host_row(
+    root: &RootView,
+    host: &SavedHost,
+    not_paired: &HashSet<String>,
+    newest: Option<&semver::Version>,
+) -> Option<HostRow> {
     let target: Target = host.target().ok()?;
     let key = HostKey::of(&target);
     let conn = root.conn_of(&key);
@@ -455,17 +494,36 @@ fn host_row(root: &RootView, host: &SavedHost, not_paired: &HashSet<String>) -> 
         has_token: !not_paired.contains(&host.name),
         sessions_last_time: None,
         live_sessions: None,
-        build_version: None,
-        remote_update: false,
-        client_update: false,
+        build_version: conn.and_then(Connection::build_version).map(str::to_owned),
+        remote_update: conn.is_some_and(|conn| conn.supports(protocol::FEATURE_REMOTE_UPDATE)),
+        client_update: conn.is_some_and(|conn| conn.supports(protocol::FEATURE_CLIENT_UPDATE)),
     };
-    let parts = row_parts(root, &key);
+    let parts = row_parts(root, &key, newest);
+    let (update, clients) = update_offers(root, &key, &facts, parts.behind);
     Some(HostRow {
         name: host.name.clone(),
         key,
         parts,
         pair: offers_pair(&facts),
+        update,
+        clients,
     })
+}
+
+/// Whether `key`'s row, its `facts` and whether it is `behind` the release
+/// feed's newest, offers Update host: as the desktop's row does, with the
+/// feed's newest in place of this app's release, while no update of the host
+/// is pending; and whether it offers Update connected clients: an SSH host
+/// whose daemon lists `client_update`, a tailnet host that also lists
+/// `client_update_remote`.
+fn update_offers(root: &RootView, key: &HostKey, facts: &RowFacts, behind: bool) -> (bool, bool) {
+    let lists_remote = root
+        .conn_of(key)
+        .is_some_and(|conn| conn.supports(protocol::FEATURE_CLIENT_UPDATE_REMOTE));
+    (
+        offers_update_to(facts, behind) && !root.remote_updates.is_pending(key),
+        offers_client_update_from_phone(facts, lists_remote),
+    )
 }
 
 /// A phone button's padding left and right of its label, in px: narrower
@@ -663,12 +721,13 @@ impl PhoneRoot {
     /// button that shows it, the form alone while no host is saved.
     pub(super) fn hosts_content(&self, t: &UiTheme, cx: &mut Context<Self>) -> Div {
         let root = self.root.read(cx);
+        let newest = self.hosts.release.newest();
         let rows: Vec<HostRow> = root
             .sidebar
             .ui_state()
             .saved_hosts
             .iter()
-            .filter_map(|host| host_row(root, host, &self.hosts.not_paired))
+            .filter_map(|host| host_row(root, host, &self.hosts.not_paired, newest))
             .collect();
         let form_shows = rows.is_empty() || self.hosts.form_open;
         let row_elements: Vec<Div> = rows.iter().map(|row| Self::row(row, t, cx)).collect();
@@ -696,16 +755,31 @@ impl PhoneRoot {
         }
     }
 
+    /// What `key`'s Hosts row offers now: Update host, then Update
+    /// connected clients; neither for a host with no row.
+    pub(super) fn host_offers(&self, key: &HostKey, cx: &App) -> (bool, bool) {
+        let root = self.root.read(cx);
+        let newest = self.hosts.release.newest();
+        root.sidebar
+            .ui_state()
+            .saved_hosts
+            .iter()
+            .filter_map(|host| host_row(root, host, &self.hosts.not_paired, newest))
+            .find(|row| row.key == *key)
+            .map_or((false, false), |row| (row.update, row.clients))
+    }
+
     /// Whether the Hosts page draws any saved host's row: the same rows
     /// [`Self::hosts_content`] builds.
     fn a_host_is_saved(&self, cx: &App) -> bool {
         let root = self.root.read(cx);
         let not_paired = self.hosts.not_paired();
+        let newest = self.hosts.release.newest();
         root.sidebar
             .ui_state()
             .saved_hosts
             .iter()
-            .any(|host| host_row(root, host, not_paired).is_some())
+            .any(|host| host_row(root, host, not_paired, newest).is_some())
     }
 
     /// Home while a saved host is open: under the header with its sort and
@@ -870,7 +944,8 @@ impl PhoneRoot {
             .border_1()
             .border_color(gpui::rgb(t.line))
             .bg(gpui::rgb(t.raised))
-            .child(Self::row_head(row, t, cx));
+            .child(Self::row_head(row, t, cx))
+            .children(Self::update_actions(row, cx));
         if let Some(fingerprint) = row.parts.prompt.as_deref() {
             card = card.child(Self::host_key_prompt(
                 &row.name,
@@ -887,6 +962,39 @@ impl PhoneRoot {
             card = card.child(Self::retry_line(&row.name, &row.key, cx));
         }
         card
+    }
+
+    /// The row's update actions under its head: Update host and Update
+    /// connected clients, each while it offers it.
+    fn update_actions(row: &HostRow, cx: &mut Context<Self>) -> Option<Div> {
+        let update = row.update.then(|| {
+            let (key, name) = (row.key.clone(), row.name.clone());
+            phone_button(
+                &format!("phone-host-update-{}", row.name),
+                ButtonKind::Outlined,
+                cx,
+            )
+            .min_h(px(TOUCH_TARGET))
+            .child(UPDATE_HOST_LABEL)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.update_host(&key, &name, window, cx);
+            }))
+        });
+        let clients = row.clients.then(|| {
+            let key = row.key.clone();
+            phone_button(
+                &format!("phone-host-update-clients-{}", row.name),
+                ButtonKind::Outlined,
+                cx,
+            )
+            .min_h(px(TOUCH_TARGET))
+            .child(CLIENT_UPDATE_LABEL)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.update_connected_clients(&key, cx);
+            }))
+        });
+        let buttons: Vec<Stateful<Div>> = update.into_iter().chain(clients).collect();
+        (!buttons.is_empty()).then(|| div().flex().flex_wrap().gap(px(8.0)).children(buttons))
     }
 
     /// A row's head: its name and state word, its Pair button when it offers
@@ -925,8 +1033,17 @@ impl PhoneRoot {
                     .child(div().truncate().child(row.name.clone()))
                     .child(
                         div()
-                            .text_color(gpui::rgb(t.muted))
-                            .child(row.parts.state_word),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_color(gpui::rgb(t.muted))
+                                    .child(row.parts.state_word),
+                            )
+                            .children(row.parts.behind.then(|| {
+                                behind_badge(format!("phone-host-behind-{}", row.name), t, cx)
+                            })),
                     ),
             )
             .children(pair_button)

@@ -1047,6 +1047,7 @@ impl PhoneRoot {
     fn close_settings_for_tap(&mut self, cx: &mut Context<Self>) {
         self.leave_hosts_page(cx);
         self.settings = None;
+        self.close_update_page_for_tap(cx);
         self.keep_reply_editor();
         self.keep_key_editor();
         self.keep_restore_confirm();
@@ -1163,6 +1164,7 @@ impl PhoneRoot {
         self.leave_hosts_page(cx);
         self.settings = None;
         self.close_spawn(cx);
+        self.close_update_page_for_tap(cx);
         self.keep_reply_editor();
         self.keep_key_editor();
         self.keep_restore_confirm();
@@ -2137,7 +2139,7 @@ impl PhoneRoot {
             || root.phone_shell_sheet().is_some()
             || root.device_pairing_open()
             || self.prompt_sheet_up(cx)
-            || self.spawn_screen.is_some()
+            || self.top_page_open(cx)
     }
 
     /// The share sheet's rows: every session Home lists that can show its
@@ -2514,7 +2516,7 @@ fn remove_inbox_file(path: &Path) {
 
 /// How far below the safe area's top the copied chip sits: under the
 /// session header.
-const CHIP_TOP: f32 = 60.0;
+pub(super) const CHIP_TOP: f32 = 60.0;
 
 /// How far above the safe area's bottom the copied chip sits where no
 /// session header draws over its page: within the key bar row at the
@@ -2717,6 +2719,39 @@ impl PhoneRoot {
         host_open || self.shown.is_some() || self.viewer.is_some() || self.browser.is_some()
     }
 
+    /// The page over every other in either layout, while one is open: the
+    /// spawn page, else the Update host page, else Settings.
+    fn top_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(page) = self.spawn_page(cx) {
+            return Some(page);
+        }
+        if let Some(page) = self.update_page(cx) {
+            return Some(page);
+        }
+        self.settings_page(window, cx)
+    }
+
+    /// Whether a page Settings sits under is open: the spawn page or the
+    /// Update host page.
+    pub(super) fn top_page_open(&self, cx: &App) -> bool {
+        self.spawn_screen.is_some() || self.update_page_open(cx)
+    }
+
+    /// One Back step on the page over Settings, if one is open: the spawn
+    /// page's own step, else the Update host page closes. Says whether one
+    /// was open.
+    pub(super) fn top_page_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.spawn_screen.is_some() {
+            self.spawn_back(window, cx);
+            return true;
+        }
+        if self.update_page_open(cx) {
+            self.close_update_page(window, cx);
+            return true;
+        }
+        false
+    }
+
     /// The page the window draws inside its safe area.
     fn page_body(
         &mut self,
@@ -2730,11 +2765,9 @@ impl PhoneRoot {
         if self.one_pane(cx) {
             return self.single_body(host_open, keyboard_up, window, cx);
         }
-        // The spawn page, Settings and the hosts screen cover the whole
-        // window in two panes.
-        if let Some(page) = self.spawn_page(cx) {
-            page
-        } else if let Some(page) = self.settings_page(window, cx) {
+        // The spawn page, the Update host page, Settings and the hosts
+        // screen cover the whole window in two panes.
+        if let Some(page) = self.top_page(window, cx) {
             page
         } else if self.panes_shown(host_open) {
             self.two_pane_body(keyboard_up, cx)
@@ -2753,9 +2786,7 @@ impl PhoneRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(page) = self.spawn_page(cx) {
-            page
-        } else if let Some(page) = self.settings_page(window, cx) {
+        if let Some(page) = self.top_page(window, cx) {
             page
         } else if let Some(page) = self.viewer_page(cx) {
             page
@@ -2856,7 +2887,7 @@ impl PhoneRoot {
             .then(|| self.sort_sheet_layer(padding.bottom, cx))
             .flatten();
         let browser_sheet = self
-            .browser_sheet_shown()
+            .browser_sheet_shown(cx)
             .then(|| self.browser_sheet_layer(padding.bottom, cx))
             .flatten();
         self.sync_prompt_sheet(cx);
@@ -2909,10 +2940,10 @@ impl PhoneRoot {
     /// Whether Home's long-press sheet may draw: in two panes over the
     /// list while it shows and is not collapsed; on one pane only over Home
     /// itself, with no viewer, browser, session page, Settings or hosts
-    /// screen under it; never under the spawn page. A terminal filling the
-    /// screen counts as one pane.
+    /// screen under it; never under the top page (the spawn page or the
+    /// Update host page). A terminal filling the screen counts as one pane.
     fn home_sheet_over(&self, host_open: bool, cx: &App) -> bool {
-        if self.spawn_screen.is_some() {
+        if self.top_page_open(cx) {
             return false;
         }
         if !self.one_pane(cx) {
@@ -2926,11 +2957,12 @@ impl PhoneRoot {
     }
 
     /// Whether the Linear card sheet draws over the page: a card Home's list
-    /// raised is up, Home is on screen with no spawn page over it, and no
-    /// session page draws beside it to carry the card itself: none is shown,
-    /// or the viewer or the browser fills its pane.
+    /// raised is up, Home is on screen with no top page (the spawn page or
+    /// the Update host page) over it, and no session page draws beside it to
+    /// carry the card itself: none is shown, or the viewer or the browser
+    /// fills its pane.
     fn home_card_over(&self, host_open: bool, cx: &App) -> bool {
-        self.spawn_screen.is_none()
+        !self.top_page_open(cx)
             && (self.shown.is_none() || self.page_covered())
             && self.home_sheet_over(host_open, cx)
             && self.root.read(cx).phone_linear_card().is_some()
@@ -2948,9 +2980,10 @@ impl PhoneRoot {
     }
 
     /// Whether the browser's folder sheet may draw: the browser is the page
-    /// on top, under no viewer and no Settings.
-    fn browser_sheet_shown(&self) -> bool {
-        self.viewer.is_none() && self.settings.is_none() && self.spawn_screen.is_none()
+    /// on top, under no viewer, no Settings and no top page (the spawn page
+    /// or the Update host page).
+    fn browser_sheet_shown(&self, cx: &App) -> bool {
+        self.viewer.is_none() && self.settings.is_none() && !self.top_page_open(cx)
     }
 
     /// Whether the composer's Attach sheet may draw: it is open for the
@@ -2967,13 +3000,14 @@ impl PhoneRoot {
     }
 
     /// Whether the prompt sheet may draw: a session's Chat page is shown
-    /// with no viewer, browser or Settings over it, and no Linear card sheet
-    /// up, which the question waits under until it goes.
+    /// with no viewer, browser, Settings or top page (the spawn page or the
+    /// Update host page) over it, and no Linear card sheet up, which the
+    /// question waits under until it goes.
     fn prompt_sheet_shown(&self, cx: &App) -> bool {
         let page_over = self.viewer.is_some()
             || self.browser.is_some()
             || self.settings.is_some()
-            || self.spawn_screen.is_some();
+            || self.top_page_open(cx);
         self.shown.is_some()
             && !page_over
             && self.root.read(cx).phone_linear_card().is_none()
@@ -3071,7 +3105,7 @@ impl Render for PhoneRoot {
             || self.browser.is_some()
             || self.shown.is_some()
             || self.settings.is_some()
-            || self.spawn_screen.is_some();
+            || self.top_page_open(cx);
         div()
             .relative()
             .size_full()
@@ -3085,6 +3119,7 @@ impl Render for PhoneRoot {
             .child(Self::pan_guard(cx))
             .child(padded().size_full().child(body))
             .children(self.copied_chip_layer(padding, cx))
+            .children(self.update_notice_layer(padding, cx))
             .children(layers)
             // The pairing scrim dims the whole window, the status bar and the
             // bottom strip too; its panel stays inside the padding, so it

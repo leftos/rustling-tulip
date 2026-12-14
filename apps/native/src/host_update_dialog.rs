@@ -16,9 +16,10 @@ use crate::RootView;
 use crate::buttons::{ButtonKind, ButtonSize, Layer, button, button_look};
 use crate::driver_id::DriverId as _;
 use crate::notice_view::modal_panel;
+use crate::remote_update::AfterUpdate;
 use crate::session_menu::{backdrop, dialog_button, dialog_look};
 use crate::target::HostKey;
-use crate::ui_theme::theme;
+use crate::ui_theme::{UiTheme, theme};
 use crate::update::BreaksOffer;
 
 /// How often the pending updates' bounds are checked.
@@ -81,6 +82,9 @@ pub(crate) struct HostUpdateDialog {
     name: String,
     sessions: Vec<HostUpdateSession>,
     check: BreaksCheck,
+    /// Whether the phone opened it: its warnings speak of the phone's own
+    /// update, and the phone never updates itself after the host.
+    phone: bool,
     /// The release check under way; dropped with the dialog.
     _check_task: Option<Task<()>>,
     focus: FocusHandle,
@@ -119,8 +123,14 @@ impl HostUpdateDialog {
             BreaksCheck::Checking => vec![CHECKING_LINE.to_owned()],
             BreaksCheck::Failed { shown: true } => vec![CHECK_FAILED_LINE.to_owned()],
             BreaksCheck::Failed { shown: false } | BreaksCheck::Known(None) => Vec::new(),
-            BreaksCheck::Known(Some(offer)) => breaks_lines(&self.name, offer),
+            BreaksCheck::Known(Some(offer)) => breaks_lines(&self.name, offer, self.phone),
         }
+    }
+
+    /// Whether the newest release breaks the protocol, as the release check
+    /// found.
+    fn breaks_protocol(&self) -> bool {
+        matches!(&self.check, BreaksCheck::Known(Some(offer)) if offer.breaks.protocol)
     }
 
     /// Whether this app updates itself once the host runs the new release:
@@ -134,14 +144,21 @@ impl HostUpdateDialog {
     }
 }
 
-/// The warnings for `offer` on the host named `name`, sessions first.
-fn breaks_lines(name: &str, offer: &BreaksOffer) -> Vec<String> {
+/// The warnings for `offer` on the host named `name`, sessions first; on
+/// the `phone`, which never updates itself after the host, the protocol
+/// line says the phone needs its own update.
+fn breaks_lines(name: &str, offer: &BreaksOffer, phone: bool) -> Vec<String> {
     let new = &offer.newest;
     let mut lines = Vec::new();
     if offer.breaks.sessions {
         lines.push(format!("v{new} ends every session on {name}."));
     }
-    if offer.breaks.protocol {
+    if offer.breaks.protocol && phone {
+        lines.push(format!(
+            "v{new} can't talk to this app's version, so this app needs its own update after \
+             {name}'s."
+        ));
+    } else if offer.breaks.protocol {
         lines.push(format!(
             "v{new} can't talk to this app's version, so this app updates itself right after \
              {name}."
@@ -198,6 +215,7 @@ impl RootView {
             name,
             sessions,
             check,
+            phone: self.shape == crate::RootShape::Phone,
             _check_task: check_task,
             focus,
         });
@@ -264,7 +282,7 @@ impl RootView {
 
     /// Update: asks the dialog's host to update, shows the Asking toast and
     /// starts the clock on its answer; then the dialog closes.
-    fn confirm_host_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_host_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .host_update_dialog
             .as_ref()
@@ -276,11 +294,16 @@ impl RootView {
             return;
         };
         let request_id = crate::new_request_id();
-        let self_update_after = dialog.self_update_after();
+        let self_update_after = !dialog.phone && dialog.self_update_after();
+        let after = AfterUpdate {
+            self_update_after,
+            expects_refusal: dialog.breaks_protocol() || self_update_after,
+        };
         tracing::info!(
             host = ?dialog.host,
             %request_id,
             self_update_after,
+            expects_refusal = after.expects_refusal,
             "update: asking a host to update"
         );
         self.send_to(
@@ -293,7 +316,7 @@ impl RootView {
             &dialog.host,
             &dialog.name,
             request_id,
-            self_update_after,
+            after,
             (self.now)(),
         );
         self.push_toast_spec(spec, cx);
@@ -304,9 +327,18 @@ impl RootView {
 
     /// Cancel, Esc or the host's connection closing: the dialog closes and
     /// nothing is sent.
-    fn close_host_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_host_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_update_dialog.take().is_some() {
             self.after_notice_closed(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The phone opened something over the dialog's page, such as the
+    /// session a notification tap shows: the dialog closes and nothing is
+    /// sent; the phone places the focus.
+    pub(crate) fn drop_host_update_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.host_update_dialog.take().is_some() {
             cx.notify();
         }
     }
@@ -436,7 +468,7 @@ impl RootView {
         let t = theme(cx);
         let offset = crate::fonts::ui_text_size(cx);
         let shift = crate::fonts::ui_weight_shift(cx);
-        let list = session_list(&view, cx);
+        let list = session_list(&view, "host-update-session", &t);
         let warnings = view
             .warnings
             .iter()
@@ -493,15 +525,15 @@ impl RootView {
 }
 
 /// The host's sessions, one line each with its status, a working one
-/// marked; or the line that says it runs none.
-fn session_list(view: &HostUpdateDialogView, cx: &mut Context<RootView>) -> gpui::Div {
-    let t = theme(cx);
+/// marked and tagged `{prefix}-{index}`; or the line that says it runs
+/// none. The desktop's dialog and the phone's page both draw it.
+pub(crate) fn session_list(view: &HostUpdateDialogView, prefix: &str, t: &UiTheme) -> gpui::Div {
     let list = div().flex().flex_col().gap(px(2.0));
     if let Some(none) = &view.no_sessions {
         return list.text_color(gpui::rgb(t.muted)).child(none.clone());
     }
     list.children(view.sessions.iter().enumerate().map(|(index, session)| {
-        let selector = format!("host-update-session-{index}");
+        let selector = format!("{prefix}-{index}");
         div()
             .driver_id(move || selector)
             .flex()

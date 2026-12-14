@@ -142,6 +142,20 @@ impl ClientUpdate {
     }
 }
 
+/// What the key of the toast that says how many clients a host's `Update
+/// connected clients` reached starts with; [`told_key`] adds the host.
+pub(crate) const UPDATE_CLIENTS_TOLD_PREFIX: &str = "update-clients-told-";
+
+/// The key of `host`'s `Update connected clients` answer, so a later
+/// answer from that host updates its toast in place and another host's
+/// shows beside it.
+fn told_key(host: &HostKey) -> String {
+    format!(
+        "{UPDATE_CLIENTS_TOLD_PREFIX}{}",
+        host.wire().unwrap_or("local")
+    )
+}
+
 /// The toast that says how many clients `Update connected clients` reached.
 fn told_title(native: u32, phones: u32, too_old: u32) -> String {
     if native == 0 && phones == 0 && too_old == 0 {
@@ -728,8 +742,15 @@ impl RootView {
                 too_old,
                 ..
             } => {
-                let title = told_title(*native, *phones, *too_old);
-                self.push_toast(ToastKind::Info, &title, None, cx);
+                let spec = ToastSpec {
+                    kind: ToastKind::Info,
+                    title: told_title(*native, *phones, *too_old),
+                    detail: None,
+                    key: Some(told_key(host)),
+                    sticky: false,
+                    actions: Vec::new(),
+                };
+                self.push_toast_spec(spec, cx);
             }
             _ => {}
         }

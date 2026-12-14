@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::home::{Home, HomeGroup, HomeHost, HomeRow, Tone, phone_host_state, pinned_host};
-use super::hosts_view::{RowParts, phone_button, row_parts, saved_name};
+use super::hosts_view::{RowParts, behind_badge, phone_button, row_parts, saved_name};
 use super::long_press::long_press_area;
 use super::root_view::LIST_PANE_WIDTH;
 use super::settings_view::{CHECK, CHEVRON};
@@ -598,7 +598,11 @@ impl PhoneRoot {
             if home.host_headers {
                 let (state, parts) = {
                     let root = self.root.read(cx);
-                    (header_state(root, &host.host), row_parts(root, &host.host))
+                    let newest = self.hosts.release.newest();
+                    (
+                        header_state(root, &host.host),
+                        row_parts(root, &host.host, newest),
+                    )
                 };
                 children.push(Self::host_header(host, state, &parts, &t, cx));
             }
@@ -664,8 +668,12 @@ impl PhoneRoot {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let host = home.hosts.get(index?)?;
-        let state = header_state(self.root.read(cx), &host.host);
-        let id = format!("phone-home-pinned-{}", host_tag(&host.host));
+        let root = self.root.read(cx);
+        let state = header_state(root, &host.host);
+        let behind = row_parts(root, &host.host, self.hosts.release.newest()).behind;
+        let tag = host_tag(&host.host);
+        let badge = behind.then(|| behind_badge(format!("phone-home-pinned-behind-{tag}"), t, cx));
+        let id = format!("phone-home-pinned-{tag}");
         Some(
             div()
                 .driver_id(|| id)
@@ -676,7 +684,7 @@ impl PhoneRoot {
                 .bg(gpui::rgb(t.raised))
                 // A tap stops here; a pan from it still scrolls the list.
                 .block_mouse_except_scroll()
-                .child(host_head(host, state, "pinned", t, cx)),
+                .child(host_head(host, state, "pinned", t, cx).children(badge)),
         )
     }
 
@@ -997,7 +1005,11 @@ impl PhoneRoot {
                 .flex_none()
                 .min_h(px(TOUCH_TARGET))
         });
+        let badge = parts
+            .behind
+            .then(|| behind_badge(format!("phone-home-host-behind-{tag}"), t, cx));
         let head = host_head(host, state, "host", t, cx)
+            .children(badge)
             .children(pair)
             .children(redial);
         let mut extra = div()

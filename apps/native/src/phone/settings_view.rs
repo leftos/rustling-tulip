@@ -202,9 +202,9 @@ impl PhoneRoot {
         if !session::back_on(event.phase) {
             return;
         }
-        // The spawn page is on top in either layout, over Settings.
-        if self.spawn_screen.is_some() {
-            self.spawn_back(window, cx);
+        // The spawn page and the Update host page are on top in either
+        // layout, over Settings.
+        if self.top_page_back(window, cx) {
             return;
         }
         // Settings is on top of whatever two panes left open beside or

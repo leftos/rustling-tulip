@@ -290,7 +290,7 @@ impl PhoneRoot {
     ) {
         if self.settings.is_none()
             && self.viewer.is_none()
-            && self.spawn_screen.is_none()
+            && !self.top_page_open(cx)
             && self.browser.is_some()
         {
             if super::session::back_on(event.phase) && !self.dismiss_home_card(cx) {

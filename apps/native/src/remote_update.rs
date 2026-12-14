@@ -54,6 +54,21 @@ pub struct Pending {
     /// recorded when the update was confirmed, for a release that breaks
     /// sessions or the protocol and is newer than this app.
     pub self_update_after: bool,
+    /// Whether the host back on the new release may refuse this app's
+    /// `Hello` for sharing no protocol version, which then counts as the
+    /// update done: recorded when the update was confirmed, for a release
+    /// that breaks the protocol.
+    pub expects_refusal: bool,
+}
+
+/// What a confirmed update expects once its host runs the new release.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AfterUpdate {
+    /// This app updates itself after the host ([`Pending::self_update_after`]).
+    pub self_update_after: bool,
+    /// The host may refuse this app's `Hello` for sharing no protocol
+    /// version ([`Pending::expects_refusal`]).
+    pub expects_refusal: bool,
 }
 
 /// Every host's pending update, by host.
@@ -65,10 +80,13 @@ pub struct RemoteUpdates {
     self_update: Option<(HostKey, String)>,
 }
 
+/// What the key of every host's update toast starts with.
+pub const TOAST_PREFIX: &str = "remote-update-";
+
 /// The key of `host`'s update toast, which every step updates in place.
 #[must_use]
 pub fn toast_key(host: &HostKey) -> String {
-    format!("remote-update-{}", host.wire().unwrap_or("this-pc"))
+    format!("{TOAST_PREFIX}{}", host.wire().unwrap_or("this-pc"))
 }
 
 /// The toast of `host`'s update.
@@ -100,14 +118,15 @@ fn reached(build_version: &str, version: &str) -> bool {
 
 impl RemoteUpdates {
     /// The request `request_id` went to `host`, named `name`: its update
-    /// is pending, and the Asking toast shows. With `self_update_after`,
-    /// this app's own update is owed once the host runs the new release.
+    /// is pending, and the Asking toast shows. `after` says whether this
+    /// app's own update is owed once the host runs the new release, and
+    /// whether a refusal for sharing no protocol version means it does.
     pub fn request(
         &mut self,
         host: &HostKey,
         name: &str,
         request_id: String,
-        self_update_after: bool,
+        after: AfterUpdate,
         now: Instant,
     ) -> ToastSpec {
         self.pending.insert(
@@ -117,7 +136,8 @@ impl RemoteUpdates {
                 name: name.to_owned(),
                 phase: Phase::Asking,
                 deadline: now + ASK_BOUND,
-                self_update_after,
+                self_update_after: after.self_update_after,
+                expects_refusal: after.expects_refusal,
             },
         );
         progress(host, format!("Asking {name} to update…"))
@@ -215,17 +235,17 @@ impl RemoteUpdates {
         ))
     }
 
-    /// `host` refused this client's `Hello` saying `reason`: after a flagged
-    /// update started, a refusal for sharing no protocol version means the
-    /// host runs the new release, which ends the update as a `Welcome` on it
-    /// does, and this app's own update is owed. Anything else changes
-    /// nothing.
+    /// `host` refused this client's `Hello` saying `reason`: after an update
+    /// to a release that breaks the protocol started, a refusal for sharing
+    /// no protocol version means the host runs the new release, which ends
+    /// the update as a `Welcome` on it does, and this app's own update is
+    /// owed when the update was flagged. Anything else changes nothing.
     pub fn on_auth_failed(&mut self, host: &HostKey, reason: &str) -> Option<ToastSpec> {
         let pending = self.pending.get(host)?;
         let (Phase::Started { version } | Phase::Dropped { version }) = &pending.phase else {
             return None;
         };
-        if !pending.self_update_after || !reason.starts_with(protocol::NO_COMMON_PROTOCOL_REASON) {
+        if !pending.expects_refusal || !reason.starts_with(protocol::NO_COMMON_PROTOCOL_REASON) {
             return None;
         }
         let version = version.clone();
@@ -340,7 +360,7 @@ mod tests {
     /// Updates with `host()`'s request sent at `now`.
     fn asked(now: Instant) -> RemoteUpdates {
         let mut updates = RemoteUpdates::default();
-        updates.request(&host(), "box", ID.to_owned(), false, now);
+        updates.request(&host(), "box", ID.to_owned(), AfterUpdate::default(), now);
         updates
     }
 
@@ -357,7 +377,11 @@ mod tests {
     /// updates itself after the host.
     fn flagged_asked(now: Instant) -> RemoteUpdates {
         let mut updates = RemoteUpdates::default();
-        updates.request(&host(), "box", ID.to_owned(), true, now);
+        let flagged = AfterUpdate {
+            self_update_after: true,
+            expects_refusal: true,
+        };
+        updates.request(&host(), "box", ID.to_owned(), flagged, now);
         updates
     }
 
@@ -463,7 +487,7 @@ mod tests {
     fn a_request_shows_asking() {
         let now = Instant::now();
         let mut updates = RemoteUpdates::default();
-        let spec = updates.request(&host(), "box", ID.to_owned(), false, now);
+        let spec = updates.request(&host(), "box", ID.to_owned(), AfterUpdate::default(), now);
         assert_eq!(spec.title, "Asking box to update…");
         assert_eq!(spec.kind, ToastKind::Info);
         assert!(spec.sticky);

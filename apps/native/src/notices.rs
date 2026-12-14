@@ -41,6 +41,16 @@ pub struct Toast {
     expires_at: Instant,
 }
 
+/// A toast the phone draws as an in-window notice, as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneNotice {
+    /// The toast's id.
+    pub id: u64,
+    pub kind: ToastKind,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
 /// A button on a toast. A click hands the toast's key and the action's id
 /// to whoever raised the toast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

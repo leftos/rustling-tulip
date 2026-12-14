@@ -386,8 +386,8 @@ pub use crate::net::{
     OpenLocalFuture, OpenSshFuture, StopFuture, spawn_with as spawn_net,
 };
 pub use crate::notices::{
-    ActionFailedNotice, CheckoutChoice, CheckoutPrompt, TOAST_LIFETIME, Toast, ToastAction,
-    ToastKind, ToastSpec, toast_action_selector,
+    ActionFailedNotice, CheckoutChoice, CheckoutPrompt, PhoneNotice, TOAST_LIFETIME, Toast,
+    ToastAction, ToastKind, ToastSpec, toast_action_selector,
 };
 pub use crate::notify::{Notifier, NotifyState, PairingActionSink, SilentNotifier};
 pub use crate::open::{LinkAction, OpenFailure, Opener};

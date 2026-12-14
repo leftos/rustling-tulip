@@ -12,8 +12,8 @@ use protocol::SpawnRequest;
 
 use crate::buttons::{ButtonSize, Layer, outlined_button};
 use crate::notices::{
-    ActionFailedNotice, CheckoutAsk, CheckoutChoice, CheckoutPrompt, Toast, ToastKind, ToastSpec,
-    spawning_key, toast_action_selector,
+    ActionFailedNotice, CheckoutAsk, CheckoutChoice, CheckoutPrompt, PhoneNotice, Toast, ToastKind,
+    ToastSpec, spawning_key, toast_action_selector,
 };
 use crate::preset_launch::job_id_of;
 use crate::session_menu::{backdrop, dialog_button, dialog_look};
@@ -36,6 +36,14 @@ pub(crate) const CLOSE_SIZE: f32 = 28.0;
 const SPAWNING_TITLE: &str = "Spawning session…";
 const DAEMON_ERROR_TITLE: &str = "Daemon error";
 const OFFLINE_TITLE: &str = "Couldn't start the session";
+/// What the keys of the toasts the phone draws as in-window notices start
+/// with: a host's update, and the count `Update connected clients` answers
+/// with. Every other toast stays undrawn on the phone; a notice joins by its
+/// key's prefix here.
+pub(crate) const PHONE_NOTICE_KEYS: &[&str] = &[
+    crate::remote_update::TOAST_PREFIX,
+    crate::update_view::UPDATE_CLIENTS_TOLD_PREFIX,
+];
 
 impl RootView {
     /// Asks the daemon for a new session and places it by `open_in` when
@@ -167,6 +175,29 @@ impl RootView {
     #[must_use]
     pub fn toasts(&self) -> &[Toast] {
         self.notices.toasts()
+    }
+
+    /// The toasts the phone draws as in-window notices, oldest first: those
+    /// whose key starts with one of [`PHONE_NOTICE_KEYS`].
+    #[must_use]
+    pub fn phone_update_notices(&self) -> Vec<PhoneNotice> {
+        self.notices
+            .toasts()
+            .iter()
+            .filter(|toast| {
+                toast.key.as_deref().is_some_and(|key| {
+                    PHONE_NOTICE_KEYS
+                        .iter()
+                        .any(|prefix| key.starts_with(prefix))
+                })
+            })
+            .map(|toast| PhoneNotice {
+                id: toast.id,
+                kind: toast.kind,
+                title: toast.title.clone(),
+                detail: toast.detail.clone(),
+            })
+            .collect()
     }
 
     /// The refused action's notice, while shown.
@@ -340,7 +371,7 @@ impl RootView {
 
     /// The × on toast `id`; a preset job's or a fetch's progress toast
     /// stays closed.
-    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
         let key = self
             .notices
             .toasts()

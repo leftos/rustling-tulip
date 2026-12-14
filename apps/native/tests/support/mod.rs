@@ -3115,6 +3115,15 @@ impl<'h, 'a> HostHandle<'h, 'a> {
         self.sent();
     }
 
+    /// Connects as [`Self::connect`] does, the host's daemon reporting
+    /// `build_version` and listing [`daemon_features`] and `extra`.
+    pub fn connect_with_version_and_features(&mut self, build_version: &str, extra: &[&str]) {
+        let mut features = daemon_features();
+        features.extend(extra.iter().map(|feature| (*feature).to_owned()));
+        self.connect_keeping_sent_with_welcome(features, Some(build_version.to_owned()));
+        self.sent();
+    }
+
     /// [`Self::connect_keeping_sent_with`] on a connection whose daemon
     /// reported `build_version`, which its `Welcome` carries too.
     fn connect_keeping_sent_with_welcome(

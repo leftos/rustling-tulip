@@ -680,16 +680,32 @@ pub fn offers_reconnect(facts: &RowFacts) -> bool {
         && facts.live != Some(LiveState::Open)
 }
 
+/// Whether a host on `build_version` runs an older release than `newest`,
+/// the newest release the release feed lists: false for a host that
+/// reported no version, or one that does not parse.
+#[must_use]
+pub fn behind_newest(build_version: Option<&str>, newest: &semver::Version) -> bool {
+    version_against(build_version, &newest.to_string()).is_some_and(|(_, behind)| behind)
+}
+
 /// Whether the row draws Update host: a saved tailnet or SSH host the window
 /// holds open, that can update itself on request and runs an older release
 /// than this client. This PC is never offered it.
 #[must_use]
 pub fn offers_update(facts: &RowFacts) -> bool {
+    offers_update_to(facts, row_detail(facts).behind)
+}
+
+/// [`offers_update`] with `behind` saying whether the host is behind the
+/// release it would update to: this client's on the desktop, the release
+/// feed's newest on the phone.
+#[must_use]
+pub fn offers_update_to(facts: &RowFacts, behind: bool) -> bool {
     matches!(facts.host, RowHost::Tailnet | RowHost::Ssh)
         && facts.held
         && facts.live == Some(LiveState::Open)
         && facts.remote_update
-        && row_detail(facts).behind
+        && behind
 }
 
 /// Whether the row draws Update connected clients: This PC, whose daemon
@@ -697,6 +713,21 @@ pub fn offers_update(facts: &RowFacts) -> bool {
 #[must_use]
 pub fn offers_client_update(facts: &RowFacts) -> bool {
     facts.host == RowHost::ThisPc && facts.live == Some(LiveState::Open) && facts.client_update
+}
+
+/// Whether a phone's Hosts row draws Update connected clients: an open SSH
+/// host whose daemon can tell its clients to update themselves, or an open
+/// tailnet host that also takes the ask from a paired device
+/// (`lists_remote`, [`protocol::FEATURE_CLIENT_UPDATE_REMOTE`]).
+#[must_use]
+pub fn offers_client_update_from_phone(facts: &RowFacts, lists_remote: bool) -> bool {
+    facts.live == Some(LiveState::Open)
+        && facts.client_update
+        && match facts.host {
+            RowHost::Ssh => true,
+            RowHost::Tailnet => lists_remote,
+            RowHost::ThisPc | RowHost::Peer => false,
+        }
 }
 
 /// A row's second line and the chip at its trail.
@@ -1091,7 +1122,8 @@ mod tests {
     use super::{
         AddButton, AddMode, ConnectionPicker, HostKind, LiveState, PeerSource, Row, RowFacts,
         RowHost, RowKind, RowState, SCAN_PENDING, SSH_TESTING, SavedHost, Section, SshTest,
-        offers_pair, offers_reconnect, offers_update, row_detail, typed_ssh_target, typed_target,
+        behind_newest, offers_client_update_from_phone, offers_pair, offers_reconnect,
+        offers_update, offers_update_to, row_detail, typed_ssh_target, typed_target,
         version_against,
     };
     use crate::target::{DEFAULT_TAILNET_PORT, SshHost, Target};
@@ -1714,6 +1746,90 @@ mod tests {
         assert!(
             !offers_update(&no_feature),
             "a host that cannot update on request"
+        );
+    }
+
+    #[test]
+    fn behind_newest_compares_with_the_feed_not_this_client() {
+        let newest = semver::Version::new(99, 0, 0);
+        assert!(behind_newest(Some("0.0.1"), &newest), "an older host");
+        assert!(
+            behind_newest(Some(protocol::BUILD_VERSION), &newest),
+            "a host on this client's release is still behind a newer feed"
+        );
+        assert!(!behind_newest(Some("99.0.0"), &newest), "on the newest");
+        assert!(!behind_newest(Some("100.0.0"), &newest), "a newer host");
+        assert!(
+            !behind_newest(None, &newest),
+            "a host that sends no version"
+        );
+        assert!(!behind_newest(Some("nightly"), &newest), "no semver");
+    }
+
+    #[test]
+    fn offers_update_to_follows_the_behind_flag() {
+        let all = |host| RowFacts {
+            held: true,
+            live: Some(LiveState::Open),
+            build_version: Some(protocol::BUILD_VERSION.to_owned()),
+            remote_update: true,
+            ..facts(host)
+        };
+        assert!(
+            offers_update_to(&all(RowHost::Tailnet), true),
+            "behind the feed, though on this client's release"
+        );
+        assert!(
+            !offers_update_to(&all(RowHost::Tailnet), false),
+            "not behind"
+        );
+        assert!(offers_update_to(&all(RowHost::Ssh), true), "an SSH host");
+        assert!(!offers_update_to(&all(RowHost::ThisPc), true), "This PC");
+        let no_feature = RowFacts {
+            remote_update: false,
+            ..all(RowHost::Tailnet)
+        };
+        assert!(!offers_update_to(&no_feature, true), "no remote update");
+    }
+
+    #[test]
+    fn offers_client_update_from_phone_needs_the_flag_on_a_tailnet_host() {
+        let open = |host| RowFacts {
+            held: true,
+            live: Some(LiveState::Open),
+            client_update: true,
+            ..facts(host)
+        };
+        assert!(
+            !offers_client_update_from_phone(&open(RowHost::Tailnet), false),
+            "a tailnet host without the remote flag"
+        );
+        assert!(
+            offers_client_update_from_phone(&open(RowHost::Tailnet), true),
+            "a tailnet host with it"
+        );
+        assert!(
+            offers_client_update_from_phone(&open(RowHost::Ssh), false),
+            "an SSH host listing client_update"
+        );
+        assert!(
+            !offers_client_update_from_phone(&open(RowHost::ThisPc), true),
+            "This PC"
+        );
+        let closed = RowFacts {
+            live: Some(LiveState::Down {
+                reason: "connection refused".to_owned(),
+            }),
+            ..open(RowHost::Tailnet)
+        };
+        assert!(!offers_client_update_from_phone(&closed, true), "closed");
+        let without = RowFacts {
+            client_update: false,
+            ..open(RowHost::Ssh)
+        };
+        assert!(
+            !offers_client_update_from_phone(&without, true),
+            "a host that cannot tell its clients"
         );
     }
 

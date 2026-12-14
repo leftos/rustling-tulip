@@ -328,7 +328,7 @@ The owner asked for three things: reconnects that keep the screen steady, creati
   Proof: new phone UI specs (`ui_phone_home`, `ui_phone_session`, `ui_phone_terminal`, and `ui_chat` for the desktop pane). Each asserts the old rows, order or grid still draw between the drop and the reply.
 
   Waits on: nothing. Owner's iPhone: the end-of-work checklist (a suspend and return).
-- [ ] **MA.23 Update hosts from the phone.**
+- [x] **MA.23 Update hosts from the phone.**
   - **Client kind.** The phone sends `ClientKind::Phone`, as decided above.
   - **Feed read.** The phone reads the newest release from the releases feed through `update-core`'s feed parsing, with iOS TLS on the platform verifier.
   - **Hosts screen.** The phone's host rows get their `RowFacts` version and update features from the connection. They show behind against the newest release, as does the Home host header.
