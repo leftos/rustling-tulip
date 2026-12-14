@@ -37,12 +37,14 @@ const SPAWNING_TITLE: &str = "Spawning session…";
 const DAEMON_ERROR_TITLE: &str = "Daemon error";
 const OFFLINE_TITLE: &str = "Couldn't start the session";
 /// What the keys of the toasts the phone draws as in-window notices start
-/// with: a host's update, and the count `Update connected clients` answers
-/// with. Every other toast stays undrawn on the phone; a notice joins by its
-/// key's prefix here.
+/// with: a host's update, the count `Update connected clients` answers
+/// with, and the "Input not sent" notice when typed input is dropped while
+/// the host is not connected. Every other toast stays undrawn on the phone;
+/// a notice joins by its key's prefix here.
 pub(crate) const PHONE_NOTICE_KEYS: &[&str] = &[
     crate::remote_update::TOAST_PREFIX,
     crate::update_view::UPDATE_CLIENTS_TOLD_PREFIX,
+    crate::grid_view::INPUT_NOT_SENT_KEY_PREFIX,
 ];
 
 impl RootView {

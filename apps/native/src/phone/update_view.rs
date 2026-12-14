@@ -221,8 +221,8 @@ impl PhoneRoot {
             .child(cancel)
     }
 
-    /// The in-window notices of a host's update and of Update connected
-    /// clients, oldest first, [`CHIP_TOP`] under the safe area's top on
+    /// The in-window notices of a host's update, of Update connected
+    /// clients and of input not sent, oldest first, [`CHIP_TOP`] under the safe area's top on
     /// every page, each with its ×; `None` while none shows.
     pub(super) fn update_notice_layer(
         &self,

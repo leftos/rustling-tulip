@@ -135,15 +135,21 @@ fn redial(h: &mut Harness<'_>) {
     redial_listing(h, listed());
 }
 
-/// The host's connection drops and comes back, saying `Welcome` and listing
-/// `sessions`.
-fn redial_listing(h: &mut Harness<'_>, sessions: Vec<SessionSnapshot>) {
+/// Drops the saved host's connection without letting it come back.
+fn drop_host(h: &mut Harness<'_>) {
     let target: Target = saved_remote();
     let mut conn = Connection::for_target(target.clone());
     conn.on_connecting();
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(&target).event(NetEvent::State(conn));
+}
+
+/// The host's connection drops and comes back, saying `Welcome` and listing
+/// `sessions`.
+fn redial_listing(h: &mut Harness<'_>, sessions: Vec<SessionSnapshot>) {
+    drop_host(h);
+    let target: Target = saved_remote();
     let mut host = h.host(&target);
     host.connect();
     host.send(DaemonMessage::Sessions { sessions });
@@ -463,6 +469,16 @@ fn row(id: &str) -> String {
 /// Whether the last frame drew what `selector` tags.
 fn drawn(h: &mut Harness<'_>, selector: &str) -> bool {
     h.bounds(selector).size.width > px(0.0)
+}
+
+/// The phone's in-window notices' titles and details, oldest first.
+fn phone_notices(h: &mut Harness<'_>) -> Vec<(String, Option<String>)> {
+    h.root(|root, _| {
+        root.phone_update_notices()
+            .into_iter()
+            .map(|notice| (notice.title, notice.detail))
+            .collect()
+    })
 }
 
 /// Runs `drive` on the phone's root and lets the window settle.
@@ -971,6 +987,38 @@ fn ctrl_then_a_typed_c_sends_etx(cx: &mut TestAppContext) {
         h.host(&saved_remote()).sent_input("n"),
         b"c",
         "Ctrl is no longer armed"
+    );
+}
+
+/// Typing into a terminal whose host is reconnecting sends nothing and
+/// shows the "Input not sent" notice on the phone.
+#[gpui::test]
+fn typing_while_the_host_is_reconnecting_shows_input_not_sent_on_the_phone(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = on_terminal(cx, &dir);
+
+    drop_host(&mut h);
+    h.commit(&slot_id("n"), "x");
+    h.cx.run_until_parked();
+
+    assert!(
+        h.host(&saved_remote()).sent_input("n").is_empty(),
+        "nothing typed reaches the host"
+    );
+    assert_eq!(
+        phone_notices(&mut h),
+        vec![(
+            "Input not sent".to_owned(),
+            Some("box is reconnecting.".to_owned())
+        )],
+        "the phone shows the notice"
+    );
+    let id = h.root(|root, _| root.phone_update_notices()[0].id);
+    assert!(
+        drawn(&mut h, &format!("phone-update-notice-{id}")),
+        "the notice is drawn over the terminal page"
     );
 }
 
