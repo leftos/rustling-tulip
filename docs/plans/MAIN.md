@@ -4,7 +4,7 @@
 
 ## Do first
 
-- [ ] RT-59 Split the oversized daemon, protocol and native UI source files · release vNext+1 — High · Backlog
+- [ ] RT-59 Split the oversized daemon, protocol and native UI source files · release vNext — High · Backlog
 
 ## Session status and screen reading
 
@@ -59,6 +59,7 @@
 - [ ] RT-2292 Accept an older daemon in apply-update's handshake wait, and word its give-up line by what follows
 - [ ] RT-2299 Record a host update's result when its installer aborts before apply-update
 - [ ] RT-2380 Say only what phones do after Update connected clients
+- [ ] RT-2386 Count an SSH-attached desktop client as remote when a phone asks a host to update
 
 ## Session lifecycle and daemon CLI
 
@@ -497,20 +498,30 @@
 - [ ] RT-2039 Use iOS's own edit menu and magnifier in the phone composer through the GPUI fork
 - [ ] RT-2119 Phone: give the session header's Linear chip a finger-sized tap target
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
-- [ ] RT-2383 Show Input not sent on the phone
+- [ ] RT-2387 Polish found by the v0.22.0-alpha smoke run
+  - [ ] RT-2388 Draw the phone composer's Paste label once
+  - [ ] RT-2389 Keep the New session model chips from shifting when one is selected
+  - [ ] RT-2390 Keep the terminal key bar's → key whole beside Hide
+  - [ ] RT-2391 Clear a host update's Asking notice once the host is back
+  - [ ] RT-2392 Show Reconnecting in the phone session header while its host reconnects
+  - [ ] RT-2393 Tell apart two phone Home host headers whose names share a first label
+  - [ ] RT-2394 Hide the + Repo tooltip under the Add a repo dialog's backdrop
+  - [ ] RT-2395 Clear the Add a host name error once the name is edited
+  - [ ] RT-2396 Keep the Add a host form's Add button above the keyboard
+  - [ ] RT-2397 Keep a failed host update's notice up long enough to read
 
 ## Dashboard, Gates and Linear
 
 - [ ] RT-1969 Show no Linear card on Ctrl for an identifier that moved from under the pointer
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
-- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext+1
-  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext+1
-  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext+1
+- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
+  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
+  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
 - [ ] RT-56 Plan board and daily briefing in the Dashboard
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
-- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext+1
-  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext+1
+- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
+  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext
 - [ ] RT-721 Show whether LINEAR_API_KEY is found on the Dashboard settings tab
 - [ ] RT-742 Keep an ended session's activity track for its two hours
 - [ ] RT-743 Name a workspace session's track lane from its workspace, not its label
@@ -540,7 +551,7 @@
 - [ ] RT-1509 Nest a dispatch run under its session by the live-run file's session id (DB.21)
 - [ ] RT-1574 Keep a finished dispatch run's Dashboard node and track while its session's turn lasts
 - [ ] RT-2137 Key the Dashboard's rows and ask answers by host and session
-- [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext+1
+- [ ] RT-2291 Read every gate run in the Dashboard track's window, not the journal's newest 50 · release vNext
 - [ ] RT-2330 Give the Dashboard header a compact form below about a 465 px body
 - [ ] RT-2335 Draw the Dashboard header's columns only once its width is measured
 - [ ] RT-2343 Show the daily briefing runs' cost as a row in the Costs tab
