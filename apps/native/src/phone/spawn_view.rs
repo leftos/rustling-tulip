@@ -7,8 +7,8 @@
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, SharedString, Stateful,
-    Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Pixels, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, Window, div, point, prelude::*, px,
 };
 use protocol::{ClientMessage, DaemonMessage, OptionValue, SpawnPlacement, SpawnRequest};
 
@@ -16,23 +16,24 @@ use super::PhoneRoot;
 use super::home_view::{SIDE_PADDING, TOUCH_TARGET};
 use super::hosts_view::{self, field_box, field_box_plain, phone_button};
 use super::settings_view::{BACK_LABEL, CHECK, CHEVRON, header_frame};
-use super::spawn::{BackStep, Field, NO_REPOS_NOTE, PhoneSpawn, SpawnPage, Step};
+use super::spawn::{BackStep, Field, NO_REPOS_NOTE, PhoneSpawn, SpawnPage, SpawnReply, Step};
 use crate::RootView;
 use crate::agent_options::{FieldEditor, FieldView};
 use crate::agent_options_view::UPDATE_CLIENT;
 use crate::buttons::ButtonKind;
 use crate::combobox::ComboRow;
 use crate::driver_id::DriverId as _;
-use crate::notices::CheckoutChoice;
+use crate::notices::{CheckoutChoice, CheckoutPrompt};
 use crate::spawn_form::{
-    Control, FormInputs, ListField, SpawnForm, TabChoices, Target, TargetGroup, WorktreeMode,
+    Control, FormInputs, ListField, ShareButton, SpawnForm, Submission, TabChoices, Target,
+    TargetGroup, WorktreeMode,
 };
 use crate::spawn_preview::{ReuseChoice, collision_notice, member_row, staleness_notice};
 use crate::spawn_view::{
     self as desktop, ARGS_HELP, ARGS_LABEL, ARGS_PLACEHOLDER, CURRENT_TAG, DISABLED_OPACITY,
     ENV_VALUE_PLACEHOLDER, FETCH_FAILED, HIDE_SECRET, NO_ENV, NO_TARGET_MATCH, PREVIEW_HEADERS,
-    REPLACE_SECRET, SAVED_SECRET, SECRET_TOGGLE, SHOW_SECRET, SUGGESTING, TARGET_QUERY_PLACEHOLDER,
-    muted, text_field,
+    REPLACE_SECRET, SAVED_SECRET, SECRET_TOGGLE, SHARE_BODY, SHARE_TITLE, SHOW_SECRET, SUGGESTING,
+    TARGET_QUERY_PLACEHOLDER, muted, text_field,
 };
 use crate::target::HostKey;
 use crate::text_input::{TextChanged, TextInput};
@@ -137,6 +138,8 @@ pub(super) struct SpawnInputs {
     preview_timer: Option<Task<()>>,
     /// Wakes the page when the wait for a branch suggestion runs out.
     suggest_timer: Option<Task<()>>,
+    /// Where the page's body is scrolled to.
+    scroll: ScrollHandle,
 }
 
 /// The field of one of the agent's text or model fields, by the field's id.
@@ -154,7 +157,7 @@ struct EnvInputs {
 }
 
 impl SpawnInputs {
-    /// The agent text field or env field tagged \`selector\`.
+    /// The agent text field or env field tagged `selector`.
     fn dynamic(&self, selector: &str) -> Option<&Entity<TextInput>> {
         if let Some(at) = OPTION_SELECTORS.iter().position(|s| *s == selector) {
             return self.options.get(at).map(|option| &option.input);
@@ -223,7 +226,7 @@ impl PhoneRoot {
         true
     }
 
-    /// The fixed fields of a form opened on \`form\`.
+    /// The fixed fields of a form opened on `form`.
     fn spawn_inputs(form: &SpawnForm, cx: &mut Context<Self>) -> SpawnInputs {
         let (branch, on_branch) = Self::spawn_input(Field::Branch, form.branch(), "", cx);
         let (base, on_base) = Self::spawn_input(Field::Base, form.base(), "", cx);
@@ -241,10 +244,11 @@ impl PhoneRoot {
             _subscriptions: vec![on_branch, on_base, on_args, on_query],
             preview_timer: None,
             suggest_timer: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
-    /// A field holding \`text\`, whose edits reach the form as \`field\`'s.
+    /// A field holding `text`, whose edits reach the form as `field`'s.
     fn spawn_input(
         field: Field,
         text: &str,
@@ -260,7 +264,7 @@ impl PhoneRoot {
         (input, subscription)
     }
 
-    /// The user typed \`text\` in the form's \`field\`.
+    /// The user typed `text` in the form's `field`.
     fn spawn_field_edited(&mut self, field: &Field, text: &str, cx: &mut Context<Self>) {
         let Some(spawn) = self.spawn.as_mut() else {
             return;
@@ -320,7 +324,7 @@ impl PhoneRoot {
         }
     }
 
-    /// The fields of env row \`index\`, holding \`key\` and \`value\`.
+    /// The fields of env row `index`, holding `key` and `value`.
     fn env_inputs(index: usize, key: &str, value: &str, cx: &mut Context<Self>) -> EnvInputs {
         let (key, on_key) = Self::spawn_input(Field::EnvKey(index), key, ENV_KEY_PLACEHOLDER, cx);
         let (value, on_value) =
@@ -355,7 +359,7 @@ impl PhoneRoot {
         cx.notify();
     }
 
-    /// Runs \`wake\` on the page at \`at\`, \`now\` being now.
+    /// Runs `wake` on the page at `at`, `now` being now.
     fn wake_at(
         at: Instant,
         now: Instant,
@@ -383,25 +387,69 @@ impl PhoneRoot {
         cx.notify();
     }
 
-    /// A tap on the form's \`control\`; \`pop\` closes the picker it was on.
+    /// A tap on the form's `control`; `pop` closes the picker it was on.
     fn spawn_press(&mut self, control: &Control, pop: bool, cx: &mut Context<Self>) {
         let Some(spawn) = self.spawn.as_mut() else {
             return;
         };
-        self.root.update(cx, |root, _| {
+        let step = self.root.update(cx, |root, _| {
             let now = (root.now)();
-            if let Step::Stay(messages) = spawn.press(control, &mut root.branch_cache, now) {
-                send_all(root, spawn.host(), messages);
-            }
+            spawn.press(control, &mut root.branch_cache, now)
         });
         if pop {
             spawn.back();
+        }
+        self.spawn_step(step, cx);
+    }
+
+    /// The share confirm's `button` was tapped: Launch anyway sends.
+    fn spawn_answer_share(&mut self, button: ShareButton, cx: &mut Context<Self>) {
+        let Some(spawn) = self.spawn.as_mut() else {
+            return;
+        };
+        let step = self.root.update(cx, |root, _| {
+            spawn.answer_share(button, &mut root.branch_cache)
+        });
+        self.spawn_step(step, cx);
+    }
+
+    /// Carries out what a tap asked of the page: messages go to the form's
+    /// host, or the spawn goes out; then the page follows the form.
+    fn spawn_step(&mut self, step: Step, cx: &mut Context<Self>) {
+        match step {
+            Step::Stay(messages) => {
+                if let Some(spawn) = self.spawn.as_ref() {
+                    send_all(self.root.read(cx), spawn.host(), messages);
+                }
+            }
+            Step::ConfirmShare => {}
+            Step::Send(submission) => self.spawn_send(*submission, cx),
         }
         self.sync_spawn_inputs(cx);
         self.after_spawn_change(cx);
     }
 
-    /// A tap on row \`index\` of \`list\`; a branch or base pick closes its
+    /// Sends the form's spawn to its host, the worktree default it changed
+    /// first; while the host is offline nothing goes and the page says so.
+    fn spawn_send(&mut self, submission: Submission, cx: &mut Context<Self>) {
+        let Some(spawn) = self.spawn.as_mut() else {
+            return;
+        };
+        let host = spawn.host().clone();
+        let (sent, name) = self.root.update(cx, |root, cx| {
+            if let Some(msg) = submission.default_change {
+                root.send_to(&host, msg);
+            }
+            let name = root.spawn_host_inputs(&host).label;
+            (root.phone_spawn_send(&host, submission.request, cx), name)
+        });
+        match sent {
+            Some(request_id) => spawn.sent(&host, request_id),
+            None => spawn.send_failed(&name),
+        }
+    }
+
+    /// A tap on row `index` of `list`; a branch or base pick closes its
     /// picker.
     fn spawn_pick_list(&mut self, list: ListField, index: usize, cx: &mut Context<Self>) {
         let Some(spawn) = self.spawn.as_mut() else {
@@ -416,7 +464,7 @@ impl PhoneRoot {
         self.after_spawn_change(cx);
     }
 
-    /// Pushes \`page\`'s picker over the form.
+    /// Pushes `page`'s picker over the form.
     fn spawn_push(&mut self, page: SpawnPage, cx: &mut Context<Self>) {
         self.forget_pending_open();
         if let Some(spawn) = self.spawn.as_mut() {
@@ -438,7 +486,6 @@ impl PhoneRoot {
             self.after_spawn_change(cx);
             return;
         }
-        self.cancel_spawn_checkout(window, cx);
         self.close_spawn(cx);
         window.blur(cx);
         cx.notify();
@@ -446,34 +493,70 @@ impl PhoneRoot {
 
     /// The checkout prompt the page's spawn waits on, if one shows, is
     /// answered Cancel, so it never queues ahead of the next spawn's.
-    fn cancel_spawn_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(spawn) = self.spawn.as_mut() else {
-            return;
-        };
-        let asking = spawn.out_request().is_some_and(|id| {
-            let root = self.root.read(cx);
-            root.checkout_prompt()
-                .is_some_and(|prompt| prompt.request_id.as_deref() == Some(id))
-        });
-        if !asking {
+    fn cancel_spawn_checkout(&mut self, cx: &mut Context<Self>) {
+        if self.spawn_checkout_prompt(self.root.read(cx)).is_none() {
             return;
         }
         self.root.update(cx, |root, cx| {
-            root.answer_phone_checkout(CheckoutChoice::Cancel, window, cx);
+            root.answer_phone_checkout(CheckoutChoice::Cancel, cx);
         });
-        spawn.checkout_cancelled();
+        if let Some(spawn) = self.spawn.as_mut() {
+            spawn.checkout_cancelled();
+        }
     }
 
-    /// Closes the spawn page and stops taking the form's replies.
+    /// The phone draws only its open page's own checkout prompt, so any
+    /// other the root shows, one a closed page's spawn raised late among
+    /// them, is answered Cancel; else it would hold the prompt's one place
+    /// and every later prompt would queue behind it.
+    pub(super) fn cancel_foreign_checkout(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.read(cx);
+        if root.checkout_prompt().is_none() || self.spawn_checkout_prompt(root).is_some() {
+            return;
+        }
+        tracing::info!("phone: a checkout prompt no open page asks is answered Cancel");
+        self.root.update(cx, |root, cx| {
+            root.answer_phone_checkout(CheckoutChoice::Cancel, cx);
+        });
+    }
+
+    /// The checkout prompt the page's spawn waits on, while `root` shows
+    /// one.
+    fn spawn_checkout_prompt<'a>(&self, root: &'a RootView) -> Option<&'a CheckoutPrompt> {
+        let id = self.spawn.as_ref()?.out_request()?;
+        root.checkout_prompt()
+            .filter(|prompt| prompt.request_id.as_deref() == Some(id))
+    }
+
+    /// The checkout prompt's `choice` was tapped: Stash or Carry resends
+    /// the spawn; Cancel forgets it and the form can be sent again.
+    fn answer_spawn_checkout(&mut self, choice: CheckoutChoice, cx: &mut Context<Self>) {
+        // A second tap lands after its prompt went: it answers nothing.
+        if self.spawn_checkout_prompt(self.root.read(cx)).is_none() {
+            return;
+        }
+        self.root
+            .update(cx, |root, cx| root.answer_phone_checkout(choice, cx));
+        if choice == CheckoutChoice::Cancel
+            && let Some(spawn) = self.spawn.as_mut()
+        {
+            spawn.checkout_cancelled();
+        }
+        self.after_spawn_change(cx);
+    }
+
+    /// Closes the spawn page, answering Cancel to a checkout prompt its spawn
+    /// waits on, and stops taking the form's replies.
     pub(super) fn close_spawn(&mut self, cx: &mut Context<Self>) {
+        self.cancel_spawn_checkout(cx);
         self.spawn = None;
         self.spawn_screen = None;
         self.root
             .update(cx, |root, _| root.set_phone_spawn_listening(false));
     }
 
-    /// The input of the spawn field tagged \`selector\` while the page on top
-    /// draws it; \`None\` for any other.
+    /// The input of the spawn field tagged `selector` while the page on top
+    /// draws it; `None` for any other.
     pub(super) fn spawn_field_input(&self, selector: &str) -> Option<Entity<TextInput>> {
         let page = self.spawn.as_ref()?.page();
         let Some(SpawnScreen::Form(inputs)) = &self.spawn_screen else {
@@ -509,7 +592,13 @@ impl PhoneRoot {
         Some(self.spawn.as_ref()?.form().build_request().0)
     }
 
-    /// Whether the open form masks env row \`index\`'s value.
+    /// The open spawn page's error line, while it says something.
+    #[must_use]
+    pub fn spawn_error(&self) -> Option<String> {
+        self.spawn.as_ref()?.error().map(str::to_owned)
+    }
+
+    /// Whether the open form masks env row `index`'s value.
     #[must_use]
     pub fn spawn_env_masked(&self, index: usize) -> bool {
         self.spawn
@@ -543,10 +632,33 @@ impl PhoneRoot {
             }
         }
         self.forget_closed_spawn_host(cx);
+        self.take_spawn_reply(cx);
         self.sync_spawn_offline(cx);
         if any {
             self.sync_spawn_inputs(cx);
             self.after_spawn_change(cx);
+        }
+    }
+
+    /// The reply to the spawn out: a landing opens the new session, a
+    /// refusal shows its text in place of the root's notice, and a host that
+    /// dropped before it answered says so.
+    fn take_spawn_reply(&mut self, cx: &mut Context<Self>) {
+        let Some(spawn) = self.spawn.as_mut() else {
+            return;
+        };
+        if spawn.dropped() {
+            return;
+        }
+        let Some(host) = spawn.out_host().cloned() else {
+            return;
+        };
+        match spawn.take_reply() {
+            Some(SpawnReply::Landed { session_id }) => self.open_session(host, &session_id, cx),
+            Some(SpawnReply::Refused(_)) => {
+                self.root.update(cx, RootView::dismiss_phone_action_failed);
+            }
+            None => {}
         }
     }
 
@@ -577,7 +689,7 @@ impl PhoneRoot {
         }
     }
 
-    /// \`host\`'s repos or workspaces changed: the form takes its new
+    /// `host`'s repos or workspaces changed: the form takes its new
     /// registry, or the page closes when nothing is left to spawn into.
     fn apply_registry(&mut self, host: &HostKey, cx: &mut Context<Self>) {
         let Some(spawn) = self.spawn.as_mut() else {
@@ -597,7 +709,7 @@ impl PhoneRoot {
         }
     }
 
-    /// Folds one kept reply from \`host\` into the form.
+    /// Folds one kept reply from `host` into the form.
     fn spawn_message(&mut self, host: &HostKey, msg: &DaemonMessage, cx: &mut Context<Self>) {
         let Some(spawn) = self.spawn.as_mut() else {
             return;
@@ -630,9 +742,15 @@ impl PhoneRoot {
             (SpawnScreen::Form(inputs), Some(spawn)) => self.spawn_body(spawn, inputs, &t, cx),
             _ => (TITLE, padded().child(muted(NO_REPOS_NOTE, &t))),
         };
+        let scroll = match screen {
+            SpawnScreen::Form(inputs) => Some(inputs.scroll.clone()),
+            SpawnScreen::NoRepos => None,
+        };
+        let share = self.spawn_share_layer(&t, cx);
         Some(
             div()
                 .driver_id(|| "phone-spawn".to_owned())
+                .relative()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -645,8 +763,10 @@ impl PhoneRoot {
                         .min_h_0()
                         .overflow_y_scroll()
                         .restrict_scroll_to_axis()
+                        .when_some(scroll, |body, scroll| body.track_scroll(&scroll))
                         .child(body),
-                ),
+                )
+                .children(share),
         )
     }
 
@@ -726,14 +846,16 @@ impl PhoneRoot {
     /// The Spawn button, dimmed while the form cannot be sent, and the
     /// lines under it: the last refusal, or the spawn on its way.
     fn spawn_footer(&self, spawn: &PhoneSpawn, t: &UiTheme, cx: &mut Context<Self>) -> Div {
+        let sendable = spawn.form().can_submit() && !spawn.spawning();
         let submit = phone_button("phone-spawn-submit", ButtonKind::Primary, cx)
             .min_h(px(TOUCH_TARGET))
             .w_full()
             .justify_center()
             .child(SPAWN_LABEL)
-            .when(!spawn.form().can_submit(), |button| {
-                button.opacity(DISABLED_OPACITY)
-            });
+            .when(!sendable, |button| button.opacity(DISABLED_OPACITY))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.spawn_press(&Control::Submit, false, cx);
+            }));
         let error = spawn.error().map(|text| {
             div()
                 .driver_id(|| "phone-spawn-error".to_owned())
@@ -755,16 +877,194 @@ impl PhoneRoot {
             .children(error)
             .children(spawning)
     }
+
+    /// The "Share this worktree?" confirm over the page, while the form asks
+    /// it: Cancel returns to the form, Launch anyway sends.
+    fn spawn_share_layer(&self, t: &UiTheme, cx: &mut Context<Self>) -> Option<Div> {
+        self.spawn.as_ref()?.form().share_confirm()?;
+        let buttons = [ShareButton::Cancel, ShareButton::Launch].map(|button| {
+            let kind = if button == ShareButton::Launch {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Outlined
+            };
+            phone_button(&format!("phone-{}", button.selector()), kind, cx)
+                .min_h(px(TOUCH_TARGET))
+                .flex_1()
+                .justify_center()
+                .child(button.label())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.spawn_answer_share(button, cx);
+                }))
+        });
+        let panel = div()
+            .driver_id(|| "phone-spawn-share".to_owned())
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .m(px(SIDE_PADDING))
+            .p(px(16.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(gpui::rgb(t.line))
+            .bg(gpui::rgb(t.raised))
+            .child(
+                div()
+                    .font_weight(crate::fonts::ui_weight(cx, FontWeight::SEMIBOLD))
+                    .child(SHARE_TITLE),
+            )
+            .child(div().child(SHARE_BODY))
+            .child(div().flex().gap(px(8.0)).children(buttons));
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .bg(gpui::rgba(t.scrim))
+                .occlude()
+                .child(panel),
+        )
+    }
+
+    /// The checkout prompt the page's spawn waits on, as a sheet over the
+    /// window: its title, what the switch would do, and Cancel, Stash &
+    /// switch and Carry changes.
+    pub(super) fn spawn_checkout_layer(
+        &self,
+        bottom: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (title, message, notes) = {
+            let root = self.root.read(cx);
+            let prompt = self.spawn_checkout_prompt(root)?;
+            (
+                root.checkout_title()?,
+                prompt.message(),
+                prompt.choice_notes(),
+            )
+        };
+        let t = theme(cx);
+        let buttons = CheckoutChoice::ALL.map(|choice| {
+            let kind = if choice == CheckoutChoice::Cancel {
+                ButtonKind::Outlined
+            } else {
+                ButtonKind::Primary
+            };
+            phone_button(&format!("phone-spawn-{}", choice.selector()), kind, cx)
+                .min_h(px(TOUCH_TARGET))
+                .w_full()
+                .justify_center()
+                .child(choice.label())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.answer_spawn_checkout(choice, cx);
+                }))
+        });
+        let panel = div()
+            .id("phone-spawn-checkout")
+            .driver_id(|| "phone-spawn-checkout".to_owned())
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .pt(px(16.0))
+            .pb(bottom + px(16.0))
+            .rounded_t(px(14.0))
+            .border_t_1()
+            .border_color(gpui::rgb(t.line))
+            .bg(gpui::rgb(t.raised))
+            .child(
+                div()
+                    .driver_id(|| "phone-spawn-checkout-title".to_owned())
+                    .font_weight(crate::fonts::ui_weight(cx, FontWeight::SEMIBOLD))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .driver_id(|| "phone-spawn-checkout-body".to_owned())
+                    .child(message),
+            )
+            .children(notes.map(|note| muted(note, &t)))
+            .children(buttons);
+        let scrim = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(gpui::rgba(t.scrim))
+            .occlude();
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(scrim)
+                .child(panel),
+        )
+    }
+
+    /// Opens the spawn page on its Target picker, as the shot example does;
+    /// returns whether the form opened.
+    pub fn open_spawn_target_for_shot(&mut self, cx: &mut Context<Self>) -> bool {
+        let opened = self.open_spawn(cx);
+        if opened {
+            self.spawn_push(SpawnPage::Target, cx);
+        }
+        opened
+    }
+
+    /// Opens the spawn page with Advanced open and two env rows, the second
+    /// named as a secret is, so its value is masked, as the shot example
+    /// does; returns whether the form opened.
+    pub fn open_spawn_advanced_for_shot(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.open_spawn(cx) {
+            return false;
+        }
+        self.spawn_press(&Control::AdvancedToggle, false, cx);
+        for (index, (key, value)) in [("RUST_LOG", "debug"), ("API_TOKEN", "tok-4f2a9c")]
+            .into_iter()
+            .enumerate()
+        {
+            self.spawn_press(&Control::EnvAdd, false, cx);
+            self.spawn_field_edited(&Field::EnvKey(index), key, cx);
+            self.spawn_field_edited(&Field::EnvValue(index), value, cx);
+            if let Some(Some(input)) = ENV_SELECTORS
+                .get(index)
+                .map(|(selector, _)| self.spawn_field_input(selector))
+            {
+                input.update(cx, |input, cx| input.set_text(key.to_owned(), cx));
+            }
+        }
+        true
+    }
+
+    /// Scrolls the spawn page's body to its end, as the shot example does
+    /// once the page has drawn.
+    pub fn scroll_spawn_to_end_for_shot(&mut self, cx: &mut Context<Self>) {
+        if let Some(SpawnScreen::Form(inputs)) = &self.spawn_screen {
+            let end = inputs.scroll.max_offset().y;
+            inputs.scroll.set_offset(point(px(0.0), -end));
+        }
+        cx.notify();
+    }
 }
 
-/// Sends each of \`messages\` to \`host\`, in order.
+/// Sends each of `messages` to `host`, in order.
 fn send_all(root: &RootView, host: &HostKey, messages: Vec<ClientMessage>) {
     for msg in messages {
         root.send_to(host, msg);
     }
 }
 
-/// \`input\` shows \`text\` and \`placeholder\`; the text is set only when it
+/// `input` shows `text` and `placeholder`; the text is set only when it
 /// differs, so the caret stays where the typing left it.
 fn sync_phone_field(
     input: &Entity<TextInput>,
@@ -780,7 +1080,7 @@ fn sync_phone_field(
     });
 }
 
-/// The fields show what \`form\` holds at \`now\`: the branch and base with
+/// The fields show what `form` holds at `now`: the branch and base with
 /// their placeholders, the Target query, the agent's text fields as typed
 /// where the form agrees, Extra arguments read-only where the host takes
 /// none, and the env values, masked where they are secret.
@@ -812,7 +1112,7 @@ fn sync_fields(inputs: &SpawnInputs, form: &SpawnForm, now: Instant, cx: &mut Co
     }
 }
 
-/// An agent text field shows \`field\`'s value: typed text the form reads
+/// An agent text field shows `field`'s value: typed text the form reads
 /// the same, trimmed, stays as typed. A kind this client does not know
 /// takes no typing.
 fn sync_option(input: &Entity<TextInput>, field: &FieldView, cx: &mut Context<PhoneRoot>) {
@@ -826,7 +1126,7 @@ fn sync_option(input: &Entity<TextInput>, field: &FieldView, cx: &mut Context<Ph
     sync_phone_field(input, &text, placeholder, cx);
 }
 
-/// The phone selector of the form's \`control\`: the desktop's, prefixed.
+/// The phone selector of the form's `control`: the desktop's, prefixed.
 fn phone_selector(control: &Control) -> String {
     format!("phone-{}", control.selector())
 }
@@ -855,8 +1155,8 @@ fn chips(children: Vec<AnyElement>) -> Div {
     div().flex().flex_wrap().gap(px(8.0)).children(children)
 }
 
-/// A button for \`control\`, filled while \`selected\`, dimmed and inert
-/// unless \`enabled\`.
+/// A button for `control`, filled while `selected`, dimmed and inert
+/// unless `enabled`.
 fn chip(
     control: &Control,
     label: impl Into<SharedString>,
@@ -882,7 +1182,7 @@ fn chip(
     }))
 }
 
-/// A full-width row for \`control\` with a check mark while \`checked\`.
+/// A full-width row for `control` with a check mark while `checked`.
 fn check_row(
     control: &Control,
     label: impl Into<SharedString>,
@@ -909,8 +1209,8 @@ fn check_row(
     }))
 }
 
-/// A row tagged \`selector\` showing \`value\` and a chevron, which pushes
-/// \`page\`'s picker.
+/// A row tagged `selector` showing `value` and a chevron, which pushes
+/// `page`'s picker.
 fn nav_row(
     selector: &str,
     value: String,
@@ -945,7 +1245,7 @@ fn runtime_row(form: &SpawnForm, cx: &mut Context<PhoneRoot>) -> Div {
     section(RUNTIME_LABEL, cx).child(chips(buttons))
 }
 
-/// The agent's fields placed at \`placement\`, in the descriptor's order.
+/// The agent's fields placed at `placement`, in the descriptor's order.
 fn agent_rows(
     form: &SpawnForm,
     inputs: &SpawnInputs,
@@ -1240,7 +1540,7 @@ fn list_page(
         .children(list_rows(form, list, rows, t, cx))
 }
 
-/// \`list\`'s rows, tagged \`{prefix}-{index}\`, each with its detail.
+/// `list`'s rows, tagged `{prefix}-{index}`, each with its detail.
 fn list_rows(
     form: &SpawnForm,
     list: ListField,
@@ -1440,7 +1740,7 @@ fn advanced_section(
         .child(env_section(form, inputs, t, cx))
 }
 
-/// Extra arguments, with its note and help, for an agent; \`None\` for a
+/// Extra arguments, with its note and help, for an agent; `None` for a
 /// plain shell. Read-only where the host takes none.
 fn args_field(
     form: &SpawnForm,
@@ -1497,7 +1797,7 @@ fn env_section(
         .child(div().flex().child(add))
 }
 
-/// Env row \`index\`: its key field, its value (a saved secret's tag, or the
+/// Env row `index`: its key field, its value (a saved secret's tag, or the
 /// value field with the names it offers), its buttons, its problem and note.
 fn env_row(
     form: &SpawnForm,
@@ -1553,7 +1853,7 @@ fn env_row(
         .into_any_element()
 }
 
-/// Env row \`index\`'s buttons: Replace on a saved secret, else Show / Hide
+/// Env row `index`'s buttons: Replace on a saved secret, else Show / Hide
 /// and Secret where they show; then Remove.
 fn env_buttons(
     form: &SpawnForm,

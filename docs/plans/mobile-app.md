@@ -338,7 +338,7 @@ The owner asked for three things: reconnects that keep the screen steady, creati
   Proof: daemon tests in `server/remote.rs`, phone UI specs modelled on `ui_connections`'s update specs, `e2e_update` with a tailnet requester, and `tools/ios/sim-run.ps1` logging the fetched version.
 
   Waits on: nothing. Owner's iPhone: the end-of-work checklist.
-- [ ] **MA.24 The full spawn form on the phone.**
+- [x] **MA.24 The full spawn form on the phone.**
   - **Model.** A phone view over the shared `SpawnForm` model (`spawn_form.rs`), `AgentOptions`, the spawn preview, `Combobox` and the spawn view's theme helpers. It uses the phone's own inputs and buttons.
   - **Fields.** Every field of the desktop form except those tied to tabs and panes (Open in, the lock, the Shift-duplicate prefill and the pane entry).
   - **Submit.** It goes through `spawn_on`. The phone tracks the request id as `PhoneReplies` does and opens the new session on the `SessionUpdated` that echoes it. An in-place checkout's confirm is a phone confirm.

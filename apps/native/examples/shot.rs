@@ -121,6 +121,16 @@
 //! name over a row per group, its title over its reply count and a chevron.
 //! `phone-settings-reply-group` shows the agent set's `common` group open:
 //! the header's title `Group` over its Title row and its five replies.
+//! `phone-spawn` shows Home's New tapped over the `phone-home` fixture: the
+//! New session page's header with Back over the form on "box"'s relay repo:
+//! the Target row, the Runtime chips, the agent's Main fields, the worktree
+//! rows with the suggested branch, Advanced closed and Spawn.
+//! `phone-spawn-target` shows that page's Target picker over the
+//! `phone-home-hosts` fixture's two hosts: the search field over a group
+//! per host, "box"'s repos then "lab"'s.
+//! `phone-spawn-advanced` shows the form with Advanced open, scrolled to its
+//! end: Extra arguments' help over two env rows, the second named as a
+//! secret is, so its value is masked, then Add and Spawn.
 //! `phone-viewer` shows the `phone-home` fixture's viewer page over a saved
 //! Rust file: the header with `Back`, the file's name, its host and its path
 //! on that host, over the file's highlighted lines.
@@ -478,6 +488,9 @@ enum View {
     PhoneSettingsKeyEdit,
     PhoneSettingsReplies,
     PhoneSettingsReplyGroup,
+    PhoneSpawn,
+    PhoneSpawnTarget,
+    PhoneSpawnAdvanced,
     PhoneViewer,
     PhoneViewerMd,
     PhoneBrowser,
@@ -490,7 +503,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 85] = [
+    const ALL: [Self; 88] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -567,6 +580,9 @@ impl View {
         Self::PhoneSettingsKeyEdit,
         Self::PhoneSettingsReplies,
         Self::PhoneSettingsReplyGroup,
+        Self::PhoneSpawn,
+        Self::PhoneSpawnTarget,
+        Self::PhoneSpawnAdvanced,
         Self::PhoneViewer,
         Self::PhoneViewerMd,
         Self::PhoneBrowser,
@@ -599,6 +615,9 @@ impl View {
                 | Self::PhoneSettingsKeyEdit
                 | Self::PhoneSettingsReplies
                 | Self::PhoneSettingsReplyGroup
+                | Self::PhoneSpawn
+                | Self::PhoneSpawnTarget
+                | Self::PhoneSpawnAdvanced
                 | Self::PhoneViewer
                 | Self::PhoneViewerMd
                 | Self::PhoneBrowser
@@ -746,6 +765,9 @@ impl View {
             Self::PhoneSettingsKeyEdit => "phone-settings-key-edit",
             Self::PhoneSettingsReplies => "phone-settings-replies",
             Self::PhoneSettingsReplyGroup => "phone-settings-reply-group",
+            Self::PhoneSpawn => "phone-spawn",
+            Self::PhoneSpawnTarget => "phone-spawn-target",
+            Self::PhoneSpawnAdvanced => "phone-spawn-advanced",
             Self::PhoneViewer => "phone-viewer",
             Self::PhoneViewerMd => "phone-viewer-md",
             Self::PhoneBrowser => "phone-browser",
@@ -828,6 +850,9 @@ impl View {
             | Self::PhoneSettingsKeyEdit
             | Self::PhoneSettingsReplies
             | Self::PhoneSettingsReplyGroup
+            | Self::PhoneSpawn
+            | Self::PhoneSpawnTarget
+            | Self::PhoneSpawnAdvanced
             | Self::PhoneViewer
             | Self::PhoneViewerMd
             | Self::PhoneBrowser
@@ -847,6 +872,12 @@ impl View {
                 let names: Vec<&str> = Self::ALL.iter().map(|view| view.name()).collect();
                 anyhow!("unknown view {name:?}; the views are {}", names.join(", "))
             })
+    }
+
+    /// Whether the phone view opens over the `phone-home-hosts` shot's
+    /// hosts: "box", then "lab", both online.
+    fn pages_hosts(self) -> bool {
+        matches!(self, Self::PhoneHomeHosts | Self::PhoneSpawnTarget)
     }
 
     /// Whether the view opens over the `multi-host` shot's hosts: "box"
@@ -891,6 +922,9 @@ impl View {
             | Self::PhoneSettingsKeyEdit
             | Self::PhoneSettingsReplies
             | Self::PhoneSettingsReplyGroup
+            | Self::PhoneSpawn
+            | Self::PhoneSpawnTarget
+            | Self::PhoneSpawnAdvanced
             | Self::PhoneViewer
             | Self::PhoneViewerMd
             | Self::PhoneBrowser
@@ -1210,6 +1244,9 @@ impl Shot {
             | View::PhoneSettingsKeyEdit
             | View::PhoneSettingsReplies
             | View::PhoneSettingsReplyGroup
+            | View::PhoneSpawn
+            | View::PhoneSpawnTarget
+            | View::PhoneSpawnAdvanced
             | View::PhoneViewer
             | View::PhoneViewerMd
             | View::PhoneBrowser
@@ -1269,7 +1306,7 @@ impl Shot {
             | View::UpdateHostBreaks => multi_host_ui_state(),
             View::Perf => perf_ui_state(),
             View::PhoneHomeSorted => phone_home_sorted_ui_state(),
-            View::PhoneHomeHosts => phone_home_hosts_ui_state(),
+            View::PhoneHomeHosts | View::PhoneSpawnTarget => phone_home_hosts_ui_state(),
             View::PhoneIpadCollapsed => phone_ipad_collapsed_ui_state(),
             view if view.is_phone() => phone_home_ui_state(),
             _ => return Ok(()),
@@ -1426,7 +1463,7 @@ fn phone_home_hosts_ui_state() -> Value {
 fn shot_tokens(view: View) -> Arc<MemoryTokens> {
     let tokens = MemoryTokens::default();
     let hosts: &[&str] = match view {
-        View::PhoneHomeHosts => &[SHOT_TAILNET_HOST, SHOT_LAB_HOST],
+        View::PhoneHomeHosts | View::PhoneSpawnTarget => &[SHOT_TAILNET_HOST, SHOT_LAB_HOST],
         view if view.is_phone() => &[SHOT_TAILNET_HOST],
         _ => &[],
     };
@@ -1748,7 +1785,7 @@ fn deps(view: View, local: HostPair, remote: Option<HostPair>, ui_dir: &Path) ->
     // first. Any other gets a pair nothing answers but its state.
     let first = RefCell::new(Some(local));
     let remote = RefCell::new(remote);
-    let (first_host, remote_host) = if view == View::PhoneHomeHosts {
+    let (first_host, remote_host) = if view.pages_hosts() {
         (Some(SHOT_TAILNET_HOST), SHOT_LAB_HOST)
     } else {
         (None, SHOT_TAILNET_HOST)
@@ -2007,7 +2044,7 @@ fn start_phone_home_shot(
     } else {
         start_box_daemon(shot.view, now, &failure)?
     };
-    let lab = if shot.view == View::PhoneHomeHosts {
+    let lab = if shot.view.pages_hosts() {
         let fixture = RemoteFixture::phone_lab(now)?;
         Some(start_remote_daemon(
             shot.view,
@@ -2122,7 +2159,7 @@ async fn open_phone_pairing(handle: WindowHandle<PhoneRoot>, cx: &mut AsyncApp) 
 /// tray shows the first of its two cards.
 fn check_phone_home(view: View, handle: WindowHandle<PhoneRoot>, cx: &mut AsyncApp) -> Result<()> {
     let rows = handle.update(cx, |phone, _, cx| phone.home_row_count(cx))?;
-    let want = if view == View::PhoneHomeHosts {
+    let want = if view.pages_hosts() {
         PHONE_HOME_ROWS + LAB_SESSIONS.len()
     } else {
         PHONE_HOME_ROWS
@@ -2754,6 +2791,9 @@ async fn open_phone_screen(
             cx.background_executor().timer(DRIVE_WAIT).await;
             Ok(())
         }
+        View::PhoneSpawn | View::PhoneSpawnTarget | View::PhoneSpawnAdvanced => {
+            open_phone_spawn(view, handle, cx).await
+        }
         View::PhoneSettingsReplyGroup => {
             // The agent set's `common` group, the second of its two.
             handle.update(cx, |phone, _, cx| {
@@ -2764,6 +2804,33 @@ async fn open_phone_screen(
         }
         _ => Ok(()),
     }
+}
+
+/// Opens the spawn page a `phone-spawn` view shows, as Home's New does:
+/// the form, its Target picker, or the form with Advanced open scrolled to
+/// its end; checks the form opened.
+async fn open_phone_spawn(
+    view: View,
+    handle: WindowHandle<PhoneRoot>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let opened = handle.update(cx, |phone, _, cx| match view {
+        View::PhoneSpawnTarget => phone.open_spawn_target_for_shot(cx),
+        View::PhoneSpawnAdvanced => phone.open_spawn_advanced_for_shot(cx),
+        _ => phone.open_spawn(cx),
+    })?;
+    if !opened {
+        bail!(
+            "the {} view's form did not open: no host offers a repo",
+            view.name()
+        );
+    }
+    cx.background_executor().timer(LOAD_WAIT).await;
+    if view == View::PhoneSpawnAdvanced {
+        handle.update(cx, |phone, _, cx| phone.scroll_spawn_to_end_for_shot(cx))?;
+        cx.background_executor().timer(DRIVE_WAIT).await;
+    }
+    Ok(())
 }
 
 /// Opens the `phone-terminal` view's shell session, checks it shows on its
@@ -3007,6 +3074,9 @@ fn drive(
         | View::PhoneSettingsKeyEdit
         | View::PhoneSettingsReplies
         | View::PhoneSettingsReplyGroup
+        | View::PhoneSpawn
+        | View::PhoneSpawnTarget
+        | View::PhoneSpawnAdvanced
         | View::PhoneViewer
         | View::PhoneViewerMd
         | View::PhoneBrowser

@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Added
 
+- The phone app starts a session on any connected host from a New session page with the desktop's spawn fields, and opens it when it lands.
 - A device paired over the tailnet can tell a host's apps to update, and each app's countdown names the device that asked.
 
 ### Fixed

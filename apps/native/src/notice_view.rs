@@ -91,20 +91,20 @@ impl RootView {
     }
 
     /// The phone's answer to the shown checkout prompt, as the desktop's
-    /// buttons answer it. On Cancel no reply follows, so the phone's page
-    /// also calls `PhoneSpawn::checkout_cancelled`.
-    pub(crate) fn answer_phone_checkout(
-        &mut self,
-        choice: CheckoutChoice,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.answer_checkout(choice, window, cx);
+    /// buttons answer it, with no focus to hand back: the phone draws no
+    /// desktop modal. On Cancel no reply follows, so the phone's page also
+    /// calls `PhoneSpawn::checkout_cancelled`.
+    pub(crate) fn answer_phone_checkout(&mut self, choice: CheckoutChoice, cx: &mut Context<Self>) {
+        let Some(prompt) = self.notices.close_checkout() else {
+            return;
+        };
+        self.resolve_checkout(prompt, choice, cx);
+        self.pump_checkout(cx);
+        cx.notify();
     }
 
     /// Closes the action-failed notice the phone never draws, once the
     /// phone has shown the refusal itself.
-    #[expect(dead_code, reason = "the phone's spawn page closes it")]
     pub(crate) fn dismiss_phone_action_failed(&mut self, cx: &mut Context<Self>) {
         if self.notices.close_action_failed() {
             cx.notify();
@@ -659,6 +659,19 @@ impl RootView {
         let Some(prompt) = self.notices.close_checkout() else {
             return;
         };
+        self.resolve_checkout(prompt, choice, cx);
+        self.pump_checkout(cx);
+        self.after_notice_closed(window, cx);
+    }
+
+    /// Carries out `choice` for the closed `prompt`'s spawn: Cancel
+    /// forgets it; Stash or Carry resends it with that strategy.
+    fn resolve_checkout(
+        &mut self,
+        prompt: CheckoutPrompt,
+        choice: CheckoutChoice,
+        cx: &mut Context<Self>,
+    ) {
         match (prompt.request_id, choice.strategy()) {
             (None, _) => {}
             (Some(request_id), None) => {
@@ -671,8 +684,6 @@ impl RootView {
                 }
             }
         }
-        self.pump_checkout(cx);
-        self.after_notice_closed(window, cx);
     }
 
     /// The keyboard goes to the modal still open, else back to the spawn

@@ -18,9 +18,9 @@ use daemon_client::device_tokens::DeviceTokenStore as _;
 use gpui::{BackGesturePhase, TestAppContext, point, px};
 use protocol::{
     AgentDescriptor, AgentId, ChatEntry, ChatOption, ChatPrompt, ChatPromptKind, ChatScreen,
-    ClientMessage, ComposerState, DaemonMessage, EnvName, EnvScope, FEATURE_SPAWN_EXTRA_ARGS,
-    MemberSpawnPreview, RootWorktreeStatus, SessionMode, SpawnRequest, SpawnTarget, SuggestTarget,
-    WorktreeInfo, WorktreeReusePolicy,
+    CheckoutStrategy, ClientMessage, ComposerState, DaemonMessage, EnvName, EnvScope,
+    FEATURE_SPAWN_EXTRA_ARGS, MemberSpawnPreview, RootWorktreeStatus, SessionMode, SpawnRequest,
+    SpawnTarget, SuggestTarget, WorktreeInfo, WorktreeReusePolicy,
 };
 use rustling_tulip_native::phone::PhoneRoot;
 use rustling_tulip_native::phone::inbox::UI_FOLDER;
@@ -1037,4 +1037,570 @@ fn the_existing_picker_says_loading_before_the_worktrees(cx: &mut TestAppContext
     });
     assert!(!drawn(&mut h, "phone-spawn-existing-placeholder"));
     assert!(drawn(&mut h, "phone-spawn-existing-C:/wt/x"));
+}
+
+/// The spawns among `sent`.
+fn spawn_requests(sent: &[ClientMessage]) -> Vec<SpawnRequest> {
+    sent.iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::SpawnSession(request) => Some(request.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one spawn among `sent`, and its request id.
+fn the_spawn(sent: &[ClientMessage]) -> (SpawnRequest, String) {
+    let spawns = spawn_requests(sent);
+    let [request] = spawns.as_slice() else {
+        panic!("expected one spawn, got {sent:?}");
+    };
+    let id = request
+        .request_id
+        .clone()
+        .expect("a spawn carries a request id");
+    (request.clone(), id)
+}
+
+/// The id of the session the phone shows, if any.
+fn shown(h: &mut Harness<'_>) -> Option<String> {
+    phone(h, |phone, _| {
+        phone.shown_session().map(|(_, id)| id.to_owned())
+    })
+}
+
+/// The spawn page's error line, while it says something.
+fn error_line(h: &mut Harness<'_>) -> Option<String> {
+    phone(h, |phone, _| phone.spawn_error())
+}
+
+/// `target`'s connection dropped.
+fn drop_connection(h: &mut Harness<'_>, target: &Target) {
+    let mut conn = Connection::for_target(target.clone());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    let _ = conn.on_closed("dropped".to_owned());
+    h.host(target).event(NetEvent::State(conn));
+    h.cx.run_until_parked();
+}
+
+/// The form open on `r1` with branch `feat` suggested, ready to send.
+fn ready_form(h: &mut Harness<'_>) {
+    open_form(h);
+    suggests(h, "feat");
+    h.host(&saved_remote()).sent();
+}
+
+/// The form open on `r1` spawning in place, `feat` typed in its branch
+/// field; what it sent is drained.
+fn in_place_form(h: &mut Harness<'_>) {
+    open_form(h);
+    h.click_on("phone-spawn-worktree");
+    h.click_on("phone-spawn-branch");
+    h.click_on("phone-spawn-branch-input");
+    type_text(h, "feat");
+    h.click_on("phone-spawn-back");
+    assert!(drawn(h, "phone-spawn-submit"), "back on the form");
+    h.host(&saved_remote()).sent();
+}
+
+/// The session the host's echo of spawn `id` reports.
+fn landed(h: &mut Harness<'_>, session_id: &str, id: &str) {
+    h.host(&saved_remote()).send(DaemonMessage::SessionUpdated {
+        session: session(session_id).in_repo("r1").build(),
+        request_id: Some(id.to_owned()),
+    });
+    h.cx.run_until_parked();
+}
+
+/// The host asks before switching `r1`'s dirty tree to the branch
+/// `request` spawns in place.
+fn asks_checkout(h: &mut Harness<'_>, request: &SpawnRequest) {
+    let SpawnTarget::Single { branch_name, .. } = &request.target else {
+        panic!("expected a repo spawn, got {request:?}");
+    };
+    h.host(&saved_remote())
+        .send(DaemonMessage::CheckoutConfirmRequired {
+            repo_id: "r1".to_owned(),
+            branch: branch_name.clone(),
+            dirty_count: 3,
+            request_id: request.request_id.clone(),
+        });
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn submit_sends_the_form_to_its_host_and_opens_the_new_session(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = phone_listing(cx, &dir, Some(vec![test_agent()]), daemon_features());
+    ready_form(&mut h);
+
+    h.click_on("phone-spawn-submit");
+
+    let sent = h.host(&saved_remote()).sent();
+    assert!(
+        !sent.iter().any(desktop_only),
+        "nothing desktop-only: {sent:?}"
+    );
+    let (request, id) = the_spawn(&sent);
+    assert!(
+        matches!(&request.target, SpawnTarget::Single { repo_id, branch_name, .. }
+            if repo_id == "r1" && branch_name == "feat"),
+        "{request:?}"
+    );
+    assert_eq!(
+        request.agent.map(|agent| agent.agent),
+        Some(test_agent().id),
+        "the chosen agent"
+    );
+    assert!(
+        drawn(&mut h, "phone-spawn-sending"),
+        "the spawn is on its way"
+    );
+
+    landed(&mut h, "n1", &id);
+
+    assert_eq!(
+        shown(&mut h).as_deref(),
+        Some("n1"),
+        "the new session opens"
+    );
+    assert!(!drawn(&mut h, "phone-spawn"), "the page closed for it");
+    let after = h.host(&saved_remote()).sent();
+    assert!(!after.iter().any(desktop_only), "{after:?}");
+}
+
+#[gpui::test]
+fn submit_to_another_host_goes_to_that_host(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(
+        &dir,
+        &json!({ "saved_hosts": [
+            { "name": REMOTE, "port": 8787 },
+            { "name": OTHER, "port": 8787 },
+        ] }),
+    );
+    let mut h = Harness::phone(cx, &dir);
+    h.cx.simulate_resize(gpui::size(px(390.0), px(2400.0)));
+    for name in [REMOTE, OTHER] {
+        h.tokens().set(name, "t1").expect("seed a token");
+    }
+    let other = Target::tailnet(OTHER, Some(8787));
+    for (target, repo_id) in [(saved_remote(), "r1"), (other.clone(), "r2")] {
+        let mut host = h.host(&target);
+        host.connect();
+        host.send(DaemonMessage::Repos {
+            repos: vec![repo(repo_id, &format!("C:/{repo_id}"))],
+        });
+    }
+    open_form(&mut h);
+    h.click_on("phone-spawn-target");
+    let wire = HostKey::of(&other).wire().unwrap_or_default().to_owned();
+    h.click_on(&format!("phone-spawn-target-repo-r2@{wire}"));
+    h.host(&other).send(DaemonMessage::BranchNameSuggestion {
+        target: SuggestTarget::Repo {
+            repo_id: "r2".to_owned(),
+        },
+        name: "feat".to_owned(),
+        request_id: None,
+    });
+    h.host(&saved_remote()).sent();
+    h.host(&other).sent();
+
+    h.click_on("phone-spawn-submit");
+
+    assert!(
+        spawn_requests(&h.host(&saved_remote()).sent()).is_empty(),
+        "nothing goes to the first host"
+    );
+    let (request, id) = the_spawn(&h.host(&other).sent());
+    assert!(matches!(&request.target, SpawnTarget::Single { repo_id, .. } if repo_id == "r2"));
+    h.host(&other).send(DaemonMessage::SessionUpdated {
+        session: session("n2").in_repo("r2").build(),
+        request_id: Some(id),
+    });
+    h.cx.run_until_parked();
+    let opened = phone(&mut h, |phone, _| {
+        phone
+            .shown_session()
+            .map(|(host, id)| (host.clone(), id.to_owned()))
+    });
+    assert_eq!(opened, Some((HostKey::of(&other), "n2".to_owned())));
+}
+
+#[gpui::test]
+fn a_refused_spawn_shows_the_text_and_can_be_retried(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    ready_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (_, id) = the_spawn(&h.host(&saved_remote()).sent());
+
+    h.host(&saved_remote()).send(DaemonMessage::ActionFailed {
+        title: "Couldn't spawn".to_owned(),
+        detail: "feat is checked out in another worktree".to_owned(),
+        hint: None,
+        request_id: Some(id),
+    });
+    h.cx.run_until_parked();
+
+    assert!(drawn(&mut h, "phone-spawn-error"), "the refusal shows");
+    assert_eq!(
+        error_line(&mut h).as_deref(),
+        Some("feat is checked out in another worktree")
+    );
+    assert!(!drawn(&mut h, "phone-spawn-sending"));
+    assert!(
+        h.root(|root, _| root.action_failed().is_none()),
+        "the phone said it, so the root's notice is gone"
+    );
+    h.click_on("phone-spawn-submit");
+    assert_eq!(
+        spawn_requests(&h.host(&saved_remote()).sent()).len(),
+        1,
+        "Spawn sends again"
+    );
+}
+
+#[gpui::test]
+fn an_offline_host_is_not_submittable(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    ready_form(&mut h);
+    drop_connection(&mut h, &saved_remote());
+
+    h.click_on("phone-spawn-submit");
+
+    assert_eq!(spawn_requests(&h.host(&saved_remote()).sent()), Vec::new());
+    let line = error_line(&mut h).expect("the page says why");
+    assert!(
+        line.ends_with(" is offline. Spawn again once it reconnects."),
+        "{line}"
+    );
+    assert!(
+        !drawn(&mut h, "phone-spawn-sending"),
+        "nothing is on its way"
+    );
+}
+
+#[gpui::test]
+fn a_host_dropping_mid_spawn_says_so(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    ready_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (_, id) = the_spawn(&h.host(&saved_remote()).sent());
+
+    drop_connection(&mut h, &saved_remote());
+
+    assert_eq!(
+        error_line(&mut h).as_deref(),
+        Some("The host disconnected before it answered. The session may still appear on Home.")
+    );
+    assert!(!drawn(&mut h, "phone-spawn-sending"));
+    landed(&mut h, "n1", &id);
+    assert_eq!(shown(&mut h), None, "a late echo opens nothing");
+}
+
+#[gpui::test]
+fn back_while_spawning_keeps_the_spawn_but_does_not_open_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    ready_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (_, id) = the_spawn(&h.host(&saved_remote()).sent());
+
+    h.click_on("phone-spawn-back");
+    assert!(!drawn(&mut h, "phone-spawn"), "Back closes the page");
+    landed(&mut h, "n1", &id);
+
+    assert_eq!(shown(&mut h), None, "the spawn lands without opening");
+    assert!(drawn(&mut h, "phone-home"), "Home stays");
+}
+
+#[gpui::test]
+fn the_worktree_default_change_is_sent_with_the_spawn(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    in_place_form(&mut h);
+
+    h.click_on("phone-spawn-submit");
+
+    let sent = h.host(&saved_remote()).sent();
+    let change = sent
+        .iter()
+        .position(|msg| {
+            matches!(msg, ClientMessage::SetRepoWorktreeDefault { repo_id, value: false }
+                if repo_id == "r1")
+        })
+        .expect("the worktree default goes with the spawn");
+    let spawn = sent
+        .iter()
+        .position(|msg| matches!(msg, ClientMessage::SpawnSession(_)))
+        .expect("the spawn goes");
+    assert!(change < spawn, "the default first: {sent:?}");
+}
+
+#[gpui::test]
+fn an_in_place_spawn_asks_before_switching_a_dirty_tree(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    in_place_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (request, _) = the_spawn(&h.host(&saved_remote()).sent());
+
+    asks_checkout(&mut h, &request);
+    assert!(drawn(&mut h, "phone-spawn-checkout"), "the phone asks");
+    assert_eq!(
+        h.root(|root, _| root.checkout_title()).as_deref(),
+        Some("Switch branch in place?")
+    );
+    for selector in [
+        "phone-spawn-checkout-title",
+        "phone-spawn-checkout-body",
+        "phone-spawn-checkout-cancel",
+        "phone-spawn-checkout-stash",
+        "phone-spawn-checkout-carry",
+    ] {
+        assert!(drawn(&mut h, selector), "{selector} draws");
+    }
+    h.click_on("phone-spawn-checkout-cancel");
+    assert!(!drawn(&mut h, "phone-spawn-checkout"), "Cancel ends it");
+    assert!(drawn(&mut h, "phone-spawn"), "and the form stays");
+    assert_eq!(spawn_requests(&h.host(&saved_remote()).sent()), Vec::new());
+
+    h.click_on("phone-spawn-submit");
+    let (request, id) = the_spawn(&h.host(&saved_remote()).sent());
+    asks_checkout(&mut h, &request);
+    h.click_on("phone-spawn-checkout-stash");
+    let (retry, retry_id) = the_spawn(&h.host(&saved_remote()).sent());
+    assert_eq!(retry_id, id, "resent under the same id");
+    assert!(matches!(
+        retry.target,
+        SpawnTarget::Single {
+            checkout_strategy: Some(CheckoutStrategy::Stash),
+            ..
+        }
+    ));
+    assert!(!drawn(&mut h, "phone-spawn-checkout"));
+    landed(&mut h, "n1", &id);
+    assert_eq!(shown(&mut h).as_deref(), Some("n1"), "then it lands");
+}
+
+#[gpui::test]
+fn an_open_session_cancels_this_pages_checkout_prompt(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(
+        &dir,
+        &json!({ "saved_hosts": [{ "name": REMOTE, "port": 8787 }] }),
+    );
+    let platform = Arc::new(FakePushPlatform::default());
+    let mut h = Harness::phone_with(cx, &dir, platform.clone());
+    h.tokens().set(REMOTE, "t1").expect("seed a token");
+    h.cx.simulate_resize(gpui::size(px(390.0), px(2400.0)));
+    let mut host = h.host(&saved_remote());
+    host.connect();
+    host.send(DaemonMessage::Sessions {
+        sessions: vec![session("s1").in_repo("r1").build()],
+    });
+    host.send(DaemonMessage::Repos {
+        repos: vec![repo("r1", "C:/r1")],
+    });
+    in_place_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (request, _) = the_spawn(&h.host(&saved_remote()).sent());
+    asks_checkout(&mut h, &request);
+    assert!(drawn(&mut h, "phone-spawn-checkout"));
+
+    platform.tap(REMOTE, "s1");
+    h.cx.run_until_parked();
+
+    assert_eq!(shown(&mut h).as_deref(), Some("s1"));
+    assert!(!drawn(&mut h, "phone-spawn"), "the page closed");
+    assert!(
+        h.root(|root, _| root.checkout_prompt().is_none()),
+        "its prompt was answered Cancel"
+    );
+    assert!(
+        spawn_requests(&h.host(&saved_remote()).sent()).is_empty(),
+        "nothing resent"
+    );
+}
+
+#[gpui::test]
+fn the_share_confirm_guards_an_active_worktree(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    open_form(&mut h);
+    h.click_on("phone-spawn-worktree-mode-existing");
+    h.host(&saved_remote()).send(DaemonMessage::Worktrees {
+        repo_id: "r1".to_owned(),
+        worktrees: vec![WorktreeInfo {
+            branch: "feat".to_owned(),
+            path: "C:/wt/x".to_owned(),
+            status: RootWorktreeStatus::Active,
+            group_path: None,
+            size_bytes: None,
+            last_modified_unix: None,
+        }],
+    });
+    h.click_on("phone-spawn-existing");
+    h.click_on("phone-spawn-existing-C:/wt/x");
+    h.host(&saved_remote()).sent();
+
+    h.click_on("phone-spawn-submit");
+    assert!(drawn(&mut h, "phone-spawn-share"), "the confirm asks");
+    assert_eq!(spawn_requests(&h.host(&saved_remote()).sent()), Vec::new());
+    h.click_on("phone-spawn-share-worktree-cancel");
+    assert!(!drawn(&mut h, "phone-spawn-share"));
+    assert!(
+        spawn_requests(&h.host(&saved_remote()).sent()).is_empty(),
+        "Cancel sends nothing"
+    );
+
+    h.click_on("phone-spawn-submit");
+    h.click_on("phone-spawn-share-worktree-ok");
+    let (request, _) = the_spawn(&h.host(&saved_remote()).sent());
+    assert!(matches!(
+        request.target,
+        SpawnTarget::Single { ref existing_worktree, .. }
+            if existing_worktree.as_deref() == Some("C:/wt/x")
+    ));
+}
+
+#[gpui::test]
+fn no_linear_card_over_the_spawn_page(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(
+        &dir,
+        &json!({ "saved_hosts": [{ "name": REMOTE, "port": 8787 }] }),
+    );
+    let mut h = Harness::phone(cx, &dir);
+    h.tokens().set(REMOTE, "t1").expect("seed a token");
+    let mut host = h.host(&saved_remote());
+    host.connect_with_features(&[protocol::FEATURE_LINEAR_LINKS]);
+    host.send(DaemonMessage::Repos {
+        repos: vec![repo("r1", "C:/r1")],
+    });
+    host.send(DaemonMessage::Sessions {
+        sessions: vec![
+            session("n")
+                .label("RT-12 Fix the login loop")
+                .in_repo("r1")
+                .status("working")
+                .build(),
+        ],
+    });
+    host.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured: true,
+    });
+    h.cx.simulate_resize(gpui::size(px(1180.0), px(820.0)));
+    h.cx.run_until_parked();
+    h.tap_on("phone-home-row-chip-n");
+    assert!(
+        drawn(&mut h, "phone-linear-sheet"),
+        "the card is up over Home"
+    );
+
+    let opened = h.cx.update(|window, cx| {
+        let phone = window.root::<PhoneRoot>().flatten().expect("a phone root");
+        phone.update(cx, PhoneRoot::open_spawn)
+    });
+    h.cx.run_until_parked();
+
+    assert!(opened && drawn(&mut h, "phone-spawn"), "the page shows");
+    assert!(
+        !drawn(&mut h, "phone-linear-sheet"),
+        "the card waits under the page"
+    );
+}
+
+/// Whether the root still shows spawn `id`'s "Spawning session…" toast,
+/// which ends with the spawn.
+fn spawning_toast(h: &mut Harness<'_>, id: &str) -> bool {
+    h.root(|root, _| {
+        root.toasts()
+            .iter()
+            .any(|toast| toast.key.as_deref().is_some_and(|key| key.contains(id)))
+    })
+}
+
+#[gpui::test]
+fn a_late_checkout_prompt_after_back_is_cancelled_and_the_next_spawn_asks(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    in_place_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (first, first_id) = the_spawn(&h.host(&saved_remote()).sent());
+    assert!(spawning_toast(&mut h, &first_id), "the spawn is pending");
+    h.click_on("phone-spawn-back");
+
+    asks_checkout(&mut h, &first);
+
+    assert!(
+        h.root(|root, _| root.checkout_prompt().is_none()),
+        "the prompt no page draws is answered"
+    );
+    assert!(
+        !spawning_toast(&mut h, &first_id),
+        "Cancel ended the root's pending spawn"
+    );
+    assert_eq!(spawn_requests(&h.host(&saved_remote()).sent()), Vec::new());
+
+    in_place_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (second, _) = the_spawn(&h.host(&saved_remote()).sent());
+    asks_checkout(&mut h, &second);
+    assert!(
+        drawn(&mut h, "phone-spawn-checkout"),
+        "the next spawn's prompt shows"
+    );
+}
+
+#[gpui::test]
+fn a_registry_close_cancels_the_shown_checkout_prompt(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    in_place_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (request, id) = the_spawn(&h.host(&saved_remote()).sent());
+    asks_checkout(&mut h, &request);
+    assert!(drawn(&mut h, "phone-spawn-checkout"));
+
+    h.host(&saved_remote())
+        .send(DaemonMessage::Repos { repos: Vec::new() });
+    h.cx.run_until_parked();
+
+    assert!(
+        !drawn(&mut h, "phone-spawn"),
+        "nothing is left to spawn into"
+    );
+    assert!(
+        h.root(|root, _| root.checkout_prompt().is_none()),
+        "the page's prompt went with it"
+    );
+    assert!(!spawning_toast(&mut h, &id), "answered Cancel");
+}
+
+#[gpui::test]
+fn a_second_tap_on_the_checkout_answers_nothing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    in_place_form(&mut h);
+    h.click_on("phone-spawn-submit");
+    let (request, id) = the_spawn(&h.host(&saved_remote()).sent());
+    asks_checkout(&mut h, &request);
+    let stash = h.center("phone-spawn-checkout-stash");
+
+    h.cx.simulate_click(stash, gpui::Modifiers::none());
+    h.cx.simulate_click(stash, gpui::Modifiers::none());
+    h.cx.run_until_parked();
+
+    let resent = spawn_requests(&h.host(&saved_remote()).sent());
+    assert_eq!(resent.len(), 1, "one resend: {resent:?}");
+    assert_eq!(resent[0].request_id.as_deref(), Some(id.as_str()));
+    assert!(spawning_toast(&mut h, &id), "the spawn is still out");
+    assert!(drawn(&mut h, "phone-spawn"), "the page waits for it");
 }

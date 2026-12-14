@@ -452,6 +452,7 @@ impl PhoneRoot {
         self.forget_gone_session(cx);
         self.keep_draft_clear_confirm(cx);
         self.take_replies(cx);
+        self.cancel_foreign_checkout(cx);
         self.take_spawn_messages(cx);
         self.sync_sheet(cx);
         self.push_changed(cx);
@@ -1161,8 +1162,7 @@ impl PhoneRoot {
         self.close_browser(cx);
         self.leave_hosts_page(cx);
         self.settings = None;
-        self.spawn = None;
-        self.spawn_screen = None;
+        self.close_spawn(cx);
         self.keep_reply_editor();
         self.keep_key_editor();
         self.keep_restore_confirm();
@@ -1188,7 +1188,6 @@ impl PhoneRoot {
             root.dismiss_phone_shell_sheet(cx);
             root.show_phone_chat(Some(shown), cx);
             root.sync_dashboard_watch();
-            root.set_phone_spawn_listening(false);
         });
         cx.notify();
     }
@@ -2584,6 +2583,9 @@ enum SheetLayer {
     ShareSheet,
     /// The device pairing layer, over the whole window.
     Pairing,
+    /// The checkout prompt the spawn page's spawn waits on, over the whole
+    /// window.
+    CheckoutConfirm,
 }
 
 impl SheetLayer {
@@ -2595,7 +2597,7 @@ impl SheetLayer {
             Self::BrowserSheet | Self::PromptSheet | Self::AttachSheet | Self::ShellSheet => {
                 Some(Pane::Session)
             }
-            Self::ShareSheet | Self::Pairing => None,
+            Self::ShareSheet | Self::Pairing | Self::CheckoutConfirm => None,
         }
     }
 }
@@ -2879,6 +2881,10 @@ impl PhoneRoot {
             (SheetLayer::AttachSheet, attach_sheet),
             (SheetLayer::CardSheet, card_sheet),
             (SheetLayer::ShareSheet, self.share_layer(padding.bottom, cx)),
+            (
+                SheetLayer::CheckoutConfirm,
+                self.spawn_checkout_layer(padding.bottom, cx),
+            ),
         ];
         let covers_session = drawn
             .iter()
@@ -2920,11 +2926,12 @@ impl PhoneRoot {
     }
 
     /// Whether the Linear card sheet draws over the page: a card Home's list
-    /// raised is up, Home is on screen, and no session page draws beside it
-    /// to carry the card itself: none is shown, or the viewer or the browser
-    /// fills its pane.
+    /// raised is up, Home is on screen with no spawn page over it, and no
+    /// session page draws beside it to carry the card itself: none is shown,
+    /// or the viewer or the browser fills its pane.
     fn home_card_over(&self, host_open: bool, cx: &App) -> bool {
-        (self.shown.is_none() || self.page_covered())
+        self.spawn_screen.is_none()
+            && (self.shown.is_none() || self.page_covered())
             && self.home_sheet_over(host_open, cx)
             && self.root.read(cx).phone_linear_card().is_some()
     }
