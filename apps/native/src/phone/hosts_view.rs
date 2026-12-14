@@ -508,9 +508,21 @@ pub(super) fn field_box(
     t: &UiTheme,
     cx: &Context<PhoneRoot>,
 ) -> Div {
+    field_box_plain(selector, input, t, cx).child(field_paste(selector, input, cx))
+}
+
+/// [`field_box`] without its Paste button, for a field whose selector is
+/// made as it draws.
+pub(super) fn field_box_plain(
+    selector: &str,
+    input: &Entity<TextInput>,
+    t: &UiTheme,
+    cx: &Context<PhoneRoot>,
+) -> Div {
     let focus = input.read(cx).focus_handle(cx);
+    let selector = selector.to_owned();
     div()
-        .driver_id(|| selector.to_owned())
+        .driver_id(move || selector)
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -524,7 +536,6 @@ pub(super) fn field_box(
             focus.focus(window, cx);
         })
         .child(div().flex_1().min_w_0().child(input.clone()))
-        .child(field_paste(selector, input, cx))
 }
 
 /// The Paste button of the field tagged `selector`, tagged
@@ -572,6 +583,7 @@ impl PhoneRoot {
                 .reply_editor
                 .as_ref()
                 .map(|editor| editor.input.clone()),
+            (spawn, _) if spawn.starts_with("phone-spawn-") => self.spawn_field_input(spawn),
             _ => None,
         }
     }

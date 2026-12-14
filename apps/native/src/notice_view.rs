@@ -93,7 +93,6 @@ impl RootView {
     /// The phone's answer to the shown checkout prompt, as the desktop's
     /// buttons answer it. On Cancel no reply follows, so the phone's page
     /// also calls `PhoneSpawn::checkout_cancelled`.
-    #[expect(dead_code, reason = "the phone's spawn page answers through it")]
     pub(crate) fn answer_phone_checkout(
         &mut self,
         choice: CheckoutChoice,

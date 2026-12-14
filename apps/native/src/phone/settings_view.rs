@@ -25,6 +25,8 @@ use crate::ui_theme::{UiTheme, theme};
 
 /// The header's button that opens Settings.
 const OPEN_LABEL: &str = "Settings";
+/// The header's button over Home that opens the spawn page.
+const NEW_LABEL: &str = "New";
 /// Settings' Back button.
 pub(super) const BACK_LABEL: &str = "Back";
 /// What the Notifications page says while no host draws a switch.
@@ -200,8 +202,13 @@ impl PhoneRoot {
         if !session::back_on(event.phase) {
             return;
         }
-        // Settings is the page on top in either layout, over whatever two
-        // panes left open beside or under it.
+        // The spawn page is on top in either layout, over Settings.
+        if self.spawn_screen.is_some() {
+            self.spawn_back(window, cx);
+            return;
+        }
+        // Settings is on top of whatever two panes left open beside or
+        // under it.
         if self.settings.is_some() {
             self.settings_back(window, cx);
             return;
@@ -229,8 +236,8 @@ impl PhoneRoot {
     }
 
     /// The header over Home and the hosts screen: the `Settings` button at
-    /// its right end, and over Home (`sort`) the sort button before it. A
-    /// host whose switch carries a hint marks the button (`marked`).
+    /// its right end, and over Home (`sort`) New and the sort button before
+    /// it. A host whose switch carries a hint marks the button (`marked`).
     pub(super) fn home_header_row(
         sort: bool,
         marked: bool,
@@ -246,9 +253,18 @@ impl PhoneRoot {
                     .child(dot(t.asking).driver_id(|| "phone-settings-open-mark".to_owned()))
             })
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings(cx)));
+        let new = phone_button("phone-spawn-open", ButtonKind::Outlined, cx)
+            .min_h(px(TOUCH_TARGET))
+            .flex_none()
+            .child(NEW_LABEL)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.open_spawn(cx);
+            }));
         header_frame(t)
             .justify_end()
-            .when(sort, |header| header.child(Self::sort_button(cx)))
+            .when(sort, |header| {
+                header.child(new).child(Self::sort_button(cx))
+            })
             .child(open)
     }
 

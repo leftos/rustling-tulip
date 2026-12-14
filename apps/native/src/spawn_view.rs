@@ -83,30 +83,31 @@ const DIALOG_TITLE: &str = "Spawn session";
 pub(crate) const SHARE_TITLE: &str = "Share this worktree?";
 pub(crate) const SHARE_BODY: &str = "A session is already running in the worktree you picked. Both agents will see each other's uncommitted edits, and concurrent writes to the same file will overwrite one another.";
 const RANDOM_TIP: &str = "Generate a random worktree branch name";
-const SUGGESTING: &str = "Picking a name no existing branch uses…";
-const FETCH_FAILED: &str = "Couldn't reach the remote — comparing against the last fetched refs.";
+pub(crate) const SUGGESTING: &str = "Picking a name no existing branch uses…";
+pub(crate) const FETCH_FAILED: &str =
+    "Couldn't reach the remote — comparing against the last fetched refs.";
 const CURRENT_TAB_DISABLED: &str = "The current tab cannot host terminal panes";
-const ARGS_LABEL: &str = "Extra arguments";
-const ARGS_PLACEHOLDER: &str = r#"--flag value "quoted value""#;
-const ARGS_HELP: &str = "Added after the agent's own arguments. Use a Secret env row for anything secret, not an argument.";
-const NO_ENV: &str = "No extra env vars.";
-const ENV_VALUE_PLACEHOLDER: &str = "value";
+pub(crate) const ARGS_LABEL: &str = "Extra arguments";
+pub(crate) const ARGS_PLACEHOLDER: &str = r#"--flag value "quoted value""#;
+pub(crate) const ARGS_HELP: &str = "Added after the agent's own arguments. Use a Secret env row for anything secret, not an argument.";
+pub(crate) const NO_ENV: &str = "No extra env vars.";
+pub(crate) const ENV_VALUE_PLACEHOLDER: &str = "value";
 const REMOVE_ENV_TIP: &str = "Remove env var";
 /// A saved secret row's read-only value, and its button.
-const SAVED_SECRET: &str = "Saved secret";
-const REPLACE_SECRET: &str = "Replace";
+pub(crate) const SAVED_SECRET: &str = "Saved secret";
+pub(crate) const REPLACE_SECRET: &str = "Replace";
 /// A secret row's reveal button, while masked and while revealed.
-const SHOW_SECRET: &str = "Show";
-const HIDE_SECRET: &str = "Hide";
-const SECRET_TOGGLE: &str = "Secret";
+pub(crate) const SHOW_SECRET: &str = "Show";
+pub(crate) const HIDE_SECRET: &str = "Hide";
+pub(crate) const SECRET_TOGGLE: &str = "Secret";
 /// The tallest a branch list grows before it scrolls.
 const LIST_MAX_HEIGHT: f32 = 200.0;
 /// The Target list's query field while it is empty.
-const TARGET_QUERY_PLACEHOLDER: &str = "Type to search";
+pub(crate) const TARGET_QUERY_PLACEHOLDER: &str = "Type to search";
 /// The Target list's one row while its query matches no target.
-const NO_TARGET_MATCH: &str = "No matching repo or workspace";
-const CURRENT_TAG: &str = "current";
-const PREVIEW_HEADERS: [&str; 4] = ["Repo", "Branch", "Action", "Path"];
+pub(crate) const NO_TARGET_MATCH: &str = "No matching repo or workspace";
+pub(crate) const CURRENT_TAG: &str = "current";
+pub(crate) const PREVIEW_HEADERS: [&str; 4] = ["Repo", "Branch", "Action", "Path"];
 
 /// Where the spawn dialog was opened from.
 #[derive(Debug, Clone, PartialEq, Eq)]

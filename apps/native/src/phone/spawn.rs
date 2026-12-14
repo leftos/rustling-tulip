@@ -1,7 +1,6 @@
 //! The phone's spawn form without its drawing: the desktop form's fields,
 //! the pickers pushed over it, the spawn it sends and the reply that lands
 //! that spawn or refuses it.
-#![expect(dead_code, reason = "the phone's spawn page draws and drives it")]
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -44,6 +43,13 @@ pub(crate) fn spawn_reads(msg: &DaemonMessage) -> bool {
 pub(crate) const NO_REPOS_NOTE: &str = "No repo on any host yet. Add one from the desktop app.";
 /// What the page says when the host a spawn went to dropped before it
 /// answered.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the page's Spawn button sends through it once its submit lands"
+    )
+)]
 pub(crate) const HOST_DROPPED_LINE: &str =
     "The host disconnected before it answered. The session may still appear on Home.";
 
@@ -103,6 +109,13 @@ pub(crate) enum Step {
     /// The picked worktree is in use: the share confirm opened.
     ConfirmShare,
     /// Send this spawn.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     Send(Box<Submission>),
 }
 
@@ -163,18 +176,63 @@ impl PhoneSpawn {
         self.stack.last().copied().unwrap_or(SpawnPage::Form)
     }
 
-    /// Pushes a picker over the page on top.
+    /// Pushes a picker over the page on top, opening the list it shows.
     pub(crate) fn push(&mut self, page: SpawnPage) {
+        match page {
+            SpawnPage::Target => {
+                self.form.open_target_list_with("");
+            }
+            SpawnPage::Branch => self.form.open_list(ListField::Branch),
+            SpawnPage::Base => self.form.open_list(ListField::Base),
+            SpawnPage::Form | SpawnPage::Existing => {}
+        }
         self.stack.push(page);
     }
 
-    /// Back: closes the picker on top, else the form.
+    /// Back: closes the picker on top, and the list it showed, else the
+    /// form.
     pub(crate) fn back(&mut self) -> BackStep {
-        if self.stack.pop().is_some() {
-            BackStep::Pop
-        } else {
-            BackStep::Close
+        let Some(page) = self.stack.pop() else {
+            return BackStep::Close;
+        };
+        match page {
+            SpawnPage::Target => {
+                self.form.close_target_list();
+            }
+            SpawnPage::Branch => self.form.close_list(ListField::Branch),
+            SpawnPage::Base => self.form.close_list(ListField::Base),
+            SpawnPage::Form | SpawnPage::Existing => {}
         }
+        BackStep::Pop
+    }
+
+    /// A tap on row `index` of `list`: its text goes into the field, and an
+    /// env value's name list closes.
+    pub(crate) fn pick_list(&mut self, list: ListField, index: usize, cache: &mut BranchCache) {
+        self.form.pick_list(list, index, cache);
+        if matches!(list, ListField::EnvValue(_)) {
+            self.form.close_list(list);
+        }
+    }
+
+    /// The phone has no blur: an edit anywhere but an env value closes that
+    /// value's open name list, and a value cleared closes its own.
+    fn close_env_lists(&mut self, field: &Field, text: &str) {
+        for index in 0..self.form.env_rows().len() {
+            if *field != Field::EnvValue(index) || text.is_empty() {
+                self.form.close_list(ListField::EnvValue(index));
+            }
+        }
+    }
+
+    /// The preview follows the form as it stands at `now`.
+    pub(crate) fn follow_preview(&mut self, now: Instant) {
+        self.form.follow_preview(now);
+    }
+
+    /// The preview request whose debounce ran out by `now`, if any.
+    pub(crate) fn take_due_preview(&mut self, now: Instant) -> Option<ClientMessage> {
+        self.form.take_due_preview(now)
     }
 
     /// A tap on `control`.
@@ -189,12 +247,20 @@ impl PhoneSpawn {
 
     /// The share confirm's answer: Launch anyway sends, Cancel returns to
     /// the form.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's share confirm answers through it once its submit lands"
+        )
+    )]
     pub(crate) fn answer_share(&mut self, button: ShareButton, cache: &mut BranchCache) -> Step {
         Step::of(self.form.answer_share(button, cache))
     }
 
     /// The user typed `text` in `field`.
     pub(crate) fn edit(&mut self, field: &Field, text: &str, cache: &mut BranchCache) {
+        self.close_env_lists(field, text);
         match field {
             Field::Branch => self.form.edit_branch(text, cache),
             Field::Base => self.form.edit_base(text),
@@ -254,6 +320,13 @@ impl PhoneSpawn {
 
     /// The spawn went to `host` under `request_id`: its reply is awaited and
     /// the last refusal is cleared.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn sent(&mut self, host: &HostKey, request_id: String) {
         self.replies.register(host, &request_id);
         self.error = None;
@@ -261,12 +334,26 @@ impl PhoneSpawn {
     }
 
     /// Whether a spawn is out, waiting for its reply.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn spawning(&self) -> bool {
         self.out.is_some()
     }
 
     /// The reply to the spawn out, once it came. A refusal keeps its text
     /// as the page's error and lets the form be submitted again.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn take_reply(&mut self) -> Option<SpawnReply> {
         let (_, request_id) = self.out.as_ref()?;
         let reply = self
@@ -283,6 +370,11 @@ impl PhoneSpawn {
         Some(reply)
     }
 
+    /// The request id of the spawn out, while one is out.
+    pub(crate) fn out_request(&self) -> Option<&str> {
+        self.out.as_ref().map(|(_, request_id)| request_id.as_str())
+    }
+
     /// The host the spawn out went to, while one is out.
     pub(crate) fn out_host(&self) -> Option<&HostKey> {
         self.out.as_ref().map(|(host, _)| host)
@@ -290,6 +382,13 @@ impl PhoneSpawn {
 
     /// The spawn could not go out: `host_name` is offline. The form can be
     /// submitted again and says why.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn send_failed(&mut self, host_name: &str) {
         self.form.reopen_submit();
         self.error = Some(format!(
@@ -317,6 +416,13 @@ impl PhoneSpawn {
     /// Whether the host the spawn went to closed or started over before it
     /// answered, said once; the spawn is then no longer out, the form can
     /// be submitted again and the error line says what happened.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn dropped(&mut self) -> bool {
         let Some((host, _)) = &self.out else {
             return false;
@@ -357,6 +463,13 @@ pub(crate) struct SpawnReplies {
 
 impl SpawnReplies {
     /// The phone sent `host` a spawn carrying `request_id`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn register(&mut self, host: &HostKey, request_id: &str) {
         self.out.insert(request_id.to_owned(), host.clone());
     }
@@ -382,11 +495,25 @@ impl SpawnReplies {
     }
 
     /// Whether `request_id` is still waiting for its reply.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn is_out(&self, request_id: &str) -> bool {
         self.out.contains_key(request_id)
     }
 
     /// Whether `host` started over with an id out to it since last asked.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn dropped(&mut self, host: &HostKey) -> bool {
         let before = self.dropped.len();
         self.dropped.retain(|dropped| dropped != host);
@@ -436,6 +563,13 @@ impl SpawnReplies {
     }
 
     /// The replies that came since the last drain, oldest first.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the page's Spawn button sends through it once its submit lands"
+        )
+    )]
     pub(crate) fn drain(&mut self) -> Vec<(String, SpawnReply)> {
         std::mem::take(&mut self.came)
     }

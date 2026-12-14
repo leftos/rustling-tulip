@@ -195,9 +195,11 @@ pub struct PhoneRoot {
     sheet: Option<Sheet>,
     /// The spawn form, while its page is open.
     pub(super) spawn: Option<super::spawn::PhoneSpawn>,
+    /// The spawn page's fields and timers, or its no-repos note, while open.
+    pub(super) spawn_screen: Option<super::spawn_view::SpawnScreen>,
     /// The id of the session whose composer's Attach sheet is open, while it
     /// is.
-    attach: Option<String>,
+    pub(super) attach: Option<String>,
     /// Whether Home's sort sheet is open.
     pub(super) sort_menu: bool,
     /// Settings, drawn in place of Home or the hosts screen while open.
@@ -313,6 +315,7 @@ impl PhoneRoot {
         root.update(cx, |root, _| {
             let grace = root.sidebar.ui_state().notifications.finished_grace_secs;
             root.push_hosts_mut().set_grace(grace);
+            root.set_device_noun(device_noun());
         });
         if platform.supported() {
             Self::learn_token(&platform, cx);
@@ -343,9 +346,7 @@ impl PhoneRoot {
                 cx.notify();
             }
         });
-        root.update(cx, |root, _| root.set_device_noun(device_noun()));
         let fetched_path = root.read(cx).ui_dir().map(|dir| dir.join(FETCHED_FILE));
-        let fetched = fetched_path.as_deref().map(Index::read).unwrap_or_default();
         let mut this = Self {
             hosts: hosts_view::PhoneHosts::new(&root, cx),
             share_inbox: ShareInbox::new(root.read(cx).ui_dir()),
@@ -369,6 +370,7 @@ impl PhoneRoot {
             home_scroll: gpui::ScrollHandle::new(),
             sheet: None,
             spawn: None,
+            spawn_screen: None,
             attach: None,
             sort_menu: false,
             settings: None,
@@ -392,7 +394,7 @@ impl PhoneRoot {
             pending_open: None,
             open_note: None,
             path_note: None,
-            fetched,
+            fetched: fetched_path.as_deref().map(Index::read).unwrap_or_default(),
             fetched_path,
             storage_error: None,
             viewer: None,
@@ -1159,6 +1161,8 @@ impl PhoneRoot {
         self.close_browser(cx);
         self.leave_hosts_page(cx);
         self.settings = None;
+        self.spawn = None;
+        self.spawn_screen = None;
         self.keep_reply_editor();
         self.keep_key_editor();
         self.keep_restore_confirm();
@@ -1184,6 +1188,7 @@ impl PhoneRoot {
             root.dismiss_phone_shell_sheet(cx);
             root.show_phone_chat(Some(shown), cx);
             root.sync_dashboard_watch();
+            root.set_phone_spawn_listening(false);
         });
         cx.notify();
     }
@@ -2133,6 +2138,7 @@ impl PhoneRoot {
             || root.phone_shell_sheet().is_some()
             || root.device_pairing_open()
             || self.prompt_sheet_up(cx)
+            || self.spawn_screen.is_some()
     }
 
     /// The share sheet's rows: every session Home lists that can show its
@@ -2722,8 +2728,11 @@ impl PhoneRoot {
         if self.one_pane(cx) {
             return self.single_body(host_open, keyboard_up, window, cx);
         }
-        // Settings and the hosts screen cover the whole window in two panes.
-        if let Some(page) = self.settings_page(window, cx) {
+        // The spawn page, Settings and the hosts screen cover the whole
+        // window in two panes.
+        if let Some(page) = self.spawn_page(cx) {
+            page
+        } else if let Some(page) = self.settings_page(window, cx) {
             page
         } else if self.panes_shown(host_open) {
             self.two_pane_body(keyboard_up, cx)
@@ -2742,7 +2751,9 @@ impl PhoneRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(page) = self.settings_page(window, cx) {
+        if let Some(page) = self.spawn_page(cx) {
+            page
+        } else if let Some(page) = self.settings_page(window, cx) {
             page
         } else if let Some(page) = self.viewer_page(cx) {
             page
@@ -2890,10 +2901,14 @@ impl PhoneRoot {
     }
 
     /// Whether Home's long-press sheet may draw: in two panes over the
-    /// list while it shows and is not collapsed; on one pane only over Home itself, with no
-    /// viewer, browser, session page, Settings or hosts screen under it. A
-    /// terminal filling the screen counts as one pane.
+    /// list while it shows and is not collapsed; on one pane only over Home
+    /// itself, with no viewer, browser, session page, Settings or hosts
+    /// screen under it; never under the spawn page. A terminal filling the
+    /// screen counts as one pane.
     fn home_sheet_over(&self, host_open: bool, cx: &App) -> bool {
+        if self.spawn_screen.is_some() {
+            return false;
+        }
         if !self.one_pane(cx) {
             return self.split(host_open, cx) && !self.list_collapsed(cx);
         }
@@ -2928,7 +2943,7 @@ impl PhoneRoot {
     /// Whether the browser's folder sheet may draw: the browser is the page
     /// on top, under no viewer and no Settings.
     fn browser_sheet_shown(&self) -> bool {
-        self.viewer.is_none() && self.settings.is_none()
+        self.viewer.is_none() && self.settings.is_none() && self.spawn_screen.is_none()
     }
 
     /// Whether the composer's Attach sheet may draw: it is open for the
@@ -2948,7 +2963,10 @@ impl PhoneRoot {
     /// with no viewer, browser or Settings over it, and no Linear card sheet
     /// up, which the question waits under until it goes.
     fn prompt_sheet_shown(&self, cx: &App) -> bool {
-        let page_over = self.viewer.is_some() || self.browser.is_some() || self.settings.is_some();
+        let page_over = self.viewer.is_some()
+            || self.browser.is_some()
+            || self.settings.is_some()
+            || self.spawn_screen.is_some();
         self.shown.is_some()
             && !page_over
             && self.root.read(cx).phone_linear_card().is_none()
@@ -3045,7 +3063,8 @@ impl Render for PhoneRoot {
         let goes_back = self.viewer.is_some()
             || self.browser.is_some()
             || self.shown.is_some()
-            || self.settings.is_some();
+            || self.settings.is_some()
+            || self.spawn_screen.is_some();
         div()
             .relative()
             .size_full()
