@@ -4,11 +4,20 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.22.0-alpha
+
+### Highlights
+
+- Start a session on any connected host from the phone, with the desktop's spawn fields.
+- Update a host that is behind from the phone, or let a paired device tell a host's apps to update.
+- Terminals, chat and the phone's Home ride out a reconnect without going blank or losing typed text.
+- Typing during a reconnect now says the input was not sent, on the desktop and the phone.
+
 ### Added
 
-- The phone app starts a session on any connected host from a New session page with the desktop's spawn fields, and opens it when it lands.
+- The phone app starts a session on any connected host from a New session page with the desktop's spawn fields, then opens it.
 - A device paired over the tailnet can tell a host's apps to update, and each app's countdown names the device that asked.
-- The phone app marks a host that is behind the newest release, updates it from a page listing its sessions and what the release breaks, and shows each step.
+- The phone app marks a host behind the newest release and updates it from a page listing its sessions and what the release breaks.
 
 ### Fixed
 
@@ -17,7 +26,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Chat keeps its messages, opened cards and typed text through a reconnect until the whole chat reloads, with Send paused on "Reconnecting…".
 - The phone's Hosts screen says Offline, as Home does, for a host that refused this phone's key.
 - Typing into a terminal whose host is reconnecting says the input was not sent, on the desktop and the phone, instead of looking sent.
-- Chat reads the prompt box of a named session on a narrow terminal, such as the phone's, instead of saying "Can't read the prompt box right now."
+- Chat reads the prompt box of a named session on a narrow terminal, such as the phone's, instead of saying it can't.
 - A message sent with attached images no longer leaves a grey copy stuck under it when Claude Code joins the text to the images.
 
 ## v0.21.1-alpha
