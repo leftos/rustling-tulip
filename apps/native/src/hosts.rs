@@ -1,7 +1,7 @@
 //! The window's connections, one per host, and the routing that picks which
 //! host a message goes to.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::rc::Rc;
 
@@ -112,24 +112,50 @@ impl HostConn {
 /// window holds to that host now. While the window holds none (the host
 /// switched off, forgotten or dropped as a duplicate) what is sent is
 /// dropped, and no terminal keeps a dropped connection's network thread
-/// alive.
+/// alive. It also says whether the host's connection is open, so a
+/// terminal can tell typed input that would be lost from input that goes.
 #[derive(Clone)]
-pub struct HostSender(Rc<RefCell<Option<UnboundedSender<NetCommand>>>>);
+pub struct HostSender {
+    tx: Rc<RefCell<Option<UnboundedSender<NetCommand>>>>,
+    /// Whether the host's connection is open; shared by every clone and
+    /// set only on the UI thread, from the connection's reported state.
+    accepting: Rc<Cell<bool>>,
+}
 
 impl HostSender {
-    fn new(tx: Option<UnboundedSender<NetCommand>>) -> Self {
-        Self(Rc::new(RefCell::new(tx)))
+    fn new(tx: Option<UnboundedSender<NetCommand>>, accepting: bool) -> Self {
+        Self {
+            tx: Rc::new(RefCell::new(tx)),
+            accepting: Rc::new(Cell::new(accepting)),
+        }
+    }
+
+    /// A sender forwarding to `tx`, accepting typed input when `accepting`.
+    #[cfg(test)]
+    pub(crate) fn for_test(tx: UnboundedSender<NetCommand>, accepting: bool) -> Self {
+        Self::new(Some(tx), accepting)
     }
 
     /// Forwards to `tx` from now on; to nothing for `None`.
     fn point_at(&self, tx: Option<UnboundedSender<NetCommand>>) {
-        *self.0.borrow_mut() = tx;
+        *self.tx.borrow_mut() = tx;
+    }
+
+    /// Whether the host's connection is open, so what the user types
+    /// reaches it.
+    pub(crate) fn accepting(&self) -> bool {
+        self.accepting.get()
+    }
+
+    /// The host's connection opened (`true`) or is no longer open.
+    pub(crate) fn set_accepting(&self, accepting: bool) {
+        self.accepting.set(accepting);
     }
 
     /// Hands `command` to the host's current connection; with none it is
     /// logged and dropped.
     pub(crate) fn send(&self, command: NetCommand) {
-        let Some(tx) = self.0.borrow().clone() else {
+        let Some(tx) = self.tx.borrow().clone() else {
             tracing::debug!(
                 "the terminal's host has no connection; dropped {}",
                 command_name(&command)
@@ -175,9 +201,21 @@ impl Hosts {
         if let Some(sender) = self.senders.get(key) {
             return sender.clone();
         }
-        let sender = HostSender::new(self.get(key).map(|conn| conn.tx.clone()));
+        let held = self.get(key);
+        let sender = HostSender::new(
+            held.map(|conn| conn.tx.clone()),
+            held.is_some_and(|conn| conn.conn.is_open()),
+        );
         self.senders.insert(key.clone(), sender.clone());
         sender
+    }
+
+    /// `key`'s connection reported a new state: its terminals accept typed
+    /// input while it is `open`.
+    pub(crate) fn set_accepting(&self, key: &HostKey, open: bool) {
+        if let Some(sender) = self.senders.get(key) {
+            sender.set_accepting(open);
+        }
     }
 
     /// Whether `generation` is that of the connection the window holds to
@@ -245,6 +283,7 @@ impl Hosts {
         conn.generation = generation;
         if let Some(sender) = self.senders.get(&HostKey::Remote(name.clone())) {
             sender.point_at(Some(conn.tx.clone()));
+            sender.set_accepting(conn.conn.is_open());
         }
         self.remote.push((name, conn));
         Some(generation)
@@ -260,6 +299,7 @@ impl Hosts {
         let index = self.remote.iter().position(|(held, _)| held == name)?;
         if let Some(sender) = self.senders.get(key) {
             sender.point_at(None);
+            sender.set_accepting(false);
         }
         Some(self.remote.remove(index).1)
     }
@@ -865,6 +905,7 @@ impl RootView {
 
     /// `host`'s network thread reported its connection's state.
     pub(crate) fn set_conn(&mut self, host: &HostKey, conn: Connection) {
+        self.hosts.set_accepting(host, conn.is_open());
         if let Some(entry) = self.hosts.get_mut(host) {
             entry.conn = conn;
         }

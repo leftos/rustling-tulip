@@ -3267,3 +3267,119 @@ fn a_hidden_pane_answers_its_program_before_it_is_first_shown(cx: &mut TestAppCo
         "the first layout's replay sends nothing to the child"
     );
 }
+
+/// [`REMOTE`]'s connection drops, as its network thread reports it.
+fn drop_remote(h: &mut Harness<'_>) {
+    let target: Target = saved_remote();
+    let mut conn = Connection::for_target(target.clone());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    let _ = conn.on_closed("dropped".to_owned());
+    h.host(&target).event(NetEvent::State(conn));
+}
+
+/// The details of the "Input not sent" toasts shown.
+fn input_not_sent_toasts(h: &mut Harness<'_>) -> Vec<Option<String>> {
+    h.root(|root, _| {
+        root.toasts()
+            .iter()
+            .filter(|toast| toast.title == "Input not sent")
+            .map(|toast| toast.detail.clone())
+            .collect()
+    })
+}
+
+/// What pane `pane` shows.
+fn pane_text(h: &mut Harness<'_>, pane: &str) -> String {
+    h.root(|root, cx| root.pane_visible_text(pane, cx))
+        .expect("the pane shows a session")
+}
+
+/// Typing into a terminal whose host is reconnecting sends nothing and
+/// leaves the pane scrolled where it was; one toast says why. Once the host
+/// is back, a key sends and no new toast comes.
+#[gpui::test]
+fn typing_while_the_host_is_reconnecting_toasts_input_not_sent(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &two_tab_fixture(), &["b1", "b2"]);
+    h.answer_scrollback("a1", b"");
+    let mut history = String::new();
+    for line in 0..80 {
+        write!(history, "line {line}\r\n").expect("a string write");
+    }
+    h.host(&saved_remote()).pty("b1", history.as_bytes());
+    let at = h.cell_center("p2", 0, 0);
+    h.click(at, Modifiers::none());
+    h.cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(400.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    h.cx.run_until_parked();
+    let scrolled = pane_text(&mut h, "p2");
+    assert!(
+        !scrolled.contains("line 79"),
+        "the pane is scrolled back: {scrolled:?}"
+    );
+    h.host(&saved_remote()).sent();
+
+    drop_remote(&mut h);
+    h.keys("x");
+    assert!(
+        h.host(&saved_remote()).sent_input("b1").is_empty(),
+        "nothing typed reaches the host"
+    );
+    assert_eq!(
+        input_not_sent_toasts(&mut h),
+        [Some("box is reconnecting.".to_owned())]
+    );
+    assert_eq!(
+        pane_text(&mut h, "p2"),
+        scrolled,
+        "the pane stays scrolled back"
+    );
+    h.keys("y");
+    assert_eq!(
+        input_not_sent_toasts(&mut h).len(),
+        1,
+        "a second key updates the one toast"
+    );
+
+    h.host(&saved_remote()).connect();
+    remote_lists(&mut h, &["b1", "b2"]);
+    h.host(&saved_remote()).answer_scrollback("b1", b"");
+    h.host(&saved_remote()).sent();
+    h.keys("z");
+    assert_eq!(h.host(&saved_remote()).sent_input("b1"), b"z");
+    assert_eq!(
+        input_not_sent_toasts(&mut h).len(),
+        1,
+        "a key sent after the reconnect raises no new toast"
+    );
+}
+
+/// A mouse report the terminal sends while its host is reconnecting goes
+/// out as before and raises no toast: only typed input is the user's own.
+#[gpui::test]
+fn a_mouse_report_while_the_host_is_reconnecting_raises_no_toast(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &two_tab_fixture(), &["b1", "b2"]);
+    h.answer_scrollback("a1", b"");
+    h.host(&saved_remote()).pty("b1", b"\x1b[?1000h\x1b[?1006h");
+    let at = h.cell_center("p2", 2, 3);
+    h.click(at, Modifiers::none());
+    h.host(&saved_remote()).sent();
+
+    drop_remote(&mut h);
+    h.click(at, Modifiers::none());
+    assert!(
+        !h.host(&saved_remote()).sent_input("b1").is_empty(),
+        "the report goes to the connection as before"
+    );
+    assert!(
+        input_not_sent_toasts(&mut h).is_empty(),
+        "a mouse report raises no toast"
+    );
+}

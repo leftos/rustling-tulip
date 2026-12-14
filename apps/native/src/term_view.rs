@@ -717,6 +717,9 @@ pub enum PaneEvent {
     ShowLinearCard { identifier: String, web_url: String },
     /// The pane hid its Linear card.
     HideLinearCard,
+    /// The user typed or pasted while the pane's host was not connected:
+    /// nothing was sent, and the root says so.
+    InputNotSent,
 }
 
 impl EventEmitter<PaneEvent> for TerminalPane {}
@@ -1098,7 +1101,7 @@ impl TerminalPane {
     ) {
         if let Some(bytes) = self.rerun_bytes(command) {
             self.note_input();
-            self.send_input(&bytes);
+            self.send_input(&bytes, cx);
         }
         self.focus(window, cx);
         cx.notify();
@@ -1715,8 +1718,16 @@ impl TerminalPane {
     }
 
     /// Sends what the user typed or pasted, and scrolls to the live screen.
-    /// Returns the session it went to, or `None` when it sent nothing.
-    fn send_input(&mut self, bytes: &[u8]) -> Option<String> {
+    /// While the pane's host is not connected nothing is sent and nothing
+    /// scrolls: the root is told, so it can say why. Returns the session it
+    /// went to, or `None` when it sent nothing.
+    fn send_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Option<String> {
+        if !self.tx.accepting() {
+            if self.attachment.session_id.is_some() && self.accepts_input() {
+                cx.emit(PaneEvent::InputNotSent);
+            }
+            return None;
+        }
         let sent_to = self.send_to_child(bytes, false);
         if sent_to.is_some() {
             self.term.scroll_to_bottom();
@@ -1884,11 +1895,11 @@ impl TerminalPane {
             return false;
         };
         self.last_key_char = None;
-        if self.end_dead_key(ks) {
+        if self.end_dead_key(ks, cx) {
             match action {
                 KeyAction::Send(bytes) => {
                     self.term.clear_selection();
-                    self.send_input(&bytes);
+                    self.send_input(&bytes, cx);
                 }
                 KeyAction::Copy { clear_selection } => self.copy_selection(clear_selection, cx),
                 KeyAction::Paste => self.paste(cx),
@@ -1901,7 +1912,7 @@ impl TerminalPane {
     /// Ends a pending dead key when the terminal handles `ks` itself: the
     /// accent is cancelled by Backspace, dropped for Escape and sent ahead
     /// of any other key. Returns whether `ks` still does its own action.
-    fn end_dead_key(&mut self, ks: &Keystroke) -> bool {
+    fn end_dead_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(accent) = self.take_dead_key() else {
             return true;
         };
@@ -1909,11 +1920,11 @@ impl TerminalPane {
             DeadKeyFate::Cancel => false,
             DeadKeyFate::Drop => true,
             DeadKeyFate::SendFirst => {
-                self.send_input(accent.as_bytes());
+                self.send_input(accent.as_bytes(), cx);
                 true
             }
             DeadKeyFate::SendInstead => {
-                self.send_input(accent.as_bytes());
+                self.send_input(accent.as_bytes(), cx);
                 false
             }
         }
@@ -1972,7 +1983,7 @@ impl TerminalPane {
             .session
             .map_or(ImagePaste::CtrlV, |session| session.image_paste);
         let bytes = term_input::paste_input(None, self.term.bracketed_paste(), image_paste);
-        self.send_input(&bytes);
+        self.send_input(&bytes, cx);
     }
 
     /// Types `bytes` into the session as typed input, as a key's bytes go:
@@ -1985,9 +1996,9 @@ impl TerminalPane {
         self.note_input();
         self.term.clear_selection();
         if let Some(accent) = self.take_dead_key() {
-            self.send_input(accent.as_bytes());
+            self.send_input(accent.as_bytes(), cx);
         }
-        self.send_input(bytes);
+        self.send_input(bytes, cx);
         cx.notify();
     }
 
@@ -2002,7 +2013,7 @@ impl TerminalPane {
         let bracketed = self.term.bracketed_paste();
         let bytes = term_input::paste_bytes(text, bracketed);
         // A paste no session took is not logged: nothing saw it.
-        if let Some(session_id) = self.send_input(&bytes) {
+        if let Some(session_id) = self.send_input(&bytes, cx) {
             tracing::info!(
                 "{}",
                 paste_log_line(
@@ -3239,7 +3250,7 @@ impl TerminalPane {
         }
         self.note_input();
         self.term.clear_selection();
-        self.send_input(&[BACKSPACE]);
+        self.send_input(&[BACKSPACE], cx);
     }
 }
 
@@ -3340,7 +3351,7 @@ impl EntityInputHandler for TerminalPane {
         let bytes: &[u8] = if text == "\n" { b"\r" } else { text.as_bytes() };
         self.note_input();
         self.term.clear_selection();
-        self.send_input(bytes);
+        self.send_input(bytes, cx);
         cx.notify();
     }
 
@@ -4044,6 +4055,89 @@ mod tests {
             let verdict = load.on_reply(None, false, false, || Ok::<_, Infallible>(Vec::new()));
             matches!(verdict, Ok(ReplyVerdict::Accepted(_)))
         })
+    }
+
+    /// A session the pane can attach to: idle, so it takes input.
+    #[expect(
+        clippy::expect_used,
+        reason = "a fixture that does not parse fails the spec"
+    )]
+    fn idle_session(id: &str) -> protocol::SessionSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "label": id,
+            "kind": "single",
+            "members": [],
+            "status": "idle",
+            "mode": "interactive",
+            "started_at": "2026-01-01T00:00:00Z",
+            "exit_code": null,
+            "metrics": { "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "last_activity_at": null },
+            "recent_actions": [],
+            "agent": "claude",
+        }))
+        .expect("session fixture")
+    }
+
+    #[gpui::test]
+    fn send_input_returns_none_and_keeps_scroll_while_the_host_is_not_accepting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let sender = crate::hosts::HostSender::for_test(tx, false);
+        let clock: crate::Clock = std::sync::Arc::new(Instant::now);
+        let pane = cx.new(|cx| {
+            super::TerminalPane::new(
+                "p1".to_owned(),
+                sender.clone(),
+                true,
+                clock,
+                crate::fonts::FontSettings::default(),
+                cx,
+            )
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&pane, move |_, event: &super::PaneEvent, _| {
+                seen.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+
+        let (sent, scrolled, offset) = pane.update(cx, |pane, cx| {
+            pane.attach(&idle_session("s1"), &[], cx);
+            for line in 0..80 {
+                pane.term.feed(format!("line {line}\r\n").as_bytes());
+            }
+            pane.term.scroll(5);
+            let scrolled = pane.term.display_offset();
+            let sent = pane.send_input(b"x", cx);
+            (sent, scrolled, pane.term.display_offset())
+        });
+        cx.run_until_parked();
+        assert!(scrolled > 0, "the pane is scrolled back");
+        assert_eq!(sent, None, "nothing is sent");
+        assert_eq!(offset, scrolled, "the pane stays scrolled back");
+        assert_eq!(*events.borrow(), [super::PaneEvent::InputNotSent]);
+        let typed = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|command| {
+                matches!(command, crate::net::NetCommand::Send(msg)
+                    if matches!(**msg, protocol::ClientMessage::SendInput { .. }))
+            })
+            .count();
+        assert_eq!(typed, 0, "no input reaches the channel");
+
+        sender.set_accepting(true);
+        let sent = pane.update(cx, |pane, cx| {
+            (pane.send_input(b"x", cx), pane.term.display_offset())
+        });
+        assert_eq!(
+            sent,
+            (Some("s1".to_owned()), 0),
+            "an open host takes it, and the pane goes to the live screen"
+        );
     }
 
     #[test]

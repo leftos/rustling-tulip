@@ -158,6 +158,13 @@ pub(crate) struct PaneSlot {
     _events: Subscription,
 }
 
+/// The start of the key of a host's "Input not sent" toast, which its host
+/// key completes, so a host has at most one.
+pub(crate) const INPUT_NOT_SENT_KEY_PREFIX: &str = "input-not-sent-";
+
+/// The title of the toast typed input not sent raises.
+const INPUT_NOT_SENT_TITLE: &str = "Input not sent";
+
 impl PaneSlot {
     pub(crate) fn view(&self) -> &Entity<TerminalPane> {
         &self.view
@@ -1322,7 +1329,40 @@ impl RootView {
             PaneEvent::AskLinearIssue { .. }
             | PaneEvent::ShowLinearCard { .. }
             | PaneEvent::HideLinearCard => self.on_card_event(slot_id, host, event, cx),
+            PaneEvent::InputNotSent => self.toast_input_not_sent(host.as_ref(), cx),
         }
+    }
+
+    /// The user typed into a terminal of `host` while it was not connected:
+    /// one toast per host says the input was not sent and why, and the next
+    /// such key updates it in place.
+    fn toast_input_not_sent(&mut self, host: Option<&HostKey>, cx: &mut Context<Self>) {
+        use crate::connection::{Connection, State};
+        let Some(host) = host else {
+            return;
+        };
+        let reconnecting = matches!(
+            self.conn_of(host).map(Connection::state),
+            Some(State::Closed { .. } | State::Init | State::Connecting)
+        );
+        let name = self.host_name(host);
+        let detail = if reconnecting {
+            format!("{name} is reconnecting.")
+        } else {
+            format!("{name} is offline.")
+        };
+        let wire_key = host.wire().unwrap_or(crate::sidebar::LOCAL_HOST_KEY);
+        self.push_toast_spec(
+            crate::notices::ToastSpec {
+                kind: crate::notices::ToastKind::Warning,
+                title: INPUT_NOT_SENT_TITLE.to_owned(),
+                detail: Some(detail),
+                key: Some(format!("{INPUT_NOT_SENT_KEY_PREFIX}{wire_key}")),
+                sticky: false,
+                actions: Vec::new(),
+            },
+            cx,
+        );
     }
 
     /// Attaches panes whose session their host's session list did not name

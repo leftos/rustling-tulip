@@ -14,6 +14,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A terminal keeps showing its last screen, and keeps its size, through a reconnect until its history reloads, instead of going blank.
 - Chat keeps its messages, opened cards and typed text through a reconnect until the whole chat reloads, with Send paused on "Reconnecting…".
 - The phone's Hosts screen says Offline, as Home does, for a host that refused this phone's key.
+- Typing into a terminal whose host is reconnecting says the input was not sent, instead of looking sent and jumping to the live screen.
 - Chat reads the prompt box of a named session on a narrow terminal, such as the phone's, instead of saying "Can't read the prompt box right now."
 - A message sent with attached images no longer leaves a grey copy stuck under it when Claude Code joins the text to the images.
 
