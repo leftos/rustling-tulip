@@ -554,6 +554,14 @@ fn a_daemon_switch_closes_the_dialog(cx: &mut TestAppContext) {
     assert!(!h.root(|root, _| root.settings_open()), "Settings closed");
     assert_eq!(drawn(&mut h), NORD);
 
+    // The switched daemon answers: This PC's connection opens, so what is
+    // typed reaches it.
+    let mut open = Connection::for_target(Target::tailnet(HOST, None));
+    open.on_connecting();
+    open.on_socket_open(8787);
+    open.on_welcome(support::PROTOCOL, support::daemon_features(), None);
+    h.set_connection(open);
+    h.send_welcome(support::PROTOCOL);
     h.load(&fixture());
     h.answer_scrollback("s1", b"");
     h.sent();
