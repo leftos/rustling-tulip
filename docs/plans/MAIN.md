@@ -58,8 +58,8 @@
 - [ ] RT-2289 Make the update mutex exclude updaters in other Windows sessions
 - [ ] RT-2292 Accept an older daemon in apply-update's handshake wait, and word its give-up line by what follows
 - [ ] RT-2299 Record a host update's result when its installer aborts before apply-update
-- [ ] RT-2380 Say only what phones do after Update connected clients
-- [ ] RT-2386 Count an SSH-attached desktop client as remote when a phone asks a host to update
+- [ ] RT-2380 Say only what phones do after Update connected clients · release vNext
+- [ ] RT-2386 Count an SSH-attached desktop client as remote when a phone asks a host to update · release vNext
 
 ## Session lifecycle and daemon CLI
 
@@ -156,7 +156,7 @@
 - [ ] RT-2251 Re-read docs/tracer-abi.md against the tracer client changes
 - [ ] RT-2255 Split testflight.ps1 Read-SigningSet under the complexity limit
 - [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end
-- [ ] RT-2379 Map the Costs tab files in the test map
+- [ ] RT-2379 Map the Costs tab files in the test map · release vNext
 
 ## Elevated daemon and security
 
@@ -309,7 +309,7 @@
 - [ ] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
 - [ ] RT-2019 Keep colon prompts and relative listings from joining a full-width path row
-- [ ] RT-2382 Word the Input not sent toast by whether the host will redial
+- [ ] RT-2382 Word the Input not sent toast by whether the host will redial · release vNext
 
 ## Spawn, launch and shells
 
@@ -334,7 +334,7 @@
 - [ ] RT-1455 Keep the spawn dialog's entries when a spawn is refused for a reserved argument
 - [ ] RT-1461 Keep a refused launch out of a container's last launch
 - [ ] RT-1482 Check that a direct-launch first prompt named like a Claude subcommand starts a session
-- [ ] RT-2381 Name the host's own secret store in the spawn form's secret note
+- [ ] RT-2381 Name the host's own secret store in the spawn form's secret note · release vNext
 
 ## Remote hosts and connections
 
@@ -498,17 +498,17 @@
 - [ ] RT-2039 Use iOS's own edit menu and magnifier in the phone composer through the GPUI fork
 - [ ] RT-2119 Phone: give the session header's Linear chip a finger-sized tap target
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
-- [ ] RT-2387 Polish found by the v0.22.0-alpha smoke run
-  - [ ] RT-2388 Draw the phone composer's Paste label once
-  - [ ] RT-2389 Keep the New session model chips from shifting when one is selected
-  - [ ] RT-2390 Keep the terminal key bar's → key whole beside Hide
-  - [ ] RT-2391 Clear a host update's Asking notice once the host is back
-  - [ ] RT-2392 Show Reconnecting in the phone session header while its host reconnects
-  - [ ] RT-2393 Tell apart two phone Home host headers whose names share a first label
-  - [ ] RT-2394 Hide the + Repo tooltip under the Add a repo dialog's backdrop
-  - [ ] RT-2395 Clear the Add a host name error once the name is edited
-  - [ ] RT-2396 Keep the Add a host form's Add button above the keyboard
-  - [ ] RT-2397 Keep a failed host update's notice up long enough to read
+- [ ] RT-2387 Polish found by the v0.22.0-alpha smoke run · release vNext
+  - [ ] RT-2388 Draw the phone composer's Paste label once · release vNext
+  - [ ] RT-2389 Keep the New session model chips from shifting when one is selected · release vNext
+  - [ ] RT-2390 Keep the terminal key bar's → key whole beside Hide · release vNext
+  - [ ] RT-2391 Clear a host update's Asking notice once the host is back · release vNext
+  - [ ] RT-2392 Show Reconnecting in the phone session header while its host reconnects · release vNext
+  - [ ] RT-2393 Tell apart two phone Home host headers whose names share a first label · release vNext
+  - [ ] RT-2394 Hide the + Repo tooltip under the Add a repo dialog's backdrop · release vNext
+  - [ ] RT-2395 Clear the Add a host name error once the name is edited · release vNext
+  - [ ] RT-2396 Keep the Add a host form's Add button above the keyboard · release vNext
+  - [ ] RT-2397 Keep a failed host update's notice up long enough to read · release vNext
 
 ## Dashboard, Gates and Linear
 
