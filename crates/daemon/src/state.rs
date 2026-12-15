@@ -119,6 +119,14 @@ pub struct PersistedState {
     /// pass through [`AppState::subagent_listing`].
     #[serde(default)]
     pub subagent_listing: SubagentListing,
+    /// Host setting: the Linear team key each repo's issues are read from,
+    /// keyed by the repo's id. A repo absent here has its team inferred from
+    /// its git history, or no team; removing a repo drops its entry. Read
+    /// through [`AppState::linear_teams`] and written through
+    /// [`AppState::set_linear_team`]. Old state.json files without the field
+    /// read as an empty map.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub linear_teams: BTreeMap<String, String>,
 }
 
 /// One agent's stored launch command, both fields as the user typed them.
@@ -357,6 +365,35 @@ impl AppState {
     pub fn set_linear_enabled(&self, enabled: bool) -> anyhow::Result<()> {
         self.try_mutate(|s| {
             s.linear_enabled = Some(enabled);
+            Ok(())
+        })
+    }
+
+    /// The Linear team key saved for each repo, keyed by the repo's id.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "this host serves no Plan board, the one reader of a repo's saved team"
+        )
+    )]
+    pub fn linear_teams(&self) -> BTreeMap<String, String> {
+        self.with_persisted(|s| s.linear_teams.clone())
+    }
+
+    /// Save the Linear team key for `repo_id`, or forget it when `team_key`
+    /// is `None`; a write that fails leaves the saved map as it was, in
+    /// memory too.
+    pub fn set_linear_team(&self, repo_id: &str, team_key: Option<String>) -> anyhow::Result<()> {
+        self.try_mutate(|s| {
+            match team_key {
+                Some(key) => {
+                    s.linear_teams.insert(repo_id.to_owned(), key);
+                }
+                None => {
+                    s.linear_teams.remove(repo_id);
+                }
+            }
             Ok(())
         })
     }
@@ -1608,6 +1645,80 @@ mod tests {
         assert!(
             state.linear_enabled(),
             "the oldest release's state.json reads Linear on"
+        );
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
+    fn a_state_json_without_linear_teams_reads_none() {
+        let dirs = scratch_dirs("linear-teams-absent");
+        std::fs::write(&dirs.state_file, r#"{"repos": [], "workspaces": []}"#)
+            .expect("write the state.json");
+        let state = AppState::load_or_default(&dirs).expect("the state.json loads");
+        assert!(
+            state.linear_teams().is_empty(),
+            "a state.json without the teams reads none"
+        );
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
+    fn the_v0_5_1_state_json_reads_no_linear_teams() {
+        let dirs = scratch_dirs("linear-teams-v0-5-1");
+        std::fs::write(&dirs.state_file, V0_5_1_STATE_JSON).expect("write the v0.5.1 state.json");
+        let state = AppState::load_or_default(&dirs).expect("the v0.5.1 state.json loads");
+        assert!(
+            state.linear_teams().is_empty(),
+            "the oldest release's state.json reads no Linear teams"
+        );
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
+    fn a_saved_linear_team_survives_a_reload() {
+        let dirs = scratch_dirs("linear-team-saved");
+        let state = AppState::load_or_default(&dirs).expect("load state");
+        state
+            .set_linear_team("repo-a", Some("RT".to_owned()))
+            .expect("save the team");
+        let reloaded = AppState::load_or_default(&dirs).expect("reload state");
+        assert_eq!(
+            reloaded.linear_teams().get("repo-a").map(String::as_str),
+            Some("RT"),
+            "the saved team survives a reload"
+        );
+        reloaded
+            .set_linear_team("repo-a", None)
+            .expect("forget the team");
+        assert!(
+            reloaded.linear_teams().is_empty(),
+            "forgetting removes the entry"
+        );
+        let text = std::fs::read_to_string(&dirs.state_file).expect("read state.json");
+        assert!(
+            !text.contains("linear_teams"),
+            "an empty map is not written: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
+    fn a_linear_team_that_cannot_be_saved_leaves_the_old_one() {
+        let dirs = scratch_dirs("linear-team-unsaved");
+        let state = AppState::load_or_default(&dirs).expect("load state");
+        state
+            .set_linear_team("repo-a", Some("RT".to_owned()))
+            .expect("save the team");
+        let _ = std::fs::remove_file(&dirs.state_file);
+        std::fs::create_dir_all(dirs.state_file.join("blocker"))
+            .expect("a folder where state.json goes");
+        state
+            .set_linear_team("repo-a", Some("CITY".to_owned()))
+            .expect_err("state.json cannot be written");
+        assert_eq!(
+            state.linear_teams().get("repo-a").map(String::as_str),
+            Some("RT"),
+            "the old team is still saved in memory"
         );
         let _ = std::fs::remove_dir_all(&dirs.config);
     }

@@ -1332,7 +1332,7 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
         m @ (ClientMessage::WatchPlan { .. }
         | ClientMessage::GetPlanBacklog { .. }
         | ClientMessage::GetPlanIssue { .. }
-        | ClientMessage::SetRepoLinearTeam { .. }) => plan::handle(&m, ctx),
+        | ClientMessage::SetRepoLinearTeam { .. }) => plan::handle(hub, &m, ctx),
         m @ (ClientMessage::SetSummarizerSettings { .. }
         | ClientMessage::SetSummarizerKey { .. }
         | ClientMessage::TestSummary { .. }) => summarizer::handle(hub, m, ctx).await?,

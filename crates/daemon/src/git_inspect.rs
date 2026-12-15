@@ -114,6 +114,27 @@ pub async fn list_commits(
     Ok(stdout.lines().filter_map(parse_commit_line).collect())
 }
 
+/// The last `limit` commit messages from `HEAD`, newest first, each a whole
+/// message (subject and body) kept as one entry.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "this host serves no Plan board, the one reader of a repo's team"
+    )
+)]
+pub(crate) async fn commit_messages(repo: &Path, limit: u32) -> anyhow::Result<Vec<String>> {
+    let limit_arg = format!("-n{limit}");
+    let format_arg = "--format=%B%x00".to_owned();
+    let stdout = run_git_read(repo, &["log", &limit_arg, &format_arg]).await?;
+    Ok(stdout
+        .split('\0')
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(String::from)
+        .collect())
+}
+
 fn parse_commit_line(line: &str) -> Option<GitCommit> {
     let mut parts = line.splitn(6, '\u{1f}');
     let sha = parts.next()?.to_string();
@@ -1042,6 +1063,35 @@ mod tests {
     use super::*;
     use crate::file_fetch::test_support::TestDir;
     use chrono::TimeZone as _;
+
+    #[tokio::test]
+    async fn commit_messages_keeps_a_multi_line_message_whole() {
+        let dir = init_repo("commit-messages-multiline").await;
+        let repo = dir.path();
+        std::fs::write(repo.join("a.txt"), "one").expect("write file");
+        git(repo, &["add", "--", "a.txt"]).await;
+        git(repo, &["commit", "-m", "subject line", "-m", "body line"]).await;
+
+        let messages = commit_messages(repo, 10).await.expect("read messages");
+
+        assert_eq!(messages, vec!["subject line\n\nbody line".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn commit_messages_respects_the_limit() {
+        let dir = init_repo("commit-messages-limit").await;
+        let repo = dir.path();
+        for (index, message) in ["first", "second", "third"].iter().enumerate() {
+            let name = format!("f{index}.txt");
+            std::fs::write(repo.join(&name), *message).expect("write file");
+            git(repo, &["add", "--", &name]).await;
+            git(repo, &["commit", "-m", message]).await;
+        }
+
+        let messages = commit_messages(repo, 2).await.expect("read messages");
+
+        assert_eq!(messages, vec!["third".to_owned(), "second".to_owned()]);
+    }
 
     #[test]
     fn parse_splits_staged_and_worktree_buckets() {

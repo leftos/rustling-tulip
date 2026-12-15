@@ -337,6 +337,7 @@ pub fn remove_repo(state: &AppState, repo_id: &str) -> anyhow::Result<()> {
             ws.member_repo_ids.retain(|id| id != repo_id);
         }
         remove_from_container_order(s, &ContainerRef::Repo(repo_id.to_string()));
+        s.linear_teams.remove(repo_id);
     })
 }
 
@@ -542,6 +543,49 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    fn seed_repo(state: &AppState, id: &str) {
+        let repo = RepoEntry {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            path: format!("X:\\dev\\{id}"),
+            default_branch: None,
+            default_use_worktree: false,
+            is_git: true,
+            appearance: AppearanceOverrides::default(),
+            last_agent: None,
+            last_spawn_config: None,
+        };
+        state.mutate(|s| s.repos.push(repo)).expect("seed the repo");
+    }
+
+    #[test]
+    fn removing_a_repo_forgets_its_linear_team() {
+        let dirs = scratch_dirs("remove-repo-team");
+        let state = AppState::load_or_default(&dirs).expect("load state");
+        seed_repo(&state, "repo-a");
+        seed_repo(&state, "repo-b");
+        state
+            .set_linear_team("repo-a", Some("RT".to_owned()))
+            .expect("save repo-a's team");
+        state
+            .set_linear_team("repo-b", Some("CITY".to_owned()))
+            .expect("save repo-b's team");
+
+        remove_repo(&state, "repo-a").expect("remove the repo");
+
+        let teams = state.linear_teams();
+        assert!(
+            !teams.contains_key("repo-a"),
+            "the removed repo's team is forgotten"
+        );
+        assert_eq!(
+            teams.get("repo-b").map(String::as_str),
+            Some("CITY"),
+            "the other repo's team stays"
+        );
+        let _ = std::fs::remove_dir_all(&dirs.config);
     }
 
     #[test]

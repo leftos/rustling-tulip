@@ -71,7 +71,7 @@ fn issue_from_prompt(prompt: &str, team_keys: &[String]) -> Option<String> {
 
 /// The issue key `branch` names, if any: its last segment first, then the rest
 /// from the first on.
-fn issue_from_branch(branch: &str) -> Option<String> {
+pub(crate) fn issue_from_branch(branch: &str) -> Option<String> {
     let segments: Vec<&str> = branch.split('/').collect();
     let (last, rest) = segments.split_last()?;
     std::iter::once(last)

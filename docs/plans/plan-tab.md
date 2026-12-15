@@ -27,7 +27,7 @@ The Linear board inside rustling-tulip (RT-56): every issue of the host's repos 
 ## Parts
 
 - [x] **PT.1 Wire types.** The feature string, and the watch, backlog, detail and team messages with their types, in `crates/protocol/src/plan.rs`. The daemon refuses them until PT.4 serves them; docs/wire-protocol.md gets their rules there. PT.5 adds the tab kind and its open messages.
-- [ ] **PT.2 A repo's Linear team.** The saved key, the inference and the message that saves it.
+- [x] **PT.2 A repo's Linear team.** The saved key (`linear_teams` in `state.json`, set or forgotten by `SetRepoLinearTeam`, which sends no reply on success), and the inference (`crates/daemon/src/plan_teams.rs`, `PlanTeams::resolve`). A tie between teams is no team, and an inference is cached ten minutes per repo. Nothing calls `resolve` until PT.4.
 - [ ] **PT.3 Board read.** The paged query, mapping, order, blocked reasons, Done and Backlog, rate limits.
 - [ ] **PT.4 Board service.** The hub, the watch, the session join, the issue detail read.
 - [ ] **PT.5 Tab plumbing.** The daemon's tab kind and every client site a new kind touches.
