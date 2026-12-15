@@ -13,6 +13,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - "Input not sent" says whether the host is reconnecting, stopped, not paired or offline.
 - A host update's "Asking…" notice ends once the host is back, and a failed update stays on screen until you close it.
 - Update connected clients says phones update on their own instead of saying they reload.
+- The phone's session header shows when its host is reconnecting or offline, and Home tells apart hosts with similar names.
+- The phone's key bar no longer cuts a key in half, Paste shows one label, and New session choices keep their place when picked.
 
 ## v0.22.0-alpha
 

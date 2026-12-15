@@ -392,7 +392,7 @@ fn pin_check(handle: ScrollHandle, headers: Vec<usize>, drawn: Option<usize>) ->
 
 /// `host`'s header state as the phone says it: [`phone_host_state`] over
 /// the sidebar's.
-fn header_state(root: &RootView, host: &HostKey) -> HostHeaderState {
+pub(super) fn header_state(root: &RootView, host: &HostKey) -> HostHeaderState {
     let conn = root.conn_of(host);
     phone_host_state(
         conn.map(Connection::state),

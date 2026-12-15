@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, Edges, Entity, HitboxBehavior,
-    Pixels, ScrollEvent, Stateful, Window, canvas, div, prelude::*, px,
+    Pixels, ScrollEvent, ScrollHandle, Stateful, Window, canvas, div, prelude::*, px,
 };
 
 use super::home_view::{SIDE_PADDING, TOUCH_TARGET};
@@ -18,7 +18,7 @@ use super::key_bar::KeyBar;
 use super::key_grid::{self, GridKey, KeyAction};
 use super::pasteboard::PasteSpot;
 use super::session::Page;
-use super::session_view::{KeySurface, QuickTarget, record_paste_bounds, status_line};
+use super::session_view::{KeySurface, QuickTarget, paste_label, record_paste_bounds, status_line};
 use super::settings_view::BACK_LABEL;
 use super::terminal_fit::{self, Pan};
 use super::{PhoneLayout, PhoneRoot};
@@ -56,6 +56,56 @@ fn set_off(key: Stateful<Div>, line: u32) -> Div {
         .border_l_1()
         .border_color(gpui::rgb(line))
         .child(key.flex_none().min_w(px(TOUCH_TARGET)))
+}
+
+/// The width the Terminal bar's scroll row takes at rest: `None` while
+/// every key fits in `slot` or no key does, else the largest key right edge
+/// in `rights` at most `slot`.
+fn whole_keys_width(slot: f32, rights: &[f32]) -> Option<f32> {
+    let last = *rights.last()?;
+    if last <= slot {
+        return None;
+    }
+    rights
+        .iter()
+        .copied()
+        .filter(|&right| right <= slot)
+        .reduce(f32::max)
+}
+
+/// Whether the Terminal bar's row rests at its start. A fling past the start
+/// leaves a positive offset until the row is next laid out, which rests there
+/// too.
+fn bar_at_rest(scroll: &ScrollHandle) -> bool {
+    scroll.offset().x >= px(0.0)
+}
+
+/// A check filling the slot of the Terminal bar's scroll row, so its bounds
+/// are the slot's: once layout has placed the keys, it works out the width
+/// that ends the row on a key boundary while it rests at its start and, when
+/// that is not the stored `bar_width`, stores it and asks for another frame.
+fn whole_keys_check(heights: Rc<TerminalHeights>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            if !bar_at_rest(&heights.bar_scroll) {
+                return;
+            }
+            let rights: Vec<f32> = (0..)
+                .map_while(|ix| heights.bar_scroll.bounds_for_item(ix))
+                .map(|item| f32::from(item.right() - bounds.left()))
+                .collect();
+            let computed = whole_keys_width(f32::from(bounds.size.width), &rights).map(px);
+            if heights.bar_width.get() != computed {
+                heights.bar_width.set(computed);
+                window.defer(cx, |window, _| window.refresh());
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Where a row of bar keys draws, which decides what its keys do.
@@ -179,6 +229,12 @@ pub(super) struct TerminalHeights {
     /// The safe area's top, right, bottom and left insets on the last
     /// frame.
     safe: Cell<Option<[f32; 4]>>,
+    /// The Terminal page's key bar scroll, read to decide whether its row
+    /// is at its start.
+    bar_scroll: ScrollHandle,
+    /// The key bar row's width at rest: the right edge of its last whole
+    /// key while the rest need scrolling.
+    bar_width: Cell<Option<Pixels>>,
 }
 
 /// What a frame of the Terminal page drew, for its clip box's measure.
@@ -633,7 +689,9 @@ impl PhoneRoot {
     /// it; Back and the status pinned at its start while the terminal fills
     /// the screen.
     fn key_bar_row(&self, keyboard_up: bool, cx: &mut Context<Self>) -> Div {
-        let scroll = self.bar_keys_row(BarKeys::Terminal, cx).flex_1().min_w_0();
+        let row = self.bar_keys_row(BarKeys::Terminal, cx);
+        let check = whole_keys_check(Rc::clone(&self.terminal_heights));
+        let scroll = div().relative().flex_1().min_w_0().child(row).child(check);
         let line = theme(cx).line;
         let hide = keyboard_up.then(|| {
             let key = phone_button("phone-bar-hide", ButtonKind::Outlined, cx)
@@ -674,21 +732,30 @@ impl PhoneRoot {
     /// keys, drawn for `keys`: the Terminal bar's, or the Keys page's preview
     /// of it. It reads the saved keys each time it draws.
     pub(super) fn bar_keys_row(&self, keys: BarKeys, cx: &mut Context<Self>) -> Stateful<Div> {
-        let armed = keys == BarKeys::Terminal && self.key_bar.borrow().armed();
         let mut scroll = div()
             .id(keys.scroll_id())
             .driver_id(|| keys.scroll_id().to_owned())
             .flex()
             .gap(px(BAR_GAP))
-            .overflow_x_scroll()
+            .overflow_x_scroll();
+        if keys == BarKeys::Preview {
             // On the Settings page a sideways swipe on the preview must not
             // scroll the page, nor an upward one the preview.
-            .when(keys == BarKeys::Preview, |row| {
-                row.restrict_scroll_to_axis()
-            });
+            scroll = scroll.restrict_scroll_to_axis();
+        } else {
+            let heights = &self.terminal_heights;
+            scroll = scroll
+                .track_scroll(&heights.bar_scroll)
+                .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()));
+            if bar_at_rest(&heights.bar_scroll)
+                && let Some(width) = heights.bar_width.get()
+            {
+                scroll = scroll.max_w(width);
+            }
+        }
         let saved = self.root.read(cx).sidebar.ui_state().phone_keys.clone();
         for (index, key) in key_grid::resolved(saved.as_deref()).iter().enumerate() {
-            scroll = scroll.child(Self::bar_key(index, key, keys, armed, cx));
+            scroll = scroll.child(self.bar_key(index, key, keys, cx));
         }
         scroll
     }
@@ -699,12 +766,13 @@ impl PhoneRoot {
     /// Paste button; the preview's keys take no tap and record no paste
     /// spot.
     fn bar_key(
+        &self,
         index: usize,
         key: &GridKey,
         keys: BarKeys,
-        armed: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let armed = keys == BarKeys::Terminal && self.key_bar.borrow().armed();
         let kind = if key.action == KeyAction::Ctrl && armed {
             ButtonKind::Primary
         } else {
@@ -715,11 +783,21 @@ impl PhoneRoot {
             BarKeys::Terminal => phone_button(&keys.key_id(key), kind, cx),
             BarKeys::Preview => preview_button(&keys.key_id(key), kind, cx),
         };
-        let drawn = bar_key_sized(base)
-            .child(key.label.clone())
-            .when(dimmed, |button| {
-                button.opacity(crate::spawn_view::DISABLED_OPACITY)
-            });
+        let drawn = bar_key_sized(base);
+        let drawn = if keys == BarKeys::Preview {
+            drawn.child(key.label.clone())
+        } else if key.action == KeyAction::Paste {
+            drawn.child(paste_label(
+                &keys.key_id(key),
+                key.label.clone().into(),
+                self.control_pastes,
+            ))
+        } else {
+            drawn.child(key.label.clone())
+        };
+        let drawn = drawn.when(dimmed, |button| {
+            button.opacity(crate::spawn_view::DISABLED_OPACITY)
+        });
         if keys == BarKeys::Preview {
             return drawn;
         }
@@ -970,5 +1048,30 @@ mod tests {
         heights.dock.set(120.0);
         let hidden = heights.hidden(302.0, frame(true, true, false, 302.0));
         assert!((hidden - 200.0).abs() < f32::EPSILON, "{hidden}");
+    }
+
+    #[test]
+    fn whole_keys_width_is_none_when_every_key_fits() {
+        assert_eq!(whole_keys_width(400.0, &[60.0, 120.0, 180.0]), None);
+    }
+
+    #[test]
+    fn whole_keys_width_ends_at_the_last_whole_key() {
+        assert_eq!(whole_keys_width(150.0, &[60.0, 120.0, 180.0]), Some(120.0));
+    }
+
+    #[test]
+    fn whole_keys_width_is_none_when_no_key_fits() {
+        assert_eq!(whole_keys_width(50.0, &[60.0, 120.0]), None);
+    }
+
+    #[test]
+    fn whole_keys_width_keeps_the_whole_width_on_an_exact_fit() {
+        assert_eq!(whole_keys_width(180.0, &[60.0, 120.0, 180.0]), None);
+    }
+
+    #[test]
+    fn whole_keys_width_is_none_without_keys() {
+        assert_eq!(whole_keys_width(400.0, &[]), None);
     }
 }

@@ -251,6 +251,34 @@ fn the_header_shows_back_label_and_status(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_header_says_reconnecting_while_its_host_is_down(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir, "a");
+    assert_eq!(phone(&mut h, PhoneRoot::session_status), Some("Working"));
+
+    let mut conn = Connection::for_target(saved_remote());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    let _ = conn.on_closed("dropped".to_owned());
+    h.host(&saved_remote()).event(NetEvent::State(conn));
+    h.cx.run_until_parked();
+
+    assert_eq!(shown(&mut h).as_deref(), Some("a"), "the page stays");
+    assert_eq!(
+        phone(&mut h, PhoneRoot::session_status),
+        Some("Reconnecting…"),
+        "the header follows its host"
+    );
+
+    h.host(&saved_remote()).connect();
+    assert_eq!(
+        phone(&mut h, PhoneRoot::session_status),
+        Some("Working"),
+        "the session's word again"
+    );
+}
+
+#[gpui::test]
 fn a_long_title_keeps_back_on_one_line(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = opened(cx, &dir, "a");
@@ -2532,6 +2560,52 @@ fn the_dock_paste_reads_no_clipboard_where_the_paste_control_pastes(cx: &mut Tes
         composer_text(&mut h).as_deref(),
         Some(""),
         "no clipboard text goes in"
+    );
+}
+
+#[gpui::test]
+fn no_paste_label_is_drawn_under_the_paste_control(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
+    h.click_on("phone-composer-keys");
+    let paste = h.bounds("phone-composer-paste");
+    let dock_key = h.bounds("phone-key-7");
+    assert!(drawn(&mut h, "phone-composer-paste-label"));
+    assert!(drawn(&mut h, "phone-key-7-label"));
+
+    h.cx.update(|window, cx| {
+        let phone = window
+            .root::<PhoneRoot>()
+            .flatten()
+            .expect("the window's root is the phone's");
+        phone.update(cx, |phone, cx| {
+            phone.set_control_pastes(true);
+            cx.notify();
+        });
+    });
+    h.cx.run_until_parked();
+
+    assert!(
+        !drawn(&mut h, "phone-composer-paste-label"),
+        "the control draws the Paste label, not the GPUI button"
+    );
+    assert!(
+        drawn(&mut h, "phone-composer-photos-label"),
+        "Attach keeps its label"
+    );
+    assert_eq!(
+        h.bounds("phone-composer-paste"),
+        paste,
+        "the Paste button keeps its bounds without its label"
+    );
+    assert!(
+        !drawn(&mut h, "phone-key-7-label"),
+        "the control draws the dock Paste key's label"
+    );
+    assert_eq!(
+        h.bounds("phone-key-7"),
+        dock_key,
+        "the dock Paste key keeps its bounds without its label"
     );
 }
 

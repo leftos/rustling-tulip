@@ -772,6 +772,28 @@ fn an_agents_advanced_fields_draw_under_the_toggle(cx: &mut TestAppContext) {
     assert!(toggle < h.bounds("phone-spawn-opt-permission-mode-plan").top());
 }
 
+#[gpui::test]
+fn picking_a_model_sets_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = spawn_phone(cx, &dir);
+    open_form(&mut h);
+    h.click_on("phone-spawn-advanced");
+    assert!(drawn(&mut h, "phone-spawn-opt-model-sonnet"));
+
+    h.click_on("phone-spawn-opt-model-sonnet");
+
+    assert_eq!(
+        phone(&mut h, |phone, _| {
+            phone
+                .spawn_request()
+                .and_then(|request| request.agent)
+                .and_then(|agent| agent.options.get("model").cloned())
+        }),
+        Some(protocol::OptionValue::Text("sonnet".to_owned())),
+        "the click picks sonnet"
+    );
+}
+
 /// The saved host's wire key, as Home's row selectors carry it.
 fn wire() -> String {
     HostKey::of(&saved_remote())

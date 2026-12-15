@@ -560,6 +560,32 @@ fn the_terminal_page_draws_the_terminal_and_the_key_bar(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn no_paste_label_is_drawn_under_the_paste_control(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = on_terminal(cx, &dir);
+    let paste = h.bounds("phone-bar-paste");
+    assert!(
+        drawn(&mut h, "phone-bar-paste-label"),
+        "the GPUI key draws its label without the control"
+    );
+
+    phone_update(&mut h, |phone, cx| {
+        phone.set_control_pastes(true);
+        cx.notify();
+    });
+
+    assert!(
+        !drawn(&mut h, "phone-bar-paste-label"),
+        "the control draws the Paste key's label"
+    );
+    assert_eq!(
+        h.bounds("phone-bar-paste"),
+        paste,
+        "the Paste key keeps its bounds without its label"
+    );
+}
+
+#[gpui::test]
 fn the_toggle_attaches_and_detaches(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = page_of(cx, &dir, "a");
@@ -713,6 +739,49 @@ fn scroll_bar_to(h: &mut Harness<'_>, selector: &str) {
         inner.left() >= outer.left() && inner.right() <= outer.right() + px(1.0),
         "{selector} does not show in the key bar after 50 scrolls: {inner:?} in {outer:?}"
     );
+}
+
+/// Every bar key is wholly inside the bar's scroll row or wholly past its
+/// end.
+fn assert_no_key_is_cut(h: &mut Harness<'_>) {
+    let scroll = h.bounds("phone-key-bar-scroll");
+    for key in GRID_BAR_KEYS {
+        let bounds = h.bounds(key);
+        assert!(bounds.size.width > px(0.0), "{key} is drawn");
+        let inside =
+            bounds.left() >= scroll.left() - px(0.5) && bounds.right() <= scroll.right() + px(0.5);
+        let outside = bounds.left() >= scroll.right() - px(0.5);
+        assert!(
+            inside || outside,
+            "{key} is cut at the scroll edge: {bounds:?} in {scroll:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_key_bar_at_rest_cuts_no_key(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = on_terminal(cx, &dir);
+    h.cx.simulate_resize(gpui::size(px(402.0), px(874.0)));
+    draw_keyboard(&mut h, true);
+
+    assert_no_key_is_cut(&mut h);
+
+    scroll_bar_to(&mut h, "phone-bar-9");
+    let (scroll, last) = (h.bounds("phone-key-bar-scroll"), h.bounds("phone-bar-9"));
+    assert!(
+        last.left() >= scroll.left() - px(0.5) && last.right() <= scroll.right() + px(1.0),
+        "the last key is wholly inside after scrolling: {last:?} in {scroll:?}"
+    );
+
+    // One fling back that overshoots the start: the row rests there again.
+    h.cx.simulate_event(gpui::ScrollEvent {
+        position: scroll.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(5000.0), px(0.0))),
+        ..Default::default()
+    });
+    h.cx.run_until_parked();
+    assert_no_key_is_cut(&mut h);
 }
 
 #[gpui::test]

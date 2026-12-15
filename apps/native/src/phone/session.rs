@@ -7,6 +7,7 @@ use gpui::BackGesturePhase;
 use super::home::{HomeRow, Tone};
 use crate::dashboard_rows::ContextLabel;
 use crate::linear_card::TitleChip;
+use crate::sidebar_view::HostHeaderState;
 
 /// The toggle's label on the Chat page.
 pub(crate) const TERMINAL_LABEL: &str = "Terminal";
@@ -47,6 +48,18 @@ impl Header {
             chat_mirrored,
             context: None,
             issue: None,
+        }
+    }
+
+    /// The header following its host's header state: while `state` names a
+    /// word, that word in the quiet tone replaces the session's own status.
+    pub(crate) fn with_host_state(self, state: HostHeaderState) -> Self {
+        let Some(word) = state.label() else {
+            return self;
+        };
+        Self {
+            status: Some((word, Tone::Quiet)),
+            ..self
         }
     }
 
@@ -266,6 +279,54 @@ mod tests {
                 issue: None,
             }
         );
+    }
+
+    #[test]
+    fn with_host_state_shows_the_hosts_word() {
+        let row = HomeRow {
+            host: HostKey::Local,
+            session_id: "s".to_owned(),
+            label: "Alpha".to_owned(),
+            status: "Working",
+            tone: Tone::Working,
+            container: None,
+            tab_group: None,
+        };
+        let header = || Header::new("s", Some(&row), false, true);
+        let cases = [
+            (
+                HostHeaderState::Online,
+                Some(("Working", Tone::Working)),
+                "online keeps the row's word",
+            ),
+            (
+                HostHeaderState::Connecting,
+                Some(("Connecting…", Tone::Quiet)),
+                "connecting says its word",
+            ),
+            (
+                HostHeaderState::Offline,
+                Some(("Offline", Tone::Quiet)),
+                "offline says its word",
+            ),
+            (
+                HostHeaderState::NotPaired,
+                Some(("Not paired", Tone::Quiet)),
+                "not paired says its word",
+            ),
+            (
+                HostHeaderState::Reconnecting,
+                Some(("Reconnecting…", Tone::Quiet)),
+                "reconnecting says its word",
+            ),
+        ];
+        for (state, expected, why) in cases {
+            assert_eq!(
+                header().with_host_state(state).status,
+                expected,
+                "{state:?}: {why}"
+            );
+        }
     }
 
     /// `host`'s Linear context in workspace `acme` with the team RT and a

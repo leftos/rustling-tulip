@@ -7,14 +7,15 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, BackGestureEvent, ClickEvent, Context, Div, FontWeight, MouseUpEvent, Pixels,
-    Point, ScrollEvent, Stateful, TouchPhase, Window, canvas, div, prelude::*, px,
+    Point, ScrollEvent, SharedString, Stateful, TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
 use super::composer::Dock;
 use super::files_picker::FilePick;
 use super::home::{self, Tone};
 use super::home_view::{
-    SIDE_PADDING, STATUS_TEXT_SIZE, TITLE_CHIP_GAP, TOUCH_TARGET, title_chip, tone_color,
+    SIDE_PADDING, STATUS_TEXT_SIZE, TITLE_CHIP_GAP, TOUCH_TARGET, header_state, title_chip,
+    tone_color,
 };
 use super::hosts_view::{PHONE_BUTTON_PAD_X, phone_button};
 use super::key_grid::{self, GridKey, KeyAction, KeyModes};
@@ -100,6 +101,18 @@ pub(super) fn control_pastes() -> bool {
 #[cfg(not(target_os = "ios"))]
 pub(super) const fn control_pastes() -> bool {
     false
+}
+
+/// A Paste label, tagged `{button_id}-label` unless `covered`: while the
+/// system paste control draws the label over the button or key, the GPUI
+/// label is laid out invisible and carries no driver id.
+pub(super) fn paste_label(button_id: &str, label: SharedString, covered: bool) -> Div {
+    if covered {
+        div().invisible().child(label)
+    } else {
+        let id = format!("{button_id}-label");
+        div().driver_id(move || id).child(label)
+    }
 }
 
 /// The Paste button at `spot`, recording where it is drawn each frame and
@@ -261,7 +274,9 @@ impl PhoneRoot {
         let context = root.context_label_of(session_id);
         let mirrored = self.chat_mirrored(host, session_id, cx);
         let home = self.home(cx);
+        let state = header_state(root, host);
         let header = Header::new(session_id, home.row_of(host, session_id), ended, mirrored)
+            .with_host_state(state)
             .with_context(context);
         let issue = root.title_chips().chip(host, &header.label);
         Some(header.with_issue(issue))
@@ -1010,7 +1025,12 @@ impl PhoneRoot {
                         .text_color(gpui::rgb(t.danger))
                         .child(reason)
                 }))
-                .child(Self::composer_buttons(keyboard_up, uploads, cx)),
+                .child(Self::composer_buttons(
+                    keyboard_up,
+                    uploads,
+                    self.control_pastes,
+                    cx,
+                )),
         )
     }
 
@@ -1242,23 +1262,32 @@ impl PhoneRoot {
     /// uploads, Quick and Keys, and Hide keyboard while the on-screen
     /// keyboard is up. Each takes an equal share of the row, and a label
     /// wider than its share truncates, so the last button stays inside.
-    fn composer_buttons(keyboard_up: bool, uploads: bool, cx: &mut Context<Self>) -> Div {
+    /// While `covered`, the system paste control draws Paste's label.
+    fn composer_buttons(
+        keyboard_up: bool,
+        uploads: bool,
+        covered: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut row = div()
             .driver_id(|| "phone-composer-buttons".to_owned())
             .flex()
             .gap(px(COMPOSER_GAP));
         for button in buttons_shown(keyboard_up, uploads) {
+            let label = if button == ComposerButton::Paste {
+                paste_label(button.id(), button.label().into(), covered).truncate()
+            } else {
+                div()
+                    .driver_id(move || format!("{}-label", button.id()))
+                    .truncate()
+                    .child(button.label())
+            };
             let drawn = phone_button(button.id(), ButtonKind::Outlined, cx)
                 .px(px(COMPOSER_ROW_PAD_X))
                 .min_h(px(TOUCH_TARGET))
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .driver_id(move || format!("{}-label", button.id()))
-                        .truncate()
-                        .child(button.label()),
-                );
+                .child(label);
             let drawn = match button {
                 ComposerButton::Paste => record_paste_bounds(
                     drawn.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1596,9 +1625,18 @@ impl PhoneRoot {
                 ButtonKind::Outlined
             };
             let dimmed = key_grid::is_inert(key);
-            let button = phone_button(&format!("phone-key-{index}"), kind, cx)
-                .min_h(px(TOUCH_TARGET))
-                .child(key.label.clone())
+            let button =
+                phone_button(&format!("phone-key-{index}"), kind, cx).min_h(px(TOUCH_TARGET));
+            let button = if key.action == KeyAction::Paste {
+                button.child(paste_label(
+                    &format!("phone-key-{index}"),
+                    key.label.clone().into(),
+                    self.control_pastes,
+                ))
+            } else {
+                button.child(key.label.clone())
+            };
+            let button = button
                 .when(dimmed, |button| {
                     button.opacity(crate::spawn_view::DISABLED_OPACITY)
                 })

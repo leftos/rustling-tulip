@@ -1155,6 +1155,13 @@ fn chips(children: Vec<AnyElement>) -> Div {
     div().flex().flex_wrap().gap(px(8.0)).children(children)
 }
 
+/// The weight every chip's label draws, selected or not: the outlined
+/// weight, so a picked chip's fill shows the choice without its label
+/// growing and moving the chips beside it.
+fn chip_weight(cx: &App) -> FontWeight {
+    crate::fonts::ui_weight(cx, FontWeight::NORMAL)
+}
+
 /// A button for `control`, filled while `selected`, dimmed and inert
 /// unless `enabled`.
 fn chip(
@@ -1170,6 +1177,7 @@ fn chip(
         ButtonKind::Outlined
     };
     let button = phone_button(&phone_selector(control), kind, cx)
+        .font_weight(chip_weight(cx))
         .min_h(px(TOUCH_TARGET))
         .justify_center()
         .child(label.into());

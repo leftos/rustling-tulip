@@ -15,7 +15,7 @@ use crate::sidebar::{
 };
 use crate::sidebar_view::HostHeaderState;
 use crate::tabs::SessionRef;
-use crate::target::HostKey;
+use crate::target::{HostKey, Target};
 use protocol::{ClientMessage, SessionMode, SessionSnapshot, SessionStatus};
 
 /// How a row's status reads at a glance.
@@ -129,6 +129,89 @@ pub(crate) fn pinned_host(header_tops: &[f32], scrolled: f32) -> Option<usize> {
     header_tops.iter().rposition(|&top| top < scrolled)
 }
 
+/// Each listed host's Home label: the sidebar's short name while no other
+/// host shares it; hosts that share a base label step through longer forms
+/// until every label in the clash differs, or their full keys when none
+/// does.
+fn host_labels(hosts: &[HostKey]) -> Vec<String> {
+    let bases: Vec<String> = hosts.iter().map(crate::sidebar::host_label).collect();
+    let mut labels = bases.clone();
+    for (index, base) in bases.iter().enumerate() {
+        let clash: Vec<usize> = (0..hosts.len())
+            .filter(|&other| bases[other] == *base)
+            .collect();
+        if clash.len() > 1 && clash[0] == index {
+            resolve_clash(hosts, &clash, &mut labels);
+        }
+    }
+    labels
+}
+
+/// Resolves the labels of the hosts at `clash`, all sharing one base label:
+/// each tries its own forms in turn until every label differs, or takes its
+/// full key when every form is used up.
+fn resolve_clash(hosts: &[HostKey], clash: &[usize], labels: &mut [String]) {
+    let forms: Vec<Vec<String>> = clash
+        .iter()
+        .map(|&index| host_forms(&hosts[index], &labels[index]))
+        .collect();
+    let steps = forms.iter().map(Vec::len).max().unwrap_or(0);
+    for step in 0..steps {
+        let picks: Vec<String> = forms
+            .iter()
+            .map(|forms| forms[step.min(forms.len() - 1)].clone())
+            .collect();
+        if all_distinct(&picks) {
+            for (&index, pick) in clash.iter().zip(picks) {
+                labels[index] = pick;
+            }
+            return;
+        }
+    }
+    for &index in clash {
+        labels[index] = full_key(&hosts[index]);
+    }
+}
+
+/// The labels `host` tries in a clash, shortest first: its base label, then
+/// a tailnet host's DNS labels one more each step to the full name, or an
+/// SSH host's whole typed destination after its host part.
+fn host_forms(host: &HostKey, base: &str) -> Vec<String> {
+    let HostKey::Remote(key) = host else {
+        return vec![base.to_owned()];
+    };
+    if let Some(ssh) = key.strip_prefix("ssh:") {
+        let mut forms = vec![base.to_owned()];
+        if ssh != base {
+            forms.push(ssh.to_owned());
+        }
+        return forms;
+    }
+    let Ok(Target::Tailnet(tailnet)) = Target::parse_tailnet(key, None) else {
+        return vec![base.to_owned()];
+    };
+    let labels: Vec<&str> = tailnet.name().split('.').collect();
+    (1..=labels.len())
+        .map(|count| labels[..count].join("."))
+        .collect()
+}
+
+/// Whether every label in `labels` is different.
+fn all_distinct(labels: &[String]) -> bool {
+    labels
+        .iter()
+        .enumerate()
+        .all(|(index, label)| !labels[..index].contains(label))
+}
+
+/// The host key Home falls back to when no shorter label form differs.
+fn full_key(host: &HostKey) -> String {
+    match host {
+        HostKey::Local => crate::sidebar::host_label(host),
+        HostKey::Remote(key) => key.clone(),
+    }
+}
+
 /// Home over `model`'s host groups in their manual order.
 pub(crate) fn from_sidebar(model: &SidebarModel) -> Home {
     home(model, model.host_groups_in_place())
@@ -139,7 +222,7 @@ pub(crate) fn from_sidebar(model: &SidebarModel) -> Home {
 /// container with no session row is left out. Each row's tab name is
 /// `model`'s, so a tab heads itself as the desktop's pill does.
 pub(crate) fn home(model: &SidebarModel, groups: Vec<HostGroup>) -> Home {
-    let hosts: Vec<HomeHost> = groups
+    let mut hosts: Vec<HomeHost> = groups
         .into_iter()
         .map(|group| HomeHost {
             groups: group
@@ -152,6 +235,10 @@ pub(crate) fn home(model: &SidebarModel, groups: Vec<HostGroup>) -> Home {
             note: None,
         })
         .collect();
+    let keys: Vec<HostKey> = hosts.iter().map(|host| host.host.clone()).collect();
+    for (host, label) in hosts.iter_mut().zip(host_labels(&keys)) {
+        host.label = label;
+    }
     Home {
         host_headers: hosts.len() > 1,
         hosts,
@@ -618,6 +705,64 @@ mod tests {
             );
         }
         assert_eq!(home.hosts.len(), 2, "both hosts are listed");
+
+        let pair = from_sidebar(&model(
+            &["phone.localhost", "phone.localhost787"],
+            &working_and_idle(),
+        ));
+        let labels: Vec<&str> = pair.hosts.iter().map(|host| host.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["phone.localhost", "phone.localhost787"],
+            "two hosts sharing a base label keep distinct labels"
+        );
+        for host in &pair.hosts {
+            assert_eq!(
+                pair.host_chip(&host.host),
+                Some(host.label.as_str()),
+                "{:?}'s chip is its header's label",
+                host.host
+            );
+        }
+    }
+
+    #[test]
+    fn hosts_with_a_shared_base_label_get_distinct_labels() {
+        let ssh = |name: &str| HostKey::of(&Target::parse_ssh(name, None).expect("an SSH host"));
+        let cases: Vec<(Vec<HostKey>, Vec<&str>)> = vec![
+            (
+                vec![key("phone.localhost"), key("phone.localhost787")],
+                vec!["phone.localhost", "phone.localhost787"],
+            ),
+            (vec![key(BOX)], vec!["box"]),
+            (vec![key(BOX), key(DEN)], vec!["box", "den"]),
+            (
+                vec![key(BOX), key("box.tail9999.ts.net")],
+                vec!["box.tail1234", "box.tail9999"],
+            ),
+            (vec![ssh("builder@10.0.0.5")], vec!["10.0.0.5"]),
+            (
+                vec![ssh("builder@10.0.0.5"), ssh("root@10.0.0.5")],
+                vec!["builder@10.0.0.5", "root@10.0.0.5"],
+            ),
+            (
+                vec![ssh("box:2222"), ssh("box:22")],
+                vec!["box:2222", "box:22"],
+            ),
+            (
+                vec![key("mini.tail1234.ts.net"), ssh("mini")],
+                vec!["mini.tail1234", "mini"],
+            ),
+            (
+                vec![key(BOX), key("box.tail9999.ts.net"), key(DEN)],
+                vec!["box.tail1234", "box.tail9999", "den"],
+            ),
+        ];
+        for (hosts, expected) in cases {
+            let got = host_labels(&hosts);
+            let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+            assert_eq!(got, expected, "{hosts:?}");
+        }
     }
 
     #[test]
