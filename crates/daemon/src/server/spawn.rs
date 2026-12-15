@@ -711,8 +711,8 @@ fn answer_waiters(
 fn device_key(auth: &AuthKind, client_id: &str) -> Option<String> {
     match auth {
         AuthKind::Tailnet(peer) => Some(format!("tailnet:{}", peer.stable_id)),
-        AuthKind::Local if client_id == crate::state::LEGACY_CLIENT_ID => None,
-        AuthKind::Local => Some(format!("local:{client_id}")),
+        AuthKind::Local | AuthKind::Bridge if client_id == crate::state::LEGACY_CLIENT_ID => None,
+        AuthKind::Local | AuthKind::Bridge => Some(format!("local:{client_id}")),
     }
 }
 
@@ -7477,6 +7477,15 @@ mod tests {
             ),
             0,
             "a request with no id leaves no entry"
+        );
+    }
+
+    #[test]
+    fn a_bridge_is_journalled_under_the_local_key() {
+        assert_eq!(
+            device_key(&AuthKind::Bridge, "c1"),
+            device_key(&AuthKind::Local, "c1"),
+            "a bridge connection keeps the same device key as a local one"
         );
     }
 

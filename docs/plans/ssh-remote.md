@@ -45,7 +45,7 @@ The "pairing step" is the Add-host dialog's Test connection. The cost is no per-
 ## Facts from the code
 
 - Loopback `/ws` is `AuthKind::Local` (`crates/daemon/src/server.rs:544-546`). It compares the `daemon.json` token constant-time (`handshake.rs:154-159`). `daemon.json` is written owner-only (`server.rs` `write_handshake`, `atomic_file::write_atomic`).
-- `AuthKind::{Local, Tailnet(PeerIdentity)}` (`server/connection.rs:49-52`) is the only auth split. Sites that branch on it:
+- `AuthKind::{Local, Bridge, Tailnet(PeerIdentity)}` (`server/connection.rs`) is the only auth split, `Bridge` being a local connection that is not counted as the host's app. Sites that branch on it:
   - `handshake.rs:67,154,161` (token check);
   - `connection.rs:120` (pairing loop for tailnet only);
   - `connection.rs:206` (state forwarder `local`, which also sends the waiting pairing requests);

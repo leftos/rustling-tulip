@@ -105,7 +105,9 @@ pub(super) async fn handshake<R: Inbound>(
 ) -> anyhow::Result<Option<Handshake>> {
     let hello = async {
         match auth {
-            AuthKind::Local => read_hello(hub, auth, life, receiver, out_tx).await,
+            AuthKind::Local | AuthKind::Bridge => {
+                read_hello(hub, auth, life, receiver, out_tx).await
+            }
             AuthKind::Tailnet(_) => tokio::time::timeout(
                 hub.tailnet_handshake_timeout,
                 read_hello(hub, auth, life, receiver, out_tx),
@@ -199,11 +201,12 @@ async fn read_hello<R: Inbound>(
 /// Decide what the value in `Hello.auth_token` earns on this listener. This
 /// is the single allow/deny point for a tailnet device token.
 ///
-/// Loopback takes only the daemon's own token. A tailnet connection never
-/// compares against that token: an approved, unrevoked device's token bound to
-/// this node is served, and anything else (no token, an unknown one, another
-/// node's, a revoked one, the daemon's, or a store that could not be read)
-/// may only pair. A served device's connection is registered under `life`.
+/// Loopback (the host's app and the SSH bridge) takes only the daemon's own
+/// token. A tailnet connection never compares against that token: an approved,
+/// unrevoked device's token bound to this node is served, and anything else
+/// (no token, an unknown one, another node's, a revoked one, the daemon's, or
+/// a store that could not be read) may only pair. A served device's connection
+/// is registered under `life`.
 fn check_hello_auth(
     hub: &Hub,
     auth: &AuthKind,
@@ -211,7 +214,7 @@ fn check_hello_auth(
     life: &CancellationToken,
 ) -> HelloAuth {
     match auth {
-        AuthKind::Local => {
+        AuthKind::Local | AuthKind::Bridge => {
             if crate::secret::constant_time_eq(presented.as_bytes(), hub.auth_token.as_bytes()) {
                 HelloAuth::Local
             } else {
@@ -508,7 +511,7 @@ pub(super) fn push_initial_state(
         }
         drop(current);
     }
-    // A local connection only: the host update's current phase, read and
+    // A loopback connection only: the host update's current phase, read and
     // sent under the lock every host update notice is published under.
     if local {
         hub.host_update.send_phase(out_tx);

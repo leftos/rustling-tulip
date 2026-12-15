@@ -736,11 +736,11 @@ fn stat_entry(stat: folder_pack::PathStat) -> PathStatEntry {
 }
 
 /// The device a connection's served reads are logged for: a tailnet
-/// device's name, or none on a local connection.
+/// device's name, or none on a loopback connection.
 pub(super) fn audit_device(auth: &AuthKind) -> Option<String> {
     match auth {
         AuthKind::Tailnet(peer) => Some(peer.name.clone()),
-        AuthKind::Local => None,
+        AuthKind::Local | AuthKind::Bridge => None,
     }
 }
 

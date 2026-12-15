@@ -288,11 +288,11 @@ fn a_second_request_during_a_countdown_is_busy(
     );
 }
 
-/// An SSH requester reaches the host over loopback, so it counts as local:
-/// its own connection is told the countdown, and the update starts.
+/// An SSH requester's app runs on another machine, so its connection is not
+/// counted as local: the update starts at once with no countdown.
 #[gpui::test]
 #[ignore = "e2e: run via .\\rt.ps1 native-e2e"]
-fn a_sandboxed_update_over_ssh_counts_down_for_the_ssh_requester(ssh_cx: &mut TestAppContext) {
+fn a_sandboxed_update_over_ssh_launches_at_once(ssh_cx: &mut TestAppContext) {
     // The home daemon starts first: the update host has no client until the
     // bridge connects, and an idle exit before then would have the bridge
     // start a daemon without the sandbox.
@@ -314,18 +314,12 @@ fn a_sandboxed_update_over_ssh_counts_down_for_the_ssh_requester(ssh_cx: &mut Te
     });
     let answer = wait_answer(&mut h, &client, from, "ru-ssh");
     assert_eq!(answer, Ok(FEED_VERSION.to_owned()), "the update started");
-    // Only the presence of the notice is checked, not its order against the
-    // answer: the notice reaches the connection through the broadcast and its
-    // forwarder task, the answer straight through its outbox. Notices reach
-    // only local connections, and a requester that is not local launches
-    // with no notice at all, so the notice alone shows the SSH requester
-    // counted as local.
-    let notice = client.find_message_from(from, |msg| {
-        scheduled(msg).filter(|(_, by)| by == protocol::THIS_PC_REQUESTER)
-    });
+    // The answer and any notice reach the connection through separate paths,
+    // so wait for the answer first; a countdown would have been published
+    // before the request was answered.
     assert!(
-        notice.is_some(),
-        "the SSH requester's own connection was told the countdown"
+        client.find_message_from(from, scheduled).is_none(),
+        "the SSH requester was told a countdown"
     );
     assert!(
         launch_record(&daemon).is_some(),

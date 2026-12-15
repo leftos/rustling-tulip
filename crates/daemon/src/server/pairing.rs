@@ -25,7 +25,7 @@
 //! reads `devices`, takes `push` before releasing `devices`, and does its
 //! file I/O under `push` alone. Nothing takes `devices` or `live_devices`
 //! while holding `push`; releasing `devices` while holding it is allowed.
-use super::connection::{AuthKind, ConnCtx, ConnLife, Inbound, undecoded_reply};
+use super::connection::{ConnCtx, ConnLife, Inbound, undecoded_reply};
 use super::live_devices::{LiveDevices, Notifier};
 use super::{Hub, StateEvent};
 use crate::devices::{
@@ -588,7 +588,7 @@ fn redeem_cli(
 /// loopback connection, beside [`super::remote::host_only_refusal`].
 pub(super) fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
     let out_tx = ctx.out_tx;
-    let local = matches!(ctx.auth, AuthKind::Local);
+    let local = ctx.auth.is_loopback();
     match msg {
         ClientMessage::DevicePairRequest
         | ClientMessage::DevicePairCancel
@@ -862,6 +862,7 @@ pub(crate) fn devices_notifier(
 )]
 mod tests {
     use super::*;
+    use crate::server::connection::AuthKind;
     use crate::server::test_support::{
         WsClient, dispatch_all, dispatch_one, dispatch_one_as, env_spawn, hello,
         loopback_ws_client, spawnless_test_hub, tailnet_ws_client, test_hub, test_peer, ws_frame,

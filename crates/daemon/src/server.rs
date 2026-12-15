@@ -79,6 +79,7 @@ use self::remote::{
 };
 use self::sessions::shutdown_all;
 use self::settings::start_keep_awake;
+use crate::cli_bridge::BRIDGE_QUERY;
 use crate::integrity::{IntegrityLevel, LoopbackPeer, PeerIntegrity};
 use crate::orphan::OrphanMeta;
 use crate::paths::Dirs;
@@ -88,8 +89,8 @@ use crate::state::AppState;
 use crate::tailnet_listener::TailnetListener;
 use anyhow::Context as _;
 use axum::Router;
-use axum::extract::State;
 use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -905,10 +906,22 @@ fn write_handshake(dirs: &Dirs, port: u16, auth_token: &str, elevated: bool) -> 
 }
 
 /// A peer the door refuses still gets its WebSocket: its `Hello` is answered
-/// with `AuthFailed` naming the refusal, which every client shows.
-async fn ws_handler(State(hub): State<Hub>, peer: PeerInfo, ws: WebSocketUpgrade) -> Response {
+/// with `AuthFailed` naming the refusal, which every client shows. A request
+/// carrying the bridge's query is served as the SSH bridge; any other is a
+/// local connection: the host's own app or a command-line verb.
+async fn ws_handler(
+    State(hub): State<Hub>,
+    peer: PeerInfo,
+    RawQuery(query): RawQuery,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let auth = if query.as_deref() == Some(BRIDGE_QUERY) {
+        AuthKind::Bridge
+    } else {
+        AuthKind::Local
+    };
     match loopback_door(&hub, peer).await {
-        Ok(()) => ws.on_upgrade(move |socket| client_session(hub, socket, AuthKind::Local)),
+        Ok(()) => ws.on_upgrade(move |socket| client_session(hub, socket, auth)),
         Err(refusal) => {
             ws.on_upgrade(move |socket| handshake::refuse_local_peer(socket, refusal.to_string()))
         }

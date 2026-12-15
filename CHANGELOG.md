@@ -8,6 +8,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 - Copying from a terminal pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.
 - The Dashboard's two-hour track shows every gate run of its window as soon as it opens, not only the machine's latest few.
+- Updating a host starts at once when only SSH or tailnet clients are attached, and the host names a request made over SSH "an SSH client".
 
 ## v0.22.0-alpha
 

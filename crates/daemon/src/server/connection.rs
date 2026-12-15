@@ -49,7 +49,19 @@ impl Drop for ClientCountGuard {
 #[derive(Clone, Debug)]
 pub(super) enum AuthKind {
     Local,
+    /// An SSH client through `rustling-tulipd bridge`, which dials the
+    /// loopback listener with the host's token; it has every right a local
+    /// connection has, but the app at its other end runs on another machine.
+    Bridge,
     Tailnet(tailnet::PeerIdentity),
+}
+
+impl AuthKind {
+    /// Whether the connection came in on the loopback listener: a local
+    /// connection or the SSH bridge. A tailnet connection did not.
+    pub(super) fn is_loopback(&self) -> bool {
+        matches!(self, Self::Local | Self::Bridge)
+    }
 }
 
 /// The origin `Welcome` reports for a connection of `auth`: the listener that
@@ -57,7 +69,7 @@ pub(super) enum AuthKind {
 /// bridge dials the loopback listener, so it is `Local`.
 pub(super) fn origin_of(auth: &AuthKind) -> ConnectionOrigin {
     match auth {
-        AuthKind::Local => ConnectionOrigin::Local,
+        AuthKind::Local | AuthKind::Bridge => ConnectionOrigin::Local,
         AuthKind::Tailnet(_) => ConnectionOrigin::Remote,
     }
 }
@@ -459,7 +471,7 @@ pub(super) async fn client_session_until<S: Socket>(
     );
     let preset_event_task = spawn_preset_forwarder(&hub, out_tx.clone());
     let dispatch_run_task = spawn_dispatch_run_events(&hub, &out_tx);
-    let (state_event_task, attached) = spawn_state_events(&hub, &out_tx, &client_id, &auth);
+    let (state_event_task, _attached) = spawn_state_events(&hub, &out_tx, &client_id, &auth);
 
     // Send initial state snapshots: this client's layout, or the first-connect
     // chooser when it has none yet.
@@ -468,7 +480,7 @@ pub(super) async fn client_session_until<S: Socket>(
         &out_tx,
         &client_id,
         needs_layout_chooser,
-        attached.is_some(),
+        auth.is_loopback(),
     );
 
     let ctx = ConnCtx {
@@ -836,9 +848,9 @@ pub(super) fn spawn_dispatch_run_forwarder(
     })
 }
 
-/// This connection's state forwarder and, for a local connection, its count
-/// as attached, which a host update's countdown waits on; the caller holds
-/// it until the connection ends.
+/// This connection's state forwarder and, for a local connection but not the
+/// SSH bridge, its count as attached, which a host update's countdown waits
+/// on; the caller holds it until the connection ends.
 fn spawn_state_events(
     hub: &Hub,
     out_tx: &mpsc::UnboundedSender<DaemonMessage>,
@@ -848,8 +860,8 @@ fn spawn_state_events(
     tokio::task::JoinHandle<()>,
     Option<super::update::LocalAttach>,
 ) {
-    let local = matches!(auth, AuthKind::Local);
-    let attached = local.then(|| hub.host_update.attach_local());
+    let local = auth.is_loopback();
+    let attached = matches!(auth, AuthKind::Local).then(|| hub.host_update.attach_local());
     let task = spawn_state_forwarder(
         hub,
         hub.state_events.subscribe(),
@@ -2292,9 +2304,44 @@ mod tests {
     #[test]
     fn origin_of_maps_local_and_tailnet() {
         assert_eq!(origin_of(&AuthKind::Local), ConnectionOrigin::Local);
+        assert_eq!(origin_of(&AuthKind::Bridge), ConnectionOrigin::Local);
         assert_eq!(
             origin_of(&AuthKind::Tailnet(test_peer())),
             ConnectionOrigin::Remote
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bridge_connection_is_not_counted_as_attached() {
+        let (hub, _scratch) = test_hub("bridge-not-attached");
+        let (mut bridge, _bridge_session) = mem_session(&hub, AuthKind::Bridge);
+        bridge.send(&hello(&hub.auth_token, None));
+        let welcome = tokio::time::timeout(GUARD, bridge.next(true))
+            .await
+            .expect("the daemon answers the Hello");
+        assert!(
+            matches!(welcome, Some(DaemonMessage::Welcome { .. })),
+            "the bridge connection is served: {welcome:?}"
+        );
+        assert_eq!(
+            hub.host_update.local_connection_count(),
+            0,
+            "a bridge connection is not counted as attached"
+        );
+
+        let (mut local, _local_session) = mem_session(&hub, AuthKind::Local);
+        local.send(&hello(&hub.auth_token, None));
+        let welcome = tokio::time::timeout(GUARD, local.next(true))
+            .await
+            .expect("the daemon answers the Hello");
+        assert!(
+            matches!(welcome, Some(DaemonMessage::Welcome { .. })),
+            "the local connection is served: {welcome:?}"
+        );
+        assert_eq!(
+            hub.host_update.local_connection_count(),
+            1,
+            "a local connection is counted as attached"
         );
     }
 

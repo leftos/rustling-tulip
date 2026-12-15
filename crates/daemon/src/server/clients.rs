@@ -148,8 +148,8 @@ fn can_update(features: &[String]) -> bool {
         .any(|feature| feature == protocol::CLIENT_FEATURE_UPDATE_YOURSELF)
 }
 
-/// Who asked, as display text: a paired tailnet device's node name, else
-/// this PC.
+/// Who asked, as display text: a paired tailnet device's node name, an SSH
+/// client, else this PC.
 fn requested_by(ctx: &ConnCtx<'_>) -> String {
     super::update::requested_by(ctx.auth)
 }
@@ -265,6 +265,12 @@ mod tests {
     async fn a_local_requester_is_still_named_this_pc() {
         let (requested_by, _reply) = told_by("clients-local", &AuthKind::Local).await;
         assert_eq!(requested_by, THIS_PC_REQUESTER);
+    }
+
+    #[tokio::test]
+    async fn an_ssh_requester_is_named_an_ssh_client() {
+        let (requested_by, _reply) = told_by("clients-ssh", &AuthKind::Bridge).await;
+        assert_eq!(requested_by, protocol::SSH_REQUESTER);
     }
 
     #[tokio::test]

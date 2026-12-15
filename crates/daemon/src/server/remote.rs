@@ -447,7 +447,7 @@ pub(super) const LAN_RETIRED: &str = "LAN access and pairing codes are retired; 
 /// is. Checked before the match so no side effect can run first; a message
 /// that manages the host joins this set here.
 pub(super) fn host_only_refusal(msg: &ClientMessage, auth: &AuthKind) -> Option<&'static str> {
-    if matches!(auth, AuthKind::Local) {
+    if auth.is_loopback() {
         return None;
     }
     match msg {

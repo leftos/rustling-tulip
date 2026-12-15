@@ -278,9 +278,11 @@ pub const FEATURE_CLIENT_UPDATE: &str = "client_update";
 /// only from this PC. Always listed together with [`FEATURE_CLIENT_UPDATE`].
 pub const FEATURE_CLIENT_UPDATE_REMOTE: &str = "client_update_remote";
 
-/// The `requested_by` a daemon sends for a request from its own PC or over
-/// SSH.
+/// The `requested_by` a daemon sends for a request from its own PC.
 pub const THIS_PC_REQUESTER: &str = "a connection on this PC";
+
+/// The `requested_by` a daemon sends for a request from an SSH client.
+pub const SSH_REQUESTER: &str = "an SSH client";
 
 /// `Hello.client_features` entry: this client updates itself when a host asks
 /// it to ([`DaemonMessage::UpdateYourself`]).

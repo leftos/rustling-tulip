@@ -30,15 +30,17 @@
 //! `RemoteUpdateStarted` once the launch runs, else an `Error`; exactly one
 //! per request.
 //!
-//! The go-ahead: with no local connection attached, at once. Otherwise every
-//! local connection is told `HostUpdateScheduled` and the update counts down
-//! on the runtime; a local `CancelHostUpdate` within it aborts the update
-//! (`HostUpdateCanceled` to every local connection, `update_canceled` to the
-//! requester). At its end every local connection is told
-//! `HostUpdateLaunched`, and the launch waits a while for the app to leave
-//! the install folder. A daemon shutting down during the countdown or that
-//! wait refuses the update. The phase is read and published under one lock, so a
-//! connection that connects or lags is sent the current one.
+//! The go-ahead: with no local connection attached (the SSH bridge is not
+//! counted as one), at once.
+//! Otherwise every loopback connection is told `HostUpdateScheduled` and the
+//! update counts down on the runtime; a `CancelHostUpdate` from a loopback
+//! connection within it aborts the update (`HostUpdateCanceled` to every
+//! loopback connection, `update_canceled` to the requester). At its end every
+//! loopback connection is told `HostUpdateLaunched`, and the launch waits a
+//! while for the app to leave the install folder. A daemon shutting down
+//! during the countdown or that wait refuses the update. The phase is read and
+//! published under one lock, so a connection that connects or lags is sent the
+//! current one.
 
 use super::connection::{AuthKind, ConnCtx};
 use super::{Hub, StateEvent};
@@ -47,7 +49,7 @@ use crate::cli_apply_update::{
 };
 use crate::sync::lock;
 use protocol::error_codes::{BUSY, INTERNAL, NOT_FOUND, UPDATE_CANCELED, UPDATE_REFUSED};
-use protocol::{ClientMessage, DaemonMessage, THIS_PC_REQUESTER};
+use protocol::{ClientMessage, DaemonMessage, SSH_REQUESTER, THIS_PC_REQUESTER};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -368,7 +370,7 @@ impl Drop for LocalAttach {
     }
 }
 
-/// Publishes a host update notice; only local connections forward it.
+/// Publishes a host update notice; only loopback connections forward it.
 fn publish(events: &broadcast::Sender<StateEvent>, message: DaemonMessage) {
     // No subscriber is no connection to tell.
     let _ = events.send(StateEvent::HostUpdate(Box::new(message)));
@@ -473,6 +475,13 @@ impl HostUpdate {
         LocalAttach(Arc::clone(&self.local_connections))
     }
 
+    /// How many local connections are attached now, for tests of which
+    /// connections count.
+    #[cfg(test)]
+    pub(crate) fn local_connection_count(&self) -> usize {
+        self.local_connections.load(Ordering::SeqCst)
+    }
+
     /// Sends `out_tx` the current phase: `HostUpdateScheduled` with the
     /// seconds left while counting, `HostUpdateLaunched` while launching,
     /// `HostUpdateCanceled` when the last update ended in a cancel. Read and
@@ -534,7 +543,7 @@ impl HostUpdate {
         update_id
     }
 
-    /// Cancels `update_id` when it is counting down, telling every local
+    /// Cancels `update_id` when it is counting down, telling every loopback
     /// connection; else why not. Decided under the phase lock, so a cancel
     /// and the countdown's end never both win.
     fn cancel(&self, events: &broadcast::Sender<StateEvent>, update_id: &str) -> Option<Refusal> {
@@ -791,8 +800,8 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> 
     Ok(())
 }
 
-/// A local connection's cancel: refused with no request id when it does not
-/// win.
+/// A loopback connection's cancel: refused with no request id when it does
+/// not win.
 fn cancel(hub: &Hub, update_id: &str, out_tx: &mpsc::UnboundedSender<DaemonMessage>) {
     let Some((code, message)) = hub.host_update.cancel(&hub.state_events, update_id) else {
         info!(%update_id, "remote update: cancelled by a local connection");
@@ -810,10 +819,11 @@ fn cancel(hub: &Hub, update_id: &str, out_tx: &mpsc::UnboundedSender<DaemonMessa
 }
 
 /// Who asked, as display text: a tailnet device's name (bounded, control
-/// characters dropped), else this PC.
+/// characters dropped), an SSH client, else this PC.
 pub(super) fn requested_by(auth: &AuthKind) -> String {
     match auth {
         AuthKind::Local => THIS_PC_REQUESTER.to_owned(),
+        AuthKind::Bridge => SSH_REQUESTER.to_owned(),
         AuthKind::Tailnet(peer) => peer
             .name
             .chars()

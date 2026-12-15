@@ -29,6 +29,10 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 /// The bridge's one connection to the daemon's loopback listener.
 type BridgeSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// The query the bridge puts on its loopback `/ws` URL, so the daemon tells
+/// its connection apart from the host's own app.
+pub(crate) const BRIDGE_QUERY: &str = "via=bridge";
+
 /// How many stdin chunks the reader thread may hold before the relay takes them.
 const STDIN_CHUNKS: usize = 16;
 
@@ -181,7 +185,7 @@ async fn connect(
             }
         };
     let (socket, _) = tokio_tungstenite::client_async(
-        format!("ws://127.0.0.1:{port}/ws"),
+        format!("ws://127.0.0.1:{port}/ws?{BRIDGE_QUERY}"),
         MaybeTlsStream::Plain(stream),
     )
     .await
@@ -538,6 +542,22 @@ mod tests {
 
         let first = bridge.next_message().await;
         assert!(matches!(first, DaemonMessage::Welcome { .. }), "{first:?}");
+    }
+
+    #[tokio::test]
+    async fn the_bridge_marks_its_connection() {
+        let (hub, _scratch) = test_hub("cli-bridge-marks");
+        let port = serve_loopback(&hub).await;
+        let mut bridge = Bridge::start(port, TEST_BUDGETS);
+        bridge.send(&hello_line()).await;
+        let first = bridge.next_message().await;
+        assert!(matches!(first, DaemonMessage::Welcome { .. }), "{first:?}");
+
+        assert_eq!(
+            hub.host_update.local_connection_count(),
+            0,
+            "the bridge connection is not counted as a local connection"
+        );
     }
 
     #[tokio::test]
