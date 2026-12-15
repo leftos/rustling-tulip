@@ -1,0 +1,37 @@
+# Plan tab
+
+The Linear board inside rustling-tulip (RT-56): every issue of the host's repos by what is to do, in progress, blocked and done, with the live session that works on each. Mock: [canvases/ops-tower-absorb/ot-plan-board/index.html](./canvases/ops-tower-absorb/ot-plan-board/index.html), lane B, without its briefing band.
+
+## Owner rulings
+
+- **Placement:** a Plan tab, opened from its own activity-rail icon or from a repo already filtered to it.
+- **Layout:** repo pills, an Active only toggle and a Backlog chip; four columns (To do in project groups, Doing linked to its live session, Blocked with what it waits on, Done · 7 d); the issue detail docked on the right.
+- **No daily briefing:** no suggestions band, no briefing run, no briefing settings, no briefing cost. ops-tower's Questions features are not built either.
+- **History:** nothing is imported from ops-tower.
+
+## Orchestrator decisions
+
+- **Opt-in by key:** the board reads Linear with the key the host already holds, only while a client watches it and the host's Linear switch is on. Offline mode, no key or a refused key shows the reason in place of the board.
+- **A repo's team:** a team key saved on the repo wins. Without one the daemon infers it: among the workspace's team keys, the one named most by the identifiers in the repo's last 300 commit messages and its branch names, when it has at least three. A repo with neither has no pill, and the header's `No team` menu lists those repos, each with a team picker that saves the key. The daemon reads no file of the owner's own tools.
+- **Columns:** by state type and name: completed is Done; backlog and triage are Backlog; a started state named Blocked is Blocked; any other started state is Doing; unstarted is To do. Canceled issues are not shown.
+- **Blocked's reason:** the open issues that block it, else its newest comment that starts with `Waiting:`, else nothing.
+- **To do order:** projects in Linear's order, then issues with no project; in a group the top-level issues in Linear's order, each followed by its open sub-issues. A group shows seven cards and `{n} more`.
+- **Doing's session:** joined on the daemon from the session's branch, label and terminal title, as the Linear title chips are, so it works without the Dashboard open.
+- **Refresh:** nothing is read with no watcher. The first watcher reads at once when the last good read is over 30 s old, then every 60 s; Backlog and Done are kept five minutes. A rate limit waits for the reset Linear names, at least 60 s and at most an hour. A failed read keeps the last board, marked stale with its age and the error.
+- **Hosts:** the tab shows This PC's board. An all-hosts switch is not built.
+- **Tab kind:** `TabContent::Plan` carries no field, one per window set, as Costs and Dashboard are. The repo filter and Active only are saved in `native-ui.json`.
+- **Start:** a two-step confirm in the detail pane with an editable prompt and a new-worktree branch, which sends the spawn itself. A Blocked issue also offers `Answer in a session` (the same confirm, its prompt quoting the question) and `Open in Linear`.
+- **Phone:** no Plan tab.
+- **Landing:** each part lands on `main`; the rail icon comes with the board view, so no release carries a half-built tab.
+
+## Parts
+
+- [ ] **PT.1 Wire types.** The feature string, the tab kind, watch, backlog, detail, team and spawn messages, in a module of their own.
+- [ ] **PT.2 A repo's Linear team.** The saved key, the inference and the message that saves it.
+- [ ] **PT.3 Board read.** The paged query, mapping, order, blocked reasons, Done and Backlog, rate limits.
+- [ ] **PT.4 Board service.** The hub, the watch, the session join, the issue detail read.
+- [ ] **PT.5 Tab plumbing.** The daemon's tab kind and every client site a new kind touches.
+- [ ] **PT.6 Client model.** The store, filters, grouping, and the lane summary RT-2284 reads.
+- [ ] **PT.7 Board view.** The rail icon, header, columns, cards, empty and error states.
+- [ ] **PT.8 Detail and actions.** The docked detail, Go to session, Open in Linear, Start.
+- [ ] **PT.9 Docs and live proof.**

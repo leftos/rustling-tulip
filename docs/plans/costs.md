@@ -64,4 +64,3 @@ The plugin (`AccountsService::dispatch_spend`, `crates/agents/claude/src/account
 - [x] C.5 Header total and Costs tab
 - [x] C.6 DeepSeek spend from runs.jsonl
 - [x] C.7 All hosts switch
-- Follow-up, blocked by RT-56: the Daily briefing row, priced as ops-tower's `src/briefing/price.rs` does.

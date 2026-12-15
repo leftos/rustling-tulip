@@ -182,7 +182,7 @@ What ops-tower shows that RT must show before the owner can close it, in order o
 - **OT.2 Agents and lanes:** the two-hour activity track (status stretches plus gate holds; `GET /api/agents/activity`'s segment shape) → the Dashboard's timeline (RT-28 DB.4); stuck flags; per-session progress lines → SV.4.
 - **OT.3 Gates** → RT-55 on the `gate-state` crate (RT-64), with queue reasons ("waiting on heavy slot held by yaat `cargo test`").
 - **OT.4 Accounts and pace** → RT-39 on the `claude-accounts` crate (RT-66), fleet verdict as a Fleet stream item.
-- **OT.5 Board and daily briefing** → RT-56.
+- **OT.5 Board** → RT-56. ops-tower's daily briefing is dropped, not absorbed (owner ruling).
 - **OT.6 Dispatch runs** → RT-31.
 - **OT.7 Inbox badges** per repo (`%LOCALAPPDATA%\claude-inbox\repos\<repo>\*.md`) → Fleet stream.
 - **OT.8 Dock bar** → RT-65.

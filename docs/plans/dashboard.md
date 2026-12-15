@@ -34,7 +34,7 @@ Settled (owner ruling, 2026-10-28), from the ops-tower absorption mocks (RT-464,
 
 Out of this design's scope, each with its own design; the Dashboard consumes what they publish, and each DB step names the dependency:
 
-- **Plan tab** (board and daily briefing): a Plan tab from a new rail icon (owner); RT-56, mock [canvases/ops-tower-absorb/ot-plan-board/index.html](./canvases/ops-tower-absorb/ot-plan-board/index.html). The lanes and the "No live agent" table do not read its board (RT-2284).
+- **Plan tab** (the Linear board; the owner dropped the daily briefing, so the mock's briefing band is not built): a Plan tab from a new rail icon (owner); RT-56, mock design [plan-tab.md](./plan-tab.md). The lanes and the "No live agent" table do not read its board (RT-2284).
 - **Gates**: a rail view plus a footer strip (owner); RT-55, [native-client.md](../native-client.md) "Gates". Gate ticks and gate rows read its reader.
 - **Accounts**: a footer chip and popover plus Settings → Accounts (owner); RT-39 and RT-66, [architecture.md](../architecture.md) "Claude accounts". The accounts card reads its fleet verdict.
 - **Costs**: ops-tower's subscription-share model plus a Costs tab (owner); no issue yet, mock [canvases/ops-tower-absorb/ot-costs/index.html](./canvases/ops-tower-absorb/ot-costs/index.html). The header's Today figure is the API-equivalent sum below until the Costs tab ships (RT-479); then it shows the subscription share with API prices muted beside it, and a click opens the Costs tab, as the costs mock's lane A draws it.

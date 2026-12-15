@@ -7,7 +7,7 @@ The owner's picks, recorded on RT-464:
 | Folder | Feature group | Chosen lane |
 |---|---|---|
 | `ot-dashboard-additions/` | ops-tower's Dashboard and Agents views added to the Dashboard (attention band, accounts card, Linear questions, two-hour activity bars with gate ticks, dispatch rows) | B, by repo lane, as the default |
-| `ot-plan-board/` | Linear plan board and the daily briefing | B, a Plan tab |
+| `ot-plan-board/` | Linear plan board (the daily briefing it also draws is dropped) | B, a Plan tab |
 | `ot-gates/` | gate slots, queues, runs and verdicts | A, a rail view plus a footer strip |
 | `ot-accounts/` | Claude logins, usage and pace, auto-switch, paid fallback | A, footer chip and popover plus Settings → Accounts |
 | `ot-costs/` | spend per session, repo and day | A, the subscription-share model plus a Costs tab |
