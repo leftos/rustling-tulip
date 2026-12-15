@@ -94,8 +94,11 @@ struct PanelRow {
 }
 
 /// The selection's text with its panels' frames left out, or `None` when
-/// the selection crosses no panel.
+/// the selection crosses no panel. Grid lines the terminal wrapped are read
+/// as the one line they continue, so a panel wider than the pane, each of
+/// whose rows the grid split, is still found.
 pub(crate) fn strip_box(rows: &[CopyRow]) -> Option<String> {
+    let rows = &join_wrapped(rows);
     let last = rows.len().checked_sub(1)?;
     let shapes: Vec<Shape> = rows
         .iter()
@@ -117,6 +120,27 @@ pub(crate) fn strip_box(rows: &[CopyRow]) -> Option<String> {
     }
     let text = render(rows, &shapes, &panels);
     (!text.is_empty()).then_some(text)
+}
+
+/// The rows with each run of wrapped grid lines joined into the line it
+/// continues, which is wrapped only when the run's last grid line is.
+fn join_wrapped(rows: &[CopyRow]) -> Vec<CopyRow> {
+    let mut joined: Vec<CopyRow> = Vec::with_capacity(rows.len());
+    for row in rows {
+        match joined.last_mut() {
+            Some(open) if open.wrapped => {
+                open.text.push_str(&row.text);
+                open.widths.extend_from_slice(&row.widths);
+                open.wrapped = row.wrapped;
+            }
+            _ => joined.push(CopyRow {
+                text: row.text.clone(),
+                widths: row.widths.clone(),
+                wrapped: row.wrapped,
+            }),
+        }
+    }
+    joined
 }
 
 fn cells(row: &CopyRow) -> Vec<Cell> {
@@ -697,6 +721,70 @@ mod tests {
             Some(
                 "Results:\n┌───────┬───────┐\n│ a     │ b     │\n├───────┼───────┤\n│ 1     │ 2     │\n└───────┴───────┘"
             )
+        );
+    }
+
+    /// The rows as a grid `cols` wide holds them: each line cut into
+    /// pieces of `cols` characters (all one column wide), every piece but
+    /// the line's last marked wrapped.
+    fn wrapped_at(lines: &[String], cols: usize) -> Vec<CopyRow> {
+        lines
+            .iter()
+            .flat_map(|line| {
+                let chars: Vec<char> = line.chars().collect();
+                let pieces: Vec<String> = chars
+                    .chunks(cols)
+                    .map(|piece| piece.iter().collect())
+                    .collect();
+                let count = pieces.len();
+                pieces.into_iter().enumerate().map(move |(i, text)| {
+                    let widths = vec![1; text.chars().count()];
+                    CopyRow {
+                        text,
+                        widths,
+                        wrapped: i + 1 < count,
+                    }
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_panel_wider_than_the_pane_copies_only_its_text() {
+        let w = 40;
+        let lines = [
+            top("", w),
+            side("  I found no float conversions here.", w),
+            side("", w),
+            side("  • Integer locals and parameters", w),
+            side("  • Accessors", w),
+            bottom(w),
+        ];
+        let input = wrapped_at(&lines, 17);
+        assert!(
+            input.len() > lines.len(),
+            "the grid splits the panel's rows"
+        );
+        assert_eq!(
+            strip_box(&input).as_deref(),
+            Some(
+                "I found no float conversions here.\n\n• Integer locals and parameters\n• Accessors"
+            )
+        );
+    }
+
+    #[test]
+    fn a_panel_cut_mid_row_and_wider_than_the_pane_drops_its_bars() {
+        let w = 40;
+        let lines = [
+            side("  one two three", w),
+            side("", w),
+            "│  four five six".to_owned(),
+        ];
+        let input = wrapped_at(&lines, 17);
+        assert_eq!(
+            strip_box(&input).as_deref(),
+            Some("one two three\n\nfour five six")
         );
     }
 
