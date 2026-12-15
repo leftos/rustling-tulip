@@ -709,10 +709,10 @@ mod tests {
         (hub, scratch, script, runs)
     }
 
-    /// [`scripted_hub`] whose Dashboard draws the gate holds `history` reads.
-    fn scripted_hub_with_gate_history(
+    /// [`scripted_hub`] whose Dashboard draws the gate holds `runs` reads.
+    fn scripted_hub_with_gate_runs(
         tag: &str,
-        history: crate::gate_state::HistorySource,
+        runs: crate::gate_state::RunsSinceSource,
     ) -> (Hub, ScratchDir, Script) {
         let (mut hub, scratch) = test_hub(tag);
         let script = Script::default();
@@ -724,7 +724,7 @@ mod tests {
             handles(&hub, None),
         )
         .with_pr_program(crate::dashboard::pr::NO_PROGRAM)
-        .with_gate_history(history);
+        .with_gate_runs(runs);
         (hub, scratch, script)
     }
 
@@ -1706,14 +1706,9 @@ mod tests {
             Some("C:/work/s1"),
             Some(started),
         );
-        let history: crate::gate_state::HistorySource = Arc::new(move |_repos| {
-            Some(crate::gate_state::HistoryLists {
-                runs: vec![run.clone()],
-                open: Vec::new(),
-                summary: Vec::new(),
-            })
-        });
-        let (hub, _scratch, script) = scripted_hub_with_gate_history("dash-tracks-hold", history);
+        let runs: crate::gate_state::RunsSinceSource =
+            Arc::new(move |_cutoff| Some(vec![run.clone()]));
+        let (hub, _scratch, script) = scripted_hub_with_gate_runs("dash-tracks-hold", runs);
         add_session(&hub, &script, "s1", "conv1", 1, "C:/work/s1");
         let mut c1 = conn(1);
 

@@ -9,7 +9,6 @@
 //! is a function of the log lines, the gate's runs and `now`, so tests drive
 //! it with fixed times.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -102,10 +101,10 @@ pub(crate) fn holds(
     now: DateTime<Utc>,
 ) -> Vec<ActivitySegment> {
     let start = window_start(now);
-    let mut seen: Vec<RunKey> = Vec::new();
+    let mut seen: Vec<(u32, Option<DateTime<Utc>>)> = Vec::new();
     let mut segments = Vec::new();
     for run in runs {
-        let key = run_key(run);
+        let key = (run.pid, run.process_start);
         if seen.contains(&key) {
             continue;
         }
@@ -192,71 +191,6 @@ pub(crate) fn owner_of<'a, T: Folders>(cwd: &str, owners: &'a [T]) -> Option<&'a
 fn holds_folder(key: &str, folder: &str) -> bool {
     key.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// The key one gate run is known by: its gate's process id and start.
-pub(crate) type RunKey = (u32, Option<DateTime<Utc>>);
-
-/// The gate runs a Dashboard has seen, by [`RunKey`]: the history lists hold
-/// only the newest few runs on the machine, so a run is kept here for as long
-/// as its hold can still fall in the window.
-pub(crate) type SeenRuns = HashMap<RunKey, GateHistoryRun>;
-
-/// `seen` after one pass's read lists: every listed run replaces its cached
-/// copy by key, a cached run still running that no list carries any more is
-/// forgotten (its end is unknown), and a cached hold that ended at or before
-/// `window_start` is dropped.
-pub(crate) fn merge_seen(
-    seen: &mut SeenRuns,
-    runs: &[GateHistoryRun],
-    open: &[GateHistoryRun],
-    window_start: DateTime<Utc>,
-) {
-    let mut listed: Vec<RunKey> = Vec::new();
-    for run in runs.iter().chain(open) {
-        let key = run_key(run);
-        if !listed.contains(&key) {
-            listed.push(key);
-        }
-        if seen
-            .get(&key)
-            .is_some_and(|cached| keeps_running(cached, run))
-        {
-            continue;
-        }
-        seen.insert(key, run.clone());
-    }
-    seen.retain(|key, run| {
-        if run.state == GateRunState::Running {
-            return listed.contains(key);
-        }
-        run_end(run).is_none_or(|end| end > window_start)
-    });
-}
-
-/// Whether `cached` stays as it is against `incoming`: an ended copy replaces
-/// a running one, and a running copy never overwrites an ended one.
-fn keeps_running(cached: &GateHistoryRun, incoming: &GateHistoryRun) -> bool {
-    cached.state != GateRunState::Running && incoming.state == GateRunState::Running
-}
-
-/// The key of `run`.
-fn run_key(run: &GateHistoryRun) -> RunKey {
-    (run.pid, run.process_start)
-}
-
-/// The end of `run`'s hold, when its state and recorded length give one.
-fn run_end(run: &GateHistoryRun) -> Option<DateTime<Utc>> {
-    let from = run.started?;
-    match run.state {
-        GateRunState::Ok | GateRunState::Failed => held_end(run, from),
-        GateRunState::Abandoned
-        | GateRunState::Running
-        | GateRunState::Unrecorded
-        | GateRunState::Parent
-        | GateRunState::Covered
-        | GateRunState::Unknown => None,
-    }
 }
 
 /// A gate run as the journal carries it: `state`, run in `cwd`, started at
@@ -914,70 +848,5 @@ mod tests {
         let segments = holds(&[run], &[owner("s1", &["C:/work/s1"])], now);
 
         assert!(segments.is_empty(), "{segments:?}");
-    }
-
-    /// The holds the runs cached in `seen` draw.
-    fn cached_holds(seen: &SeenRuns, now: DateTime<Utc>) -> Vec<ActivitySegment> {
-        let runs: Vec<GateHistoryRun> = seen.values().cloned().collect();
-        holds(&runs, &[owner("s1", &["C:/work/s1"])], now)
-    }
-
-    #[test]
-    fn a_hold_seen_earlier_stays_after_it_leaves_the_capped_list() {
-        let now = at(0);
-        let run = test_run(
-            GateRunState::Ok,
-            Some("C:/work/s1"),
-            Some(now - minutes(10)),
-        );
-        let mut seen = SeenRuns::new();
-        merge_seen(&mut seen, &[run], &[], window_start(now));
-
-        merge_seen(&mut seen, &[], &[], window_start(now));
-
-        assert_eq!(cached_holds(&seen, now).len(), 1, "{seen:?}");
-    }
-
-    #[test]
-    fn a_running_hold_that_drops_out_of_open_is_forgotten() {
-        let now = at(0);
-        let run = test_run(
-            GateRunState::Running,
-            Some("C:/work/s1"),
-            Some(now - minutes(10)),
-        );
-        let mut seen = SeenRuns::new();
-        merge_seen(&mut seen, &[], &[run], window_start(now));
-
-        merge_seen(&mut seen, &[], &[], window_start(now));
-
-        assert!(cached_holds(&seen, now).is_empty(), "{seen:?}");
-    }
-
-    #[test]
-    fn an_ended_copy_replaces_the_running_one() {
-        let now = at(0);
-        let started = now - minutes(10);
-        let running = test_run(GateRunState::Running, Some("C:/work/s1"), Some(started));
-        let ended = test_run(GateRunState::Ok, Some("C:/work/s1"), Some(started));
-        let mut seen = SeenRuns::new();
-        merge_seen(&mut seen, &[], &[running], window_start(now));
-
-        merge_seen(&mut seen, &[ended], &[], window_start(now));
-
-        let segments = cached_holds(&seen, now);
-        assert_eq!(segments.len(), 1, "{seen:?}");
-        assert_eq!(segments[0].to, Some(started + Duration::seconds(120)));
-    }
-
-    #[test]
-    fn a_cached_hold_that_ended_before_the_window_is_dropped() {
-        let now = at(0);
-        let run = test_run(GateRunState::Ok, Some("C:/work/s1"), Some(now - hours(4)));
-        let mut seen = SeenRuns::new();
-
-        merge_seen(&mut seen, &[run], &[], window_start(now));
-
-        assert!(seen.is_empty(), "{seen:?}");
     }
 }

@@ -518,12 +518,12 @@ pub(crate) async fn bind_loopback() -> anyhow::Result<tokio::net::TcpListener> {
 
 /// The Dashboard over `sessions`, its day ledger in the config dir, nesting
 /// the runs of `handles` and reading Linear through its hub, drawing the gate
-/// holds `gate_history` reads and the gate rows `gate_state` reads.
+/// holds `gate_runs` reads and the gate rows `gate_state` reads.
 fn dashboard_service(
     sessions: &Arc<SessionRegistry>,
     dirs: &Dirs,
     handles: crate::dashboard::Handles,
-    gate_history: Option<crate::gate_state::HistorySource>,
+    gate_runs: Option<crate::gate_state::RunsSinceSource>,
     gate_state: Option<crate::dashboard::GateStateSource>,
 ) -> crate::dashboard::Dashboard {
     let dashboard = crate::dashboard::Dashboard::new(
@@ -532,8 +532,8 @@ fn dashboard_service(
         crate::paths::day_ledger_file(dirs),
         handles,
     );
-    let dashboard = match gate_history {
-        Some(history) => dashboard.with_gate_history(history),
+    let dashboard = match gate_runs {
+        Some(runs_since) => dashboard.with_gate_runs(runs_since),
         None => dashboard,
     };
     match gate_state {
@@ -671,7 +671,9 @@ pub async fn run(
             runs: dispatch_runs.as_ref().map(|hub| Arc::clone(&hub.runs)),
             linear: Arc::clone(&linear),
         },
-        gate_hub.as_ref().map(crate::gate_state::GateHub::history),
+        gate_hub
+            .as_ref()
+            .map(crate::gate_state::GateHub::runs_since),
         gate_hub.as_ref().map(gate_state_source),
     );
     let summarizer = start_summarizer(&state, &dirs, &client_count, &state_events);

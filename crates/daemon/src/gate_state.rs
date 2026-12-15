@@ -648,13 +648,48 @@ fn worktree_repo(folder: &str) -> Option<String> {
 /// It blocks, so the request calls it on a blocking thread.
 pub(crate) type HistorySource = Arc<dyn Fn(RepoFolders) -> Option<HistoryLists> + Send + Sync>;
 
-/// The daemon's history source under `root`: a closure owning the one journal cache, which it locks only while it
-/// reads, after a process snapshot for the journal's liveness check. A failed read is logged and shows no history, and
-/// an unusable root shows none.
+/// How the Dashboard reads the gate runs of its last window: every run whose slot take or end is at or after the moment
+/// given, plus the open runs; `None` when the journal cannot be read. It blocks, so the pass calls it on a blocking
+/// thread.
+pub(crate) type RunsSinceSource =
+    Arc<dyn Fn(DateTime<Utc>) -> Option<Vec<protocol::GateHistoryRun>> + Send + Sync>;
+
+/// The daemon's reads of the gate's journal under one root: the [`HistorySource`] the Gates view asks for and the
+/// [`RunsSinceSource`] the Dashboard's tracks ask for.
+pub(crate) struct GateReads {
+    pub(crate) history: HistorySource,
+    pub(crate) runs_since: RunsSinceSource,
+}
+
+/// `at` as a jiff timestamp; `None` when chrono holds a time jiff cannot.
 #[cfg(all(windows, target_pointer_width = "64"))]
-pub(crate) fn live_history_source(root: GatesRoot) -> HistorySource {
-    use ::proc_table::ProcessTable as _;
+fn jiff_time(at: DateTime<Utc>) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::from_nanosecond(i128::from(at.timestamp_nanos_opt()?)).ok()
+}
+
+/// The daemon's history and window reads under `root`. Both share one journal cache, which each locks only while it
+/// reads, after its own process snapshot for the journal's liveness check. A failed read is logged and answers `None`,
+/// and an unusable root answers `None`.
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) fn live_gate_reads(root: GatesRoot) -> GateReads {
     let cache = Arc::new(std::sync::Mutex::new(::gate_state::JournalCache::default()));
+    let history = history_source_of(root.clone(), Arc::clone(&cache));
+    let runs_since = runs_since_source_of(root, cache);
+    GateReads {
+        history,
+        runs_since,
+    }
+}
+
+/// The daemon's history source under `root`, sharing `cache` with the window read: a closure locking the cache only
+/// while it reads, after a process snapshot for the journal's liveness check. A failed read is logged and shows no
+/// history, and an unusable root shows none.
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn history_source_of(
+    root: GatesRoot,
+    cache: Arc<std::sync::Mutex<::gate_state::JournalCache>>,
+) -> HistorySource {
+    use ::proc_table::ProcessTable as _;
     Arc::new(move |repos: RepoFolders| {
         let repo_of = |folder: &str| repos.repo_of(folder);
         let processes = ::proc_table::Win32ProcessTable.snapshot();
@@ -674,6 +709,67 @@ pub(crate) fn live_history_source(root: GatesRoot) -> HistorySource {
     })
 }
 
+/// The daemon's window-read source under `root`, sharing `cache` with the history read: a closure locking the cache
+/// only while it reads, after a process snapshot for the journal's liveness check. A cutoff chrono cannot give jiff, or
+/// a failed read, is logged and answers `None`; an unusable root answers `None`. The Dashboard matches runs by folder,
+/// so no repository is looked up.
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn runs_since_source_of(
+    root: GatesRoot,
+    cache: Arc<std::sync::Mutex<::gate_state::JournalCache>>,
+) -> RunsSinceSource {
+    use ::proc_table::ProcessTable as _;
+    Arc::new(move |cutoff: DateTime<Utc>| {
+        let Some(cutoff) = jiff_time(cutoff) else {
+            warn!(%cutoff, "gate state: the cutoff moment cannot be converted; no runs read");
+            return None;
+        };
+        let repo_of = |_: &str| None;
+        let processes = ::proc_table::Win32ProcessTable.snapshot();
+        let mut cache = crate::sync::lock(&cache);
+        let read = match &root {
+            GatesRoot::Machine => {
+                ::gate_state::live_history_since(&mut cache, &processes, cutoff, repo_of)
+            }
+            GatesRoot::Override(dir) => runs_since_in(dir, &mut cache, &processes, cutoff, repo_of),
+            GatesRoot::Unusable => return None,
+        };
+        match read {
+            Ok(runs) => Some(runs.iter().map(history_run_of).collect()),
+            Err(error) => {
+                warn!(
+                    %error,
+                    "gate state: the gate's journal could not be read; the Dashboard keeps the holds it last read"
+                );
+                None
+            }
+        }
+    })
+}
+
+/// The gate journal's place under the override `dir`: the live inputs, and the state folder of the generation `dir`'s
+/// cutover flag gives.
+#[cfg(all(windows, target_pointer_width = "64"))]
+struct OverrideJournal {
+    inputs: ::gate_state::StateInputs,
+    state_dir: PathBuf,
+}
+
+/// The gate journal's place under the override `dir`, as [`::gate_state::live_inputs`] gives the machine's inputs and
+/// `dir`'s cutover flag gives its generation.
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn override_journal(dir: &Path) -> Result<OverrideJournal, ::gate_state::LiveInputsError> {
+    let inputs = ::gate_state::live_inputs()?;
+    let generation = ::gate_state::Generation::detect(dir).map_err(|source| {
+        ::gate_state::LiveInputsError::CutoverFlag {
+            path: ::gate_state::Generation::cutover_flag(dir),
+            source,
+        }
+    })?;
+    let state_dir = generation.state_dir(dir);
+    Ok(OverrideJournal { inputs, state_dir })
+}
+
 /// The gate journal's history under the override `dir`, as [`::gate_state::live_history`] reads the machine's: the
 /// state folder of the generation `dir`'s cutover flag gives, with the live inputs' prefix and moment.
 #[cfg(all(windows, target_pointer_width = "64"))]
@@ -683,25 +779,49 @@ fn history_in(
     processes: &[::proc_table::ProcessInfo],
     repo_of: impl Fn(&str) -> Option<String>,
 ) -> Result<::gate_state::History, ::gate_state::LiveHistoryError> {
-    let inputs = ::gate_state::live_inputs()?;
-    let generation = ::gate_state::Generation::detect(dir).map_err(|source| {
-        ::gate_state::LiveInputsError::CutoverFlag {
-            path: ::gate_state::Generation::cutover_flag(dir),
-            source,
-        }
-    })?;
-    let state_dir = generation.state_dir(dir);
+    let place = override_journal(dir)?;
     let is_live = |pid: u32, process_start: &str| process_is_live(processes, pid, process_start);
     cache
         .read(
-            &state_dir,
-            &inputs.slot_prefix,
-            inputs.now,
+            &place.state_dir,
+            &place.inputs.slot_prefix,
+            place.inputs.now,
             is_live,
             repo_of,
         )
         .map_err(|source| ::gate_state::LiveHistoryError::Journal {
-            dir: state_dir,
+            dir: place.state_dir,
+            source,
+        })
+}
+
+/// The gate journal's runs in the cutoff read's window under the override `dir`, as
+/// [`::gate_state::live_history_since`] reads the machine's: the state folder of the generation `dir`'s cutover flag
+/// gives, with the live inputs' prefix and moment.
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn runs_since_in(
+    dir: &Path,
+    cache: &mut ::gate_state::JournalCache,
+    processes: &[::proc_table::ProcessInfo],
+    cutoff: jiff::Timestamp,
+    repo_of: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<::gate_state::HistoryRun>, ::gate_state::LiveHistoryError> {
+    let place = override_journal(dir)?;
+    let is_live = |pid: u32, process_start: &str| process_is_live(processes, pid, process_start);
+    let window = ::gate_state::ReadWindow {
+        now: place.inputs.now,
+        cutoff,
+    };
+    cache
+        .read_since(
+            &place.state_dir,
+            &place.inputs.slot_prefix,
+            window,
+            is_live,
+            repo_of,
+        )
+        .map_err(|source| ::gate_state::LiveHistoryError::Journal {
+            dir: place.state_dir,
             source,
         })
 }
@@ -726,10 +846,13 @@ fn process_is_live(processes: &[::proc_table::ProcessInfo], pid: u32, process_st
         })
 }
 
-/// The daemon's history source: none off 64-bit Windows, where the hub holds no gate state.
+/// The daemon's history and window reads: none off 64-bit Windows, where the hub holds no gate state.
 #[cfg(not(all(windows, target_pointer_width = "64")))]
-pub(crate) fn live_history_source(_root: GatesRoot) -> HistorySource {
-    Arc::new(|_: RepoFolders| None)
+pub(crate) fn live_gate_reads(_root: GatesRoot) -> GateReads {
+    GateReads {
+        history: Arc::new(|_: RepoFolders| None),
+        runs_since: Arc::new(|_: DateTime<Utc>| None),
+    }
 }
 
 /// Whether this host is set up to run gates, asked before a slot-count write or a history read.
@@ -744,6 +867,7 @@ pub(crate) struct GateHub {
     current: Arc<watch::Sender<Option<protocol::GateState>>>,
     counts_path: CountsPath,
     history: HistorySource,
+    runs_since: RunsSinceSource,
     installed: InstalledCheck,
     root: Arc<GatesRoot>,
     repoll: Arc<Notify>,
@@ -751,10 +875,17 @@ pub(crate) struct GateHub {
 
 impl GateHub {
     /// A hub gate state that holds no state yet, writing slot counts to the file `counts_path` names and reading the
-    /// run history from `history`, on the machine's own gate; tests build their hubs with it.
+    /// run history from `history`, on the machine's own gate, with no window read; tests build their hubs with it.
     #[cfg(test)]
     pub(crate) fn new(counts_path: CountsPath, history: HistorySource) -> Self {
-        Self::rooted(counts_path, history, GatesRoot::Machine)
+        Self::rooted(
+            counts_path,
+            GateReads {
+                history,
+                runs_since: Arc::new(|_: DateTime<Utc>| None),
+            },
+            GatesRoot::Machine,
+        )
     }
 
     /// The daemon's hub gate state under `root`, the root resolved once at start: its counts file, run history and
@@ -763,19 +894,24 @@ impl GateHub {
         let counts_root = root.clone();
         Self::rooted(
             Arc::new(move || live_counts_path(&counts_root)),
-            live_history_source(root.clone()),
+            live_gate_reads(root.clone()),
             root,
         )
     }
 
     /// A hub gate state as [`GateHub::new`] makes it, with its install check under `root`.
-    fn rooted(counts_path: CountsPath, history: HistorySource, root: GatesRoot) -> Self {
+    fn rooted(counts_path: CountsPath, reads: GateReads, root: GatesRoot) -> Self {
+        let GateReads {
+            history,
+            runs_since,
+        } = reads;
         let root = Arc::new(root);
         let installed_root = Arc::clone(&root);
         Self {
             current: Arc::new(watch::Sender::new(None)),
             counts_path,
             history,
+            runs_since,
             installed: Arc::new(move || {
                 installed_under(&installed_root, process_env, gate_program_present)
             }),
@@ -809,6 +945,11 @@ impl GateHub {
     /// The read of the gate's run history.
     pub(crate) fn history(&self) -> HistorySource {
         Arc::clone(&self.history)
+    }
+
+    /// The window read of the gate's runs for the Dashboard's tracks.
+    pub(crate) fn runs_since(&self) -> RunsSinceSource {
+        Arc::clone(&self.runs_since)
     }
 
     /// Ask the poll to read at once rather than at its next tick; a request made while it is parked is kept for the
@@ -2318,5 +2459,126 @@ mod tests {
             "the connect's read waits for no tick"
         );
         rig.task.abort();
+    }
+
+    /// The window read of the gate's journal, driven through an override root's journal fixture.
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    mod window_read {
+        use std::fs;
+
+        use chrono::{DateTime, Utc};
+        use serde_json::json;
+
+        use crate::paths::GatesRoot;
+
+        use super::super::live_gate_reads;
+        use super::{fresh_dir, no_repos};
+
+        /// A moment as the gate writes it in the journal: ISO 8601 UTC with fractional digits.
+        fn journal_time(at: DateTime<Utc>) -> String {
+            at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+        }
+
+        /// Writes the journal lines of a finished heavy gate run of `pid`: queued, taken at `taken`, and released at
+        /// `released` after `held` seconds.
+        fn write_journal_run(
+            file: &mut fs::File,
+            pid: u32,
+            taken: DateTime<Utc>,
+            released: DateTime<Utc>,
+            held: f64,
+        ) {
+            use std::io::Write as _;
+            let process_start = journal_time(taken - chrono::Duration::seconds(60));
+            let slots = json!(["Local\\gate-slot-1"]);
+            let line = |event: &str, time: DateTime<Utc>| {
+                json!({
+                    "time": journal_time(time),
+                    "event": event,
+                    "pid": pid,
+                    "processStart": process_start,
+                    "kind": "heavy",
+                    "cwd": "C:\\work\\repo",
+                    "command": "cargo test",
+                })
+            };
+            let queued = line("queue", taken - chrono::Duration::seconds(2));
+            let mut take = line("take", taken);
+            if let Some(object) = take.as_object_mut() {
+                object.insert("slots".to_owned(), slots.clone());
+                object.insert("waitedSeconds".to_owned(), json!(0.5));
+            }
+            let mut release = line("release", released);
+            if let Some(object) = release.as_object_mut() {
+                object.insert("slots".to_owned(), slots);
+                object.insert("heldSeconds".to_owned(), json!(held));
+                object.insert("status".to_owned(), json!(0));
+            }
+            writeln!(file, "{queued}\n{take}\n{release}")
+                .expect("the run's journal lines are written");
+        }
+
+        #[test]
+        fn the_window_read_returns_runs_past_the_newest_fifty() {
+            let dir = fresh_dir("the_window_read_returns_runs_past_the_newest_fifty");
+            let gate = dir.join("gate");
+            fs::create_dir_all(&gate).expect("the gate folder is created");
+            let mut file =
+                fs::File::create(gate.join("events.jsonl")).expect("the journal is created");
+            let now = Utc::now();
+            for index in 0..60_u32 {
+                let taken = now - chrono::Duration::minutes(60 - i64::from(index));
+                write_journal_run(
+                    &mut file,
+                    1000 + index,
+                    taken,
+                    taken + chrono::Duration::seconds(5),
+                    5.0,
+                );
+            }
+            write_journal_run(
+                &mut file,
+                2000,
+                now - chrono::Duration::minutes(180),
+                now - chrono::Duration::minutes(170),
+                600.0,
+            );
+            drop(file);
+
+            let reads = live_gate_reads(GatesRoot::Override(dir.clone()));
+            let cutoff = now - chrono::Duration::hours(2);
+            let runs = (reads.runs_since)(cutoff).expect("the window read succeeds");
+            let history = (reads.history)(no_repos()).expect("the history read succeeds");
+
+            assert_eq!(runs.len(), 60, "every run in the window is read");
+            assert_eq!(history.runs.len(), 50, "the history keeps its cap");
+        }
+
+        #[test]
+        fn a_run_that_ended_in_the_window_is_read_though_it_started_before_it() {
+            let dir =
+                fresh_dir("a_run_that_ended_in_the_window_is_read_though_it_started_before_it");
+            let gate = dir.join("gate");
+            fs::create_dir_all(&gate).expect("the gate folder is created");
+            let mut file =
+                fs::File::create(gate.join("events.jsonl")).expect("the journal is created");
+            let now = Utc::now();
+            let taken = now - chrono::Duration::minutes(150);
+            write_journal_run(
+                &mut file,
+                3000,
+                taken,
+                taken + chrono::Duration::minutes(60),
+                3600.0,
+            );
+            drop(file);
+
+            let reads = live_gate_reads(GatesRoot::Override(dir.clone()));
+            let runs = (reads.runs_since)(now - chrono::Duration::hours(2))
+                .expect("the window read succeeds");
+
+            assert_eq!(runs.len(), 1, "the run that ended in the window is read");
+            assert_eq!(runs[0].pid, 3000);
+        }
     }
 }

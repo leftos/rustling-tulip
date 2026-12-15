@@ -86,16 +86,16 @@ struct Inner {
     /// The daemon's live dispatch runs, whose linked runs nest under their
     /// sessions; `None` when it follows none.
     runs: Option<Arc<crate::dispatch_runs::DispatchRuns>>,
-    /// The gate's run history, whose holds land on the sessions that ran
-    /// them; `None` when the daemon reads no gate state.
-    gate_history: Option<crate::gate_state::HistorySource>,
+    /// The gate runs of the last window, whose holds land on the sessions
+    /// that ran them; `None` when the daemon reads no gate state.
+    gate_runs_since: Option<crate::gate_state::RunsSinceSource>,
     /// The gate's live state, whose claims and queued tickets nest under the
     /// sessions that run them; `None` when the daemon reads no gate state.
     gate_state: Option<GateStateSource>,
-    /// The gate runs earlier passes read: the history lists carry only the
-    /// newest runs on the machine, so a hold is kept here until it leaves the
-    /// window. Locked only inside a pass's blocking task.
-    gate_runs: Arc<Mutex<tracks::SeenRuns>>,
+    /// The gate runs the last successful window read returned, replaced whole
+    /// by each successful read and drawn as holds until the next one. Locked
+    /// only inside a pass's blocking task.
+    gate_runs: Arc<Mutex<Vec<protocol::GateHistoryRun>>>,
     /// The daemon's Linear hub: its team keys find a first prompt's issue, the
     /// issues the live sessions name join its refresh, and its copies' fetch
     /// times give the sync age.
@@ -267,7 +267,7 @@ impl Dashboard {
                 work: work::WorkCache::default(),
                 pr: pr::PrCache::default(),
                 runs,
-                gate_history: None,
+                gate_runs_since: None,
                 gate_state: None,
                 gate_runs: Arc::default(),
                 linear,
@@ -289,11 +289,11 @@ impl Dashboard {
         self
     }
 
-    /// The service reading the gate's run history through `history`, whose
+    /// The service reading the gate's runs through `runs_since`, whose
     /// runs it draws as holds on the listed sessions' tracks.
-    pub(crate) fn with_gate_history(mut self, history: crate::gate_state::HistorySource) -> Self {
+    pub(crate) fn with_gate_runs(mut self, runs_since: crate::gate_state::RunsSinceSource) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.gate_history = Some(history);
+            inner.gate_runs_since = Some(runs_since);
         } else {
             warn!("dashboard: another holder shares the service; holds are not drawn");
         }
@@ -730,11 +730,11 @@ impl Dashboard {
             (tracked, owners)
         };
         let dir = self.inner.activity_dir.clone();
-        let history = self.inner.gate_history.clone();
+        let runs_since = self.inner.gate_runs_since.clone();
         let gate_runs = Arc::clone(&self.inner.gate_runs);
         let built = tokio::task::spawn_blocking(move || {
             let segments = tracks::build(&dir, &tracked, now);
-            tracks_with_holds(segments, &owners, &gate_runs, history, now)
+            tracks_with_holds(segments, &owners, &gate_runs, runs_since, now)
         })
         .await;
         let segments = match built {
@@ -792,27 +792,25 @@ impl Drop for WatchGuard {
 }
 
 /// The built track with the gate's holds joined in: one per run that held a
-/// slot inside one of `owners`' worktrees. `seen` carries the runs earlier
-/// passes read, so a hold outlives the short capped history list; a service
-/// that reads no gate history, or whose read fails, draws the cached holds.
+/// slot inside one of `owners`' worktrees. `gate_runs` holds the runs of the
+/// last successful window read, replaced whole by each successful read and
+/// drawn again when a read fails; a service that reads no gate runs draws the
+/// runs it last read.
 fn tracks_with_holds(
     segments: Vec<ActivitySegment>,
     owners: &[tracks::HoldOwner],
-    seen: &Mutex<tracks::SeenRuns>,
-    history: Option<crate::gate_state::HistorySource>,
+    gate_runs: &Mutex<Vec<protocol::GateHistoryRun>>,
+    source: Option<crate::gate_state::RunsSinceSource>,
     now: DateTime<Utc>,
 ) -> Vec<ActivitySegment> {
-    let start = tracks::window_start(now);
     let runs = {
-        let mut seen = lock(seen);
-        if let Some(source) = history
-            && let Some(lists) = source(crate::gate_state::RepoFolders::default())
+        let mut stored = lock(gate_runs);
+        if let Some(source) = source
+            && let Some(read) = source(tracks::window_start(now))
         {
-            tracks::merge_seen(&mut seen, &lists.runs, &lists.open, start);
+            *stored = read;
         }
-        seen.values()
-            .cloned()
-            .collect::<Vec<protocol::GateHistoryRun>>()
+        stored.clone()
     };
     tracks::with_holds(segments, tracks::holds(&runs, owners, now))
 }
@@ -1710,19 +1708,15 @@ mod tests {
     #[test]
     fn a_failed_read_keeps_the_cached_holds() {
         let now = at(0);
-        let seen = std::sync::Mutex::new(crate::dashboard::tracks::SeenRuns::new());
+        let runs = std::sync::Mutex::new(Vec::new());
         let owners = [hold_owner()];
-        let lists = crate::gate_state::HistoryLists {
-            runs: vec![gate_run(now, 10)],
-            open: Vec::new(),
-            summary: Vec::new(),
-        };
-        let good: crate::gate_state::HistorySource =
-            std::sync::Arc::new(move |_| Some(lists.clone()));
-        super::tracks_with_holds(Vec::new(), &owners, &seen, Some(good), now);
+        let good_run = gate_run(now, 10);
+        let good: crate::gate_state::RunsSinceSource =
+            std::sync::Arc::new(move |_| Some(vec![good_run.clone()]));
+        super::tracks_with_holds(Vec::new(), &owners, &runs, Some(good), now);
 
-        let failed: crate::gate_state::HistorySource = std::sync::Arc::new(|_| None);
-        let segments = super::tracks_with_holds(Vec::new(), &owners, &seen, Some(failed), now);
+        let failed: crate::gate_state::RunsSinceSource = std::sync::Arc::new(|_| None);
+        let segments = super::tracks_with_holds(Vec::new(), &owners, &runs, Some(failed), now);
 
         let holds: Vec<_> = segments
             .iter()
@@ -1730,6 +1724,37 @@ mod tests {
             .collect();
         assert_eq!(holds.len(), 1, "the cached hold outlives a failed read");
         assert_eq!(holds[0].key, crate::activity_log::session_key("s1"));
+    }
+
+    #[test]
+    fn a_run_the_next_read_leaves_out_draws_no_hold() {
+        let now = at(0);
+        let runs = std::sync::Mutex::new(Vec::new());
+        let owners = [hold_owner()];
+        let running = crate::dashboard::tracks::test_run(
+            protocol::GateRunState::Running,
+            Some("C:/work/s1"),
+            Some(now - Duration::minutes(10)),
+        );
+        let first: crate::gate_state::RunsSinceSource =
+            std::sync::Arc::new(move |_| Some(vec![running.clone()]));
+        let drawn = super::tracks_with_holds(Vec::new(), &owners, &runs, Some(first), now);
+        assert!(
+            drawn
+                .iter()
+                .any(|segment| segment.kind == protocol::SegmentKind::Hold),
+            "the running run draws a hold in the first read"
+        );
+
+        let second: crate::gate_state::RunsSinceSource = std::sync::Arc::new(|_| Some(Vec::new()));
+        let segments = super::tracks_with_holds(Vec::new(), &owners, &runs, Some(second), now);
+
+        assert!(
+            !segments
+                .iter()
+                .any(|segment| segment.kind == protocol::SegmentKind::Hold),
+            "the next read replaces the runs, so the run left out draws nothing"
+        );
     }
 
     fn node(id: &str, state: AgentState) -> SubagentNode {

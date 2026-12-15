@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - Copying from a terminal pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.
+- The Dashboard's two-hour track shows every gate run of its window as soon as it opens, not only the machine's latest few.
 
 ## v0.22.0-alpha
 
