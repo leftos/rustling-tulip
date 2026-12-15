@@ -16,7 +16,7 @@ The check is the one the client's updater makes: the release's `.sha256`, from t
 - **Consent:** the requester confirms in a dialog listing the host's running sessions. The host's own client, if open, shows who asked. No approval at the host and no host setting.
 - **App open on the host:** it restarts itself after a 10-second countdown with Cancel, which the daemon runs and the app shows; Restart to update has no countdown.
 - **SSH hosts:** a detached helper started over a second SSH command runs on after the channel drops, and the client reads the result on reconnect. Tailnet hosts are built first. (The mechanism is replaced by the orchestrator decision below.)
-- **Host to client:** the same power both ways. From the host, "Update connected clients" gives each native client the same countdown with Cancel, and it updates itself by the same rule. Phone apps just reload.
+- **Host to client:** the same power both ways. From the host, "Update connected clients" gives each native client the same countdown with Cancel, and it updates itself by the same rule. Phone apps update on their own, and the toast says so.
 - **A release that breaks sessions or the protocol:** the release carries a machine-readable flag. The confirm dialog says what will end and lets it go ahead, and the host goes first, the requesting client updating itself right after.
 - **Branch:** `feat/remote-update`, merged when the feature works end to end.
 

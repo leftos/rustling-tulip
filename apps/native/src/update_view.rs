@@ -156,20 +156,40 @@ fn told_key(host: &HostKey) -> String {
     )
 }
 
-/// The toast that says how many clients `Update connected clients` reached.
+/// The toast that says how many clients `Update connected clients` reached,
+/// with the phones that update on their own.
 fn told_title(native: u32, phones: u32, too_old: u32) -> String {
     if native == 0 && phones == 0 && too_old == 0 {
         return NO_OTHER_CLIENTS_TITLE.to_owned();
     }
-    let clients = if native == 1 { "client" } else { "clients" };
-    let mut title = format!("Told {native} {clients} to update");
+    let mut title = told_lead(native, too_old);
     if phones > 0 {
-        title = format!("{title}; {phones} phones reload");
+        title = format!("{title}; {}", phone_clause(phones));
     }
     if too_old > 0 {
         title = format!("{title}; {too_old} too old to update this way");
     }
     title
+}
+
+/// The opening of the counts toast: no other clients when only phones were
+/// told, else how many clients were told to update.
+fn told_lead(native: u32, too_old: u32) -> String {
+    if native == 0 && too_old == 0 {
+        return "No other clients to update".to_owned();
+    }
+    let clients = if native == 1 { "client" } else { "clients" };
+    format!("Told {native} {clients} to update")
+}
+
+/// How many phones were told, with the singular right: they update on their
+/// own.
+fn phone_clause(phones: u32) -> String {
+    if phones == 1 {
+        "1 phone updates on its own".to_owned()
+    } else {
+        format!("{phones} phones update on their own")
+    }
 }
 
 impl RootView {
@@ -1103,7 +1123,7 @@ fn version_tooltip(client: &str, daemon: Option<&str>) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{next_check, version_tooltip};
+    use super::{next_check, told_title, version_tooltip};
 
     #[test]
     fn after_a_failed_check_the_next_waits_5_minutes() {
@@ -1149,6 +1169,22 @@ mod tests {
         assert_eq!(
             version_tooltip("0.6.1-alpha", Some("")),
             "Client v0.6.1-alpha"
+        );
+    }
+
+    #[test]
+    fn told_title_names_phones_that_update_on_their_own() {
+        assert_eq!(
+            told_title(0, 1, 0),
+            "No other clients to update; 1 phone updates on its own"
+        );
+        assert_eq!(
+            told_title(0, 2, 0),
+            "No other clients to update; 2 phones update on their own"
+        );
+        assert_eq!(
+            told_title(1, 2, 0),
+            "Told 1 client to update; 2 phones update on their own"
         );
     }
 }

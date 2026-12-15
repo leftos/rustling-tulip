@@ -1220,7 +1220,8 @@ fn pressing_it_sends_update_connected_clients_and_shows_the_counts(cx: &mut Test
     });
     assert!(
         toasts(&mut h).contains(&(
-            "Told 2 clients to update; 1 phones reload; 1 too old to update this way".to_owned(),
+            "Told 2 clients to update; 1 phone updates on its own; 1 too old to update this way"
+                .to_owned(),
             None
         )),
         "{:?}",

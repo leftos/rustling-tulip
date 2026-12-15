@@ -6514,7 +6514,15 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if let Some(id) = failure.request_id
-            && self.on_remote_update_refused(host, id, &failure.message, cx)
+            && self.on_remote_update_refused(
+                host,
+                host_update_dialog::UpdateRefusal {
+                    request_id: id,
+                    message: &failure.message,
+                    code: failure.code,
+                },
+                cx,
+            )
         {
             return;
         }

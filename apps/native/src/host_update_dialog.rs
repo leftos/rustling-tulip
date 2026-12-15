@@ -16,7 +16,7 @@ use crate::RootView;
 use crate::buttons::{ButtonKind, ButtonSize, Layer, button, button_look};
 use crate::driver_id::DriverId as _;
 use crate::notice_view::modal_panel;
-use crate::remote_update::AfterUpdate;
+use crate::remote_update::{AfterUpdate, AskedHost};
 use crate::session_menu::{backdrop, dialog_button, dialog_look};
 use crate::target::HostKey;
 use crate::ui_theme::{UiTheme, theme};
@@ -55,6 +55,15 @@ pub struct HostUpdateDialogView {
     /// Whether the Update button takes a click: not while the release check
     /// runs.
     pub confirm_enabled: bool,
+}
+
+/// A refusal or cancel of a client's update request, as the host's `Error`
+/// named it: the request it answers, its message and its code.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UpdateRefusal<'a> {
+    pub request_id: &'a str,
+    pub message: &'a str,
+    pub code: Option<&'a str>,
 }
 
 /// The warning while the release check runs.
@@ -312,9 +321,16 @@ impl RootView {
                 request_id: request_id.clone(),
             },
         );
+        let build_version = self
+            .conn_of(&dialog.host)
+            .and_then(crate::Connection::build_version)
+            .map(str::to_owned);
         let spec = self.remote_updates.request(
             &dialog.host,
-            &dialog.name,
+            AskedHost {
+                name: &dialog.name,
+                build_version: build_version.as_deref(),
+            },
             request_id,
             after,
             (self.now)(),
@@ -422,11 +438,18 @@ impl RootView {
     pub(crate) fn on_remote_update_refused(
         &mut self,
         host: &HostKey,
-        request_id: &str,
-        message: &str,
+        refusal: UpdateRefusal<'_>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(spec) = self.remote_updates.on_refused(host, request_id, message) else {
+        let UpdateRefusal {
+            request_id,
+            message,
+            code,
+        } = refusal;
+        let Some(spec) = self
+            .remote_updates
+            .on_refused(host, request_id, message, code)
+        else {
             return false;
         };
         tracing::info!(?host, request_id, "update: the host did not update");

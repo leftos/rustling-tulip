@@ -21,7 +21,7 @@ use rustling_tulip_native::phone::push::FakePushPlatform;
 use rustling_tulip_native::target::{HostKey, Target};
 use rustling_tulip_native::update::Breaks;
 use rustling_tulip_native::{
-    Connection, HostUpdateDialogView, NetCommand, NetEvent, ToastKind, ToastSpec,
+    Connection, HostUpdateDialogView, NetCommand, NetEvent, TOAST_LIFETIME, ToastKind, ToastSpec,
 };
 use serde_json::json;
 use support::{Harness, REMOTE, TestDir, repo, saved_remote, seed_ui, session};
@@ -785,6 +785,90 @@ fn a_host_back_on_the_old_version_shows_its_result_message(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn an_asking_notice_goes_once_the_host_is_back(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = updatable_phone(cx, &dir);
+    let _id = ask_update(&mut h);
+    drop_connection(&mut h, &saved_remote());
+
+    h.host(&saved_remote())
+        .connect_with_version_and_features(OLD_RELEASE, &[FEATURE_REMOTE_UPDATE]);
+
+    assert_eq!(
+        notices(&mut h),
+        [(format!("{REMOTE} is back, still on {OLD_RELEASE}"), None)],
+        "the Asking notice becomes the back-still-on one"
+    );
+    assert!(
+        drawn(&mut h, &update_button()),
+        "a host back unanswered is offered Update host again"
+    );
+}
+
+#[gpui::test]
+fn a_busy_retry_waits_for_the_first_update(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = updatable_phone(cx, &dir);
+    let first = ask_update(&mut h);
+    drop_connection(&mut h, &saved_remote());
+    h.host(&saved_remote())
+        .connect_with_version_and_features(OLD_RELEASE, &[FEATURE_REMOTE_UPDATE]);
+    assert!(drawn(&mut h, &update_button()), "the host is offered again");
+
+    let second = ask_update(&mut h);
+    assert_ne!(second, first);
+    h.host(&saved_remote()).send(DaemonMessage::Error {
+        message: "This host is already updating.".to_owned(),
+        request_id: Some(second),
+        code: Some(protocol::error_codes::BUSY.to_owned()),
+    });
+
+    assert_eq!(
+        notices(&mut h),
+        [(format!("{REMOTE} is already updating"), None)]
+    );
+    assert!(drawn(&mut h, &update_button()), "the host is still offered");
+    h.advance(TOAST_LIFETIME + Duration::from_secs(1));
+    assert!(notices(&mut h).is_empty(), "the busy notice goes by itself");
+
+    drop_connection(&mut h, &saved_remote());
+    h.host(&saved_remote())
+        .connect_with_version_and_features(NEWEST, &[FEATURE_REMOTE_UPDATE]);
+
+    assert_eq!(
+        notices(&mut h),
+        [(format!("{REMOTE} updated to {NEWEST}"), None)]
+    );
+}
+
+#[gpui::test]
+fn a_failed_update_notice_stays_until_closed(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = updatable_phone(cx, &dir);
+    let id = ask_update(&mut h);
+    h.host(&saved_remote()).send(DaemonMessage::Error {
+        message: REFUSAL.to_owned(),
+        request_id: Some(id),
+        code: Some("update_refused".to_owned()),
+    });
+    let notice = notice_id(&mut h);
+    h.advance(TOAST_LIFETIME + Duration::from_secs(1));
+
+    assert!(
+        drawn(&mut h, &format!("phone-update-notice-{notice}")),
+        "a failed update's notice waits to be closed"
+    );
+    assert_eq!(
+        notices(&mut h),
+        [(format!("{REMOTE} didn't update"), Some(REFUSAL.to_owned()))]
+    );
+
+    h.click_on(&format!("phone-update-notice-close-{notice}"));
+    assert!(notices(&mut h).is_empty(), "its × closes it");
+    assert!(!drawn(&mut h, &format!("phone-update-notice-{notice}")));
+}
+
+#[gpui::test]
 fn a_refused_remote_update_shows_the_hosts_message_once(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = updatable_phone(cx, &dir);
@@ -959,7 +1043,7 @@ fn pressing_it_sends_update_connected_clients_to_that_host_only(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn the_counts_notice_names_phones_that_reload(cx: &mut TestAppContext) {
+fn the_counts_notice_names_phones_that_update_on_their_own(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = saved_phone(cx, &dir);
     open_on(
@@ -986,7 +1070,10 @@ fn the_counts_notice_names_phones_that_reload(cx: &mut TestAppContext) {
 
     assert_eq!(
         notices(&mut h),
-        [("Told 1 client to update; 1 phones reload".to_owned(), None)]
+        [(
+            "Told 1 client to update; 1 phone updates on its own".to_owned(),
+            None
+        )]
     );
     let notice = notice_id(&mut h);
     assert!(drawn(&mut h, &format!("phone-update-notice-{notice}")));

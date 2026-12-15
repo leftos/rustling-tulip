@@ -11,6 +11,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Updating a host starts at once when only SSH or tailnet clients are attached, and the host names a request made over SSH "an SSH client".
 - On the phone's Add a host form, Add stays above the keyboard, and a refusal goes once a field is edited.
 - "Input not sent" says whether the host is reconnecting, stopped, not paired or offline.
+- A host update's "Asking…" notice ends once the host is back, and a failed update stays on screen until you close it.
+- Update connected clients says phones update on their own instead of saying they reload.
 
 ## v0.22.0-alpha
 
