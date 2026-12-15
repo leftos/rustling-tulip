@@ -811,6 +811,46 @@ fn an_ssh_host_without_user_at_is_refused_in_the_form(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn editing_the_name_clears_the_add_error(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::phone(cx, &dir);
+    h.click_on("phone-host-name");
+    type_text(&mut h, "second");
+    h.click_on("phone-host-add");
+    assert!(drawn(&mut h, "phone-host-error"), "the name is refused");
+
+    h.click_on("phone-host-name");
+    h.keys("end");
+    assert!(
+        drawn(&mut h, "phone-host-error"),
+        "the refusal stays until the text changes"
+    );
+    type_text(&mut h, ".tail1234.ts.net");
+    assert!(
+        !drawn(&mut h, "phone-host-error"),
+        "typing on clears the refusal"
+    );
+
+    h.click_on("phone-host-port");
+    h.keys("end");
+    type_text(&mut h, "x");
+    h.click_on("phone-host-add");
+    assert_eq!(
+        host_error(&mut h),
+        Some(TypedHostError::Port.to_string()),
+        "the port is refused"
+    );
+    assert!(drawn(&mut h, "phone-host-error"));
+
+    h.click_on("phone-host-port");
+    h.keys("end backspace");
+    assert!(
+        !drawn(&mut h, "phone-host-error"),
+        "editing the port clears its refusal"
+    );
+}
+
+#[gpui::test]
 fn the_ssh_form_shows_the_phones_public_key_and_copy_puts_it_on_the_clipboard(
     cx: &mut TestAppContext,
 ) {
@@ -848,11 +888,11 @@ fn keyboard_insets(keyboard: Pixels) -> WindowInsets {
 }
 
 #[gpui::test]
-fn the_first_run_hosts_screen_scrolls_add_above_the_keyboard(cx: &mut TestAppContext) {
+fn add_stays_above_the_keyboard_unscrolled(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::phone(cx, &dir);
     // An iPhone's own width, so the SSH key the form shows wraps to at
-    // least three lines and Add starts under the keyboard.
+    // least three lines and the form is taller than the room it has.
     h.cx.simulate_resize(gpui::size(px(402.0), px(874.0)));
     h.cx.run_until_parked();
     h.click_on("phone-host-mode-ssh");
@@ -880,15 +920,26 @@ fn the_first_run_hosts_screen_scrolls_add_above_the_keyboard(cx: &mut TestAppCon
 
     let add = h.bounds("phone-host-add");
     assert!(
-        add.bottom() > keyboard_top,
-        "Add starts under the keyboard: {add:?}, keyboard top {keyboard_top:?}"
+        add.size.height > px(0.0) && add.bottom() <= keyboard_top,
+        "Add shows above the keyboard unscrolled: {add:?}, keyboard top {keyboard_top:?}"
+    );
+    assert!(
+        body.bottom() <= add.top(),
+        "the fields scroll above Add: {body:?}, {add:?}"
     );
 
-    h.scroll_into_view("phone-hosts-body", "phone-host-add");
-    let add = h.bounds("phone-host-add");
-    assert!(
-        add.bottom() <= keyboard_top,
-        "Add shows above the keyboard: {add:?}, keyboard top {keyboard_top:?}"
+    for last in ["phone-host-command", "phone-host-copy-key"] {
+        h.scroll_into_view("phone-hosts-body", last);
+        let shown = h.bounds(last);
+        assert!(
+            shown.size.height > px(0.0) && shown.bottom() <= add.top(),
+            "{last} scrolls wholly above Add: {shown:?}, {add:?}"
+        );
+    }
+    assert_eq!(
+        h.bounds("phone-host-add"),
+        add,
+        "Add stays put as the fields scroll"
     );
 }
 

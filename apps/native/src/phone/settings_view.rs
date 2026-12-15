@@ -269,10 +269,14 @@ impl PhoneRoot {
     }
 
     /// While Settings is open: its header over the category list, the page it
-    /// is on, or the sub-page opened over that page.
+    /// is on, or the sub-page opened over that page; the Hosts page has the
+    /// add form's footer under it.
     pub(super) fn settings_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let settings = self.settings.as_ref()?;
         let t = theme(cx);
+        let footer = (settings.top().is_none() && settings.page == Some(Page::Hosts))
+            .then(|| self.hosts_footer(cx))
+            .flatten();
         let body = match settings.top() {
             Some(SubPage::ReplyGroup { set, group }) => self.reply_group_page(set, group, &t, cx),
             Some(SubPage::GroupTitle { .. } | SubPage::Reply { .. }) => {
@@ -314,7 +318,8 @@ impl PhoneRoot {
                         // must not scroll the page.
                         .restrict_scroll_to_axis()
                         .child(body),
-                ),
+                )
+                .children(footer),
         )
     }
 

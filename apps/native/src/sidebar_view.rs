@@ -322,6 +322,21 @@ impl RootView {
             .child(body)
     }
 
+    /// How `host`'s header draws now, the body's `first` or not.
+    fn host_header_look(
+        &self,
+        host: &HostKey,
+        first: bool,
+        chrome: SidebarChrome,
+    ) -> HostHeaderLook {
+        HostHeaderLook {
+            state: self.host_header_state(host),
+            first,
+            chrome,
+            offers_tips: !self.overlay_open(),
+        }
+    }
+
     /// The body's rows: each of `containers` with its leaves, or, while
     /// host groups show, each host's header followed (unless folded) by its
     /// containers' rows.
@@ -408,8 +423,8 @@ impl RootView {
             .filter_map(|child| match child {
                 BodyChild::Container(container) => Some(row_of(container, cx)),
                 BodyChild::HostHeader(index) => groups.get(index).map(|group| {
-                    let state = self.host_header_state(&group.host);
-                    host_header(group, state, index == 0, chrome, cx)
+                    let look = self.host_header_look(&group.host, index == 0, chrome);
+                    host_header(group, look, cx)
                 }),
                 BodyChild::LocalNoRepos => Some(
                     no_repos_note(
@@ -1105,18 +1120,24 @@ const HOST_DOT_SIZE: f32 = 6.0;
 /// which truncates only once the name has given way altogether.
 const HOST_NAME_SHRINK: f32 = 1000.0;
 
-/// `group`'s header: its fold (chevron, state dot, name and, unless online,
-/// its state), then `+ Repo` and `+ Shell`, or `Pair` on a host that has not approved
-/// this device. Every header but the `first` has a rule above it. It is not
-/// a keyboard stop and takes no drop; a right-click opens its host's menu.
-fn host_header(
-    group: &HostGroup,
+/// How a host header draws.
+#[derive(Clone, Copy)]
+struct HostHeaderLook {
     state: HostHeaderState,
+    /// Whether it is the body's first header, which has no rule above it.
     first: bool,
     chrome: SidebarChrome,
-    cx: &mut Context<RootView>,
-) -> AnyElement {
-    let desktop = chrome == SidebarChrome::Desktop;
+    /// Whether its buttons offer tooltips: not while a dialog or menu is
+    /// open, since a tooltip paints above its backdrop.
+    offers_tips: bool,
+}
+
+/// `group`'s header: its fold (chevron, state dot, name and, unless online,
+/// its state), then `+ Repo` and `+ Shell`, or `Pair` on a host that has not approved
+/// this device. Every header but the first has a rule above it. It is not
+/// a keyboard stop and takes no drop; a right-click opens its host's menu.
+fn host_header(group: &HostGroup, look: HostHeaderLook, cx: &mut Context<RootView>) -> AnyElement {
+    let desktop = look.chrome == SidebarChrome::Desktop;
     let t = theme(cx);
     let key = group.host.wire().unwrap_or("local");
     let fold_host = group.host.clone();
@@ -1146,7 +1167,7 @@ fn host_header(
                 .flex_none()
                 .size(px(HOST_DOT_SIZE))
                 .rounded_full()
-                .bg(gpui::rgb(state.dot(&t))),
+                .bg(gpui::rgb(look.state.dot(&t))),
         )
         .child({
             let mut name = ellipsized_box()
@@ -1161,7 +1182,7 @@ fn host_header(
             let selector = name_id.clone();
             name.driver_id(move || selector)
         })
-        .when_some(state.label(), |fold, text| {
+        .when_some(look.state.label(), |fold, text| {
             let selector = format!("host-status-{key}");
             fold.child(
                 ellipsized_box()
@@ -1177,7 +1198,7 @@ fn host_header(
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.toggle_host(&fold_host, cx);
         }));
-    let action = host_header_action(group, key, state, chrome, cx);
+    let action = host_header_action(group, key, look, cx);
     let (menu_host, menu_name) = (group.host.clone(), group.label.clone());
     div()
         .driver_id({
@@ -1200,7 +1221,7 @@ fn host_header(
         .h(ui_px(cx, HOST_HEADER_HEIGHT))
         .pl(px(4.0))
         .pr(px(4.0))
-        .when(!first, |row| {
+        .when(!look.first, |row| {
             row.border_t_1().border_color(gpui::rgb(t.line))
         })
         .child(fold)
@@ -1213,21 +1234,38 @@ fn host_header(
 fn host_header_action(
     group: &HostGroup,
     key: &str,
-    state: HostHeaderState,
-    _chrome: SidebarChrome,
+    look: HostHeaderLook,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    if state == HostHeaderState::NotPaired {
-        return host_pair(key, &group.host, &group.label, cx);
+    let target = HostButton {
+        key,
+        host: &group.host,
+        name: &group.label,
+        online: look.state == HostHeaderState::Online,
+        offers_tip: look.offers_tips,
+    };
+    if look.state == HostHeaderState::NotPaired {
+        return host_pair(target, cx);
     }
-    let online = state == HostHeaderState::Online;
     div()
         .flex()
         .flex_none()
         .items_center()
-        .child(host_add_repo(key, &group.host, &group.label, online, cx))
-        .child(host_shell(key, &group.host, &group.label, online, cx))
+        .child(host_add_repo(target, cx))
+        .child(host_shell(target, cx))
         .into_any_element()
+}
+
+/// What a host header's button acts on and shows.
+#[derive(Clone, Copy)]
+struct HostButton<'a> {
+    /// The host's wire key, which ends the button's selector.
+    key: &'a str,
+    host: &'a HostKey,
+    name: &'a str,
+    online: bool,
+    /// Whether it draws its tooltip ([`HostHeaderLook::offers_tips`]).
+    offers_tip: bool,
 }
 
 /// A host header's small text button, `selector`, reading `label` after
@@ -1258,13 +1296,14 @@ fn host_header_button(
 
 /// `+ Shell` on `host`'s header: a plain shell on that host; disabled, with
 /// "{name} is offline" as its tip, unless the host is `online`.
-fn host_shell(
-    key: &str,
-    host: &HostKey,
-    name: &str,
-    online: bool,
-    cx: &mut Context<RootView>,
-) -> AnyElement {
+fn host_shell(target: HostButton<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    let HostButton {
+        key,
+        host,
+        name,
+        online,
+        offers_tip,
+    } = target;
     let t = theme(cx);
     let button = host_header_button(
         crate::fonts::ui_text_size(cx),
@@ -1276,14 +1315,18 @@ fn host_shell(
     if !online {
         return button
             .opacity(DISABLED_HEADER_BUTTON_OPACITY)
-            .tooltip(tooltip(format!("{name} is offline")))
+            .when(offers_tip, |button| {
+                button.tooltip(tooltip(format!("{name} is offline")))
+            })
             .into_any_element();
     }
     let host = host.clone();
     button
         .cursor_pointer()
         .hover(move |style| style.bg(gpui::rgb(t.hover_bg)))
-        .tooltip(tooltip(format!("Open a shell on {name}")))
+        .when(offers_tip, |button| {
+            button.tooltip(tooltip(format!("Open a shell on {name}")))
+        })
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.quick_shell_on(&host, cx);
         }))
@@ -1292,13 +1335,14 @@ fn host_shell(
 
 /// `+ Repo` on `host`'s header: Add repo on that host; disabled, with
 /// "{name} is offline" as its tip, unless the host is `online`.
-fn host_add_repo(
-    key: &str,
-    host: &HostKey,
-    name: &str,
-    online: bool,
-    cx: &mut Context<RootView>,
-) -> AnyElement {
+fn host_add_repo(target: HostButton<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    let HostButton {
+        key,
+        host,
+        name,
+        online,
+        offers_tip,
+    } = target;
     let t = theme(cx);
     let button = host_header_button(
         crate::fonts::ui_text_size(cx),
@@ -1310,14 +1354,18 @@ fn host_add_repo(
     if !online {
         return button
             .opacity(DISABLED_HEADER_BUTTON_OPACITY)
-            .tooltip(tooltip(format!("{name} is offline")))
+            .when(offers_tip, |button| {
+                button.tooltip(tooltip(format!("{name} is offline")))
+            })
             .into_any_element();
     }
     let host = host.clone();
     button
         .cursor_pointer()
         .hover(move |style| style.bg(gpui::rgb(t.hover_bg)))
-        .tooltip(tooltip(format!("Add a repo on {name}")))
+        .when(offers_tip, |button| {
+            button.tooltip(tooltip(format!("Add a repo on {name}")))
+        })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.add_repo_on(host.clone(), window, cx);
         }))
@@ -1326,14 +1374,23 @@ fn host_add_repo(
 
 /// `Pair` on the header of a host that has not approved this device, as
 /// its Connections row's `Pair` does.
-fn host_pair(key: &str, host: &HostKey, name: &str, cx: &mut Context<RootView>) -> AnyElement {
+fn host_pair(target: HostButton<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    let HostButton {
+        key,
+        host,
+        name,
+        offers_tip,
+        ..
+    } = target;
     let host = host.clone();
     let t = theme(cx);
     let offset = crate::fonts::ui_text_size(cx);
     host_header_button(offset, format!("host-pair-{key}"), None, "Pair", &t)
         .cursor_pointer()
         .hover(move |style| style.bg(gpui::rgb(t.hover_bg)))
-        .tooltip(tooltip(format!("Pair this PC with {name}")))
+        .when(offers_tip, |button| {
+            button.tooltip(tooltip(format!("Pair this PC with {name}")))
+        })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.pair_with_host(&host, window, cx);
         }))

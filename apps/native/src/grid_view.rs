@@ -165,6 +165,20 @@ pub(crate) const INPUT_NOT_SENT_KEY_PREFIX: &str = "input-not-sent-";
 /// The title of the toast typed input not sent raises.
 const INPUT_NOT_SENT_TITLE: &str = "Input not sent";
 
+/// Why input typed for the host called `name` was not sent over `conn`, its
+/// connection (`None` while the window holds none). An open connection was
+/// down when the key was dropped, so it reads as reconnecting.
+fn input_not_sent_detail(name: &str, conn: Option<&crate::connection::Connection>) -> String {
+    use crate::connection::State;
+    let why = match conn {
+        Some(conn) if conn.is_open() || conn.redial_pending() => "reconnecting",
+        Some(conn) if conn.stopped() => "stopped",
+        Some(conn) if matches!(conn.state(), State::NotApproved { .. }) => "not paired",
+        _ => "offline",
+    };
+    format!("{name} is {why}.")
+}
+
 impl PaneSlot {
     pub(crate) fn view(&self) -> &Entity<TerminalPane> {
         &self.view
@@ -1337,20 +1351,10 @@ impl RootView {
     /// one toast per host says the input was not sent and why, and the next
     /// such key updates it in place.
     fn toast_input_not_sent(&mut self, host: Option<&HostKey>, cx: &mut Context<Self>) {
-        use crate::connection::{Connection, State};
         let Some(host) = host else {
             return;
         };
-        let reconnecting = matches!(
-            self.conn_of(host).map(Connection::state),
-            Some(State::Closed { .. } | State::Init | State::Connecting)
-        );
-        let name = self.host_name(host);
-        let detail = if reconnecting {
-            format!("{name} is reconnecting.")
-        } else {
-            format!("{name} is offline.")
-        };
+        let detail = input_not_sent_detail(&self.host_name(host), self.conn_of(host));
         let wire_key = host.wire().unwrap_or(crate::sidebar::LOCAL_HOST_KEY);
         self.push_toast_spec(
             crate::notices::ToastSpec {
@@ -5340,9 +5344,11 @@ fn bounds_probe(cx: &mut Context<RootView>) -> impl IntoElement {
 mod tests {
     use super::{
         HeaderChip, HeaderChipKind, HeaderText, RetryGate, StopSlot, collapsed_stop_widths,
-        drawn_ratio, frame_band, header_fade_colors, header_fade_stops, header_parts, status_label,
+        drawn_ratio, frame_band, header_fade_colors, header_fade_stops, header_parts,
+        input_not_sent_detail, status_label,
     };
     use crate::appearance::term_rgb;
+    use crate::connection::Connection;
     use crate::runtime_icon::RuntimeIcon;
     use crate::tabs::SessionRef;
     use crate::target::HostKey;
@@ -5367,6 +5373,48 @@ mod tests {
                 drawn_ratio(ratio)
             );
         }
+    }
+
+    #[test]
+    fn input_not_sent_detail_by_connection() {
+        let mut connecting = Connection::new();
+        connecting.on_connecting();
+        let mut open = connecting.clone();
+        open.on_socket_open(8787);
+        open.on_welcome(20, Vec::new(), None);
+        let mut closed = connecting.clone();
+        let _ = closed.on_closed("dropped".to_owned());
+        let mut error = connecting.clone();
+        let _ = error.on_error("no handshake".to_owned());
+        let mut not_approved = connecting.clone();
+        not_approved.on_not_approved("unknown device".to_owned(), false);
+        let mut auth_failed = connecting.clone();
+        auth_failed.on_auth_failed("bad token".to_owned());
+
+        for (conn, running, stopped) in [
+            (Connection::new(), "box is reconnecting.", "box is stopped."),
+            (connecting, "box is reconnecting.", "box is stopped."),
+            (closed, "box is reconnecting.", "box is stopped."),
+            (error, "box is reconnecting.", "box is stopped."),
+            (not_approved, "box is not paired.", "box is stopped."),
+            (auth_failed, "box is offline.", "box is stopped."),
+            (open, "box is reconnecting.", "box is reconnecting."),
+        ] {
+            let mut conn = conn;
+            let state = conn.state().clone();
+            assert_eq!(
+                input_not_sent_detail("box", Some(&conn)),
+                running,
+                "{state:?}"
+            );
+            conn.stop();
+            assert_eq!(
+                input_not_sent_detail("box", Some(&conn)),
+                stopped,
+                "stopped in {state:?}"
+            );
+        }
+        assert_eq!(input_not_sent_detail("box", None), "box is offline.");
     }
 
     const DEEPSEEK_PROVIDER_TIP: &str = "Runs on DeepSeek";

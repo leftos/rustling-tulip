@@ -930,6 +930,51 @@ fn a_host_groups_add_repo_acts_on_that_host(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_add_repo_tooltip_goes_when_its_dialog_opens(cx: &mut TestAppContext) {
+    const TIP: &str = "Add a repo on box";
+    let dir = TestDir::new();
+    let mut h = remote_in_pane(cx, &dir, &json!({}), &[], session("b1").build());
+    let button = format!("host-add-repo-{HOST}");
+    let tip_shows = |h: &mut Harness<'_>| h.bounds(&format!("tooltip={TIP}")).origin.x >= px(0.0);
+    assert!(
+        tooltip_on(&mut h, &button, TIP),
+        "resting on + Repo shows its tooltip"
+    );
+
+    h.click_on(&button);
+    assert!(prompt_open(&mut h), "the click opens the dialog");
+    assert!(!tip_shows(&mut h), "the tooltip goes as the dialog opens");
+    h.advance(Duration::from_millis(600));
+    assert!(
+        !tip_shows(&mut h),
+        "and does not come back over the backdrop"
+    );
+
+    h.keys("escape");
+    assert!(!prompt_open(&mut h), "Escape closes the dialog");
+    let away = h.cell_center("p1", 0, 0);
+    h.hover(away, Modifiers::none());
+    assert!(
+        tooltip_on(&mut h, &button, TIP),
+        "a new hover shows the tooltip again"
+    );
+
+    // A click before the tooltip's delay is out leaves it due while the
+    // dialog is open.
+    h.hover(away, Modifiers::none());
+    h.advance(Duration::from_millis(600));
+    let at = h.center(&button);
+    h.hover(at, Modifiers::none());
+    h.click_on(&button);
+    assert!(prompt_open(&mut h), "the click opens the dialog");
+    h.advance(Duration::from_millis(600));
+    assert!(
+        !tip_shows(&mut h),
+        "a tooltip still due when the dialog opens never shows"
+    );
+}
+
+#[gpui::test]
 fn add_repo_on_an_offline_host_refuses(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_focused(cx, &dir);

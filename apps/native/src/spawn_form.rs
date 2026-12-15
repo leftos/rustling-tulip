@@ -257,7 +257,7 @@ pub(crate) fn secret_rows_dropped_note(host_label: &str) -> String {
 }
 
 pub(crate) const ENV_SAVED_NOTE: &str =
-    "Saved in Windows Credential Manager; only a reference is kept.";
+    "Saved in the host's secure store; only a reference is kept.";
 pub(crate) const ENV_PATTERN_KEEPS_SECRET: &str =
     "Still saved securely: the name looks like a secret.";
 
@@ -5929,7 +5929,7 @@ mod tests {
         );
         assert_eq!(
             EnvRowNote::Saved.text(),
-            "Saved in Windows Credential Manager; only a reference is kept."
+            "Saved in the host's secure store; only a reference is kept."
         );
         assert_eq!(
             EnvRowNote::PatternKeepsSecret.text(),

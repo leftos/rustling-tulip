@@ -3360,6 +3360,58 @@ fn typing_while_the_host_is_reconnecting_toasts_input_not_sent(cx: &mut TestAppC
     );
 }
 
+/// Typing into a terminal of This PC once its daemon was stopped says it is
+/// stopped, since nothing redials it.
+#[gpui::test]
+fn typing_while_this_pc_is_stopped_says_it_is_stopped(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = attached(cx, &dir, session("s1").build());
+    let mut conn = Connection::new();
+    conn.on_connecting();
+    conn.on_socket_open(4242);
+    conn.on_welcome(support::PROTOCOL, support::daemon_features(), None);
+    conn.stop();
+    assert_eq!(
+        conn.on_closed("stopped".to_owned()),
+        None,
+        "no redial is due"
+    );
+    h.event(NetEvent::State(conn));
+
+    h.keys("x");
+    assert_eq!(
+        input_not_sent_toasts(&mut h),
+        [Some("This PC is stopped.".to_owned())]
+    );
+}
+
+/// A host whose last attempt failed outright still redials, so the toast
+/// says it is reconnecting.
+#[gpui::test]
+fn typing_while_a_failed_host_redials_says_it_is_reconnecting(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &two_tab_fixture(), &["b1", "b2"]);
+    h.answer_scrollback("a1", b"");
+    h.host(&saved_remote()).pty("b1", b"ready");
+    let at = h.cell_center("p2", 0, 0);
+    h.click(at, Modifiers::none());
+
+    let target: Target = saved_remote();
+    let mut conn = Connection::for_target(target.clone());
+    conn.on_connecting();
+    assert!(
+        conn.on_error("no answer".to_owned()).is_some(),
+        "a redial is due"
+    );
+    h.host(&target).event(NetEvent::State(conn));
+
+    h.keys("x");
+    assert_eq!(
+        input_not_sent_toasts(&mut h),
+        [Some("box is reconnecting.".to_owned())]
+    );
+}
+
 /// A mouse report the terminal sends while its host is reconnecting goes
 /// out as before and raises no toast: only typed input is the user's own.
 #[gpui::test]

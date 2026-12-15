@@ -9,7 +9,7 @@ use crate::support;
 
 use base64::Engine as _;
 use daemon_client::device_tokens::DeviceTokenStore as _;
-use gpui::{BackGesturePhase, Pixels, TestAppContext, point, px};
+use gpui::{BackGesturePhase, Edges, Pixels, TestAppContext, WindowInsets, point, px};
 use protocol::{DaemonMessage, FEATURE_RELAY_PUSH};
 use rustling_tulip_native::builtin_themes::DRACULA;
 use rustling_tulip_native::file_fetch::FetchRequest;
@@ -528,6 +528,63 @@ fn the_hosts_page_lists_the_saved_hosts_and_adds_one(cx: &mut TestAppContext) {
             .as_array()
             .is_some_and(|hosts| hosts.iter().any(|host| host["name"] == TYPED)),
         "Add saves it: {saved}"
+    );
+}
+
+#[gpui::test]
+fn add_on_the_hosts_page_stays_above_the_keyboard_unscrolled(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = open_phone(cx, &dir, Arc::new(FakePushPlatform::default()));
+    h.cx.simulate_resize(gpui::size(px(402.0), px(874.0)));
+    h.cx.run_until_parked();
+    open_hosts(&mut h);
+    assert!(
+        !drawn(&mut h, "phone-host-add"),
+        "no Add before the form shows"
+    );
+    h.click_on("phone-host-add-another");
+    h.click_on("phone-host-mode-ssh");
+    let keyboard = px(336.0);
+    let insets = WindowInsets {
+        safe_area: Edges {
+            top: px(62.0),
+            bottom: px(34.0),
+            ..Edges::default()
+        },
+        ime: Edges {
+            bottom: keyboard,
+            ..Edges::default()
+        },
+        ..WindowInsets::default()
+    };
+    h.cx.update(|window, cx| {
+        let phone = window
+            .root::<PhoneRoot>()
+            .flatten()
+            .expect("the window's root is the phone's");
+        phone.update(cx, |phone, cx| phone.set_insets_override(Some(insets), cx));
+    });
+    h.cx.run_until_parked();
+
+    let keyboard_top = h.cx.update(|window, _| window.viewport_size().height) - keyboard;
+    let add = h.bounds("phone-host-add");
+    assert!(
+        add.size.height > px(0.0) && add.bottom() <= keyboard_top,
+        "Add shows above the keyboard unscrolled: {add:?}, keyboard top {keyboard_top:?}"
+    );
+    for last in ["phone-host-command", "phone-host-copy-key"] {
+        h.scroll_into_view("phone-settings-body", last);
+        let shown = h.bounds(last);
+        assert!(
+            shown.size.height > px(0.0) && shown.bottom() <= add.top(),
+            "{last} scrolls wholly above Add: {shown:?}, {add:?}"
+        );
+    }
+
+    h.click_on("phone-settings-back");
+    assert!(
+        !drawn(&mut h, "phone-host-add"),
+        "the category list has no Add"
     );
 }
 

@@ -916,7 +916,7 @@ fn add_env_row(h: &mut Harness<'_>, key: &str, value: &str) {
     h.keys("secondary-v");
 }
 
-const SAVED_NOTE: &str = "Saved in Windows Credential Manager; only a reference is kept.";
+const SAVED_NOTE: &str = "Saved in the host's secure store; only a reference is kept.";
 const SEALED: &str = "${secret:0123456789abcdef0123456789abcdef}";
 
 fn env_note(h: &mut Harness<'_>) -> Option<&'static str> {

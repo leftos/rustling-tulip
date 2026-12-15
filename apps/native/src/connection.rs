@@ -351,6 +351,24 @@ impl Connection {
         self.stop_requested = true;
     }
 
+    /// Whether the user stopped the daemon: nothing redials until a Restart.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.stop_requested
+    }
+
+    /// Whether the connection is down and comes back by itself: not stopped,
+    /// and starting, connecting, closed or failed. A refused connection
+    /// waits for a Restart.
+    #[must_use]
+    pub fn redial_pending(&self) -> bool {
+        !self.stop_requested
+            && matches!(
+                self.state,
+                State::Init | State::Connecting | State::Closed { .. } | State::Error { .. }
+            )
+    }
+
     /// Why the connection is closed, failed or rejected; `None` otherwise.
     #[must_use]
     pub fn reason(&self) -> Option<&str> {
@@ -579,6 +597,51 @@ mod tests {
         conn.stop();
         assert_eq!(conn.on_closed("killed".to_owned()), None);
         assert_eq!(conn.on_error("gone".to_owned()), None);
+    }
+
+    /// A connection in each state, named, with whether it redials by itself
+    /// while not stopped.
+    fn in_every_state() -> [(&'static str, Connection, bool); 7] {
+        let mut connecting = Connection::new();
+        connecting.on_connecting();
+        let mut closed = connecting.clone();
+        let _ = closed.on_closed("dropped".to_owned());
+        let mut auth_failed = connecting.clone();
+        auth_failed.on_auth_failed("bad token".to_owned());
+        let mut not_approved = connecting.clone();
+        not_approved.on_not_approved("unknown device".to_owned(), false);
+        let mut error = connecting.clone();
+        let _ = error.on_error("no handshake".to_owned());
+        [
+            ("init", Connection::new(), true),
+            ("connecting", connecting, true),
+            ("open", open(20), false),
+            ("closed", closed, true),
+            ("auth failed", auth_failed, false),
+            ("not approved", not_approved, false),
+            ("error", error, true),
+        ]
+    }
+
+    #[test]
+    fn stopped_follows_the_stop_request_in_every_state() {
+        for (name, mut conn, _) in in_every_state() {
+            assert!(!conn.stopped(), "{name}: not stopped yet");
+            conn.stop();
+            assert!(conn.stopped(), "{name}: stopped");
+            if conn.restart() == RestartAction::FreshConnect {
+                assert!(!conn.stopped(), "{name}: a Restart clears the stop");
+            }
+        }
+    }
+
+    #[test]
+    fn redial_pending_in_every_state_unless_stopped() {
+        for (name, mut conn, redials) in in_every_state() {
+            assert_eq!(conn.redial_pending(), redials, "{name}");
+            conn.stop();
+            assert!(!conn.redial_pending(), "{name}: stopped");
+        }
     }
 
     #[test]

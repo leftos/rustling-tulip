@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight, MouseButton, MouseDownEvent,
-    Stateful, Window, div, prelude::*, px,
+    Stateful, Subscription, Window, div, prelude::*, px,
 };
 
 use super::PhoneRoot;
@@ -28,7 +28,7 @@ use crate::connection_picker::{
 use crate::connection_picker_view::{BEHIND_LABEL, CLIENT_UPDATE_LABEL, UPDATE_HOST_LABEL, tag};
 use crate::driver_id::DriverId as _;
 use crate::target::{DEFAULT_TAILNET_PORT, HostKey, TailnetHost, Target};
-use crate::text_input::TextInput;
+use crate::text_input::{TextChanged, TextInput};
 use crate::ui_theme::{UiTheme, theme};
 use crate::{NetCommand, RootView};
 
@@ -96,6 +96,7 @@ pub(crate) struct PhoneHosts {
     /// when the form first opens on SSH, since reading it reaches the
     /// Keychain.
     key: Option<Result<String, String>>,
+    /// Why the last Add was refused, until a field's text changes.
     error: Option<String>,
     form_open: bool,
     /// Whether any saved host's connection was open at the last root
@@ -109,19 +110,31 @@ pub(crate) struct PhoneHosts {
     /// The wall clock the release feed's wait is timed on, in milliseconds
     /// since the Unix epoch.
     pub(super) wall: Rc<dyn Fn() -> i64>,
+    /// The four fields' text changes, which clear the refusal.
+    _edits: [Subscription; 4],
 }
 
 impl PhoneHosts {
     /// An empty form on the tailnet mode and the desktop picker's default
     /// port, with the not-paired hosts read from `root`'s token store.
     pub(crate) fn new(root: &Entity<RootView>, cx: &mut Context<PhoneRoot>) -> Self {
+        let name = cx.new(|cx| TextInput::new(String::new(), NAME_PLACEHOLDER, cx));
+        let port =
+            cx.new(|cx| TextInput::new(DEFAULT_TAILNET_PORT.to_string(), PORT_PLACEHOLDER, cx));
+        let ssh = cx.new(|cx| TextInput::new(String::new(), SSH_PLACEHOLDER, cx));
+        let command = cx.new(|cx| TextInput::new(String::new(), COMMAND_PLACEHOLDER, cx));
+        let edits = [&name, &port, &ssh, &command].map(|input| {
+            cx.subscribe(input, |this, _, _: &TextChanged, cx| {
+                this.hosts.error = None;
+                cx.notify();
+            })
+        });
         let mut hosts = Self {
             mode: HostMode::Tailnet,
-            name: cx.new(|cx| TextInput::new(String::new(), NAME_PLACEHOLDER, cx)),
-            port: cx
-                .new(|cx| TextInput::new(DEFAULT_TAILNET_PORT.to_string(), PORT_PLACEHOLDER, cx)),
-            ssh: cx.new(|cx| TextInput::new(String::new(), SSH_PLACEHOLDER, cx)),
-            command: cx.new(|cx| TextInput::new(String::new(), COMMAND_PLACEHOLDER, cx)),
+            name,
+            port,
+            ssh,
+            command,
             key: None,
             error: None,
             form_open: false,
@@ -130,6 +143,7 @@ impl PhoneHosts {
             seen: Vec::new(),
             release: ReleaseFeed::default(),
             wall: Rc::new(super::root_view::now_ms),
+            _edits: edits,
         };
         hosts.read_tokens(root.read(cx));
         hosts
@@ -600,7 +614,8 @@ pub(super) fn field_box_plain(
 /// `{selector}-paste`: its tap gives the field the keyboard and pastes the
 /// clipboard's text at its caret, as the field's own paste does. On iOS 16
 /// and later the system's paste control over it takes the tap instead
-/// ([`PasteSpot::Field`]), so the GPUI tap only focuses.
+/// ([`PasteSpot::Field`]), so the GPUI tap only focuses, and draws its own
+/// label, so this one only keeps the button's size.
 fn field_paste(
     selector: &'static str,
     input: &Entity<TextInput>,
@@ -611,7 +626,13 @@ fn field_paste(
         .flex_none()
         .min_h(px(TOUCH_TARGET))
         .justify_center()
-        .child(FIELD_PASTE_LABEL)
+        .child(
+            div()
+                .when(super::session_view::control_pastes(), |label| {
+                    label.invisible()
+                })
+                .child(FIELD_PASTE_LABEL),
+        )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             input.read(cx).focus_handle(cx).focus(window, cx);
             if !this.control_pastes {
@@ -660,7 +681,13 @@ impl PhoneRoot {
             .as_ref()
             .is_some_and(|settings| settings.page == Some(Page::Hosts))
             || self.hosts_screen_shown(cx);
-        on_page && (self.hosts.form_open || !self.a_host_is_saved(cx))
+        on_page && self.form_shows(cx)
+    }
+
+    /// Whether the hosts' content shows the add form: it was opened, or no
+    /// host is saved.
+    fn form_shows(&self, cx: &App) -> bool {
+        self.hosts.form_open || !self.a_host_is_saved(cx)
     }
 
     /// Whether the hosts screen draws this frame: no Settings, no session,
@@ -700,20 +727,58 @@ impl PhoneRoot {
     }
 
     /// The hosts screen: under the header with its `Settings` button, the
-    /// hosts' content, which Settings' Hosts page draws too, scrolling so
-    /// Add stays above the keyboard the SSH form raises.
+    /// hosts' content, which Settings' Hosts page draws too, scrolling over
+    /// the form's footer, so Add stays above the keyboard.
     pub(super) fn hosts_body(&self, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         let marked = self.root.read(cx).push_hosts().any_hint();
         let header = Self::home_header_row(false, marked, &t, cx);
-        div().size_full().flex().flex_col().child(header).child(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .id("phone-hosts-body")
+                    .driver_id(|| "phone-hosts-body".to_owned())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.hosts_content(&t, cx)),
+            )
+            .children(self.hosts_footer(cx))
+    }
+
+    /// The add form's footer, pinned under the scrolling hosts' content
+    /// while the form shows: the last refusal, then the Add button.
+    pub(super) fn hosts_footer(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.form_shows(cx) {
+            return None;
+        }
+        let t = theme(cx);
+        let error = self.hosts.error.clone().map(|error| {
             div()
-                .id("phone-hosts-body")
-                .driver_id(|| "phone-hosts-body".to_owned())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(self.hosts_content(&t, cx)),
+                .driver_id(|| "phone-host-error".to_owned())
+                .px(px(6.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .bg(gpui::rgb(t.danger_bg))
+                .text_color(gpui::rgb(t.danger))
+                .child(error)
+        });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .px(px(16.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(gpui::rgb(t.line))
+                .children(error)
+                .child(Self::add_row(cx)),
         )
     }
 
@@ -1133,19 +1198,9 @@ impl PhoneRoot {
     }
 
     /// The add form: its title, the mode switch, the fields that mode
-    /// takes, the phone's key in SSH mode, a refusal under them and the Add
-    /// button.
+    /// takes and the phone's key in SSH mode. Its refusal and Add button
+    /// are [`Self::hosts_footer`].
     fn add_form(&self, t: &UiTheme, cx: &mut Context<Self>) -> Div {
-        let error = self.hosts.error.clone().map(|error| {
-            div()
-                .driver_id(|| "phone-host-error".to_owned())
-                .px(px(6.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
-                .bg(gpui::rgb(t.danger_bg))
-                .text_color(gpui::rgb(t.danger))
-                .child(error)
-        });
         div()
             .flex()
             .flex_col()
@@ -1158,8 +1213,6 @@ impl PhoneRoot {
             .child(self.mode_switch(cx))
             .children(self.mode_fields(t, cx))
             .children(self.key_block(t, cx))
-            .children(error)
-            .child(Self::add_row(cx))
     }
 
     /// The form's mode switch: Tailnet and SSH side by side, the current
