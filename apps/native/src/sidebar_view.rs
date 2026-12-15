@@ -1127,8 +1127,8 @@ struct HostHeaderLook {
     /// Whether it is the body's first header, which has no rule above it.
     first: bool,
     chrome: SidebarChrome,
-    /// Whether its buttons offer tooltips: not while a dialog or menu is
-    /// open, since a tooltip paints above its backdrop.
+    /// Whether its buttons offer tooltips: not while a dialog is open,
+    /// since a tooltip paints above its backdrop.
     offers_tips: bool,
 }
 
