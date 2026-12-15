@@ -665,6 +665,16 @@
     },
     {
       "paths": [
+        "apps/native/src/costs.rs",
+        "apps/native/src/costs_round.rs",
+        "apps/native/src/costs_tab.rs",
+        "apps/native/src/costs_view.rs",
+        "apps/native/tests/ui/ui_costs.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^(costs|costs_round|costs_tab|costs_view)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_costs::/))"
+    },
+    {
+      "paths": [
         "apps/native/src/gates.rs",
         "apps/native/tests/ui/ui_gates.rs"
       ],
@@ -1963,10 +1973,11 @@
       "paths": [
         "apps/native/src/phone/**",
         "apps/native/tests/ui/ui_phone_keys.rs",
+        "apps/native/tests/ui/ui_phone_spawn.rs",
         "apps/native/tests/ui/ui_phone_update.rs",
         "apps/ios/**"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^phone::/)) | (binary_id(rustling-tulip-native::ui) & (test(/^ui_phone_root::/) | test(/^ui_phone_push::/) | test(/^ui_phone_quick_replies::/) | test(/^ui_phone_home::/) | test(/^ui_phone_keys::/) | test(/^ui_phone_session::/) | test(/^ui_phone_settings::/) | test(/^ui_phone_viewer::/) | test(/^ui_phone_browser::/) | test(/^ui_phone_terminal::/) | test(/^ui_phone_inbox::/) | test(/^ui_phone_update::/)))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^phone::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_phone_/))"
     },
     {
       "paths": [
