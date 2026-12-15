@@ -40,6 +40,7 @@ mod hooks;
 pub(crate) mod live_devices;
 mod pairing;
 mod perf;
+mod plan;
 mod push;
 mod recovery;
 mod screen;
@@ -1328,6 +1329,10 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
         }
         m @ ClientMessage::DumpScreen { .. } => screen::handle(hub, m, ctx),
         m @ ClientMessage::WatchPerf { .. } => perf::handle(hub, &m, ctx),
+        m @ (ClientMessage::WatchPlan { .. }
+        | ClientMessage::GetPlanBacklog { .. }
+        | ClientMessage::GetPlanIssue { .. }
+        | ClientMessage::SetRepoLinearTeam { .. }) => plan::handle(&m, ctx),
         m @ (ClientMessage::SetSummarizerSettings { .. }
         | ClientMessage::SetSummarizerKey { .. }
         | ClientMessage::TestSummary { .. }) => summarizer::handle(hub, m, ctx).await?,

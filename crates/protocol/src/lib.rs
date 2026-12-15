@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 pub mod env_rows;
 pub mod error_codes;
 
+mod plan;
+pub use plan::*;
+
 include!(concat!(env!("OUT_DIR"), "/protocol_version.rs"));
 
 /// The version this build reports to the other side of a connection: the
@@ -230,6 +233,14 @@ pub const FEATURE_LINEAR_LINKS: &str = "linear_links";
 /// connect and whenever any of it changes. A client offers its Linear
 /// settings page only on a host that lists it.
 pub const FEATURE_LINEAR_SETTINGS: &str = "linear_settings";
+
+/// `Welcome.features` entry: the daemon serves the Plan board to a client
+/// that sends [`ClientMessage::WatchPlan`]: it sends
+/// [`DaemonMessage::PlanBoard`] at subscribe and on each change, and takes
+/// [`ClientMessage::GetPlanBacklog`], [`ClientMessage::GetPlanIssue`] and
+/// [`ClientMessage::SetRepoLinearTeam`]. A client offers its Plan tab only on
+/// a host that lists it.
+pub const FEATURE_PLAN_BOARD: &str = "plan_board";
 
 /// `Welcome.features` entry: the daemon resumes a session from one
 /// [`ClientMessage::ResumeSession`], choosing by the session's state how. A
@@ -5789,6 +5800,12 @@ pub enum ClientMessage {
     WatchPerf {
         on: bool,
     },
+    /// Start (`on: true`) or stop receiving [`DaemonMessage::PlanBoard`] on
+    /// this connection. A second `on: true` is the same one subscription. Sent
+    /// only to a daemon that lists [`FEATURE_PLAN_BOARD`].
+    WatchPlan {
+        on: bool,
+    },
     /// Ask for one session's summary ring, first prompt and recent work,
     /// answered with [`DaemonMessage::SessionDetail`].
     GetSessionDetail {
@@ -6836,6 +6853,36 @@ pub enum ClientMessage {
     /// [`FEATURE_LINEAR_LINKS`].
     GetLinearIssues {
         identifiers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    /// Ask for one team's backlog issues on the Plan board. Answered to the
+    /// requester alone with [`DaemonMessage::PlanBacklog`] carrying the
+    /// `request_id`, or an `Error` echoing it. Sent only to a daemon that
+    /// lists [`FEATURE_PLAN_BOARD`].
+    GetPlanBacklog {
+        team_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    /// Ask for one issue's whole detail for the Plan tab's docked pane.
+    /// Answered to the requester alone with [`DaemonMessage::PlanIssueDetail`]
+    /// carrying the `request_id`, or an `Error` echoing it. Sent only to a
+    /// daemon that lists [`FEATURE_PLAN_BOARD`].
+    GetPlanIssue {
+        identifier: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    /// Save the Linear team key a repo's issues are read from, or forget it
+    /// when `team_key` is `None` (the daemon then infers the team). Success is
+    /// a fresh [`DaemonMessage::PlanBoard`] to every watcher, and a refusal is
+    /// an `Error` echoing the `request_id`. Sent only to a daemon that lists
+    /// [`FEATURE_PLAN_BOARD`].
+    SetRepoLinearTeam {
+        repo_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
@@ -8608,6 +8655,32 @@ pub enum DaemonMessage {
         /// false for `LINEAR_API_KEY` or no key.
         #[serde(default)]
         key_saved: bool,
+    },
+    /// The Plan board, sent to every watcher at once on subscribe and on each
+    /// change. Sent only by a daemon that lists [`FEATURE_PLAN_BOARD`].
+    PlanBoard {
+        board: PlanBoard,
+    },
+    /// The answer to [`ClientMessage::GetPlanBacklog`] for one team, sent to
+    /// the requester alone with its `request_id`: the team's backlog issues,
+    /// when the daemon last read the board, and whether that read was stale.
+    PlanBacklog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        team_key: String,
+        #[serde(default)]
+        issues: Vec<PlanIssue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetched_at: Option<DateTime<Utc>>,
+        #[serde(default)]
+        stale: bool,
+    },
+    /// The answer to [`ClientMessage::GetPlanIssue`], sent to the requester
+    /// alone with its `request_id`: the issue's detail.
+    PlanIssueDetail {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        detail: Box<PlanIssueDetail>,
     },
     /// The answer to [`ClientMessage::TestLinear`], to the requester alone:
     /// exactly one of `workspace_name` (with the `team_keys` the key reaches)

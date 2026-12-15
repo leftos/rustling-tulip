@@ -26,7 +26,7 @@ The Linear board inside rustling-tulip (RT-56): every issue of the host's repos 
 
 ## Parts
 
-- [ ] **PT.1 Wire types.** The feature string, the tab kind, watch, backlog, detail, team and spawn messages, in a module of their own.
+- [x] **PT.1 Wire types.** The feature string, and the watch, backlog, detail and team messages with their types, in `crates/protocol/src/plan.rs`. The daemon refuses them until PT.4 serves them; docs/wire-protocol.md gets their rules there. PT.5 adds the tab kind and its open messages.
 - [ ] **PT.2 A repo's Linear team.** The saved key, the inference and the message that saves it.
 - [ ] **PT.3 Board read.** The paged query, mapping, order, blocked reasons, Done and Backlog, rate limits.
 - [ ] **PT.4 Board service.** The hub, the watch, the session join, the issue detail read.
