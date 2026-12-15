@@ -248,9 +248,7 @@ impl OwnerExit {
         Self {
             at: field("at").and_then(Value::as_f64).unwrap_or(0.0),
             opted_in: parsed(field("optedIn")),
-            extra: object
-                .map(|object| others(object, &["at", "optedIn"]))
-                .unwrap_or_default(),
+            extra: object.map_or_default(|object| others(object, &["at", "optedIn"])),
         }
     }
 }

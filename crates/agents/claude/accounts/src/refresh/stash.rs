@@ -972,8 +972,7 @@ pub fn held_entries(store: &Store) -> Vec<HeldEntry> {
             current
                 .as_ref()
                 .and_then(credential_fingerprint)
-                .map(|current_fp| blocking_rows(root, number, &current_fp, &entries))
-                .unwrap_or_default()
+                .map_or_default(|current_fp| blocking_rows(root, number, &current_fp, &entries))
         })
         .collect()
 }
