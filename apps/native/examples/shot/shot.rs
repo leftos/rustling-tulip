@@ -98,6 +98,8 @@ impl Shot {
             | View::PlanBacklog
             | View::PlanDetail
             | View::PlanDetailNarrow
+            | View::PlanDetailStart
+            | View::PlanDetailAnswer
             | View::OpenShell
             | View::SafeStart
             | View::PanesAccent

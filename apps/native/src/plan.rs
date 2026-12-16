@@ -367,6 +367,16 @@ impl PlanStore {
         named
     }
 
+    /// The ids of the board's repos on team `team_key`, in the board's order.
+    #[must_use]
+    pub fn team_repo_ids(&self, team_key: &str) -> Vec<&str> {
+        let repos = self.board.iter().flat_map(|board| &board.repos);
+        repos
+            .filter(|repo| repo.team_key.as_deref() == Some(team_key))
+            .map(|repo| repo.repo_id.as_str())
+            .collect()
+    }
+
     /// The distinct team keys the filter lets through, in the board's repo order.
     #[must_use]
     pub fn teams_shown<'a>(
@@ -665,6 +675,19 @@ mod tests {
             .map(|i| todo(&format!("RT-{i}"), "RT", Some("p1")))
             .collect();
         store_rt(vec![project("p1", "Plan tab")], issues)
+    }
+    #[test]
+    fn team_repo_ids_lists_a_teams_repos_in_board_order() {
+        let listed = repos(&[
+            ("z", Some("RT")),
+            ("y", Some("OT")),
+            ("x", None),
+            ("a", Some("RT")),
+        ]);
+        let store = store_of(listed, Vec::new());
+        assert_eq!(store.team_repo_ids("RT"), ["z", "a"]);
+        assert_eq!(store.team_repo_ids("NO"), [""; 0]);
+        assert_eq!(PlanStore::default().team_repo_ids("RT"), [""; 0]);
     }
     fn filter(repo: Option<&str>, active_only: bool) -> PlanFilter {
         PlanFilter {

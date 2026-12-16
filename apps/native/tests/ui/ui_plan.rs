@@ -1,8 +1,8 @@
 //! Plan specs: the Plan tab's open and focus, a refused open's toast, the
 //! rail icon, the watch on This PC's board and whose board is kept, and what
 //! the tab draws: its filters, groups, session lines, sync line, the states in
-//! place of the columns, and the docked issue detail with its request, width,
-//! links and keys.
+//! place of the columns, the docked issue detail with its request, width, links
+//! and keys, and the form that starts a session on the issue.
 
 use std::time::Duration;
 
@@ -10,14 +10,17 @@ use crate::support;
 
 use chrono::{TimeDelta, Utc};
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
-use protocol::{ClientMessage, DaemonMessage, PlanBoard, TabEntry};
+use protocol::{
+    ClientMessage, DaemonMessage, PlanBoard, SessionMode, SpawnRequest, SpawnTarget, TabEntry,
+    WorktreeReusePolicy,
+};
 use rustling_tulip_native::start_guard::StartMode;
 use rustling_tulip_native::target::HostKey;
 use rustling_tulip_native::{PopoutKey, RootView, ToastKind};
 use serde_json::{Value, json};
 use support::{
-    Fixture, Harness, Opened, TestDir, pane, repo, saved_remote, saved_remote_over, saved_ui,
-    seed_ui, session, tab,
+    Fixture, Harness, Opened, TestDir, pane, plain_repo, repo, saved_remote, saved_remote_over,
+    saved_ui, seed_ui, session, tab,
 };
 
 fn plan_tab(id: &str) -> TabEntry {
@@ -1518,4 +1521,434 @@ fn a_held_detail_wins_over_a_backlog_copy_and_the_board_over_both(cx: &mut TestA
     send_board(&mut h, board(&[copy("In Review", &[])]));
     assert!(drawn(&mut h, "plan-detail-state=In Review"));
     assert!(!drawn(&mut h, "plan-detail-session-s1"));
+}
+
+/// [`on_plan`] over `fixture`.
+fn on_plan_over<'a>(cx: &'a mut TestAppContext, dir: &TestDir, fixture: &Fixture) -> Harness<'a> {
+    let mut h = Harness::with(cx, dir, fixture);
+    h.cx.simulate_resize(size(px(2000.0), px(1400.0)));
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    h.click_on("tab-p1");
+    h.sent();
+    h
+}
+
+/// The branch and the prompt typed in the form open on `identifier`.
+fn start_text(h: &mut Harness<'_>, identifier: &str) -> Option<(String, String)> {
+    h.root(|root, cx| {
+        let branch = root.plan_start_branch(identifier, cx)?;
+        Some((branch, root.plan_start_prompt(identifier, cx)?))
+    })
+}
+
+/// [`start_text`] of the form Start opens on RT-1, with `typed` after its prompt.
+fn rt_1_text(typed: &str) -> (String, String) {
+    let prompt = "Work on RT-1: Title of RT-1\nhttps://linear.app/acme/issue/RT-1";
+    let branch = "feat/rt-1-title-of-rt-1".to_owned();
+    (branch, format!("{prompt}{typed}"))
+}
+
+/// [`detail_open`] with Start clicked and nothing sent left unread.
+fn start_open<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
+    let (mut h, _) = detail_open(cx, dir);
+    h.click_on("plan-detail-start");
+    h.sent();
+    h
+}
+
+/// Every spawn sent since the last read, in order.
+fn spawns(h: &mut Harness<'_>) -> Vec<SpawnRequest> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::SpawnSession(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one spawn a click on Start session sends.
+fn started(h: &mut Harness<'_>) -> SpawnRequest {
+    h.sent();
+    h.click_on("plan-start-session");
+    let mut sent = spawns(h);
+    assert_eq!(sent.len(), 1, "one SpawnSession: {sent:?}");
+    sent.remove(0)
+}
+
+/// A new worktree of `repo_id` on `branch`.
+fn new_worktree(repo_id: &str, branch: &str) -> SpawnTarget {
+    SpawnTarget::Single {
+        repo_id: repo_id.to_owned(),
+        branch_name: branch.to_owned(),
+        base_branch: None,
+        use_worktree: true,
+        checkout_strategy: None,
+        worktree_reuse: WorktreeReusePolicy::RefuseLeftover,
+        existing_worktree: None,
+    }
+}
+
+/// Which of Start and Answer in a session the pane draws.
+fn offered(h: &mut Harness<'_>) -> [bool; 2] {
+    ["plan-detail-start", "plan-detail-answer"].map(|selector| drawn(h, selector))
+}
+
+#[gpui::test]
+fn start_opens_a_form_that_sends_one_spawn(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = detail_open(cx, &dir);
+    assert!(!drawn(&mut h, "plan-start"));
+    h.click_on("plan-detail-start");
+    assert!(drawn(&mut h, "plan-start"));
+    assert_eq!(
+        offered(&mut h),
+        [false, false],
+        "not while the form is open"
+    );
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("")));
+    h.keys("x");
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("x")));
+    assert!(spawns(&mut h).is_empty(), "nothing is sent yet");
+
+    let request = started(&mut h);
+    let (branch, prompt) = rt_1_text("x");
+    assert_eq!(request.target, new_worktree("tulip", &branch));
+    assert_eq!(request.initial_prompt, Some(prompt));
+    assert_eq!(request.mode, SessionMode::Interactive);
+    assert_eq!(request.agent.expect("an agent").agent.0, "claude");
+    assert!(drawn(&mut h, "plan-start-session=Starting…"));
+
+    h.click_on("plan-start-session");
+    h.keys("ctrl-enter");
+    h.click_on("plan-start-branch");
+    h.keys("enter");
+    assert!(spawns(&mut h).is_empty(), "one spawn at a time");
+    h.click_on("plan-start-cancel");
+    assert!(!drawn(&mut h, "plan-start"), "Cancel still closes it");
+}
+
+#[gpui::test]
+fn ctrl_enter_in_the_prompt_and_enter_in_the_branch_send(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    h.keys("ctrl-enter");
+    let first = spawns(&mut h);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let id = first[0].request_id.clone().expect("an id");
+    refuse(&mut h, &id, "no");
+    h.click_on("plan-start-branch");
+    h.keys("enter");
+    assert_eq!(spawns(&mut h).len(), 1);
+}
+
+#[gpui::test]
+fn the_started_session_closes_the_form_and_opens_in_a_new_tab(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    let request_id = started(&mut h).request_id;
+    h.send(DaemonMessage::SessionUpdated {
+        session: session("new").in_repo("tulip").build(),
+        request_id,
+    });
+    assert_eq!(start_text(&mut h, "RT-1"), None);
+    assert!(!drawn(&mut h, "plan-start"));
+    let sent = h.sent();
+    assert!(
+        sent.iter().any(|msg| matches!(
+            msg,
+            ClientMessage::CreateTab { initial_session_id: Some(id), .. } if id == "new"
+        )),
+        "a new tab: {sent:?}"
+    );
+    h.send(DaemonMessage::TabUpdated {
+        tab: tab("t2", &pane("p2", Some("new"))),
+    });
+    assert_eq!(active_tab(&mut h).as_deref(), Some("t2"));
+    assert!(pane_focused(&mut h, "p2"));
+}
+
+#[gpui::test]
+fn a_refused_start_keeps_the_form_to_send_again(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    let first = started(&mut h);
+    refuse(
+        &mut h,
+        first.request_id.as_deref().expect("an id"),
+        "branch exists",
+    );
+    let errors = h.root(|root, _| {
+        let toasts = root.toasts().iter();
+        toasts
+            .filter(|toast| toast.kind == ToastKind::Error)
+            .map(|toast| toast.detail.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(errors, [Some("branch exists".to_owned())]);
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("")));
+    h.click_on("plan-start-branch");
+    h.keys("end x");
+    let second = started(&mut h);
+    let target = new_worktree("tulip", "feat/rt-1-title-of-rt-1x");
+    assert_eq!(second.target, target);
+    assert_ne!(second.request_id, first.request_id);
+}
+
+#[gpui::test]
+fn a_lost_connection_frees_the_form_with_its_text(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    h.keys("x");
+    started(&mut h);
+    h.lose_connection();
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("x")));
+    let offline = "plan-start-problem=This PC is not connected.";
+    assert!(drawn(&mut h, offline));
+    assert!(drawn(&mut h, "plan-start-session=Start session"));
+    h.click_on("plan-start-session");
+    assert!(spawns(&mut h).is_empty(), "it is disabled");
+
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    h.load(&fixture());
+    send_board(&mut h, dated_board(0));
+    assert!(!drawn(&mut h, offline));
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("x")));
+    let (branch, prompt) = rt_1_text("x");
+    let request = started(&mut h);
+    assert_eq!(request.target, new_worktree("tulip", &branch));
+    assert_eq!(request.initial_prompt, Some(prompt));
+}
+
+#[gpui::test]
+fn escape_closes_the_form_before_the_pane(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    h.keys("escape");
+    assert!(!drawn(&mut h, "plan-start"), "from the prompt");
+    assert!(drawn(&mut h, "plan-detail"));
+    h.keys("escape");
+    assert!(!drawn(&mut h, "plan-detail"));
+
+    h.click_on("plan-card-RT-1");
+    h.click_on("plan-detail-start");
+    h.click_on("plan-card-RT-2");
+    h.click_on("plan-card-RT-1");
+    h.keys("x");
+    assert_eq!(
+        start_text(&mut h, "RT-1"),
+        Some(rt_1_text("")),
+        "no field has it"
+    );
+    h.keys("escape");
+    assert_eq!(start_text(&mut h, "RT-1"), None, "from outside the fields");
+    assert!(drawn(&mut h, "plan-detail"));
+    h.keys("escape");
+    assert!(!drawn(&mut h, "plan-detail"));
+}
+
+#[gpui::test]
+fn another_card_or_a_closed_pane_keeps_the_typed_text(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    h.keys("x");
+    h.click_on("plan-card-RT-2");
+    assert!(!drawn(&mut h, "plan-start"), "RT-2 has no form");
+    h.keys("y");
+    h.click_on("plan-card-RT-1");
+    assert!(drawn(&mut h, "plan-start"));
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("x")));
+    h.click_on("plan-start-prompt");
+    h.click_on("plan-detail-close");
+    assert!(!drawn(&mut h, "plan-start"));
+    h.keys("y");
+    h.click_on("plan-card-RT-1");
+    assert!(drawn(&mut h, "plan-start"));
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("x")));
+}
+
+#[gpui::test]
+fn the_issues_column_session_and_note_decide_the_buttons(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = on_plan(cx, &dir);
+    let mut noted = dated("RT-1", "blocked", 0);
+    noted["waits_on"] = json!({ "note": "Which one?\n\nA or B" });
+    let mut live = dated("RT-3", "doing", 0);
+    live["session_ids"] = json!(["s1"]);
+    let mut gone = dated("RT-4", "doing", 0);
+    gone["session_ids"] = json!(["ghost"]);
+    let issues = [
+        noted,
+        dated("RT-2", "blocked", 0),
+        live,
+        gone,
+        dated("RT-5", "done", 0),
+    ];
+    send_board(&mut h, board(&issues));
+    for (id, wanted) in [
+        ("RT-1", [true, true]),
+        ("RT-2", [true, false]),
+        ("RT-3", [false, false]),
+        ("RT-4", [true, false]),
+        ("RT-5", [false, false]),
+    ] {
+        h.click_on(&format!("plan-card-{id}"));
+        assert!(drawn(&mut h, &format!("plan-detail-title=Title of {id}")));
+        assert_eq!(offered(&mut h), wanted, "{id}");
+    }
+    h.click_on("plan-card-RT-1");
+    h.click_on("plan-detail-answer");
+    let prompt = "RT-1: Title of RT-1\nhttps://linear.app/acme/issue/RT-1\n\n\
+        This issue waits on an answer:\n\n> Which one?\n>\n> A or B\n\nAnswer: ";
+    let branch = "feat/rt-1-title-of-rt-1".to_owned();
+    assert_eq!(
+        start_text(&mut h, "RT-1"),
+        Some((branch, prompt.to_owned()))
+    );
+}
+
+#[gpui::test]
+fn two_repos_on_one_team_are_chips_to_pick_from(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    assert!(!drawn(&mut h, "plan-start-repo-tulip"), "one is no choice");
+    let mut both = dated_board(0);
+    both.repos[1].team_key = Some("RT".to_owned());
+    send_board(&mut h, both);
+    assert!(drawn(&mut h, "plan-start-repo-tulip"));
+    h.click_on("plan-start-repo-yaat");
+    let target = new_worktree("yaat", "feat/rt-1-title-of-rt-1");
+    assert_eq!(started(&mut h).target, target);
+}
+
+#[gpui::test]
+fn a_folder_that_is_no_git_repo_offers_nothing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = fixture();
+    fixture.repos[0] = plain_repo("tulip", "C:/tulip");
+    let mut h = on_plan_over(cx, &dir, &fixture);
+    send_board(&mut h, dated_board(0));
+    h.click_on("plan-card-RT-1");
+    assert!(drawn(&mut h, "plan-detail-open-linear"));
+    assert_eq!(offered(&mut h), [false, false]);
+}
+
+#[gpui::test]
+fn a_stored_bypass_is_named_in_the_agent_line(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = fixture();
+    let config = json!({
+        "target": { "kind": "single", "repo_id": "tulip", "branch_name": "wt/old",
+            "base_branch": null, "use_worktree": true },
+        "mode": "interactive",
+        "dangerously_skip_permissions": true,
+        "agent": { "agent": "claude", "options": { "permission_mode": "bypass_permissions" } },
+    });
+    let config = serde_json::from_value(config).expect("spawn config fixture");
+    fixture.repos[0].last_spawn_config = Some(config);
+    let mut h = on_plan_over(cx, &dir, &fixture);
+    send_board(&mut h, dated_board(0));
+    h.click_on("plan-card-RT-1");
+    h.click_on("plan-detail-start");
+    assert!(drawn(
+        &mut h,
+        "plan-start-agent=Claude · Bypass permissions"
+    ));
+    assert!(started(&mut h).dangerously_skip_permissions);
+}
+
+#[gpui::test]
+fn another_tab_takes_the_keyboard_from_the_prompt(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = fixture();
+    fixture.tabs.push(dashboard_tab("d1"));
+    let mut h = on_plan_over(cx, &dir, &fixture);
+    send_board(&mut h, dated_board(0));
+    h.click_on("plan-card-RT-1");
+    h.click_on("plan-detail-start");
+    h.click_on("tab-d1");
+    h.keys("x");
+    assert_eq!(
+        start_text(&mut h, "RT-1"),
+        Some(rt_1_text("")),
+        "not the prompt"
+    );
+
+    h.click_on("tab-p1");
+    h.click_on("plan-start-prompt");
+    h.click_on("tab-t1");
+    assert!(pane_focused(&mut h, "p1"));
+}
+
+#[gpui::test]
+fn a_moved_issue_and_its_detail_keep_the_form_and_its_keyboard(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    h.click_on("plan-detail-start");
+    let mut doing = dated("RT-1", "doing", 1);
+    doing["session_ids"] = json!(["s1"]);
+    send_board(&mut h, board(std::slice::from_ref(&doing)));
+    assert!(drawn(&mut h, "plan-start"));
+    h.keys("x");
+    answer_detail(&mut h, &id, &doing, &json!({ "description": "Some words" }));
+    h.keys("y");
+    assert_eq!(start_text(&mut h, "RT-1"), Some(rt_1_text("xy")));
+}
+
+#[gpui::test]
+fn the_form_fits_the_pane_at_its_least_width(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    let mut both = dated_board(0);
+    both.repos[1].team_key = Some("RT".to_owned());
+    send_board(&mut h, both);
+    let from = h.center("plan-detail-divider");
+    let to = point(from.x + px(300.0), from.y);
+    h.drag(from, to, [Modifiers::none(); 2]);
+    let pane = h.bounds("plan-detail");
+    let form = h.bounds("plan-start");
+    assert!(pane.size.width <= px(323.0), "{pane:?}");
+    assert!(form.right() <= pane.right(), "{form:?} in {pane:?}");
+    for part in [
+        "plan-start-repo-tulip",
+        "plan-start-repo-yaat",
+        "plan-start-branch",
+        "plan-start-prompt",
+        "plan-start-session",
+        "plan-start-cancel",
+    ] {
+        let part = h.bounds(part);
+        assert!(part.left() >= form.left(), "{part:?} in {form:?}");
+        assert!(part.right() <= form.right(), "{part:?} in {form:?}");
+    }
+}
+
+#[gpui::test]
+fn an_issue_that_moved_team_keeps_its_form_on_the_selected_card(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    send_board(&mut h, board(&[dated("RT-2", "doing", 0)]));
+    answer_detail(&mut h, &id, &dated("XX-9", "todo", 0), &json!({}));
+    h.click_on("plan-detail-start");
+    assert!(drawn(&mut h, "plan-start"));
+    let (branch, _) = start_text(&mut h, "RT-1").expect("the form");
+    assert_eq!(branch, "feat/xx-9-title-of-xx-9");
+    h.click_on("tab-t1");
+    h.click_on("tab-p1");
+    assert!(drawn(&mut h, "plan-start"), "the keyboard left its fields");
+    h.keys("escape");
+    assert!(!drawn(&mut h, "plan-start"));
+    assert!(drawn(&mut h, "plan-detail"), "the form took that press");
+
+    h.click_on("plan-detail-start");
+    h.keys("x");
+    let typed = start_text(&mut h, "RT-1");
+    assert!(
+        typed
+            .as_ref()
+            .is_some_and(|(_, prompt)| prompt.ends_with("XX-9x"))
+    );
+    h.lose_connection();
+    assert!(drawn(&mut h, "plan-start"));
+    assert_eq!(start_text(&mut h, "RT-1"), typed);
 }

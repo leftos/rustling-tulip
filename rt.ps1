@@ -1425,7 +1425,8 @@ Commands:
              chat, chat-compact, chat-model-picker, summary,
              themes, themes-edit, multi-host, spawn-hosts, settings-hosts, settings-accounts,
              settings-accounts-rows, settings-sounds, settings-toast-position,
-             accounts, costs, plan, plan-empty, plan-error, plan-backlog, plan-detail, plan-detail-narrow,
+             accounts, costs, plan, plan-empty, plan-error, plan-backlog, plan-detail,
+             plan-detail-start, plan-detail-answer, plan-detail-narrow,
              dispatch, subagents, host-rebind, perf,
              exited, abandoned, empty-main, first-connect, phone-home, phone-sheet, phone-session,
              phone-session-sheet, phone-composer-edit, phone-terminal, phone-linear;

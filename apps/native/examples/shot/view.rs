@@ -13,6 +13,7 @@ use crate::consts::{
 };
 use crate::dispatch::{dispatch_reached, subagents_reached};
 use crate::fakes::shot_scan_error_text;
+use crate::plan::{PLAN_ANSWER_ISSUE, PLAN_START_ISSUE};
 use crate::texts::FOOTER_LOG;
 
 /// The window's size in logical pixels, the client's own.
@@ -137,6 +138,8 @@ pub(super) enum View {
     PlanBacklog,
     PlanDetail,
     PlanDetailNarrow,
+    PlanDetailStart,
+    PlanDetailAnswer,
     OpenShell,
     SafeStart,
     PanesAccent,
@@ -186,7 +189,7 @@ pub(super) enum View {
 }
 
 impl View {
-    pub(super) const ALL: [Self; 96] = [
+    pub(super) const ALL: [Self; 98] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -236,6 +239,8 @@ impl View {
         Self::PlanBacklog,
         Self::PlanDetail,
         Self::PlanDetailNarrow,
+        Self::PlanDetailStart,
+        Self::PlanDetailAnswer,
         Self::Toast,
         Self::OpenShell,
         Self::SafeStart,
@@ -295,7 +300,13 @@ impl View {
 
     /// Whether the view draws an issue's detail on the Plan tab.
     pub(super) fn shows_plan_detail(self) -> bool {
-        matches!(self, Self::PlanDetail | Self::PlanDetailNarrow)
+        matches!(
+            self,
+            Self::PlanDetail
+                | Self::PlanDetailNarrow
+                | Self::PlanDetailStart
+                | Self::PlanDetailAnswer
+        )
     }
 
     /// Whether the view is the phone app's, drawn over `PhoneRoot`.
@@ -444,6 +455,8 @@ impl View {
             Self::PlanBacklog => "plan-backlog",
             Self::PlanDetail => "plan-detail",
             Self::PlanDetailNarrow => "plan-detail-narrow",
+            Self::PlanDetailStart => "plan-detail-start",
+            Self::PlanDetailAnswer => "plan-detail-answer",
             Self::OpenShell => "open-shell",
             Self::SafeStart => "safe-start",
             Self::PanesAccent => "panes-accent",
@@ -509,14 +522,18 @@ impl View {
     /// Claude's page opens, then the wheel takes it down to its Hooks
     /// section; the accounts page opens at its top, then wheels down to the
     /// auto-switch block that ends it; the host-rebind shot opens the jump
-    /// palette, then runs its `Rebind box's sessions…` row.
+    /// palette, then runs its `Rebind box's sessions…` row; the Plan detail
+    /// opens, then its Start or Answer form.
     pub(super) fn steps(self) -> usize {
         match self {
             Self::ConnectionsSsh => 4,
             Self::Themes | Self::Chat | Self::SettingsDashboard => 3,
             Self::ThemesEdit => 5,
+            // The Plan detail opens, then its Start or Answer form.
+            Self::PlanDetailStart
+            | Self::PlanDetailAnswer
             // The jump palette opens, then takes its query and Enter.
-            Self::HostRebind
+            | Self::HostRebind
             | Self::PanesAccentChosen
             | Self::Update
             | Self::UpdateNotes
@@ -538,7 +555,9 @@ impl View {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
             Self::Costs => COSTS_WINDOW_SIZE,
             Self::Plan | Self::PlanEmpty | Self::PlanError | Self::PlanBacklog => PLAN_WINDOW_SIZE,
-            Self::PlanDetail => PLAN_DETAIL_WINDOW_SIZE,
+            Self::PlanDetail | Self::PlanDetailStart | Self::PlanDetailAnswer => {
+                PLAN_DETAIL_WINDOW_SIZE
+            }
             Self::PlanDetailNarrow => PLAN_NARROW_WINDOW_SIZE,
             Self::Toast => TOAST_WINDOW_SIZE,
             Self::DashboardCompact | Self::DashboardRepo => DASHBOARD_COMPACT_WINDOW_SIZE,
@@ -668,6 +687,16 @@ impl View {
             Self::PlanBacklog => root.plan_active() && root.plan_backlog_known(),
             Self::PlanDetail | Self::PlanDetailNarrow => {
                 root.plan_active() && root.plan_detail_known()
+            }
+            Self::PlanDetailStart => {
+                root.plan_active()
+                    && root.plan_detail_known()
+                    && root.plan_start_open(PLAN_START_ISSUE)
+            }
+            Self::PlanDetailAnswer => {
+                root.plan_active()
+                    && root.plan_detail_known()
+                    && root.plan_start_open(PLAN_ANSWER_ISSUE)
             }
             Self::OpenShell => root.shell_dialog_open(),
             Self::SafeStart => root.start_prompt_open(),

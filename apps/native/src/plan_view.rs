@@ -8,6 +8,7 @@
 pub(crate) mod backlog;
 mod card;
 pub(crate) mod detail;
+pub(crate) mod start;
 pub(crate) mod teams;
 mod text;
 

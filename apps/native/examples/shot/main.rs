@@ -116,7 +116,9 @@
 //! one, and a fourth repo with no team. `plan-detail` is the `plan` board
 //! with blocked RT-135's detail docked on the right, every section filled and
 //! a live session on it; `plan-detail-narrow` the same in a 900 px window,
-//! where the detail takes the whole tab.
+//! where the detail takes the whole tab. `plan-detail-start` opens RT-143's
+//! detail with its Start form open, and `plan-detail-answer` RT-128's with its
+//! Answer in a session form open.
 //! `phone-linear-title` shows the `phone-session` page with its working
 //! session titled [`PHONE_TITLE_LINE`]: the header's title leading with
 //! the `RT-12` chip behind a dot, the rest of the title after it,

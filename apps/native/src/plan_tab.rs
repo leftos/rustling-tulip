@@ -4,7 +4,7 @@
 //! is drawn by [`crate::plan_view`], whose modules also hold the Backlog
 //! column's requests, the issue detail's and the header's team menus.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use gpui::{Context, Task, Window};
@@ -17,6 +17,7 @@ use crate::plan::{BacklogAnswer, GroupKey, PlanFilter, PlanStatus, PlanStore};
 use crate::plan_detail::PlanDetailUi;
 use crate::plan_view::backlog::BacklogUi;
 use crate::plan_view::detail::PlanRoom;
+use crate::plan_view::start::StartForm;
 use crate::plan_view::teams::TeamsUi;
 use crate::repo_remove::is_live;
 use crate::scrollbar::Scrollbar;
@@ -48,12 +49,17 @@ pub(crate) struct PlanUi {
     pub(crate) detail: PlanDetailUi,
     /// The pane's scroll, at the top for each new selection.
     pub(crate) detail_scroll: Scrollbar,
+    /// The forms open to start a session, by the identifier the pane had
+    /// selected, which an issue that moved team no longer has. Each
+    /// stays until the user closes it or its session arrives.
+    pub(crate) starts: BTreeMap<String, StartForm>,
     /// Where the tab's body was last drawn.
     pub(crate) room: Option<PlanRoom>,
 }
 
 impl PlanUi {
-    /// Forgets everything the daemon sent and every request out to it.
+    /// Forgets everything the daemon sent and every request out to it; what the
+    /// user typed stays.
     fn forget_daemon(&mut self) {
         self.store.clear();
         self.watching = false;

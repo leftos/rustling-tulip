@@ -601,6 +601,7 @@ impl RootView {
         else {
             return;
         };
+        self.drop_placed_plan_start(request_id, window, cx);
         self.remember_quick_shell(request_id);
         self.confirm.disarm();
         self.disarm_run_stop();

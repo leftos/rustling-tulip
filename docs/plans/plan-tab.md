@@ -36,5 +36,5 @@ The Linear board inside rustling-tulip (RT-56): every issue of the host's repos 
 - [x] **PT.6 Client model.** `apps/native/src/plan.rs`: the store, filters, grouping, the backlog list, and the lane summary RT-2284 reads. A repo is active with a live session, a Doing issue or an issue a session works on; a picked repo shows even when inactive.
 - [x] **PT.7 Board view.** The rail icon, header, columns, cards, empty and error states, with the Backlog column and the No team menu; the client side is `plan_view.rs` and `plan_view/`.
 - [x] **PT.8a Docked detail.** The docked issue detail with Go to session and Open in Linear: `plan_detail.rs` and `plan_view/detail.rs`.
-- [ ] **PT.8b Start and Answer.** Start and Answer in a session, from the detail's actions row.
+- [x] **PT.8b Start and Answer.** Start and Answer in a session, from the detail's actions row: a form for the repo, branch, agent and prompt that spawns into a new worktree and tab: `plan_start.rs` and `plan_view/start.rs`.
 - [ ] **PT.9 Docs and live proof.**

@@ -17,6 +17,30 @@ use crate::repo_data::{branches, commits, repo_status, stashes};
 use crate::rows::{accent_rows, grid_tab, issue_row, session_rows, stopped_rows, yaat_grid};
 use crate::view::View;
 
+/// The stored spawn config the Plan form shots' `tulip` repo carries: an
+/// interactive session of the first agent the daemon lists, its model set away
+/// from the default, with no bypass.
+fn shot_last_spawn_config() -> Result<Value> {
+    let agent = agent_registry::descriptors()
+        .into_iter()
+        .next()
+        .context("the shot daemon lists no agent")?;
+    Ok(json!({
+        "target": {
+            "kind": "single",
+            "repo_id": TULIP,
+            "branch_name": "feat/previous-change",
+            "base_branch": null,
+            "use_worktree": true,
+        },
+        "mode": "interactive",
+        "dangerously_skip_permissions": false,
+        "agent": { "agent": agent.id.0, "options": { "model": "sonnet" } },
+        "extra_env": [],
+        "extra_args": [],
+    }))
+}
+
 /// What the fake daemon holds at connect.
 pub(super) struct Fixture {
     pub(super) repos: DaemonMessage,
@@ -43,6 +67,9 @@ impl Fixture {
                 { "id": DECK_CLIENT, "name": DECK_CLIENT, "path": DECK_CLIENT_PATH, "default_branch": "main" },
             ],
         });
+        if matches!(view, View::PlanDetailStart | View::PlanDetailAnswer) {
+            repos["repos"][0]["last_spawn_config"] = shot_last_spawn_config()?;
+        }
         if view.shows_plan() {
             for (at, colour) in ["#88c0d0", "#d0a0e0", "#ebcb8b"].into_iter().enumerate() {
                 repos["repos"][at]["appearance"] = json!({ "accent_color": colour });

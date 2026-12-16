@@ -15,6 +15,12 @@ use crate::view::View;
 /// The issue the Plan detail shots open.
 const PLAN_DETAIL_ISSUE: &str = "RT-135";
 
+/// The issue `plan-detail-start` opens with its Start form open.
+pub(super) const PLAN_START_ISSUE: &str = "RT-143";
+
+/// The issue `plan-detail-answer` opens with its Answer in a session form open.
+pub(super) const PLAN_ANSWER_ISSUE: &str = "RT-128";
+
 /// The Plan shots' Plan tab.
 const PLAN_TAB: &str = "tab-plan";
 
@@ -43,20 +49,32 @@ pub(super) fn open_plan_backlog(window: &mut Window, cx: &mut App) -> Result<()>
 /// Opens the Plan tab with [`PLAN_DETAIL_ISSUE`]'s detail, as a press on the
 /// rail's Plan button and on the issue's card do.
 pub(super) fn open_plan_detail(window: &mut Window, cx: &mut App) -> Result<()> {
+    open_plan_detail_of(PLAN_DETAIL_ISSUE, window, cx)
+}
+
+/// Opens the Plan tab with `identifier`'s detail, as a press on the issue's
+/// card does.
+pub(super) fn open_plan_detail_of(
+    identifier: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<()> {
     open_plan(window, cx)?;
     let root = window
         .root::<RootView>()
         .flatten()
         .context("the window has no root view")?;
     root.update(cx, |root, cx| {
-        root.toggle_plan_detail(PLAN_DETAIL_ISSUE, window, cx);
+        root.toggle_plan_detail(identifier, window, cx);
     });
     Ok(())
 }
 
 /// The Plan detail shots' answer to the `GetPlanIssue` `msg`: the Linear
-/// context that links the description's identifiers, then the blocked issue
-/// with a description, three comments and three sub-issues.
+/// context that links the description's identifiers, then the issue's detail.
+/// RT-135 is the blocked issue with a description, three comments and three
+/// sub-issues; any other issue of the board has a one-line description with no
+/// comments or sub-issues.
 pub(super) fn shot_plan_detail(
     msg: &ClientMessage,
     now: DateTime<Utc>,
@@ -69,13 +87,34 @@ pub(super) fn shot_plan_detail(
         - [ ] The live session on each card, as RT-139 marks it\n\n\
         ```rust\nlet columns = store.columns(filter, &live, &expanded);\n```\n\n\
         Cards open this pane; see RT-141 for its layout.\n";
-    let ClientMessage::GetPlanIssue { request_id, .. } = msg else {
+    const OTHER_DESCRIPTION: &str =
+        "Starts a session on the issue from its detail, in a new worktree.";
+    let ClientMessage::GetPlanIssue {
+        identifier,
+        request_id,
+    } = msg
+    else {
         bail!("not an issue request");
     };
     let mut issue = shot_plan_issues(now)
         .into_iter()
-        .find(|issue| issue["identifier"] == PLAN_DETAIL_ISSUE)
+        .find(|issue| issue["identifier"] == identifier.as_str())
         .context("the detail's issue")?;
+    if identifier != PLAN_DETAIL_ISSUE {
+        let detail = parse_message(json!({
+            "type": "plan_issue_detail",
+            "request_id": request_id,
+            "detail": {
+                "issue": issue,
+                "description": OTHER_DESCRIPTION,
+                "comments": [],
+                "children": [],
+                "fetched_at": now,
+            },
+        }))
+        .context("the Plan issue detail")?;
+        return Ok(vec![phone_linear_context(), detail]);
+    }
     issue["project_id"] = json!("plan");
     issue["parent"] = json!("RT-56");
     issue["labels"] = json!(["native", "plan"]);
@@ -195,7 +234,7 @@ pub(super) fn shot_plan(view: View, now: DateTime<Utc>) -> Result<DaemonMessage>
     {
         repos.push(json!({ "repo_id": DECK_CLIENT, "source": "none" }));
     }
-    if view.shows_plan_detail()
+    if matches!(view, View::PlanDetail | View::PlanDetailNarrow)
         && let Some(issues) = board["issues"].as_array_mut()
     {
         for issue in issues {

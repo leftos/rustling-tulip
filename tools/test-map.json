@@ -673,17 +673,19 @@
       "paths": [
         "apps/native/src/plan.rs",
         "apps/native/src/plan_detail.rs",
+        "apps/native/src/plan_start.rs",
         "apps/native/src/plan_tab.rs",
         "apps/native/src/plan_view.rs",
         "apps/native/src/plan_view/backlog.rs",
         "apps/native/src/plan_view/card.rs",
         "apps/native/src/plan_view/detail.rs",
+        "apps/native/src/plan_view/start.rs",
         "apps/native/src/plan_view/teams.rs",
         "apps/native/src/plan_view/text.rs",
         "apps/native/assets/icons/plan.svg",
         "apps/native/tests/ui/ui_plan.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^(dashboard_lanes|plan|plan_detail|plan_view)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard_lanes|ui_plan)::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^(dashboard_lanes|plan|plan_detail|plan_start|plan_view)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard_lanes|ui_plan)::/))"
     },
     {
       "paths": [

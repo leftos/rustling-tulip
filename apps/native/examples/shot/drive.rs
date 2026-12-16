@@ -13,7 +13,10 @@ use crate::capture::press;
 use crate::consts::{CHAT_OPEN_STRETCH, SHOT_RUN_PANE, SUMMARY_OPEN_LINE};
 use crate::costs::open_costs;
 use crate::fakes::ShotPeersFailed;
-use crate::plan::{open_plan, open_plan_backlog, open_plan_detail};
+use crate::plan::{
+    PLAN_ANSWER_ISSUE, PLAN_START_ISSUE, open_plan, open_plan_backlog, open_plan_detail,
+    open_plan_detail_of,
+};
 use crate::settings::{
     drive_claude_page, drive_connections_ssh, drive_settings_accounts, drive_settings_dashboard,
     drive_settings_linear, drive_settings_sounds, drive_settings_toast_position, drive_themes,
@@ -60,6 +63,28 @@ fn show_run_log(window: &mut Window, cx: &mut App) -> Result<()> {
         .context("the window has no root view")?;
     root.update(cx, |root, cx| {
         root.set_pane_transcript_view(SHOT_RUN_PANE, TranscriptView::Log, cx);
+    });
+    Ok(())
+}
+
+/// Opens the Plan tab and `identifier`'s detail, then on the second step its
+/// Start form, or with `answer` its Answer in a session form.
+fn drive_plan_start_form(
+    identifier: &str,
+    answer: bool,
+    step: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<()> {
+    if step == 0 {
+        return open_plan_detail_of(identifier, window, cx);
+    }
+    let root = window
+        .root::<RootView>()
+        .flatten()
+        .context("the window has no root view")?;
+    root.update(cx, |root, cx| {
+        root.open_plan_start_form(answer, window, cx);
     });
     Ok(())
 }
@@ -135,6 +160,8 @@ pub(super) fn drive(
         View::Plan | View::PlanEmpty | View::PlanError => open_plan(window, cx),
         View::PlanBacklog => open_plan_backlog(window, cx),
         View::PlanDetail | View::PlanDetailNarrow => open_plan_detail(window, cx),
+        View::PlanDetailStart => drive_plan_start_form(PLAN_START_ISSUE, false, step, window, cx),
+        View::PlanDetailAnswer => drive_plan_start_form(PLAN_ANSWER_ISSUE, true, step, window, cx),
         View::Perf => open_perf_menu(window, cx),
         View::HostRebind => drive_host_rebind(step, window, cx),
         View::OpenShell => open_shell(window, cx),

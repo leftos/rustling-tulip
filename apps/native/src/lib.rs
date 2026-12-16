@@ -144,6 +144,7 @@ mod perf_pills_view;
 pub mod phone;
 pub mod plan;
 mod plan_detail;
+mod plan_start;
 mod plan_tab;
 mod plan_view;
 mod popout_view;
@@ -5032,6 +5033,7 @@ impl RootView {
             }
             self.reload_active_viewer(cx);
         }
+        self.free_hidden_plan_start(window, cx);
         self.sync_dashboard_watch();
         self.sync_plan_watch(cx);
         self.drop_stale_plan_menu(window, cx);

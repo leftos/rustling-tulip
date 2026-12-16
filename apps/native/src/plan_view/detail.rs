@@ -32,7 +32,7 @@ use crate::{Drag, RootView, drag_handle, tooltip};
 /// What the pane says while it holds nothing but what the board knows.
 const LOADING: &str = "Loading the issue…";
 /// The pane's small text: its header lines, rows and ages.
-const SMALL_TEXT: f32 = 12.0;
+pub(super) const SMALL_TEXT: f32 = 12.0;
 /// The title's text size.
 const TITLE_TEXT: f32 = 15.5;
 /// A sub-issue's state mark, in px.
@@ -50,6 +50,17 @@ impl RootView {
     #[must_use]
     pub fn plan_detail_known(&self) -> bool {
         self.plan_ui.detail.held().is_some()
+    }
+
+    /// The issue the pane shows for `identifier`: the board's copy, else the
+    /// detail held, else any team's backlog.
+    pub(super) fn known_plan_issue(&self, identifier: &str) -> Option<&PlanIssue> {
+        let held = self.plan_ui.detail.held();
+        let store = &self.plan_ui.store;
+        store
+            .board_issue(identifier)
+            .or(held.map(|held| &held.issue))
+            .or_else(|| store.issue(identifier))
     }
 
     /// A click on `identifier`'s card: selects it, or closes the pane when it
@@ -93,20 +104,26 @@ impl RootView {
         }
     }
 
-    /// An Esc nothing above the pane took: closes it. Returns whether it was
-    /// open over the main window's Plan tab.
+    /// An Esc nothing above the pane took: closes the form open on its issue,
+    /// else the pane. Returns whether the pane was open over the main window's
+    /// Plan tab.
     pub(crate) fn on_plan_detail_escape(
         &mut self,
         ks: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let shown = self.plan_active() && self.plan_ui.detail.selected().is_some();
         let free = crate::unmodified(ks) && self.drag.is_none() && self.is_main_window(window);
-        if shown && free {
+        if !free || !self.plan_active() {
+            return false;
+        }
+        let Some(identifier) = self.plan_ui.detail.selected().map(str::to_owned) else {
+            return false;
+        };
+        if !self.close_plan_start(&identifier, window, cx) {
             self.close_plan_detail(window, cx);
         }
-        shown && free
+        true
     }
 
     /// While the tab shows over a board, asks This PC for the selected
@@ -238,11 +255,7 @@ impl RootView {
         let t = &scene.t;
         let ui = &self.plan_ui.detail;
         let held = ui.held();
-        let store = &self.plan_ui.store;
-        let known = store
-            .board_issue(identifier)
-            .or(held.map(|held| &held.issue))
-            .or_else(|| store.issue(identifier));
+        let known = self.known_plan_issue(identifier);
         let back = back.then(|| {
             state_button("plan-detail-back", t, cx)
                 .child("‹ Board")
@@ -250,6 +263,11 @@ impl RootView {
                     this.close_plan_detail(window, cx);
                 }))
         });
+        // A form outlives what is known of its issue, as over a lost connection.
+        let form = match known {
+            Some(_) => None,
+            None => self.start_form(identifier, t, cx),
+        };
         let loading = held.is_none() && ui.error().is_none();
         let title = held.map(|held| &held.issue).or(known);
         div()
@@ -276,7 +294,8 @@ impl RootView {
                             .child(header_line(identifier, known, t, cx))
                             .children(title.map(|issue| title_view(issue, cx)))
                             .children(held.map(|held| self.meta_line(&held.issue, scene, cx)))
-                            .children(known.map(|issue| self.actions(issue, t, cx)))
+                            .children(known.map(|issue| self.actions(identifier, issue, t, cx)))
+                            .children(form)
                             .children(ui.error().map(|words| error_line(words, t)))
                             .when(loading, |body| body.child(loading_line(t)))
                             .children(
@@ -336,26 +355,42 @@ impl RootView {
             .children(parent)
     }
 
-    /// Open in Linear, then a row per live session on `issue` This PC lists.
-    fn actions(&self, issue: &PlanIssue, t: &UiTheme, cx: &mut Context<Self>) -> Div {
+    /// What starts a session on `issue` and Open in Linear, the form open on
+    /// it, then a row per live session on it This PC lists.
+    fn actions(
+        &self,
+        identifier: &str,
+        issue: &PlanIssue,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let sessions: Vec<AnyElement> = issue
             .session_ids
             .iter()
             .filter_map(|id| self.session_row(id, t, cx))
             .collect();
-        div()
+        let buttons = div()
             .flex()
-            .flex_col()
-            .items_start()
+            .flex_wrap()
+            .items_center()
             .gap(px(8.0))
             .w_full()
+            .children(self.start_buttons(identifier, issue, t, cx))
             .child(linear_button(
                 "plan-detail-open-linear",
                 "Open in Linear",
                 &issue.url,
                 t,
                 cx,
-            ))
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(8.0))
+            .w_full()
+            .child(buttons)
+            .children(self.start_form(identifier, t, cx))
             .children(sessions)
     }
 
