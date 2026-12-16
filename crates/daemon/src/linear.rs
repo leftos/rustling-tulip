@@ -84,6 +84,10 @@ pub(crate) enum LinearError {
     /// whose `extensions.code` is `AUTHENTICATION_ERROR`.
     #[error("Linear refused the API key")]
     Rejected,
+    /// Linear refused the request for its rate limit, or reported a GraphQL
+    /// error whose `extensions.code` is `RATELIMITED`.
+    #[error("Linear's rate limit is used up")]
+    RateLimited,
 }
 
 impl LinearError {
@@ -111,21 +115,103 @@ impl Failure {
 }
 
 /// The error for an HTTP status outside 2xx: 401 and 403 are a refused key.
-fn status_error(status: u16) -> LinearError {
+pub(crate) fn status_error(status: u16) -> LinearError {
     match status {
         401 | 403 => LinearError::Rejected,
         other => LinearError::Status(other),
     }
 }
 
+/// The cost and rate-limit headers of one reply; each is `None` when absent
+/// or not a whole number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RateHeaders {
+    /// `x-complexity`: the points the request cost.
+    pub(crate) complexity: Option<u64>,
+    /// `x-ratelimit-requests-remaining`.
+    pub(crate) requests_remaining: Option<u64>,
+    /// `x-ratelimit-requests-reset`, epoch milliseconds.
+    pub(crate) requests_reset_ms: Option<u64>,
+    /// `x-ratelimit-complexity-remaining`.
+    pub(crate) complexity_remaining: Option<u64>,
+    /// `x-ratelimit-complexity-reset`, epoch milliseconds.
+    pub(crate) complexity_reset_ms: Option<u64>,
+}
+
+impl RateHeaders {
+    /// The cost and rate-limit headers of `headers`.
+    fn from_headers(headers: &reqwest::header::HeaderMap) -> Self {
+        let number = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        };
+        let reset = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(epoch_ms)
+        };
+        Self {
+            complexity: number("x-complexity"),
+            requests_remaining: number("x-ratelimit-requests-remaining"),
+            requests_reset_ms: reset("x-ratelimit-requests-reset"),
+            complexity_remaining: number("x-ratelimit-complexity-remaining"),
+            complexity_reset_ms: reset("x-ratelimit-complexity-reset"),
+        }
+    }
+}
+
+/// Reads an epoch-milliseconds header, dropping any fraction; `None` when
+/// negative or not a number.
+fn epoch_ms(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let whole = text.split_once('.').map_or(text, |(whole, _)| whole);
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    whole.parse().ok()
+}
+
+/// One reply from Linear's GraphQL endpoint: the HTTP status, the JSON body
+/// (or `Value::Null` when a failed status carried no JSON) and its rate
+/// headers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LinearReply {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
+    pub(crate) rate: RateHeaders,
+}
+
+impl LinearReply {
+    /// A 200 reply carrying `body` with no rate headers.
+    #[cfg(test)]
+    fn ok(body: Value) -> Self {
+        Self {
+            status: 200,
+            body,
+            rate: RateHeaders::default(),
+        }
+    }
+
+    /// The body of a 2xx reply, or the error for any other status.
+    pub(crate) fn into_json(self) -> Result<Value, LinearError> {
+        if !(200..=299).contains(&self.status) {
+            return Err(status_error(self.status));
+        }
+        Ok(self.body)
+    }
+}
+
 /// How a request reaches Linear's GraphQL endpoint: posts `body` (a JSON
-/// `{query, variables}` object) with `key` and hands back the reply's JSON.
+/// `{query, variables}` object) with `key` and hands back the reply.
 pub(crate) trait LinearTransport: Send + Sync {
     fn post<'a>(
         &'a self,
         key: &'a Secret,
         body: Value,
-    ) -> BoxFuture<'a, Result<Value, LinearError>>;
+    ) -> BoxFuture<'a, Result<LinearReply, LinearError>>;
 }
 
 /// The transport that posts to Linear over HTTPS.
@@ -153,7 +239,7 @@ impl LinearTransport for ReqwestTransport {
         &'a self,
         key: &'a Secret,
         body: Value,
-    ) -> BoxFuture<'a, Result<Value, LinearError>> {
+    ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
         Box::pin(async move {
             let response = self
                 .http
@@ -163,11 +249,14 @@ impl LinearTransport for ReqwestTransport {
                 .send()
                 .await
                 .map_err(LinearError::Transport)?;
-            let status = response.status();
-            if !status.is_success() {
-                return Err(status_error(status.as_u16()));
+            let status = response.status().as_u16();
+            let rate = RateHeaders::from_headers(response.headers());
+            if (200..=299).contains(&status) {
+                let body = response.json().await.map_err(LinearError::Transport)?;
+                return Ok(LinearReply { status, body, rate });
             }
-            response.json().await.map_err(LinearError::Transport)
+            let body = response.json().await.unwrap_or(Value::Null);
+            Ok(LinearReply { status, body, rate })
         })
     }
 }
@@ -311,7 +400,7 @@ impl LinearClient {
             return Ok(());
         };
         let body = json!({ "query": CONTEXT_QUERY, "variables": {} });
-        let reply = self.transport.post(key, body).await?;
+        let reply = self.transport.post(key, body).await?.into_json()?;
         let data = parse_context(reply)?;
         self.context = Some(FetchedContext {
             data,
@@ -464,7 +553,7 @@ pub(crate) async fn test_key(
     key: &Secret,
 ) -> Result<LinearContextData, LinearError> {
     let body = json!({ "query": TEST_QUERY, "variables": {} });
-    parse_context(transport.post(key, body).await?)
+    parse_context(transport.post(key, body).await?.into_json()?)
 }
 
 /// Whether `offline`, the value of `RUSTLING_TULIP_LINEAR_OFFLINE`, takes the
@@ -660,19 +749,19 @@ impl IssueNode {
 
 /// A state's `type` as a [`LinearStateKind`], by its `snake_case` name; a
 /// type this build does not know is `Unknown`.
-fn state_kind(kind: &str) -> LinearStateKind {
+pub(crate) fn state_kind(kind: &str) -> LinearStateKind {
     serde_json::from_value(Value::String(kind.to_owned())).unwrap_or(LinearStateKind::Unknown)
 }
 
 /// Linear's priority (a float, 0 to 4) as a whole level; anything else is 0.
-fn priority_level(priority: f64) -> u8 {
+pub(crate) fn priority_level(priority: f64) -> u8 {
     (0u8..=4)
         .find(|level| (f64::from(*level) - priority).abs() < 0.5)
         .unwrap_or(0)
 }
 
 /// The reply's `errors` array, empty when it has none.
-fn error_list(reply: &Value) -> &[Value] {
+pub(crate) fn error_list(reply: &Value) -> &[Value] {
     reply
         .get("errors")
         .and_then(Value::as_array)
@@ -698,12 +787,12 @@ fn shape(err: &serde_json::Error) -> LinearError {
 }
 
 /// The reply's `data`, taken out of it.
-fn take_data(reply: &mut Value) -> Value {
+pub(crate) fn take_data(reply: &mut Value) -> Value {
     reply.get_mut("data").map_or(Value::Null, Value::take)
 }
 
 /// Whether any of `errors` carries `extensions.code` `AUTHENTICATION_ERROR`.
-fn is_authentication_error(errors: &[Value]) -> bool {
+pub(crate) fn is_authentication_error(errors: &[Value]) -> bool {
     errors.iter().any(|error| {
         error.pointer("/extensions/code").and_then(Value::as_str) == Some(AUTHENTICATION_ERROR)
     })
@@ -711,7 +800,7 @@ fn is_authentication_error(errors: &[Value]) -> bool {
 
 /// The error a non-empty `errors` array stands for: a refused key when any
 /// is an authentication error, else their messages.
-fn graphql_error(errors: &[Value]) -> LinearError {
+pub(crate) fn graphql_error(errors: &[Value]) -> LinearError {
     if is_authentication_error(errors) {
         LinearError::Rejected
     } else {
@@ -921,7 +1010,7 @@ async fn ask_aliased<T: Default>(
 ) -> Result<T, LinearError> {
     let mut asking = batch.to_vec();
     while !asking.is_empty() {
-        let reply = transport.post(key, body(&asking)).await?;
+        let reply = transport.post(key, body(&asking)).await?.into_json()?;
         let unknown = match parse(reply, &asking)? {
             BatchReply::Found(found) => return Ok(found),
             BatchReply::Unknown(unknown) => unknown,
@@ -1078,7 +1167,7 @@ pub(crate) mod test_support {
     use futures::future::BoxFuture;
     use serde_json::{Value, json};
 
-    use super::{LinearClient, LinearError, LinearTransport};
+    use super::{LinearClient, LinearError, LinearReply, LinearTransport};
     use crate::user_env::Secret;
 
     /// The key [`keyed`] gives a client; the fake checks every request
@@ -1090,7 +1179,7 @@ pub(crate) mod test_support {
     /// test.
     #[derive(Clone, Default)]
     pub(crate) struct Fake {
-        replies: Arc<Mutex<VecDeque<Result<Value, LinearError>>>>,
+        replies: Arc<Mutex<VecDeque<Result<LinearReply, LinearError>>>>,
         requests: Arc<Mutex<Vec<Value>>>,
         accepted: Arc<Mutex<Vec<String>>>,
         keys: Arc<Mutex<Vec<String>>>,
@@ -1098,8 +1187,12 @@ pub(crate) mod test_support {
 
     impl Fake {
         pub(crate) fn with(replies: Vec<Result<Value, LinearError>>) -> Self {
+            let replies: Vec<Result<LinearReply, LinearError>> = replies
+                .into_iter()
+                .map(|reply| reply.map(LinearReply::ok))
+                .collect();
             Self {
-                replies: Arc::new(Mutex::new(replies.into())),
+                replies: Arc::new(Mutex::new(VecDeque::from(replies))),
                 ..Self::default()
             }
         }
@@ -1119,7 +1212,18 @@ pub(crate) mod test_support {
 
         /// Queue `reply` after the ones already queued.
         pub(crate) fn push(&self, reply: Result<Value, LinearError>) {
-            self.replies.lock().expect("replies lock").push_back(reply);
+            self.replies
+                .lock()
+                .expect("replies lock")
+                .push_back(reply.map(LinearReply::ok));
+        }
+
+        /// Queue `reply` after the ones already queued.
+        pub(crate) fn push_reply(&self, reply: LinearReply) {
+            self.replies
+                .lock()
+                .expect("replies lock")
+                .push_back(Ok(reply));
         }
 
         pub(crate) fn requests(&self) -> Vec<Value> {
@@ -1132,7 +1236,7 @@ pub(crate) mod test_support {
             &'a self,
             key: &'a Secret,
             body: Value,
-        ) -> BoxFuture<'a, Result<Value, LinearError>> {
+        ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
             let accepted = key.expose() == KEY
                 || self
                     .accepted
@@ -1264,6 +1368,7 @@ pub(crate) mod test_support {
 mod tests {
     use chrono::{TimeDelta, TimeZone};
     use protocol::{LinearState, LinearStateKind};
+    use reqwest::header::HeaderMap;
     use serde_json::json;
 
     use super::test_support::{
@@ -1360,6 +1465,106 @@ mod tests {
         assert_eq!(
             LinearError::Rejected.to_string(),
             "Linear refused the API key"
+        );
+    }
+
+    #[test]
+    fn into_json_maps_each_status_and_keeps_a_2xx_body() {
+        let body = json!({ "data": { "ok": true } });
+        let ok = LinearReply {
+            status: 200,
+            body: body.clone(),
+            rate: RateHeaders::default(),
+        };
+        assert_eq!(ok.into_json().expect("200 is a reply"), body);
+
+        for status in [401, 403] {
+            let reply = LinearReply {
+                status,
+                body: Value::Null,
+                rate: RateHeaders::default(),
+            };
+            let err = reply.into_json().expect_err("a refused key errors");
+            assert!(matches!(err, LinearError::Rejected), "{status}: {err:?}");
+        }
+        for status in [429, 500] {
+            let reply = LinearReply {
+                status,
+                body: Value::Null,
+                rate: RateHeaders::default(),
+            };
+            let err = reply.into_json().expect_err("a failed status errors");
+            assert!(
+                matches!(err, LinearError::Status(code) if code == status),
+                "{status}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rate_headers_read_whole_fractional_negative_text_and_missing() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-complexity", HeaderValue::from_static("58"));
+        headers.insert(
+            "x-ratelimit-requests-remaining",
+            HeaderValue::from_static("0"),
+        );
+        headers.insert(
+            "x-ratelimit-requests-reset",
+            HeaderValue::from_static("1797381919275.5"),
+        );
+        headers.insert(
+            "x-ratelimit-complexity-remaining",
+            HeaderValue::from_static("42"),
+        );
+        headers.insert(
+            "x-ratelimit-complexity-reset",
+            HeaderValue::from_static("1759312345678"),
+        );
+        let rate = RateHeaders::from_headers(&headers);
+        assert_eq!(
+            rate,
+            RateHeaders {
+                complexity: Some(58),
+                requests_remaining: Some(0),
+                requests_reset_ms: Some(1_797_381_919_275),
+                complexity_remaining: Some(42),
+                complexity_reset_ms: Some(1_759_312_345_678),
+            }
+        );
+
+        for bad in ["-1", "-0.5", "not a number", "NaN"] {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-ratelimit-requests-reset", HeaderValue::from_static(bad));
+            headers.insert(
+                "x-ratelimit-complexity-reset",
+                HeaderValue::from_static(bad),
+            );
+            assert_eq!(
+                RateHeaders::from_headers(&headers).requests_reset_ms,
+                None,
+                "{bad:?}"
+            );
+            assert_eq!(
+                RateHeaders::from_headers(&headers).complexity_reset_ms,
+                None,
+                "{bad:?}"
+            );
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-ratelimit-requests-remaining",
+            HeaderValue::from_static("2.5"),
+        );
+        headers.insert("x-complexity", HeaderValue::from_static("1.5"));
+        let rate = RateHeaders::from_headers(&headers);
+        assert_eq!(rate.requests_remaining, None);
+        assert_eq!(rate.complexity, None);
+
+        assert_eq!(
+            RateHeaders::from_headers(&HeaderMap::new()),
+            RateHeaders::default()
         );
     }
 

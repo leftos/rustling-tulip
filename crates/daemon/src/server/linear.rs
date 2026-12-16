@@ -33,8 +33,8 @@ use tracing::{debug, error, info, warn};
 use super::connection::ConnCtx;
 use super::{Hub, StateEvent};
 use crate::linear::{
-    Failure, LinearCache, LinearClient, LinearContextData, LinearError, LinearTransport,
-    ReleaseCounts, ReqwestTransport, identifiers_in,
+    Failure, LinearCache, LinearClient, LinearContextData, LinearError, LinearReply,
+    LinearTransport, ReleaseCounts, ReqwestTransport, identifiers_in,
 };
 use crate::linear_key::REJECTION_ID;
 use crate::session::{SessionEvent, SessionRegistry};
@@ -102,7 +102,7 @@ impl LinearTransport for NoTransport {
         &'a self,
         _key: &'a Secret,
         _body: Value,
-    ) -> BoxFuture<'a, Result<Value, LinearError>> {
+    ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
         Box::pin(async { Err(LinearError::Shape("no HTTP client".to_owned())) })
     }
 }

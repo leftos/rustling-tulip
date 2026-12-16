@@ -65,6 +65,14 @@ mod perf;
     not(test),
     expect(
         dead_code,
+        reason = "this host serves no Plan board, the one reader of these issues"
+    )
+)]
+mod plan_board;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "this host serves no Plan board, the one reader of a repo's team"
     )
 )]
