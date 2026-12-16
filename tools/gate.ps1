@@ -28,8 +28,10 @@ error and runs the command itself, in this process. A leading `run` selects the 
 words the command is exactly the words after it; when the caller's session ate the --, it is every word from the first
 that is neither an option nor an option's value, a -name: word split from its value joined back. Of the options only
 -Cd/--cd, the command's working folder, and -Env/--env NAME=VALUE, a variable set for the command and restored after
-it, are used; a GATE_ name is refused with exit 2. There is no log, no tail, no failure markers, no slot and no
-watchdog. The launcher exits with the command's status: a program's own, 0 for a PowerShell command that succeeded and
+it, are used; a GATE_ name is refused with exit 2. The command runs with GATE_SLOT_HELD=1, as under a local gate, so a
+script that re-runs itself under one gate (rt.ps1 test -Validate) sees it is already inside one and does not call the
+launcher again, which without gate.exe would recurse without end. There is no log, no tail, no failure markers, no slot
+and no watchdog. The launcher exits with the command's status: a program's own, 0 for a PowerShell command that succeeded and
 1 for one that failed. -StopTree, stop-tree and csharp cannot run without gate.exe: they say so and exit 1. A run naming
 --lock <name> runs only on a builder, so without gate.exe it says `gate: --lock needs gate.exe: a --lock run runs only on
 a builder` and exits 2, running nothing. With no command
@@ -454,10 +456,15 @@ function Invoke-WithoutGate {
             exit 2
         }
     }
+    # Mark the command as inside a gate, as a local gate does: a caller that re-runs itself under one gate checks
+    # GATE_SLOT_HELD, and without it would call this launcher again, and again, one process deeper each time.
+    $heldBefore = [Environment]::GetEnvironmentVariable('GATE_SLOT_HELD')
+    [Environment]::SetEnvironmentVariable('GATE_SLOT_HELD', '1')
     $saved = Add-CommandVariable -Pairs $plan.Env
     try { Invoke-Direct -Command $plan.Command }
     finally {
         Restore-CommandVariable -Saved $saved
+        [Environment]::SetEnvironmentVariable('GATE_SLOT_HELD', $heldBefore)
         if ($plan.Cd) { Pop-Location }
     }
     exit $global:LASTEXITCODE
