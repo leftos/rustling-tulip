@@ -37,6 +37,8 @@ pub(crate) enum Asked {
     Teams,
     Open,
     Done,
+    Backlog,
+    Detail,
     /// Something the Plan board does not ask for.
     Other,
 }
@@ -50,6 +52,8 @@ pub(crate) struct Call {
     pub(crate) teams: Vec<String>,
     /// The cursor it continues from.
     pub(crate) after: Option<String>,
+    /// The issue identifier a detail query asks for.
+    pub(crate) identifier: Option<String>,
     /// When it was posted, on tokio's clock, since the rig was made.
     pub(crate) at: Duration,
     reply: oneshot::Sender<Answer>,
@@ -81,6 +85,7 @@ impl LinearTransport for Gated {
             teams: serde_json::from_value(body["variables"]["filter"]["team"]["key"]["in"].clone())
                 .unwrap_or_default(),
             after: body["variables"]["after"].as_str().map(str::to_owned),
+            identifier: body["variables"]["id"].as_str().map(str::to_owned),
             at: self.started.elapsed(),
             reply,
         };
@@ -98,11 +103,16 @@ fn asked_of(body: &Value) -> Asked {
     if query.starts_with("query Context") {
         return Asked::Teams;
     }
+    if query.starts_with("query PlanIssue(") {
+        return Asked::Detail;
+    }
     if !query.starts_with("query PlanBoard") {
         return Asked::Other;
     }
     if body["variables"]["filter"]["state"]["type"]["eq"] == json!("completed") {
         Asked::Done
+    } else if body["variables"]["filter"]["state"]["type"]["in"] == json!(["backlog", "triage"]) {
+        Asked::Backlog
     } else {
         Asked::Open
     }
@@ -116,6 +126,46 @@ pub(crate) fn issues(identifiers: &[&str]) -> LinearReply {
 /// A last page holding a finished issue for each identifier.
 pub(crate) fn finished(identifiers: &[&str]) -> LinearReply {
     page(identifiers, "completed", None)
+}
+
+/// A last page holding a backlog issue for each identifier.
+pub(crate) fn backlog_issues(identifiers: &[&str]) -> LinearReply {
+    page(identifiers, "backlog", None)
+}
+
+/// The detail of one issue.
+pub(crate) fn detail(identifier: &str) -> LinearReply {
+    let team = identifier.split_once('-').map_or("RT", |(team, _)| team);
+    status(
+        200,
+        json!({ "data": { "issue": {
+            "id": format!("id-{identifier}"),
+            "identifier": identifier,
+            "url": format!("https://linear.app/acme/issue/{identifier}"),
+            "title": format!("Title of {identifier}"),
+            "team": { "key": team },
+            "state": { "name": "In Progress", "type": "started", "color": "#8b9cb3" },
+            "priority": 2,
+            "priorityLabel": "High",
+            "description": format!("Description of {identifier}"),
+            "comments": { "nodes": [] },
+            "children": { "nodes": [] }
+        } } }),
+    )
+}
+
+/// Linear's answer to a detail query for an issue it does not know.
+pub(crate) fn not_found() -> LinearReply {
+    status(
+        200,
+        json!({
+            "data": null,
+            "errors": [ {
+                "message": "Entity not found: Issue",
+                "extensions": { "code": "INPUT_ERROR" }
+            } ]
+        }),
+    )
 }
 
 /// A page of issues whose state is of type `kind`, with `next` as the cursor
@@ -171,6 +221,28 @@ pub(crate) fn status(status: u16, body: Value) -> LinearReply {
     }
 }
 
+/// A connection that asks the board for a backlog or an issue detail.
+pub(crate) struct Asker {
+    pub(crate) connection: u64,
+    pub(crate) out_tx: mpsc::UnboundedSender<DaemonMessage>,
+    out_rx: mpsc::UnboundedReceiver<DaemonMessage>,
+}
+
+impl Asker {
+    /// The next answer or error sent to it.
+    pub(crate) async fn reply(&mut self) -> DaemonMessage {
+        tokio::time::timeout(GUARD, self.out_rx.recv())
+            .await
+            .expect("hung: no ask answer arrived")
+            .expect("the channel is open")
+    }
+
+    /// An answer or error already queued, if any.
+    pub(crate) fn try_reply(&mut self) -> Option<DaemonMessage> {
+        self.out_rx.try_recv().ok()
+    }
+}
+
 /// A connection that watches the board.
 pub(crate) struct Viewer {
     pub(crate) connection: u64,
@@ -218,15 +290,25 @@ impl Rig {
     /// A rig whose workspace has the teams `RT` and `CITY`, already fetched,
     /// and whose plain folders `repos` have these saved teams.
     pub(crate) async fn new(tag: &str, repos: &[(&str, Option<&str>)]) -> Self {
-        Self::build(tag, repos, true).await
+        Self::build(tag, repos, true, false).await
+    }
+
+    /// [`Self::new`], but the host is off Linear.
+    pub(crate) async fn offline(tag: &str, repos: &[(&str, Option<&str>)]) -> Self {
+        Self::build(tag, repos, true, true).await
     }
 
     /// [`Self::new`], but the team list was never fetched.
     pub(crate) async fn without_team_list(tag: &str, repos: &[(&str, Option<&str>)]) -> Self {
-        Self::build(tag, repos, false).await
+        Self::build(tag, repos, false, false).await
     }
 
-    async fn build(tag: &str, repos: &[(&str, Option<&str>)], teams_read: bool) -> Self {
+    async fn build(
+        tag: &str,
+        repos: &[(&str, Option<&str>)],
+        teams_read: bool,
+        offline: bool,
+    ) -> Self {
         let (mut hub, scratch) = test_hub(tag);
         let (sender, mut calls) = mpsc::unbounded_channel();
         let transport = Gated {
@@ -243,7 +325,11 @@ impl Rig {
             let (read, ()) = tokio::join!(client.refresh_context(Utc::now()), answer);
             read.expect("the team list parses");
         }
-        hub.linear = LinearHub::with_client(client);
+        hub.linear = if offline {
+            LinearHub::with_client_offline(client)
+        } else {
+            LinearHub::with_client(client)
+        };
         hub.state
             .mutate(|s| {
                 for (id, team) in repos {
@@ -290,6 +376,46 @@ impl Rig {
             .unwatch(viewer.connection)
             .expect("the owner runs");
         self.hub.plan.settled().await;
+    }
+
+    pub(crate) fn asker(connection: u64) -> Asker {
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        Asker {
+            connection,
+            out_tx,
+            out_rx,
+        }
+    }
+
+    pub(crate) fn ask_backlog(&self, asker: &Asker, team_key: &str, request_id: Option<&str>) {
+        self.hub
+            .plan
+            .backlog(
+                asker.connection,
+                team_key.to_owned(),
+                request_id.map(str::to_owned),
+                asker.out_tx.clone(),
+            )
+            .expect("the owner runs");
+    }
+
+    pub(crate) fn ask_issue(&self, asker: &Asker, identifier: &str, request_id: Option<&str>) {
+        self.hub
+            .plan
+            .issue(
+                asker.connection,
+                identifier.to_owned(),
+                request_id.map(str::to_owned),
+                asker.out_tx.clone(),
+            )
+            .expect("the owner runs");
+    }
+
+    /// Check that no request is pending.
+    pub(crate) fn no_call(&mut self) {
+        if let Ok(call) = self.calls.try_recv() {
+            panic!("unexpected {:?} request at {:?}", call.asked, call.at);
+        }
     }
 
     /// Let `seconds` pass, and the hub handle what came due.

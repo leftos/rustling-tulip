@@ -12,9 +12,10 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use super::asks::{AskCtx, AskEnd, AskEnv, AskRefusal, Asks};
 use super::board::{
     BoardCopy, InferredTeams, SessionIndex, Stamp, board_of, feed_problem, index_sessions,
-    problem_of,
+    problem_of, teams_in_use,
 };
 use super::pass::{Job, Outcome, PassEnd, Previous, RateWait, Reader};
 use super::{Command, Sources};
@@ -30,7 +31,7 @@ const FRESH: Duration = Duration::from_secs(30);
 /// How long session changes gather before the registry is read again.
 const JOIN_WAIT: Duration = Duration::from_secs(1);
 /// The error of a read whose task stopped without an answer.
-const READ_STOPPED: &str = "the Plan board's read stopped unexpectedly";
+pub(super) const READ_STOPPED: &str = "the Plan board's read stopped unexpectedly";
 
 /// A connection that watches the board.
 struct Watcher {
@@ -59,6 +60,7 @@ enum Event {
     /// A reply of a read, running or stopped, says how long to wait.
     Wait(RateWait),
     Finished(Box<Result<PassEnd, JoinError>>),
+    AskEnd(Box<AskEnd>),
     JoinDue,
     ReadDue,
     Command(Command),
@@ -99,6 +101,7 @@ pub(super) struct Owner {
     joined_at: Option<Instant>,
     /// When the first session change since then came.
     dirty_since: Option<Instant>,
+    asks: Asks,
 }
 
 impl Owner {
@@ -151,6 +154,7 @@ impl Owner {
             index: SessionIndex::new(),
             joined_at: None,
             dirty_since: Some(now),
+            asks: Asks::new(),
         }
     }
 
@@ -173,6 +177,7 @@ impl Owner {
             event = self.session_events.recv() => of_session(&event),
             // Before the read's result and the next read, which it may hold.
             wait = self.waits.recv() => wait.map(Event::Wait),
+            end = self.asks.finishes.recv() => end.map(|end| Event::AskEnd(Box::new(end))),
             ended = finished(&mut self.running) => Some(Event::Finished(Box::new(ended))),
             () = until(join_at) => Some(Event::JoinDue),
             () = until(read_at) => Some(Event::ReadDue),
@@ -210,6 +215,7 @@ impl Owner {
             Event::Wait(wait) => return self.hold(wait),
             Event::Inputs => self.resync(),
             Event::Finished(ended) => self.finish(*ended),
+            Event::AskEnd(end) => return self.finish_ask(*end),
             Event::JoinDue => self.join_sessions(),
             Event::ReadDue => self.start_read(),
             Event::Command(command) => return self.obey(command),
@@ -229,6 +235,50 @@ impl Owner {
             Command::Watch { connection, out_tx } => self.watch(connection, out_tx),
             Command::Unwatch { connection } => {
                 self.watchers.remove(&connection);
+            }
+            Command::Closed { connection } => {
+                self.watchers.remove(&connection);
+                self.asks.closed(connection);
+            }
+            Command::Backlog {
+                connection,
+                team_key,
+                request_id,
+                out_tx,
+            } => {
+                self.resync();
+                let sessions = self.answer_sessions();
+                let teams = teams_in_use(&self.inferred.list(&self.stamp).repos);
+                let env = AskEnv {
+                    problem: feed_problem(&self.feed),
+                    generation: self.feed.generation,
+                    teams,
+                    not_before: self.not_before,
+                    reader: &self.reader,
+                    sessions: &sessions,
+                };
+                self.asks
+                    .backlog(connection, &team_key, request_id, out_tx, env);
+            }
+            Command::Issue {
+                connection,
+                identifier,
+                request_id,
+                out_tx,
+            } => {
+                self.resync();
+                let sessions = self.answer_sessions();
+                let teams = teams_in_use(&self.inferred.list(&self.stamp).repos);
+                let env = AskEnv {
+                    problem: feed_problem(&self.feed),
+                    generation: self.feed.generation,
+                    teams,
+                    not_before: self.not_before,
+                    reader: &self.reader,
+                    sessions: &sessions,
+                };
+                self.asks
+                    .issue(connection, &identifier, request_id, out_tx, env);
             }
             Command::TeamSaved => {
                 self.resync();
@@ -295,7 +345,9 @@ impl Owner {
             self.not_before = None;
             self.warned.clear();
             self.inferred.clear();
+            self.asks.drop_copies();
         }
+        self.abort_ask_reads(new_key);
         if changed {
             // The teams a title may name changed with the inputs.
             self.join_sessions();
@@ -306,6 +358,16 @@ impl Owner {
         } else if cleared {
             self.stop_read();
             self.want_read("problem cleared");
+        }
+    }
+
+    /// Abort every ask read on a new key or a feed problem, answering its
+    /// waiters with the refusal.
+    fn abort_ask_reads(&mut self, new_key: bool) {
+        let problem = feed_problem(&self.feed);
+        if new_key || problem.is_some() {
+            let refusal = problem.map_or(AskRefusal::KeyChanged, AskRefusal::Problem);
+            self.asks.abort_refused(&refusal);
         }
     }
 
@@ -407,6 +469,36 @@ impl Owner {
                 self.failure = Some(error);
             }
         }
+    }
+
+    /// The session index to answer an ask with: the kept one while anyone
+    /// watches, else the registry read now.
+    fn answer_sessions(&self) -> SessionIndex {
+        if self.watchers.is_empty() {
+            index_sessions(&self.sessions.listed_snapshots(), &self.stamp.known_teams())
+        } else {
+            self.index.clone()
+        }
+    }
+
+    /// Take an ask read's result, after the inputs that may have changed it.
+    fn finish_ask(&mut self, end: AskEnd) {
+        self.resync();
+        let sessions = self.answer_sessions();
+        let problem = feed_problem(&self.feed);
+        let refusal = if let Some(problem) = problem {
+            Some(AskRefusal::Problem(problem))
+        } else if end.generation != self.feed.generation {
+            Some(AskRefusal::KeyChanged)
+        } else {
+            None
+        };
+        let ctx = AskCtx {
+            refusal,
+            generation: self.feed.generation,
+            sessions: &sessions,
+        };
+        self.asks.finish(end, &ctx);
     }
 
     /// Read the sessions from the registry again, the listed ones: a client

@@ -120,9 +120,9 @@ pub(super) struct RateWait {
 
 /// The loan's transport, which sends the owner the wait each reply asks for
 /// as soon as the reply arrives.
-struct Metered<'a> {
-    loan: &'a LinearLoan,
-    reader: &'a Reader,
+pub(super) struct Metered<'a> {
+    pub(super) loan: &'a LinearLoan,
+    pub(super) reader: &'a Reader,
 }
 
 impl LinearTransport for Metered<'_> {

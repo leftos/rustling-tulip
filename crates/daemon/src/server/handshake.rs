@@ -316,6 +316,7 @@ const DAEMON_FEATURES: &[&str] = &[
     protocol::FEATURE_CLIENT_UPDATE_REMOTE,
     protocol::FEATURE_LINEAR_LINKS,
     protocol::FEATURE_LINEAR_SETTINGS,
+    protocol::FEATURE_PLAN_BOARD,
 ];
 
 /// The features a daemon lists only when it holds the service behind them.
@@ -744,6 +745,24 @@ mod tests {
                 &welcome,
                 DaemonMessage::Welcome { features, .. }
                     if features.iter().any(|f| f == protocol::FEATURE_CHAT_MODEL)
+            ),
+            "{welcome:?}"
+        );
+    }
+
+    #[test]
+    fn welcome_lists_plan_board() {
+        let welcome = welcome_message(
+            22,
+            TEST_DAEMON_ID,
+            ConnectionOrigin::Local,
+            HeldServices::default(),
+        );
+        assert!(
+            matches!(
+                &welcome,
+                DaemonMessage::Welcome { features, .. }
+                    if features.iter().any(|f| f == protocol::FEATURE_PLAN_BOARD)
             ),
             "{welcome:?}"
         );

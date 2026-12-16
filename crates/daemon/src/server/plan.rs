@@ -1,21 +1,18 @@
 //! The Plan board's messages: `WatchPlan` starts and stops a connection's
 //! watch with the board's owner task, `SetRepoLinearTeam` saves or forgets a
-//! repo's Linear team key and tells it, and the backlog and issue detail
-//! messages are refused with `unsupported_message`, since this host serves
-//! neither.
+//! repo's Linear team key and tells it, and `GetPlanBacklog` and `GetPlanIssue`
+//! ask the owner task for one team's backlog or one issue's detail.
 use super::Hub;
 use super::connection::ConnCtx;
 use crate::plan_hub::OwnerGone;
 use protocol::{ClientMessage, DaemonMessage, error_codes};
 use tracing::warn;
 
-/// The `Error` a backlog or issue detail message gets.
-pub(super) const NO_PLAN_BOARD: &str = "this host serves no Plan board";
-
-/// Handle the Plan messages `dispatch` routes here. None waits: a watch and a
-/// save only send the board's owner task a command, so they are applied in the
+/// Handle the Plan messages `dispatch` routes here. None waits: every message
+/// only sends the board's owner task a command, so they are applied in the
 /// order they came. Every `Error` echoes the `request_id` the message carries;
-/// a successful watch or save is answered by the owner's `PlanBoard`.
+/// a successful watch or save is answered by the owner's `PlanBoard`, and a
+/// backlog or detail ask by the owner's answer.
 pub(super) fn handle(hub: &Hub, msg: &ClientMessage, ctx: &ConnCtx<'_>) {
     match msg {
         ClientMessage::SetRepoLinearTeam {
@@ -31,8 +28,29 @@ pub(super) fn handle(hub: &Hub, msg: &ClientMessage, ctx: &ConnCtx<'_>) {
             };
             answer_gone(sent, None, ctx);
         }
-        ClientMessage::GetPlanBacklog { .. } | ClientMessage::GetPlanIssue { .. } => {
-            refuse(msg, ctx);
+        ClientMessage::GetPlanBacklog {
+            team_key,
+            request_id,
+        } => {
+            let sent = hub.plan.backlog(
+                ctx.connection,
+                team_key.clone(),
+                request_id.clone(),
+                ctx.out_tx.clone(),
+            );
+            answer_gone(sent, request_id.clone(), ctx);
+        }
+        ClientMessage::GetPlanIssue {
+            identifier,
+            request_id,
+        } => {
+            let sent = hub.plan.issue(
+                ctx.connection,
+                identifier.clone(),
+                request_id.clone(),
+                ctx.out_tx.clone(),
+            );
+            answer_gone(sent, request_id.clone(), ctx);
         }
         _ => {
             warn!("plan::handle: a message that is not the Plan board's was routed here");
@@ -45,21 +63,6 @@ fn answer_gone(sent: Result<(), OwnerGone>, request_id: Option<String>, ctx: &Co
     if let Err(gone) = sent {
         send_error(ctx, gone.to_string(), error_codes::INTERNAL, request_id);
     }
-}
-
-/// Answer a backlog or issue detail message with `unsupported_message`, echoing `request_id`.
-fn refuse(msg: &ClientMessage, ctx: &ConnCtx<'_>) {
-    let request_id = match msg {
-        ClientMessage::GetPlanBacklog { request_id, .. }
-        | ClientMessage::GetPlanIssue { request_id, .. } => request_id.clone(),
-        _ => None,
-    };
-    send_error(
-        ctx,
-        NO_PLAN_BOARD.to_owned(),
-        error_codes::UNSUPPORTED_MESSAGE,
-        request_id,
-    );
 }
 
 /// Save `team_key` for `repo_id`, or forget it when `None`, refusing an
@@ -141,9 +144,8 @@ mod tests {
 
     use chrono::Utc;
 
-    use super::NO_PLAN_BOARD;
     use crate::linear::test_support::{Fake, context_reply, keyed};
-    use crate::plan_hub::test_support::{Asked, Rig, issues};
+    use crate::plan_hub::test_support::{Asked, Rig, backlog_issues, detail, issues};
     use crate::server::Hub;
     use crate::server::connection::AuthKind;
     use crate::server::linear::LinearHub;
@@ -200,8 +202,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_backlog_and_detail_messages_are_refused_as_unsupported() {
-        let (hub, _scratch) = test_hub("plan-unsupported");
+    async fn backlog_and_detail_without_an_owner_task_are_internal() {
+        let (hub, _scratch) = test_hub("plan-ask-no-owner");
         let cases = [
             (
                 ClientMessage::GetPlanBacklog {
@@ -222,8 +224,8 @@ mod tests {
             let reply = dispatch_one(&hub, msg).await;
             assert_error(
                 &reply,
-                error_codes::UNSUPPORTED_MESSAGE,
-                NO_PLAN_BOARD,
+                error_codes::INTERNAL,
+                "the Plan board stopped; restart the host's daemon",
                 expected_id,
             );
         }
@@ -399,5 +401,107 @@ mod tests {
             hub.state.linear_teams().is_empty(),
             "a failed save stores nothing"
         );
+    }
+
+    async fn next_matching(
+        client: &mut MemClient,
+        matches: impl Fn(&DaemonMessage) -> bool,
+    ) -> DaemonMessage {
+        loop {
+            let message = tokio::time::timeout(HANG_GUARD, client.next(true))
+                .await
+                .expect("hung: no message arrived")
+                .expect("the connection is open");
+            if matches(&message) {
+                return message;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closing_asker_drops_its_waiter_and_the_other_is_answered() {
+        let mut rig = Rig::new("plan-close-ask", &[("r1", Some("RT"))]).await;
+        let token = rig.hub.auth_token.clone();
+        let (client, session) = mem_session(&rig.hub, AuthKind::Local);
+        client.send(&hello(&token, None));
+        client.send(&ClientMessage::GetPlanIssue {
+            identifier: "RT-1".to_owned(),
+            request_id: Some("a".to_owned()),
+        });
+        let call = rig.next_call(Asked::Detail).await;
+        let mut other = Rig::asker(1000);
+        rig.ask_issue(&other, "RT-1", Some("b"));
+        rig.hub.plan.settled().await;
+
+        drop(client);
+        let ended = tokio::time::timeout(HANG_GUARD, session)
+            .await
+            .expect("hung: the connection did not end");
+        ended.expect("the connection task ends");
+
+        call.answer(detail("RT-1"));
+        let reply = other.reply().await;
+        assert!(
+            matches!(
+                reply,
+                DaemonMessage::PlanIssueDetail {
+                    request_id: Some(ref id),
+                    ref detail,
+                } if id == "b" && detail.issue.identifier == "RT-1"
+            ),
+            "{reply:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unwatching_leaves_a_parked_ask_answered() {
+        let mut rig = Rig::new("plan-unwatch-ask", &[("r1", Some("RT"))]).await;
+        let token = rig.hub.auth_token.clone();
+        let (mut client, session) = mem_session(&rig.hub, AuthKind::Local);
+        client.send(&hello(&token, None));
+        client.send(&ClientMessage::WatchPlan { on: true });
+        assert!(next_board(&mut client).await.fetched_at.is_none());
+        let board_open = rig.next_call(Asked::Open).await;
+
+        client.send(&ClientMessage::GetPlanBacklog {
+            team_key: "RT".to_owned(),
+            request_id: Some("b1".to_owned()),
+        });
+        let call = rig.next_call(Asked::Backlog).await;
+        client.send(&ClientMessage::WatchPlan { on: false });
+        client.send(&ClientMessage::GetPlanIssue {
+            identifier: "RT-x".to_owned(),
+            request_id: Some("sync".to_owned()),
+        });
+        let sync = next_matching(&mut client, |message| {
+            matches!(message, DaemonMessage::Error { request_id: Some(id), .. } if id == "sync")
+        })
+        .await;
+        assert!(
+            matches!(&sync, DaemonMessage::Error { code: Some(code), .. } if code == error_codes::INVALID_REQUEST),
+            "{sync:?}"
+        );
+
+        call.answer(backlog_issues(&["RT-1"]));
+        let reply = next_matching(&mut client, |message| {
+            matches!(message, DaemonMessage::PlanBacklog { .. })
+        })
+        .await;
+        assert!(
+            matches!(
+                reply,
+                DaemonMessage::PlanBacklog {
+                    request_id: Some(ref id),
+                    ref issues,
+                    ..
+                } if id == "b1" && issues.len() == 1 && issues[0].identifier == "RT-1"
+            ),
+            "{reply:?}"
+        );
+
+        board_open.answer(issues(&["RT-1"]));
+        rig.next_call(Asked::Done).await.answer(issues(&[]));
+        drop(client);
+        session.await.expect("the connection ends");
     }
 }

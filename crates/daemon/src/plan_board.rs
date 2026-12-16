@@ -19,6 +19,8 @@ use crate::linear::{
 };
 use crate::user_env::Secret;
 
+pub(crate) mod detail;
+
 /// Issues per page.
 const PAGE_SIZE: u32 = 100;
 /// The most pages one read may fetch before it fails.
@@ -123,10 +125,6 @@ pub(crate) async fn read_done(
 /// # Errors
 ///
 /// Any page failure fails the whole read; see [`LinearError`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "this host serves no Plan backlog, its one reader")
-)]
 pub(crate) async fn read_backlog(
     transport: &dyn LinearTransport,
     key: &Secret,

@@ -9,6 +9,7 @@
 //! inputs it began with, and a result whose inputs changed meanwhile is
 //! dropped. What a board shows is worked out in [`board`].
 
+mod asks;
 mod board;
 mod owner;
 mod pass;
@@ -38,6 +39,22 @@ pub(crate) enum Command {
     },
     /// Stop sending `connection` the board.
     Unwatch { connection: u64 },
+    /// `connection` closed: drop its watch and every ask it waits on.
+    Closed { connection: u64 },
+    /// Answer `connection` with one team's backlog.
+    Backlog {
+        connection: u64,
+        team_key: String,
+        request_id: Option<String>,
+        out_tx: mpsc::UnboundedSender<DaemonMessage>,
+    },
+    /// Answer `connection` with one issue's detail.
+    Issue {
+        connection: u64,
+        identifier: String,
+        request_id: Option<String>,
+        out_tx: mpsc::UnboundedSender<DaemonMessage>,
+    },
     /// A repo's Linear team was saved or forgotten.
     TeamSaved,
     /// Answer once every input that came before was handled.
@@ -98,6 +115,55 @@ impl PlanHub {
         self.send(Command::Unwatch { connection })
     }
 
+    /// `connection` closed: stop its watch and drop every ask it waits on.
+    ///
+    /// # Errors
+    ///
+    /// The owner task is gone.
+    pub(crate) fn close(&self, connection: u64) -> Result<(), OwnerGone> {
+        self.send(Command::Closed { connection })
+    }
+
+    /// Answer `connection` with the backlog of `team_key`, on `out_tx`.
+    ///
+    /// # Errors
+    ///
+    /// The owner task is gone.
+    pub(crate) fn backlog(
+        &self,
+        connection: u64,
+        team_key: String,
+        request_id: Option<String>,
+        out_tx: mpsc::UnboundedSender<DaemonMessage>,
+    ) -> Result<(), OwnerGone> {
+        self.send(Command::Backlog {
+            connection,
+            team_key,
+            request_id,
+            out_tx,
+        })
+    }
+
+    /// Answer `connection` with the detail of `identifier`, on `out_tx`.
+    ///
+    /// # Errors
+    ///
+    /// The owner task is gone.
+    pub(crate) fn issue(
+        &self,
+        connection: u64,
+        identifier: String,
+        request_id: Option<String>,
+        out_tx: mpsc::UnboundedSender<DaemonMessage>,
+    ) -> Result<(), OwnerGone> {
+        self.send(Command::Issue {
+            connection,
+            identifier,
+            request_id,
+            out_tx,
+        })
+    }
+
     /// Say that a repo's Linear team was saved or forgotten.
     ///
     /// # Errors
@@ -132,7 +198,7 @@ impl PlanHub {
     }
 }
 
-/// Stops its connection watching when dropped.
+/// Stops its connection watching and drops its asks when dropped.
 pub(crate) struct WatchGuard {
     hub: PlanHub,
     connection: u64,
@@ -141,7 +207,7 @@ pub(crate) struct WatchGuard {
 impl Drop for WatchGuard {
     fn drop(&mut self) {
         // `send` logged a failure, and a gone owner holds no watcher.
-        let _ = self.hub.unwatch(self.connection);
+        let _ = self.hub.close(self.connection);
     }
 }
 

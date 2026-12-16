@@ -564,6 +564,23 @@ impl LinearHub {
         )
     }
 
+    /// A hub over `client`, switched on, that never looks for another key,
+    /// on tokio's clock, reading as offline (`RUSTLING_TULIP_LINEAR_OFFLINE`).
+    #[cfg(test)]
+    pub(crate) fn with_client_offline(client: LinearClient) -> Arc<Self> {
+        let state = if client.key_configured() {
+            LinearKeyState::Stored
+        } else {
+            LinearKeyState::Missing
+        };
+        Self::new(
+            Service::new(client, state, true),
+            Clock::tokio(),
+            no_key,
+            true,
+        )
+    }
+
     /// Use `key`, reading as saved, as after a key change, and publish it.
     #[cfg(test)]
     pub(crate) async fn swap_key(
