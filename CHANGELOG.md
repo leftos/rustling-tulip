@@ -4,9 +4,18 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.0-alpha
+
+### Highlights
+
+- A Plan tab shows your repos' Linear issues by to do, doing, blocked and done, with the sessions working on them.
+- Start a session on an issue from the Plan tab, or answer a blocked one, with its branch and prompt filled in.
+- Stopping or parking a Claude session also stops the copy Claude keeps working in the background.
+- Paths reached through Windows 8.3 short names, as `TEMP` often reads, now match their long spelling everywhere.
+
 ### Added
 
-- A Plan tab shows your repos' Linear issues by to do, doing, blocked and done, with the live sessions on them and the backlog on demand.
+- A Plan tab shows your repos' Linear issues by to do, doing, blocked and done, with their sessions and the backlog on demand.
 - Clicking an issue in the Plan tab shows its description, comments and sub-issues beside the board, with a jump to its session.
 - Start a session on an issue from the Plan tab, or answer a blocked one, with its branch and prompt filled in.
 - The Dashboard's By repo view shows each repo's To do count and next issues, with a button that opens its plan.
@@ -14,23 +23,22 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - A session waiting on you keeps its `!` in the sidebar after the app restarts or reconnects.
-- Stopping or parking a Claude session also stops the copy Claude keeps working on in the background, and a backgrounded session keeps its conversation for Restart, Resume and chat.
+- Stopping or parking a Claude session also stops its background copy, and a backgrounded session keeps its conversation for Restart, Resume and chat.
 - A session's status stays right while Claude Code's file panel is open beside the conversation.
 - On Windows, stopping a session ends everything it started at once, so its worktree can be removed right away.
 - A chat message sent right after another is typed instead of refused, and `rustling-tulipd send` fails with the reason when a message was not typed.
 - The click that brings the window forward no longer presses a chat card or Dashboard answer under it.
-- A repo or worktree reached through a Windows 8.3 short path (such as `C:\Users\EASLAN~1\...`, as `TEMP` often reads) now matches its long spelling: it no longer lists twice in a session's folders, its costs go to the right repo, and a spawn reuses the worktree already holding its branch.
-- An agent started by hand in a shell session is followed in the folder it really runs in, so its subagents, chat and Dashboard rows appear even when the shell never reported its `cd` or was opened with no folder.
-- Copying from a terminal pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.
+- A repo or worktree reached through a Windows 8.3 short path no longer lists twice, misfiles its costs or misses its existing worktree.
+- An agent started by hand in a shell is followed in the folder it really runs in, so its subagents, chat and Dashboard rows appear.
+- Copying from a pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.
 - The Dashboard's two-hour track shows every gate run of its window as soon as it opens, not only the machine's latest few.
-- Updating a host starts at once when only SSH or tailnet clients are attached, and the host names a request made over SSH "an SSH client".
+- Updating a host starts at once when only SSH or tailnet clients are attached, and names a request made over SSH "an SSH client".
 - On the phone's Add a host form, Add stays above the keyboard, and a refusal goes once a field is edited.
 - "Input not sent" says whether the host is reconnecting, stopped, not paired or offline.
 - A host update's "Asking…" notice ends once the host is back, and a failed update stays on screen until you close it.
 - Update connected clients says phones update on their own instead of saying they reload.
 - The phone's session header shows when its host is reconnecting or offline, and Home tells apart hosts with similar names.
 - The phone's key bar no longer cuts a key in half, Paste shows one label, and New session choices keep their place when picked.
-
 ## v0.22.0-alpha
 
 ### Highlights
