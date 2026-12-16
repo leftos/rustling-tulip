@@ -31,7 +31,7 @@ The Linear board inside rustling-tulip (RT-56): every issue of the host's repos 
 - [ ] **PT.3 Board read.** The paged query, mapping, order, blocked reasons, Done and Backlog, rate limits.
 - [ ] **PT.4 Board service.** The hub, the watch, the session join, the issue detail read.
 - [ ] **PT.5 Tab plumbing.** The daemon's tab kind and every client site a new kind touches.
-- [ ] **PT.6 Client model.** The store, filters, grouping, and the lane summary RT-2284 reads.
+- [x] **PT.6 Client model.** `apps/native/src/plan.rs`: the store, filters, grouping, the backlog list, and the lane summary RT-2284 reads. A repo is active with a live session, a Doing issue or an issue a session works on; a picked repo shows even when inactive.
 - [ ] **PT.7 Board view.** The rail icon, header, columns, cards, empty and error states.
 - [ ] **PT.8 Detail and actions.** The docked detail, Go to session, Open in Linear, Start.
 - [ ] **PT.9 Docs and live proof.**

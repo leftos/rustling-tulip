@@ -675,6 +675,12 @@
     },
     {
       "paths": [
+        "apps/native/src/plan.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^plan::/))"
+    },
+    {
+      "paths": [
         "apps/native/src/gates.rs",
         "apps/native/tests/ui/ui_gates.rs"
       ],

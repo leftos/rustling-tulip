@@ -142,6 +142,7 @@ mod path_box;
 pub mod perf_pills;
 mod perf_pills_view;
 pub mod phone;
+pub mod plan;
 mod popout_view;
 mod popouts;
 mod presence;
