@@ -1198,7 +1198,7 @@ fn resolved_path(path: &Path) -> PathBuf {
 /// spelling it was given otherwise.
 #[cfg(windows)]
 fn resolved_path(path: &Path) -> PathBuf {
-    daemon_client::long_path::long_path(path).into_owned()
+    long_path::long_path(path).into_owned()
 }
 
 /// The folder the `.git` gitfile inside `worktree` names, as written: the whole file, trimmed, must start with

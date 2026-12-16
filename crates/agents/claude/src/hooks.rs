@@ -268,7 +268,7 @@ fn mark(handler: &Value, shim: &str) -> Mark {
         return Mark::Other;
     }
     match handler.get("command").and_then(Value::as_str) {
-        Some(command) if same_path(command, shim) => Mark::Ours,
+        Some(command) if same_shim_path(command, shim) => Mark::Ours,
         Some(command) if is_shim_name(command) => Mark::Stale,
         _ => Mark::Other,
     }
@@ -284,6 +284,16 @@ fn is_shim_name(command: &str) -> bool {
     SHIM_NAMES
         .iter()
         .any(|shim_name| same_path(name, shim_name))
+}
+
+/// Whether a handler's `command` names the shim at `shim`: as [`same_path`]
+/// compares them once each is expanded out of any 8.3 short form
+/// ([`long_path::long_path`]), so a command written through a short name
+/// (`C:\Users\EASLAN~1\...`) is still ours.
+fn same_shim_path(command: &str, shim: &str) -> bool {
+    let command = long_path::long_path(Path::new(command));
+    let shim = long_path::long_path(Path::new(shim));
+    same_path(&command.to_string_lossy(), &shim.to_string_lossy())
 }
 
 /// Whether two shim paths name the same file: without case on Windows,
@@ -732,6 +742,23 @@ mod tests {
     use crate::options::PermissionMode;
     use agent_api::UserHooksState;
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_command_written_through_a_short_name_is_still_our_shim() {
+        // The temp dir reads in 8.3 form on a machine whose TEMP does; where
+        // it does not, both spellings are the same and the shim still matches.
+        let dir =
+            std::env::temp_dir().join(format!("rt-hook-shim-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create the scratch folder");
+        let short = dir.join("rt-hook.exe").to_string_lossy().into_owned();
+        let long = long_path::long_path(&dir)
+            .join("rt-hook.exe")
+            .to_string_lossy()
+            .into_owned();
+        assert!(same_shim_path(&short, &long), "{short} names {long}");
+        assert!(!same_shim_path(&short, r"C:\elsewhere\rt-hook.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A spawn that passed `mode` as `--permission-mode`, or none.
     fn spawn_with(mode: Option<PermissionMode>) -> ClaudeOptions {

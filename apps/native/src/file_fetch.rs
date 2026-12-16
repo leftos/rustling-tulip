@@ -478,7 +478,7 @@ fn resolved_path(path: &Path) -> PathBuf {
 /// name): Windows paths are otherwise compared in their stored spelling.
 #[cfg(windows)]
 fn resolved_path(path: &Path) -> PathBuf {
-    daemon_client::long_path::long_path(path).into_owned()
+    long_path::long_path(path).into_owned()
 }
 
 /// Whether `path` lies below `root`, compared component by component; a

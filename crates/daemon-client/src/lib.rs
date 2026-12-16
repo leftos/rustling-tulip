@@ -16,7 +16,6 @@ pub mod device_tokens;
 pub mod isolation;
 mod listener_owner;
 mod logon_task;
-pub mod long_path;
 #[cfg(windows)]
 mod pinned_process;
 pub mod profile;

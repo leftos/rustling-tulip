@@ -187,6 +187,12 @@
     },
     {
       "paths": [
+        "crates/long-path/**"
+      ],
+      "filter": "rdeps(long-path)"
+    },
+    {
+      "paths": [
         "crates/update-core/**"
       ],
       "filter": "package(update-core) | rdeps(update-core)"

@@ -371,9 +371,14 @@ pub(crate) fn merge_members(
 }
 
 /// The comparison key for a path: separators and case do not matter on
-/// Windows, where the two forms name the same folder.
+/// Windows, where the two forms name the same folder, and neither does an
+/// 8.3 short name, which is expanded to its long form first
+/// ([`long_path::long_path`]).
 fn path_key(path: &str) -> String {
-    path.replace('\\', "/").to_lowercase()
+    long_path::long_path(Path::new(path))
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase()
 }
 
 /// Whether two paths name the same file, as [`path_key`] compares them.
@@ -392,6 +397,18 @@ mod tests {
     use std::path::PathBuf;
     use tokio::sync::broadcast;
     use uuid::Uuid;
+
+    #[test]
+    fn path_key_matches_a_short_spelling_to_its_long_form() {
+        // The temp dir reads in 8.3 form on a machine whose TEMP does; where
+        // it does not, both spellings are the same and the key still matches.
+        let dir = std::env::temp_dir().join(format!("rt-vscode-key-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create the scratch folder");
+        let long = long_path::long_path(&dir).into_owned();
+        let key = path_key(&dir.join("app").to_string_lossy());
+        assert_eq!(key, path_key(&long.join("app").to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn folder(path: &str, matched: Option<&str>) -> VscodeWorkspaceFolder {
         VscodeWorkspaceFolder {

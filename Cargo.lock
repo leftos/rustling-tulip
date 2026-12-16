@@ -166,6 +166,7 @@ dependencies = [
  "claude-accounts",
  "directories",
  "jiff",
+ "long-path",
  "proc-table",
  "protocol",
  "regex",
@@ -1861,6 +1862,7 @@ dependencies = [
  "jiff",
  "keyring-core",
  "libc",
+ "long-path",
  "notify",
  "notify-debouncer-full",
  "p256",
@@ -4321,6 +4323,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "long-path"
+version = "0.22.0-alpha"
+dependencies = [
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -6923,6 +6932,7 @@ dependencies = [
  "interprocess",
  "libc",
  "load-clock",
+ "long-path",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
