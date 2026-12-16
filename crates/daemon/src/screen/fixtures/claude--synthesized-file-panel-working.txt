@@ -1,0 +1,74 @@
+       6 def test_div():                                                                                                                │ notes.md
+       7     assert div(6, 3) == 2                                                                                                      │ notes.md
+       8                                                                                                                                │ notes.md
+       9                                                                                                                                │ notes.md
+      10 def test_div_by_zero_raises():                                                                                                 │ notes.md
+     … +2 lines                                                                                                                         │ notes.md
+                                                                                                                                        │ notes.md
+❯ when you finish, also tell me how many lines calc.py has                                                                              │ notes.md
+                                                                                                                                        │ notes.md
+  Ran 1 shell command                                                                                                                   │ notes.md
+                                                                                                                                        │ notes.md
+❯ and a second queued message                                                                                                           │ notes.md
+                                                                                                                                        │ notes.md
+  Ran 1 shell command                                                                                                                   │ notes.md
+                                                                                                                                        │ notes.md
+● Now break div to confirm both tests can fail.                                                                                         │ notes.md
+                                                                                                                                        │ notes.md
+● Update(calc.py)                                                                                                                       │ notes.md
+  ⎿  Added 1 line, removed 1 line                                                                                                       │ notes.md
+       7                                                                                                                                │ notes.md
+       8                                                                                                                                │ notes.md
+       9  def div(a, b):                                                                                                                │ notes.md
+      10 -    return a / b                                                                                                              │ notes.md
+      10 +    return a * b                                                                                                              │ notes.md
+      11                                                                                                                                │ notes.md
+                                                                                                                                        │ notes.md
+  Ran 1 shell command                                                                                                                   │ notes.md
+                                                                                                                                        │ notes.md
+● Both tests fail as expected. Now I'll undo the change with the inverse edit and check it.                                             │ notes.md
+                                                                                                                                        │ notes.md
+● Update(calc.py)                                                                                                                       │ notes.md
+  ⎿  Added 1 line, removed 1 line                                                                                                       │ notes.md
+       7                                                                                                                                │ notes.md
+       8                                                                                                                                │ notes.md
+       9  def div(a, b):                                                                                                                │ notes.md
+      10 -    return a * b                                                                                                              │ notes.md
+      10 +    return a / b                                                                                                              │ notes.md
+      11                                                                                                                                │ notes.md
+                                                                                                                                        │ notes.md
+  Read 1 file, ran 3 shell commands                                                                                                     │ notes.md
+⏺ I added div(a, b) to calc.py and wrote two tests in a new test_calc.py. Both tests pass. calc.py now has 11 lines.                    │ notes.md
+                                                                                                                                        │ notes.md
+  - Tests: test_div checks div(6, 3) == 2, and test_div_by_zero_raises checks for ZeroDivisionError.                                    │ notes.md
+  - pytest: it isn't installed here,                                                                                                    │ notes.md
+  - Nothing committed: the run left an untracked .tmp/ folder.                                                                          │ notes.md
+                                                                                                                                        │ notes.md
+  Your second queued message didn't ask for anything, so I took no action on it.                                                        │ notes.md
+                                                                                                                                        │ notes.md
+✻ Baked for 1m 18s · done 5:27 PM · 1 shell still running                                                                               │ notes.md
+                                                                                                                                        │ notes.md
+❯ Do three things in parallel in one message: (a) start a background Bash command with run_in_background: python -c "import time;       │ notes.md
+  time.sleep(45); print(42)"; (b) launch two general-purpose subagents in parallel, one to count the lines of every .py file here and   │ notes.md
+  one to summarize README.md, each told to reply in one sentence; (c) create two tasks with TaskCreate: "check div" and "write docs".   │ notes.md
+  Then wait for the agents and the background command and report.                                                                       │ notes.md
+                                                                                                                                        │ notes.md
+  Ran 1 shell command                                                                                                                   │ notes.md
+                                                                                                                                        │ notes.md
+● 2 background agents launched (↓ to manage)                                                                                            │ notes.md
+   ├ Count lines in .py files                                                                                                           │ notes.md
+   └ Summarize README.md                                                                                                                │ notes.md
+                                                                                                                                        │ notes.md
+· Cooking… (21s · ↓ 1.1k tokens)                                                                                                        │ notes.md
+  ⎿  ◻ check div                                                                                                                        │ notes.md
+     ◻ write docs                                                                                                                       │ notes.md
+                                                                                                                                        │ notes.md
+────────────────────────────────────────────────────────────────────────────────────────────────────────────── add-div-function-tests ─ │ notes.md
+❯                                                                                                                                       │ notes.md
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │ notes.md
+  ctx:  11%  |  sub: 5h  36% (3h50m) · 7d  85% / F   0% (5d16h)  |  ds: $  17.40  |  X: 252G free  |  Opus 5.5  |  master*  |  C:\Us…   │ notes.md
+  ⏵⏵ auto mode on · 1 shell · ← 2 agents                                                                                                │ notes.md
+                                                                                                                                        │
+  ● main                                                                                                                                │
+  ◯ general-purpose  Count lines in .py files                                                                     5s · ↓ 61.1k tokens   │
+  ◯ general-purpose  Summarize README.md                                                                          5s · ↓ 61.1k tokens   │

@@ -23,7 +23,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use agent_api::{LineMatcher, RuleError, ScreenRegion, ScreenRule, ScreenRules, ScreenVerdict};
 use protocol::AgentId;
 use regex::Regex;
-use unicode_width::UnicodeWidthChar;
 
 use super::Screen;
 
@@ -530,7 +529,7 @@ fn region_lines(screen: &Screen, region: ScreenRegion) -> Vec<String> {
     match region {
         ScreenRegion::BottomNonEmpty { rows } => screen.bottom_non_empty_lines(rows),
         ScreenRegion::BottomNonEmptyAboveTasks { rows } => {
-            last_non_empty_above_tasks(&left_of_side_panel(screen.rows()), rows)
+            last_non_empty_above_tasks(&screen.region_rows().0, rows)
         }
         ScreenRegion::PromptBoxBody => screen.prompt_box_body(),
         ScreenRegion::AbovePromptBox { rows } => screen.above_prompt_box(rows),
@@ -540,79 +539,9 @@ fn region_lines(screen: &Screen, region: ScreenRegion) -> Vec<String> {
             marker,
             or_marker,
             rows,
-        } => from_last_marked_row(&left_of_side_panel(screen.rows()), marker, or_marker, rows),
+        } => from_last_marked_row(&screen.region_rows().0, marker, or_marker, rows),
         ScreenRegion::Unknown => Vec::new(),
     }
-}
-
-/// The character the right-hand file panel's left edge is drawn with.
-const PANEL_EDGE: char = '│';
-
-/// `rows` with a right-hand side panel cut off: when every non-empty row
-/// draws [`PANEL_EDGE`] in one cell column past the first, each row's text
-/// left of it, trailing spaces trimmed (a row holding only the edge becomes
-/// empty); otherwise `rows` as they are.
-fn left_of_side_panel(rows: Vec<String>) -> Vec<String> {
-    let Some(column) = side_panel_column(&rows) else {
-        return rows;
-    };
-    rows.into_iter()
-        .map(|row| {
-            let end = char_at_cell(&row, column).map_or(usize::MAX, |(index, _)| index);
-            let left: String = row.chars().take(end).collect();
-            left.trim_end().to_owned()
-        })
-        .collect()
-}
-
-/// The display cells `c` takes: two for a wide character, none for a
-/// combining mark.
-fn cells(c: char) -> usize {
-    UnicodeWidthChar::width(c).unwrap_or(0)
-}
-
-/// The character `row` draws at cell column `column`, with its index among
-/// the row's characters; `None` when a wide character covers that cell or the
-/// row ends before it.
-fn char_at_cell(row: &str, column: usize) -> Option<(usize, char)> {
-    let mut cell = 0;
-    for (index, c) in row.chars().enumerate() {
-        let width = cells(c);
-        if width == 0 {
-            continue;
-        }
-        if cell == column {
-            return Some((index, c));
-        }
-        if cell > column {
-            return None;
-        }
-        cell += width;
-    }
-    None
-}
-
-/// The cell column of a side panel's edge: the first column past the first
-/// in which every non-empty row of `rows`, at least two of them, draws
-/// [`PANEL_EDGE`].
-fn side_panel_column(rows: &[String]) -> Option<usize> {
-    let mut drawn = rows.iter().filter(|row| !row.is_empty());
-    let first = drawn.next()?;
-    drawn.next()?;
-    first
-        .chars()
-        .scan(0, |cell, c| {
-            let at = *cell;
-            *cell += cells(c);
-            Some((at, c))
-        })
-        .filter(|&(at, c)| at > 0 && c == PANEL_EDGE)
-        .map(|(at, _)| at)
-        .find(|&column| {
-            rows.iter()
-                .filter(|row| !row.is_empty())
-                .all(|row| char_at_cell(row, column).is_some_and(|(_, c)| c == PANEL_EDGE))
-        })
 }
 
 /// The marks a task panel draws before one of its rows.
@@ -733,6 +662,7 @@ fn from_last_marked_row(
 mod tests {
     use super::*;
     use crate::screen::fixture_screen::screen_from;
+    use unicode_width::UnicodeWidthStr;
 
     /// The state the screen shows by Claude's rules.
     fn read_claude(screen: &Screen) -> Reading {
@@ -843,23 +773,37 @@ mod tests {
         }
     }
 
-    /// `text`, which takes `cells` cells, then a side panel's edge at cell 30.
-    fn beside_panel(text: &str, cells: usize) -> String {
-        format!("{text}{}│ notes2.md", " ".repeat(30 - cells))
+    /// `capture` with a right-hand file panel: every row padded to one cell
+    /// column past the widest row and closed with the panel's edge, above
+    /// four bare-edge rows at the bottom.
+    fn with_side_panel(capture: &str) -> String {
+        let lines: Vec<&str> = capture.lines().collect();
+        let column = lines
+            .iter()
+            .map(|line| UnicodeWidthStr::width(*line))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let mut rows: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                let pad = column - UnicodeWidthStr::width(*line);
+                format!("{line}{}│ notes.md", " ".repeat(pad))
+            })
+            .collect();
+        let bare = format!("{}│", " ".repeat(column));
+        for _ in 0..4 {
+            rows.push(bare.clone());
+        }
+        rows.join("\n")
     }
 
     #[test]
-    fn a_wide_character_left_of_the_panel_still_finds_it() {
-        let rows = vec![
-            beside_panel("● ✅ Done", 9),
-            beside_panel("● cafe\u{301} open", 11),
-            beside_panel("", 0),
-            beside_panel("❯ 1. Yes", 8),
-        ];
-        assert_eq!(
-            left_of_side_panel(rows),
-            ["● ✅ Done", "● cafe\u{301} open", "", "❯ 1. Yes"]
-        );
+    fn a_rewind_overlay_reads_beside_a_file_panel() {
+        let capture = with_side_panel(include_str!("fixtures/claude--v2346-rewind-restore.txt"));
+        let reading = read_claude(&screen_from(&capture));
+        assert_eq!(reading.verdict, Verdict::Keep);
+        assert_eq!(reading.rule.as_deref(), Some("overlay_rewind_restore"));
     }
 
     /// `lines` as a capture's text, one row each.
@@ -1486,7 +1430,7 @@ mod tests {
     fn every_fixture_reads_its_state() {
         use ScreenState::{AwaitingInput, Idle, Working};
         use Verdict::{Keep, State};
-        let cases: [(&str, &str, Verdict); 168] = [
+        let cases: [(&str, &str, Verdict); 170] = [
             (
                 "claude--v2339-ask-solo",
                 include_str!("fixtures/claude--v2339-ask-solo.txt"),
@@ -2166,6 +2110,16 @@ mod tests {
                 "claude--v2330-ask-multi-q1-tasks-file-panel",
                 include_str!("fixtures/claude--v2330-ask-multi-q1-tasks-file-panel.txt"),
                 State(AwaitingInput),
+            ),
+            (
+                "claude--synthesized-file-panel-working",
+                include_str!("fixtures/claude--synthesized-file-panel-working.txt"),
+                State(Working),
+            ),
+            (
+                "claude--synthesized-file-panel-idle",
+                include_str!("fixtures/claude--synthesized-file-panel-idle.txt"),
+                State(Idle),
             ),
             (
                 "claude--v2330-background-after-second-left",

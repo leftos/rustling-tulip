@@ -15,7 +15,7 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::Processor;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::osc_title::PromptMarks;
 
@@ -200,10 +200,23 @@ impl Screen {
             .collect()
     }
 
+    /// The rows the region queries read and the width they span: the rows
+    /// left of a right-hand file panel and the panel's edge column when one
+    /// is drawn, otherwise every row and the grid's width.
+    pub(super) fn region_rows(&self) -> (Vec<String>, usize) {
+        let rows = self.rows();
+        if let Some(column) = side_panel_column(&rows) {
+            (left_of_side_panel(rows), column)
+        } else {
+            (rows, self.cols)
+        }
+    }
+
     /// The last `n` rows whose trimmed text is non-empty, top to bottom.
     #[must_use]
     pub fn bottom_non_empty_lines(&self, n: usize) -> Vec<String> {
-        last_non_empty(&self.rows(), n)
+        let (rows, _) = self.region_rows();
+        last_non_empty(&rows, n)
     }
 
     /// The bottom logical line: the last non-empty row, soft-wrapped rows joined.
@@ -247,8 +260,8 @@ impl Screen {
     /// The rows below the last rule row, trailing empty rows dropped.
     #[must_use]
     pub fn after_last_horizontal_rule(&self) -> Vec<String> {
-        let rows = self.rows();
-        let rules = rule_indices(&rows, self.cols);
+        let (rows, cols) = self.region_rows();
+        let rules = rule_indices(&rows, cols);
         let Some(&last) = rules.last() else {
             return Vec::new();
         };
@@ -262,8 +275,8 @@ impl Screen {
     /// The rows strictly between the last two rule rows.
     #[must_use]
     pub fn prompt_box_body(&self) -> Vec<String> {
-        let rows = self.rows();
-        let rules = rule_indices(&rows, self.cols);
+        let (rows, cols) = self.region_rows();
+        let rules = rule_indices(&rows, cols);
         if rules.len() < 2 {
             return Vec::new();
         }
@@ -273,8 +286,8 @@ impl Screen {
     /// The last `n` non-empty rows above the second-to-last rule row.
     #[must_use]
     pub fn above_prompt_box(&self, n: usize) -> Vec<String> {
-        let rows = self.rows();
-        let rules = rule_indices(&rows, self.cols);
+        let (rows, cols) = self.region_rows();
+        let rules = rule_indices(&rows, cols);
         if rules.len() < 2 {
             return Vec::new();
         }
@@ -335,6 +348,76 @@ fn last_non_empty(rows: &[String], n: usize) -> Vec<String> {
     let excess = lines.len().saturating_sub(n);
     lines.drain(..excess);
     lines
+}
+
+/// The character the right-hand file panel's left edge is drawn with.
+const PANEL_EDGE: char = '│';
+
+/// `rows` with a right-hand side panel cut off: when every non-empty row
+/// draws [`PANEL_EDGE`] in one cell column past the first, each row's text
+/// left of it, trailing spaces trimmed (a row holding only the edge becomes
+/// empty); otherwise `rows` as they are.
+fn left_of_side_panel(rows: Vec<String>) -> Vec<String> {
+    let Some(column) = side_panel_column(&rows) else {
+        return rows;
+    };
+    rows.into_iter()
+        .map(|row| {
+            let end = char_at_cell(&row, column).map_or(usize::MAX, |(index, _)| index);
+            let left: String = row.chars().take(end).collect();
+            left.trim_end().to_owned()
+        })
+        .collect()
+}
+
+/// The display cells `c` takes: two for a wide character, none for a
+/// combining mark.
+fn cells(c: char) -> usize {
+    UnicodeWidthChar::width(c).unwrap_or(0)
+}
+
+/// The character `row` draws at cell column `column`, with its index among
+/// the row's characters; `None` when a wide character covers that cell or the
+/// row ends before it.
+fn char_at_cell(row: &str, column: usize) -> Option<(usize, char)> {
+    let mut cell = 0;
+    for (index, c) in row.chars().enumerate() {
+        let width = cells(c);
+        if width == 0 {
+            continue;
+        }
+        if cell == column {
+            return Some((index, c));
+        }
+        if cell > column {
+            return None;
+        }
+        cell += width;
+    }
+    None
+}
+
+/// The cell column of a side panel's edge: the first column past the first
+/// in which every non-empty row of `rows`, at least two of them, draws
+/// [`PANEL_EDGE`].
+fn side_panel_column(rows: &[String]) -> Option<usize> {
+    let mut drawn = rows.iter().filter(|row| !row.is_empty());
+    let first = drawn.next()?;
+    drawn.next()?;
+    first
+        .chars()
+        .scan(0, |cell, c| {
+            let at = *cell;
+            *cell += cells(c);
+            Some((at, c))
+        })
+        .filter(|&(at, c)| at > 0 && c == PANEL_EDGE)
+        .map(|(at, _)| at)
+        .find(|&column| {
+            rows.iter()
+                .filter(|row| !row.is_empty())
+                .all(|row| char_at_cell(row, column).is_some_and(|(_, c)| c == PANEL_EDGE))
+        })
 }
 
 #[cfg(test)]
@@ -413,6 +496,85 @@ mod tests {
             ]
         );
         assert_eq!(screen.bottom_non_empty_lines(1), ["  ? for shortcuts"]);
+    }
+
+    #[test]
+    fn regions_read_left_of_a_file_panel() {
+        let mut screen = Screen::new(147, 11);
+        let panel = |left: &str| format!("{left:<70}│ notes.md");
+        let rule = format!("{}│ notes.md", "─".repeat(70));
+        let edge = format!("{}│", " ".repeat(70));
+        let frame = [
+            panel("✻ Baked for 22s · done 5:13 PM"),
+            panel(""),
+            panel("                    ● high · /effort"),
+            rule.clone(),
+            panel("❯ "),
+            rule.clone(),
+            panel("  ? for shortcuts"),
+            edge.clone(),
+            edge.clone(),
+            edge.clone(),
+            edge.clone(),
+        ];
+        screen.feed(frame.join("\r\n").as_bytes());
+        let cut_rule = "─".repeat(70);
+        assert_eq!(screen.prompt_box_body(), ["❯"]);
+        assert_eq!(screen.after_last_horizontal_rule(), ["  ? for shortcuts"]);
+        assert_eq!(
+            screen.above_prompt_box(2),
+            [
+                "✻ Baked for 22s · done 5:13 PM",
+                "                    ● high · /effort"
+            ]
+        );
+        assert_eq!(
+            screen.bottom_non_empty_lines(4),
+            [
+                cut_rule.as_str(),
+                "❯",
+                cut_rule.as_str(),
+                "  ? for shortcuts"
+            ]
+        );
+    }
+
+    /// `text`, which takes `cells` cells, then a side panel's edge at cell 30.
+    fn beside_panel(text: &str, cells: usize) -> String {
+        format!("{text}{}│ notes2.md", " ".repeat(30 - cells))
+    }
+
+    fn rows_of(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|row| (*row).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_wide_character_left_of_the_panel_still_finds_it() {
+        let rows = vec![
+            beside_panel("● ✅ Done", 9),
+            beside_panel("● cafe\u{301} open", 11),
+            beside_panel("", 0),
+            beside_panel("❯ 1. Yes", 8),
+        ];
+        assert_eq!(
+            left_of_side_panel(rows),
+            ["● ✅ Done", "● cafe\u{301} open", "", "❯ 1. Yes"]
+        );
+    }
+
+    #[test]
+    fn a_table_above_the_prompt_box_is_not_a_side_panel() {
+        let rule = "─".repeat(40);
+        let rows = rows_of(&[
+            "  │ one   │ two   │",
+            "  │ three │ four  │",
+            "  │ five  │ six   │",
+            &rule,
+            "❯ ",
+            &rule,
+            "  ? for shortcuts",
+        ]);
+        assert_eq!(left_of_side_panel(rows.clone()), rows);
     }
 
     #[test]
