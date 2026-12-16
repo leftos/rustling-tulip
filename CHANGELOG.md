@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Added
 
 - A Plan tab shows your repos' Linear issues by to do, doing, blocked and done, with the live sessions on them and the backlog on demand.
+- The Dashboard's By repo view shows each repo's To do count and next issues, with a button that opens its plan.
 
 ### Fixed
 

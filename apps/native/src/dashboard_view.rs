@@ -197,11 +197,13 @@ impl RootView {
         cx.notify();
     }
 
-    /// Shows the Dashboard's `view`, saving the choice when it changed.
+    /// Shows the Dashboard's `view`, saving the choice when it changed, and
+    /// starts or ends the watch on the Plan board the By repo lanes draw.
     pub(crate) fn set_dashboard_view(&mut self, view: DashboardView, cx: &mut Context<Self>) {
         if self.sidebar.set_dashboard_view(view) {
             self.save_ui();
         }
+        self.sync_plan_watch(cx);
         cx.notify();
     }
 

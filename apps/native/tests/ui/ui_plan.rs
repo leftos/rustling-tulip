@@ -249,6 +249,58 @@ fn the_board_is_watched_while_the_tab_is_active_once_each_way(cx: &mut TestAppCo
     assert_eq!(cards(&mut h, &IDS), IDS, "the last board shows at once");
 }
 
+fn dashboard_tab(id: &str) -> TabEntry {
+    serde_json::from_value(json!({
+        "id": id,
+        "name": "Dashboard",
+        "content": { "kind": "dashboard" },
+        "created_at": "2026-01-01T00:00:00Z",
+    }))
+    .expect("tab fixture")
+}
+
+#[gpui::test]
+fn the_by_repo_view_watches_the_board_and_by_status_does_not(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = harness(cx, &dir, vec![plan_tab("p1"), dashboard_tab("d1")]);
+    h.click_on("tab-d1");
+    assert_eq!(watches(&mut h), [true], "By repo is the default");
+    h.click_on("dashboard-view-by-status");
+    assert_eq!(watches(&mut h), [false]);
+    h.click_on("tab-t1");
+    h.click_on("tab-d1");
+    assert_eq!(watches(&mut h), Vec::<bool>::new(), "By status, again");
+    h.click_on("dashboard-view-by-repo");
+    assert_eq!(watches(&mut h), [true]);
+    h.click_on("tab-p1");
+    assert!(plan_active(&mut h));
+    assert_eq!(watches(&mut h), Vec::<bool>::new(), "on to the Plan tab");
+    h.click_on("tab-d1");
+    assert_eq!(watches(&mut h), Vec::<bool>::new(), "and back");
+    h.click_on("tab-t1");
+    assert_eq!(watches(&mut h), [false], "any other tab");
+}
+
+#[gpui::test]
+fn the_by_repo_view_needs_the_feature_and_a_connection_to_watch(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = fixture();
+    fixture.tabs.push(dashboard_tab("d1"));
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.cx.simulate_resize(size(px(2000.0), px(1200.0)));
+    h.sent();
+    h.click_on("tab-d1");
+    assert_eq!(watches(&mut h), Vec::<bool>::new(), "no feature");
+
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    h.load(&fixture);
+    assert_eq!(watches(&mut h), [true]);
+    h.lose_connection();
+    h.click_on("dashboard-view-by-status");
+    h.click_on("dashboard-view-by-repo");
+    assert_eq!(watches(&mut h), Vec::<bool>::new(), "no connection");
+}
+
 #[gpui::test]
 fn a_daemon_without_the_feature_gets_no_watch_and_shows_no_icon(cx: &mut TestAppContext) {
     let dir = TestDir::new();

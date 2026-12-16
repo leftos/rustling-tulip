@@ -1,21 +1,25 @@
 //! Dashboard By repo specs: a lane per repo with a listed session and the
 //! No live agent table for one without, `Show all lanes` adding it as a
 //! faded lane, a lane's rows nesting the agent tree, its chart's bars and
-//! caption, a waiting row pointing at the Need you column above, and a lane
-//! row click opening By status with that row's drawer. Each spec reaches the
-//! lanes by picking By repo on the view toggle.
+//! caption, a waiting row pointing at the Need you column above, a lane
+//! row click opening By status with that row's drawer, and a repo lane's plan
+//! strip with its Open plan. Each spec reaches the lanes by picking By repo on
+//! the view toggle.
 
 use crate::support;
 
 use chrono::{DateTime, Duration, Utc};
 use gpui::{Font, FontWeight, TestAppContext, TextRun, black, font, px, size};
-use protocol::{ActivitySegment, SegmentActivity, SegmentKind, SessionSnapshot, TabEntry};
+use protocol::{
+    ActivitySegment, ClientMessage, DaemonMessage, SegmentActivity, SegmentKind, SessionSnapshot,
+    TabEntry,
+};
 use rustling_tulip_native::fonts;
 use rustling_tulip_native::{ANSWER_IN_NEED_YOU, Lane, Lanes};
 use serde_json::json;
 use support::{
-    Fixture, Harness, TestDir, activity_tracks_message, facts, facts_message, pane, repo, session,
-    tab,
+    Fixture, Harness, TestDir, activity_tracks_message, facts, facts_message, pane, repo, saved_ui,
+    seed_ui, session, tab, workspace,
 };
 
 fn dashboard_tab(id: &str) -> TabEntry {
@@ -711,4 +715,200 @@ fn a_lane_row_click_lands_below_two_open_drawers(cx: &mut TestAppContext) {
 
     click_lane_row(&mut h, &order[20]);
     assert_on_top_with_its_drawer(&mut h, &order[20]);
+}
+
+/// The Plan tab `plan1`.
+fn plan_tab() -> TabEntry {
+    serde_json::from_value(json!({
+        "id": "plan1",
+        "name": "Plan",
+        "content": { "kind": "plan" },
+        "created_at": "2026-01-01T00:00:00Z",
+    }))
+    .expect("plan tab fixture")
+}
+
+/// `fixture`'s lanes on a daemon that lists the Plan board, with nothing
+/// sent left unread.
+fn planned_lanes<'a>(cx: &'a mut TestAppContext, dir: &TestDir, fixture: &Fixture) -> Harness<'a> {
+    let mut h = Harness::with(cx, dir, fixture);
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    open_lanes(&mut h);
+    h.sent();
+    h
+}
+
+/// A fresh board: `r1` on team RT with `todo` To do issues RT-1 onward and
+/// one in Doing, `r2` on team OT with none when `r2_team`, else with no team.
+fn send_plan(h: &mut Harness<'_>, todo: usize, r2_team: bool) {
+    let issue = |n: usize, column: &str| {
+        json!({
+            "identifier": format!("RT-{n}"),
+            "title": format!("Draw the strip's long title number {n} over the whole lane"),
+            "url": "", "team_key": "RT", "column": column, "priority": n % 5,
+        })
+    };
+    let mut issues: Vec<serde_json::Value> = (1..=todo).map(|n| issue(n, "todo")).collect();
+    issues.push(issue(90, "doing"));
+    let r2 = if r2_team {
+        json!({ "repo_id": "r2", "team_key": "OT", "source": "saved" })
+    } else {
+        json!({ "repo_id": "r2", "source": "none" })
+    };
+    let board = json!({
+        "fetched_at": Utc::now(),
+        "repos": [{ "repo_id": "r1", "team_key": "RT", "source": "saved" }, r2],
+        "issues": issues,
+    });
+    h.send(DaemonMessage::PlanBoard {
+        board: serde_json::from_value(board).expect("board fixture"),
+    });
+}
+
+/// Which of RT-1 to RT-5 `r1`'s strip draws.
+fn next_up(h: &mut Harness<'_>) -> Vec<usize> {
+    (1..=5)
+        .filter(|n| drawn(h, &format!("lane-next-r1-RT-{n}")))
+        .collect()
+}
+
+#[gpui::test]
+fn a_repo_lane_shows_its_to_do_count_and_next_up(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = planned_lanes(cx, &dir, &on_lanes(vec![working("w1")]));
+    assert!(!drawn(&mut h, "lane-plan-r1"), "no board has arrived");
+    send_plan(&mut h, 5, true);
+
+    assert!(drawn(&mut h, "lane-plan-todo-r1=To do 5"));
+    assert_eq!(next_up(&mut h), [1, 2, 3]);
+    assert!(drawn(&mut h, "lane-plan-more-r1=+2 more"));
+    assert!(drawn(&mut h, "lane-open-plan-r1"));
+    let (frame, strip) = (h.bounds("dashboard-lane=repo:r1"), h.bounds("lane-plan-r1"));
+    let (head, row) = (
+        h.bounds("dashboard-lane-head=repo:r1"),
+        h.bounds("dashboard-lane-row-w1"),
+    );
+    assert!(strip.size.width >= frame.size.width - px(2.0), "full width");
+    assert!(
+        head.bottom() <= strip.top() && strip.bottom() <= row.top(),
+        "between the head and the rows"
+    );
+    assert!(row.bottom() <= frame.bottom(), "the lane holds the strip");
+
+    send_plan(&mut h, 3, true);
+    assert_eq!(next_up(&mut h), [1, 2, 3]);
+    assert!(drawn(&mut h, "lane-plan-todo-r1=To do 3"));
+    assert!(!drawn(&mut h, "lane-plan-more-r1=+2 more"), "none left out");
+}
+
+#[gpui::test]
+fn a_lane_with_nothing_to_do_keeps_its_count_and_open_plan(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = planned_lanes(cx, &dir, &on_lanes(vec![working("w1")]));
+    send_plan(&mut h, 0, true);
+    assert!(drawn(&mut h, "lane-plan-todo-r1=To do 0"));
+    assert!(drawn(&mut h, "lane-open-plan-r1"));
+    assert_eq!(next_up(&mut h), Vec::<usize>::new());
+
+    assert!(!drawn(&mut h, "lane-plan-r2"), "r2 has no lane yet");
+    h.click_on("dashboard-lanes-show-all");
+    assert!(
+        drawn(&mut h, "lane-plan-todo-r2=To do 0"),
+        "a faded lane too"
+    );
+}
+
+#[gpui::test]
+fn a_workspace_lane_and_a_repo_with_no_team_draw_no_strip(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = on_lanes(vec![working("w1"), session("i2").in_repo("r2").build()]);
+    fixture.repos.push(repo("r3", "D:/src/r3"));
+    fixture.workspaces = vec![workspace("deck", &["r3"])];
+    let mut h = planned_lanes(cx, &dir, &fixture);
+    h.click_on("dashboard-lanes-show-all");
+    send_plan(&mut h, 2, false);
+    assert!(drawn(&mut h, "lane-plan-r1"));
+    assert!(drawn(&mut h, "dashboard-lane=repo:r2"));
+    assert!(!drawn(&mut h, "lane-plan-r2"), "no team");
+    assert!(drawn(&mut h, "dashboard-lane=ws:deck"));
+    assert!(!drawn(&mut h, "lane-plan-deck"), "a workspace");
+}
+
+#[gpui::test]
+fn a_daemon_without_the_plan_feature_draws_no_strip(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &on_lanes(vec![working("w1")]));
+    open_lanes(&mut h);
+    send_plan(&mut h, 5, true);
+    assert!(drawn(&mut h, "dashboard-lane=repo:r1"));
+    assert!(!drawn(&mut h, "lane-plan-r1"));
+}
+
+#[gpui::test]
+fn open_plan_and_an_issue_click_show_the_plan_tab_on_that_repo(cx: &mut TestAppContext) {
+    for target in ["lane-open-plan-r1", "lane-next-r1-RT-2"] {
+        let dir = TestDir::new();
+        seed_ui(
+            &dir,
+            &json!({ "plan": { "repo": "r2", "active_only": true } }),
+        );
+        let mut fixture = on_lanes(vec![working("w1")]);
+        fixture.tabs.push(plan_tab());
+        let mut h = planned_lanes(cx, &dir, &fixture);
+        send_plan(&mut h, 5, true);
+        h.click_on(target);
+        assert!(h.root(|root, _| root.plan_active()), "{target}");
+        assert!(drawn(&mut h, "plan-card-RT-1"), "{target}: r1's cards");
+        let saved = saved_ui(&dir);
+        assert_eq!(saved["plan"]["repo"], "r1", "{target}");
+        assert_eq!(saved["plan"]["active_only"], false, "{target}");
+    }
+}
+
+#[gpui::test]
+fn open_plan_asks_for_the_tab_when_none_is_listed(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = planned_lanes(cx, &dir, &on_lanes(vec![working("w1")]));
+    send_plan(&mut h, 1, true);
+    h.click_on("lane-open-plan-r1");
+    let opens = h
+        .sent()
+        .into_iter()
+        .filter(|msg| matches!(msg, ClientMessage::OpenPlanTab { .. }))
+        .count();
+    assert_eq!(opens, 1);
+    assert_eq!(saved_ui(&dir)["plan"]["repo"], "r1");
+}
+
+#[gpui::test]
+fn a_narrow_lane_hides_the_issues_but_never_open_plan(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = planned_lanes(cx, &dir, &on_lanes(vec![working("w1")]));
+    send_plan(&mut h, 5, true);
+    let beside = px(1920.0) - h.bounds("dashboard-lanes").size.width;
+    let cases: [(f32, &[usize], Option<&str>); 4] = [
+        (850.0, &[1, 2, 3], Some("+2 more")),
+        (849.0, &[1], Some("+4 more")),
+        (760.0, &[1], Some("+4 more")),
+        (759.0, &[], None),
+    ];
+    for (width, issues, more) in cases {
+        h.cx.simulate_resize(size(beside + px(width), px(1200.0)));
+        assert_eq!(h.bounds("dashboard-lanes").size.width, px(width));
+        assert_eq!(next_up(&mut h), issues, "{width}");
+        for words in ["+2 more", "+4 more", "+5 more"] {
+            assert_eq!(
+                drawn(&mut h, &format!("lane-plan-more-r1={words}")),
+                more == Some(words),
+                "{width}: {words}"
+            );
+        }
+        assert!(drawn(&mut h, "lane-plan-todo-r1=To do 5"), "{width}");
+        let (strip, button) = (h.bounds("lane-plan-r1"), h.bounds("lane-open-plan-r1"));
+        assert!(
+            button.left() > strip.left() && button.right() <= strip.right(),
+            "{width}: {button:?} in {strip:?}"
+        );
+        assert!(button.size.width >= px(50.0), "{width}: {button:?}");
+    }
 }

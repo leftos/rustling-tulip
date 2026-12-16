@@ -2,14 +2,16 @@
 //! track legend and `Show all lanes`, then a lane per repo or workspace from
 //! `dashboard_lanes` (its head with the swatch, name and counts beside the
 //! chart of one bar per session and dispatch run over the last two hours and
-//! its caption, then its session rows, each Working row's agent tree nested
-//! under it), and last the No live agent table. A lane row click opens By
+//! its caption, then a repo's plan strip, then its session rows, each Working
+//! row's agent tree nested under it), and last the No live agent table. A lane row click opens By
 //! status with the drawer under that session's row.
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px,
+};
 use protocol::AgentNode;
 
 use crate::RootView;
@@ -17,8 +19,8 @@ use crate::activity_track::{BarRun, HoldTick, LegendEntry, LegendMark, TrackWind
 use crate::buttons::{ButtonSize, Layer, outlined_button};
 use crate::dashboard::{self, DashboardRow, GroupKind};
 use crate::dashboard_lanes::{
-    ANSWER_IN_NEED_YOU, LANE_HOURS, Lane, LaneBar, LaneSession, LaneSource, Lanes, NO_LIVE_HEADING,
-    NoLiveRow, SHOW_ALL_LANES, lanes,
+    ANSWER_IN_NEED_YOU, LANE_HOURS, Lane, LaneBar, LanePlan, LaneSession, LaneSource, Lanes,
+    NO_LIVE_HEADING, NextIssue, NoLiveRow, OPEN_PLAN, SHOW_ALL_LANES, lanes,
 };
 use crate::dashboard_rows::{Columns, DASH, RowCells, row_cells};
 use crate::dashboard_view::{
@@ -28,8 +30,9 @@ use crate::dashboard_view::{
 };
 use crate::driver_id::DriverId as _;
 use crate::fonts::DEFAULT_FAMILY;
-use crate::sidebar::sort_containers;
+use crate::sidebar::{Container, ContainerKind, sort_containers};
 use crate::status_glyph::{GlyphSize, glyph_view};
+use crate::target::HostKey;
 use crate::ui_theme::{UiTheme, theme};
 
 /// A chart bar's label column.
@@ -42,6 +45,12 @@ const LANE_BAR_H: f32 = 8.0;
 const SWATCH: f32 = 10.0;
 /// The lanes' margin from the view's sides.
 const LANE_MARGIN: f32 = 14.0;
+/// The gap between two parts of a lane's plan strip.
+const STRIP_GAP: f32 = 12.0;
+/// A priority bar's width, the first one's height and each next one's rise.
+const PRIORITY_BAR_W: f32 = 3.0;
+const PRIORITY_BAR_H: f32 = 4.0;
+const PRIORITY_BAR_RISE: f32 = 2.5;
 
 impl RootView {
     /// A lane row's click: By status, saved like a toggle press, with the
@@ -84,11 +93,13 @@ impl RootView {
                     .filter_map(|leaf| listed.get(leaf.id.as_str()))
                     .filter_map(|&(kind, row)| self.lane_session(row, kind, now))
                     .collect();
+                let plan = self.lane_plan(&container);
                 LaneSource {
                     key: container.key,
                     name: container.name,
                     kind: container.kind,
                     swatch,
+                    plan,
                     sessions,
                 }
             })
@@ -98,6 +109,18 @@ impl RootView {
             self.dashboard_lanes_all,
             TrackWindow::new(now, LANE_HOURS),
         )
+    }
+
+    /// What `container`'s lane says of its plan: a git repo of This PC's,
+    /// while its daemon serves the board.
+    fn lane_plan(&self, container: &Container) -> Option<LanePlan> {
+        let planned = container.kind == ContainerKind::Repo
+            && !container.plain
+            && container.host == HostKey::Local
+            && self.plan_supported();
+        planned
+            .then(|| LanePlan::of(&self.plan_ui.store, &container.id))
+            .flatten()
     }
 
     /// One listed session's lane row and bars: its own bar, then one per
@@ -200,14 +223,18 @@ impl RootView {
             .into_any_element()
     }
 
-    /// One lane, tagged `dashboard-lane=<key>`: its head, then each session's
-    /// row and the rows its agent tree nests under it; faded for a container
+    /// One lane, tagged `dashboard-lane=<key>`: its head, its plan strip, then
+    /// each session's row and the rows its agent tree nests under it; faded for a container
     /// with no listed session.
     fn lane_element(&self, lane: &Lane, columns: Columns, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let accents = self.sidebar.session_accents();
         let title_chips = self.title_chips();
         let mut body: Vec<AnyElement> = vec![lane_head(lane, cx)];
+        if let Some(plan) = &lane.plan {
+            let width = self.dashboard_width.unwrap_or_default();
+            body.push(plan_strip(plan, width, cx).into_any_element());
+        }
         for cells in &lane.rows {
             let accent = accents
                 .get(cells.session_id.as_str())
@@ -468,6 +495,127 @@ fn lane_head(lane: &Lane, cx: &mut Context<RootView>) -> AnyElement {
         .child(info)
         .child(lane_chart(lane, offset, &t))
         .into_any_element()
+}
+
+/// A repo lane's plan strip, tagged `lane-plan-<repo>`, in a view `width` px
+/// wide: the To do count, the issues next up, how many more there are and
+/// Open plan (`lane-open-plan-<repo>`). Only the issues' titles give way.
+fn plan_strip(plan: &LanePlan, width: f32, cx: &mut Context<RootView>) -> Div {
+    let t = theme(cx);
+    let offset = crate::fonts::ui_text_size(cx);
+    let shift = crate::fonts::ui_weight_shift(cx);
+    let repo = &plan.repo_id;
+    let selector = format!("lane-plan-{repo}");
+    let shown = plan.shown(width);
+    let issues: Vec<Stateful<Div>> = shown
+        .iter()
+        .map(|issue| next_issue(repo, issue, cx))
+        .collect();
+    let more = plan
+        .more_text(shown.len())
+        .map(|words| strip_words(&format!("lane-plan-more-{repo}"), words));
+    let target = repo.clone();
+    let button = outlined_button(
+        offset,
+        shift,
+        &format!("lane-open-plan-{repo}"),
+        ButtonSize::Compact,
+        true,
+        Layer::Base,
+        &t,
+    )
+    .flex_none()
+    .child(OPEN_PLAN)
+    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.open_plan_on_repo(&target, window, cx);
+    }));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(STRIP_GAP))
+        .px(px(LANE_MARGIN))
+        .py(px(6.0))
+        .border_t_1()
+        .border_color(gpui::rgb(t.line))
+        .text_size(crate::fonts::ui_px_at(offset, SMALL_TEXT))
+        .text_color(gpui::rgb(t.text_2))
+        .driver_id(move || selector)
+        .child(
+            strip_words(&format!("lane-plan-todo-{repo}"), plan.todo_text())
+                .font_weight(crate::fonts::ui_weight_at(shift, FontWeight::SEMIBOLD)),
+        )
+        .child(flexible().flex().gap(px(STRIP_GAP)).children(issues))
+        .children(more)
+        .child(button)
+}
+
+/// Words of a plan strip that never shrink, tagged `<name>=<words>`.
+fn strip_words(name: &str, words: String) -> Div {
+    let tag = format!("{name}={words}");
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .driver_id(move || tag)
+        .child(words)
+}
+
+/// One issue of `repo`'s plan strip, tagged `lane-next-<repo>-<identifier>`:
+/// its priority mark, identifier and title, an equal share of the strip. A
+/// click opens the Plan tab on the repo, as Open plan does.
+fn next_issue(repo: &str, issue: &NextIssue, cx: &mut Context<RootView>) -> Stateful<Div> {
+    let t = theme(cx);
+    let shift = crate::fonts::ui_weight_shift(cx);
+    let name = format!("lane-next-{repo}-{}", issue.identifier);
+    let title_id = format!("{name}-title");
+    let selector = name.clone();
+    let repo = repo.to_owned();
+    flexible()
+        .id(SharedString::from(name))
+        .driver_id(move || selector)
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .hover(move |style| style.text_color(gpui::rgb(t.text)))
+        .children(priority_mark(issue.priority, shift, &t))
+        .child(
+            div()
+                .flex_none()
+                .font_family(DEFAULT_FAMILY)
+                .text_color(gpui::rgb(t.subtle))
+                .child(issue.identifier.clone()),
+        )
+        .child(line_text(&title_id, &issue.title).flex_1())
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.open_plan_on_repo(&repo, window, cx);
+        }))
+}
+
+/// The mark of Linear's `priority`, as a Plan card draws it: `!` for Urgent,
+/// one to three lit bars for Low to High, none without a priority.
+fn priority_mark(priority: u8, shift: i8, t: &UiTheme) -> Option<Div> {
+    let frame = div().flex().flex_none();
+    match priority {
+        1 => Some(
+            frame
+                .font_weight(crate::fonts::ui_weight_at(shift, FontWeight::BOLD))
+                .text_color(gpui::rgb(t.danger))
+                .child("!"),
+        ),
+        2..=4 => {
+            let lit = 5 - priority;
+            let bars = [0_u8, 1, 2].map(|at| {
+                div()
+                    .w(px(PRIORITY_BAR_W))
+                    .h(px(PRIORITY_BAR_H + PRIORITY_BAR_RISE * f32::from(at)))
+                    .rounded(px(1.0))
+                    .bg(gpui::rgb(if at < lit { t.text_2 } else { t.line_strong }))
+            });
+            Some(frame.items_end().gap(px(1.5)).children(bars))
+        }
+        _ => None,
+    }
 }
 
 /// The lane's chart: a labelled bar per session and dispatch run over the

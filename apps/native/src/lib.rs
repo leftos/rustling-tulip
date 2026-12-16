@@ -4996,7 +4996,7 @@ impl RootView {
     /// terminal tab focused is remembered before a diff tab takes over. A
     /// diff, viewer, follow or Dashboard tab an open waited for is activated, a diff
     /// or viewer tab that becomes active takes the keyboard, and the
-    /// Dashboard and the Plan board are watched while theirs is the active tab.
+    /// Dashboard and the Plan board are watched while a tab that draws them is active.
     fn after_tabs_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_focused_session();
         self.record_active_focus();

@@ -403,7 +403,7 @@
       "paths": [
         "apps/native/src/dashboard_view.rs"
       ],
-      "filter": "binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard|ui_dashboard_lanes)::/)"
+      "filter": "binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard|ui_dashboard_lanes|ui_plan)::/)"
     },
     {
       "paths": [
@@ -681,7 +681,7 @@
         "apps/native/assets/icons/plan.svg",
         "apps/native/tests/ui/ui_plan.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^(plan|plan_view)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_plan::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^(dashboard_lanes|plan|plan_view)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_dashboard_lanes|ui_plan)::/))"
     },
     {
       "paths": [

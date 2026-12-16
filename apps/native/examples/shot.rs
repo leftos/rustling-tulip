@@ -16,7 +16,8 @@
 //! over a small Rust file, scrolled to a line) and `viewer-md` (a viewer tab
 //! over a Markdown file, rendered), `dashboard`, `dashboard-repo` (the
 //! Dashboard's By repo lanes over the same sessions, a dispatch run's bar in
-//! its chart), `dashboard-repo-narrow` (the same lanes in the `main` view's
+//! its chart, and the plan strips of a repo with five To do issues and of one
+//! with none), `dashboard-repo-narrow` (the same lanes in the `main` view's
 //! window), `connections` (the host
 //! picker with a saved tailnet host and a saved SSH host),
 //! `connections-ssh` (its add form switched to SSH, filled in, after a
@@ -1060,7 +1061,9 @@ impl View {
             | Self::DashboardCompact
             | Self::DashboardRepo
             | Self::DashboardRepoNarrow => {
+                let lanes = matches!(self, Self::DashboardRepo | Self::DashboardRepoNarrow);
                 root.active_tab_id() == Some(DASHBOARD_TAB)
+                    && (!lanes || root.plan_board_known())
                     && root
                         .dashboard_view_rows()
                         .iter()
@@ -3054,9 +3057,9 @@ fn local_features(view: View) -> Vec<String> {
     if view == View::Costs {
         features.push(protocol::FEATURE_COSTS.to_owned());
     }
-    // Only the Plan shots list the board, so the other views' rail keeps no
-    // Plan button.
-    if view.shows_plan() {
+    // Only the Plan and the By repo shots list the board, so the other
+    // views' rail keeps no Plan button.
+    if view.shows_plan() || matches!(view, View::DashboardRepo | View::DashboardRepoNarrow) {
         features.push(protocol::FEATURE_PLAN_BOARD.to_owned());
     }
     // Only the dispatch and subagents shots list runs, so the other views
@@ -5858,6 +5861,8 @@ fn plan_opened(id: &str) -> Result<Vec<DaemonMessage>> {
 fn shot_plan(view: View, now: DateTime<Utc>) -> Result<DaemonMessage> {
     let mut board = if view == View::PlanEmpty {
         json!({ "problem": "no_key" })
+    } else if matches!(view, View::DashboardRepo | View::DashboardRepoNarrow) {
+        shot_lanes_board(now)
     } else {
         json!({
             "fetched_at": now - chrono::Duration::seconds(70),
@@ -5883,6 +5888,22 @@ fn shot_plan(view: View, now: DateTime<Utc>) -> Result<DaemonMessage> {
         );
     }
     parse_message(json!({ "type": "plan_board", "board": board })).context("the Plan board")
+}
+
+/// The By repo shots' board: five To do issues for `tulip`, none for `yaat`
+/// and no team for the deck server.
+fn shot_lanes_board(now: DateTime<Utc>) -> Value {
+    let mut issues = shot_plan_todo();
+    issues.truncate(5);
+    json!({
+        "fetched_at": now - chrono::Duration::seconds(70),
+        "repos": [
+            { "repo_id": TULIP, "team_key": "RT", "source": "saved" },
+            { "repo_id": YAAT, "team_key": "YA", "source": "inferred" },
+            { "repo_id": DECK_SERVER, "source": "none" },
+        ],
+        "issues": issues,
+    })
 }
 
 /// One issue of the Plan shots: `id` in `column`, its team the identifier's,

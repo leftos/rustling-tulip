@@ -17,6 +17,7 @@ use crate::plan::{BacklogAnswer, GroupKey, PlanFilter, PlanStatus, PlanStore};
 use crate::plan_view::backlog::BacklogUi;
 use crate::plan_view::teams::TeamsUi;
 use crate::repo_remove::is_live;
+use crate::sidebar::DashboardView;
 use crate::target::HostKey;
 
 /// The toast an `OpenPlanTab` the daemon refused raises.
@@ -91,6 +92,22 @@ impl RootView {
         let id = self.plan_opens.open_id();
         self.send_to(&HostKey::Local, ClientMessage::OpenPlanTab { id });
         cx.notify();
+    }
+
+    /// Opens or focuses the Plan tab on `repo_id` with Active only off, saving
+    /// that filter.
+    pub(crate) fn open_plan_on_repo(
+        &mut self,
+        repo_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let filter = PlanFilter {
+            repo: Some(repo_id.to_owned()),
+            active_only: false,
+        };
+        self.set_plan_filter(filter, cx);
+        self.open_or_focus_plan(window, cx);
     }
 
     /// Folds a Plan tab open's answer in, and the refusal of a backlog
@@ -190,16 +207,24 @@ impl RootView {
         !open || self.plan_supported()
     }
 
-    /// Sends `WatchPlan` when whether the board is wanted (the Plan tab is
-    /// active and This PC serves it) differs from the last one sent, and
-    /// keeps the tab's ages repainting while it is active. A daemon that does
-    /// not serve the board leaves nothing of an earlier one behind.
+    /// Whether something on screen draws the board: the Plan tab, or the
+    /// Dashboard's By repo lanes.
+    fn plan_board_shown(&self) -> bool {
+        self.plan_active()
+            || (self.dashboard_active() && self.sidebar.dashboard_view() == DashboardView::ByRepo)
+    }
+
+    /// Sends `WatchPlan` when whether the board is wanted (the Plan tab or
+    /// the Dashboard's By repo view is active and This PC serves it) differs
+    /// from the last one sent, and keeps the Plan tab's ages repainting while
+    /// that tab is active. A daemon that does not serve the board leaves
+    /// nothing of an earlier one behind.
     pub(crate) fn sync_plan_watch(&mut self, cx: &mut Context<Self>) {
         let supported = self.plan_supported();
         if !supported {
             self.plan_ui.forget_daemon();
         }
-        let on = self.plan_active() && supported;
+        let on = self.plan_board_shown() && supported;
         if on != self.plan_ui.watching {
             self.plan_ui.watching = on;
             self.send_to(&HostKey::Local, ClientMessage::WatchPlan { on });

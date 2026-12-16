@@ -1,7 +1,7 @@
 //! The Dashboard's By repo lanes, as plain data: one lane per repo or
 //! workspace with a listed session, in the sidebar's order, with its live and
 //! total counts, the two-hour bars of its sessions and dispatch runs, and its
-//! caption; then the No live agent table of the containers with none, and,
+//! caption, and a repo lane's plan strip; then the No live agent table of the containers with none, and,
 //! while `Show all lanes` is on, a faded lane for each of those too.
 
 use protocol::ActivitySegment;
@@ -9,6 +9,7 @@ use protocol::ActivitySegment;
 use crate::activity_track::{Track, TrackWindow, lane_caption};
 use crate::dashboard::GroupKind;
 use crate::dashboard_rows::RowCells;
+use crate::plan::{PlanStatus, PlanStore};
 use crate::sidebar::ContainerKind;
 
 /// The `Show all lanes` button's label.
@@ -17,8 +18,84 @@ pub const SHOW_ALL_LANES: &str = "Show all lanes";
 pub const NO_LIVE_HEADING: &str = "No live agent";
 /// A waiting lane row's now line: the Need you column above answers it.
 pub const ANSWER_IN_NEED_YOU: &str = "Answer in Need you above";
+/// The plan strip's button.
+pub(crate) const OPEN_PLAN: &str = "Open plan";
 /// The hours a lane's chart covers, up to now.
 pub(crate) const LANE_HOURS: u32 = 2;
+
+/// Below this view width, in px, a lane's plan strip shows one issue.
+const ALL_NEXT_UP_FROM: f32 = 850.0;
+/// Below this view width, in px, it shows none.
+const ONE_NEXT_UP_FROM: f32 = 760.0;
+
+/// A To do issue a lane's plan strip names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextIssue {
+    pub identifier: String,
+    pub title: String,
+    /// Linear's number: 1 is Urgent, 2 to 4 High to Low, 0 none.
+    pub priority: u8,
+}
+
+/// What a repo lane says of the repo's plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanePlan {
+    pub repo_id: String,
+    /// The repo's To do issues, the named ones included.
+    pub todo: usize,
+    /// The first few of them, in board order.
+    pub next_up: Vec<NextIssue>,
+    /// How many there are past `next_up`.
+    pub more: usize,
+}
+
+impl LanePlan {
+    /// `repo_id`'s plan on `store`'s board; `None` for a repo with no team
+    /// and while the store has no good board.
+    pub(crate) fn of(store: &PlanStore, repo_id: &str) -> Option<Self> {
+        if matches!(store.status(), PlanStatus::Loading | PlanStatus::Problem(_)) {
+            return None;
+        }
+        let summary = store.repo_summary(repo_id)?;
+        Some(Self {
+            repo_id: repo_id.to_owned(),
+            todo: summary.todo,
+            next_up: summary
+                .next_up
+                .into_iter()
+                .map(|issue| NextIssue {
+                    identifier: issue.identifier.clone(),
+                    title: issue.title.clone(),
+                    priority: issue.priority,
+                })
+                .collect(),
+            more: summary.more,
+        })
+    }
+
+    /// The strip's count: `To do 5`.
+    #[must_use]
+    pub fn todo_text(&self) -> String {
+        format!("To do {}", self.todo)
+    }
+
+    /// The issues a view `width` px wide has room to name.
+    pub(crate) fn shown(&self, width: f32) -> &[NextIssue] {
+        let room = if width >= ALL_NEXT_UP_FROM {
+            self.next_up.len()
+        } else {
+            usize::from(width >= ONE_NEXT_UP_FROM)
+        };
+        &self.next_up[..room.min(self.next_up.len())]
+    }
+
+    /// What follows `shown` named issues: `+2 more`, counting every To do
+    /// issue left out; `None` when none is named or none is left out.
+    pub(crate) fn more_text(&self, shown: usize) -> Option<String> {
+        let left_out = self.more + self.next_up.len().saturating_sub(shown);
+        (shown > 0 && left_out > 0).then(|| format!("+{left_out} more"))
+    }
+}
 
 /// One bar of a lane's chart: a session's or a dispatch run's two hours.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +129,9 @@ pub struct Lane<R = RowCells> {
     /// `None` while no bar of the lane has a record, as a row's Last 2 h
     /// cell stays empty then.
     pub caption: Option<String>,
+    /// `None` for anything but a repo of This PC with a Linear team, and
+    /// while there is no good board.
+    pub plan: Option<LanePlan>,
     /// Its sessions' rows, in the sidebar's order.
     pub rows: Vec<R>,
 }
@@ -104,6 +184,7 @@ pub(crate) struct LaneSource<R> {
     pub(crate) name: String,
     pub(crate) kind: ContainerKind,
     pub(crate) swatch: Option<u32>,
+    pub(crate) plan: Option<LanePlan>,
     pub(crate) sessions: Vec<LaneSession<R>>,
 }
 
@@ -191,6 +272,7 @@ fn lane<R>(source: LaneSource<R>) -> Lane<R> {
         faded: false,
         bars,
         caption,
+        plan: source.plan,
         rows,
     }
 }
@@ -207,6 +289,7 @@ fn faded_lane<R>(source: &LaneSource<R>, window: TrackWindow) -> Lane<R> {
         faded: true,
         bars: Vec::new(),
         caption: Some(lane_caption(&[], window)),
+        plan: source.plan.clone(),
         rows: Vec::new(),
     }
 }
@@ -235,6 +318,7 @@ mod tests {
             name: format!("{key} name"),
             kind: ContainerKind::Repo,
             swatch: (!sessions.is_empty()).then_some(0x00ab_cdef),
+            plan: None,
             sessions: sessions
                 .iter()
                 .map(|&(row, kind)| LaneSession {
@@ -486,5 +570,128 @@ mod tests {
             ]
         );
         assert_eq!(drawn.heading(), "Lanes · 2 with a live agent");
+    }
+
+    /// A store whose board, with `fields` over it, holds `todo` To do issues
+    /// of `r1`'s team and lists `r2` with no team.
+    fn store(todo: usize, fields: &serde_json::Value) -> PlanStore {
+        let issues: Vec<serde_json::Value> = (1..=todo)
+            .map(|n| {
+                serde_json::json!({
+                    "identifier": format!("RT-{n}"), "title": format!("title {n}"), "url": "",
+                    "team_key": "RT", "column": "todo", "priority": n % 5,
+                })
+            })
+            .collect();
+        let mut board = serde_json::json!({
+            "fetched_at": now(),
+            "repos": [
+                { "repo_id": "r1", "team_key": "RT", "source": "saved" },
+                { "repo_id": "r2", "source": "none" },
+            ],
+            "issues": issues,
+        });
+        if let (Some(board), Some(fields)) = (board.as_object_mut(), fields.as_object()) {
+            board.extend(fields.clone());
+        }
+        let mut store = PlanStore::default();
+        store.set_board(serde_json::from_value(board).unwrap_or_default());
+        store
+    }
+
+    fn plan_of(todo: usize) -> Option<LanePlan> {
+        LanePlan::of(&store(todo, &serde_json::json!({})), "r1")
+    }
+
+    #[test]
+    fn a_lane_plan_names_three_issues_and_counts_the_rest() {
+        let named = |n: u8| NextIssue {
+            identifier: format!("RT-{n}"),
+            title: format!("title {n}"),
+            priority: n,
+        };
+        let plan = plan_of(5);
+        assert_eq!(
+            plan,
+            Some(LanePlan {
+                repo_id: "r1".to_owned(),
+                todo: 5,
+                next_up: vec![named(1), named(2), named(3)],
+                more: 2,
+            })
+        );
+        assert_eq!(
+            plan.map(|plan| plan.todo_text()),
+            Some("To do 5".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_repo_with_nothing_to_do_still_has_a_plan() {
+        let plan = plan_of(0);
+        assert_eq!(
+            plan,
+            Some(LanePlan {
+                repo_id: "r1".to_owned(),
+                todo: 0,
+                next_up: Vec::new(),
+                more: 0,
+            })
+        );
+        assert_eq!(plan.and_then(|plan| plan.more_text(0)), None);
+    }
+
+    #[test]
+    fn no_plan_without_a_team_or_a_good_board() {
+        let good = store(2, &serde_json::json!({}));
+        assert_eq!(LanePlan::of(&good, "r2"), None, "no team");
+        assert_eq!(LanePlan::of(&good, "r3"), None, "not on the board");
+        assert_eq!(LanePlan::of(&PlanStore::default(), "r1"), None, "no board");
+        let problem = store(2, &serde_json::json!({ "problem": "no_key" }));
+        assert_eq!(LanePlan::of(&problem, "r1"), None, "a problem");
+        let failed = serde_json::json!({ "fetched_at": null, "stale": true });
+        assert_eq!(LanePlan::of(&store(2, &failed), "r1"), None, "never read");
+        let stale = store(2, &serde_json::json!({ "stale": true }));
+        assert!(LanePlan::of(&stale, "r1").is_some(), "a kept copy shows");
+    }
+
+    #[test]
+    fn a_narrow_view_names_fewer_issues_and_counts_them_as_more() {
+        let at = |todo: usize, width: f32| {
+            plan_of(todo).map(|plan| {
+                let shown = plan.shown(width).len();
+                (shown, plan.more_text(shown))
+            })
+        };
+        let more = |words: &str| Some(words.to_owned());
+        assert_eq!(at(5, 850.0), Some((3, more("+2 more"))));
+        assert_eq!(at(5, 849.0), Some((1, more("+4 more"))));
+        assert_eq!(at(5, 760.0), Some((1, more("+4 more"))));
+        assert_eq!(at(5, 759.0), Some((0, None)));
+        assert_eq!(at(3, 850.0), Some((3, None)));
+        assert_eq!(at(1, 800.0), Some((1, None)));
+        assert_eq!(at(0, 800.0), Some((0, None)));
+    }
+
+    #[test]
+    fn a_live_and_a_faded_lane_keep_their_containers_plan() {
+        let planned = |key: &str, sessions: &[(&'static str, GroupKind)]| LaneSource {
+            plan: plan_of(1),
+            ..source(key, sessions)
+        };
+        let drawn = lanes(
+            vec![
+                planned("repo:r1", &[("s1", GroupKind::Working)]),
+                planned("repo:r2", &[]),
+            ],
+            true,
+            window(),
+        );
+        let plans: Vec<(bool, usize)> = drawn
+            .lanes
+            .iter()
+            .filter_map(|lane| Some((lane.faded, lane.plan.as_ref()?.todo)))
+            .collect();
+        assert_eq!(plans, [(false, 1), (true, 1)]);
     }
 }
