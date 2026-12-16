@@ -27,7 +27,7 @@ linear: rustling-tulip
 - Pre-loop hooks: none.
 - Tracker: **triage** as plan-operations says (GitHub issues reach team RT through Linear's sync; an untriaged one is top-level with no project), each placed in the project that shares its files, else in `Backlog`.
 - Pull requests: `gh pr list --repo leftos/rustling-tulip --state open --json number,title,baseRefName`. An unplanned PR gets an **add**, "Review and land PR #N", naming its base branch, its files, whether the checks pass and whether it merges cleanly; a bot's dependency bump goes to `Backlog`.
-- Hotspots (two items touching one wait on each other): `crates/protocol/src/lib.rs`, `crates/daemon/src/server.rs` (`dispatch`; a change confined to one `server/<domain>.rs` module conflicts only with items touching that module), and in the native client `apps/native/src/lib.rs` (`RootView`), which every native item mounts into.
+- Hotspots (two items touching one wait on each other): `crates/protocol/src/{client_message,daemon_message}.rs`, `crates/daemon/src/server.rs` (`dispatch`; a change confined to one `server/<domain>.rs` module conflicts only with items touching that module), and in the native client `apps/native/src/lib.rs` (`RootView`), which every native item mounts into.
 
 ## Working mode: ship fast (owner ruling, through Release 2)
 
@@ -109,7 +109,7 @@ The goal is each release as soon as possible, through Release 2; this overrides 
 | A `rustling-tulipd` subcommand, or how a client starts or retires a daemon | `docs/daemon-cli.md` |
 | Session status, recovery, the chat mirror, tracers or the git watcher | `docs/session-runtime.md` |
 | How tests run, or which tests a change reaches | `rt.ps1` (`Invoke-Test`), `tools/test-map.json`, `.config/nextest.toml`, `.pre-commit-config.yaml`, this profile's gates; `docs/testing.md`; `docs/architecture.md` Task index |
-| Wire protocol | `crates/protocol/src/lib.rs` doc comments, `docs/wire-protocol.md` when a rule changes |
+| Wire protocol | `crates/protocol/src/` doc comments, `docs/wire-protocol.md` when a rule changes |
 | Tracer ABI | `docs/tracer-abi.md` |
 | A term used in a project-specific sense (a new plan word, a phase name) | `docs/README.md` Glossary |
 | A subplan finished | durable decisions promoted into `docs/` (and the feature summary in `docs/architecture.md` "What it does"), then the design file deleted |

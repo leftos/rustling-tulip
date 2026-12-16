@@ -92,7 +92,7 @@ Orca's agents board (`docs/site/content/docs/model/agents-sessions.mdx` in `gith
 
 NY.1 to NY.3 need neither Wave 2 nor Wave 9 and land now, ahead of Wave 2, as the reduced view (Q1); NY.4 needs HS.2; NY.5 needs SA.1 (and shows Answer rows only once SA.6 fills summaries).
 
-- [x] **NY.1 `status_since` on the snapshot.** `crates/protocol/src/lib.rs`: the field. `crates/daemon/src/session.rs`: stamp in `update_from` when `status` differs from before the closure, and at record creation; audit the direct `rec.status =` writes outside `update_from` (`rg -n "\.status = " crates/daemon/src`) and route any that bypass it.
+- [x] **NY.1 `status_since` on the snapshot.** `crates/protocol/src/session.rs`: the field. `crates/daemon/src/session.rs`: stamp in `update_from` when `status` differs from before the closure, and at record creation; audit the direct `rec.status =` writes outside `update_from` (`rg -n "\.status = " crates/daemon/src`) and route any that bypass it.
 
   Proof: a protocol round-trip test with and without the field; a daemon unit test that a status change stamps a new time, a same-status update keeps the old one, and a new record has one. Gates: `-p protocol -p daemon`.
 - [x] **NY.2 The list model.** New `apps/native/src/needs_you.rs` (plain Rust, no GPUI): `NeedsYouRow { session_id, container_name, accent, label, reason: Reason, since, detail: String }`, `enum Reason { Asking, Answer, Ended }`, `fn rows(model: &SidebarModel) -> Vec<NeedsYouRow>` built from `containers()` (sidebar order, display labels, the attention flag) and the snapshots; the membership table, the order, the degraded line-2 text, and `fn waited(now, since) -> String`.

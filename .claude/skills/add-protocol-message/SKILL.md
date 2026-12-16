@@ -34,9 +34,9 @@ When in doubt, treat it as breaking. If the user picks "bump", set `version` and
 
 Edit in this order. Do not skip the order — the Rust enum is the source of truth and downstream changes depend on the field names you chose.
 
-### 1. `crates/protocol/src/lib.rs`
+### 1. `crates/protocol/src/client_message.rs` and `daemon_message.rs`
 
-Add the variant inside `pub enum ClientMessage` and/or `pub enum DaemonMessage` (whichever matches the direction).
+Add the variant inside `pub enum ClientMessage` (`client_message.rs`) and/or `pub enum DaemonMessage` (`daemon_message.rs`), whichever matches the direction; a payload type goes in the module of its area (`session.rs`, `spawn.rs`, `tabs.rs`, `chat.rs`, and so on), re-exported by `lib.rs`, so the path stays `protocol::X`.
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]

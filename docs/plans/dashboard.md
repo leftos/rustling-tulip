@@ -183,7 +183,7 @@ Driver ids are `dashboard-drawer-{id}`, with `-summary`, `-summary-{n}`, `-promp
 
 ### Which sessions are listed
 
-**Orchestrator decision (not an owner ruling):** the Dashboard lists every session that has an agent (`SessionSnapshot.agent`, `crates/protocol/src/lib.rs:634`), headless runs included; plain shells, parked and abandoned sessions are left out. A busy-excluded session is listed but left out of the header's Working count, as the sidebar's busy counts leave it out.
+**Orchestrator decision (not an owner ruling):** the Dashboard lists every session that has an agent (`SessionSnapshot.agent`, `crates/protocol/src/session.rs`), headless runs included; plain shells, parked and abandoned sessions are left out. A busy-excluded session is listed but left out of the header's Working count, as the sidebar's busy counts leave it out.
 
 ### Placement
 
@@ -197,7 +197,7 @@ What each field needs, and whether the tree has it today (paths at `main` b4b55b
 
 | Field | Source | Today | Added by |
 |---|---|---|---|
-| Label, repo, branch | `SessionSnapshot.label` / `user_label` / `terminal_title` (`crates/protocol/src/lib.rs:587-593`, `:644`), `members[].repo_name` and `branch` (`SessionMember`, `:563-567`); the container accent from the sidebar model | have | |
+| Label, repo, branch | `SessionSnapshot.label` / `user_label` / `terminal_title` (`crates/protocol/src/session.rs`), `members[].repo_name` and `branch` (`SessionMember`); the container accent from the sidebar model | have | |
 | Glyph, state word, age | `status` (`:596`), `status_since` (`:599`), `pending_input` (`:708`), `background` (`:713`), the client's `Leaf.unseen` (`apps/native/src/sidebar.rs:196`) | have | |
 | Linear key, state, priority, title | issue detection plus the daemon's Linear client and cache, documented in [architecture.md](../architecture.md) "Linear issue links" | have: `crates/daemon/src/dashboard/linear.rs` (`session_issue`: the branch, else the first prompt filtered by the workspace's team keys) names the issue, the daemon's cache (`crates/daemon/src/linear.rs`, `crates/daemon/src/server/linear.rs`) holds its copy, and the native Linear column draws key, state and title from the client's copy | RT-133, DB.7 (RT-735) |
 | Now line, rule 1 | `pending_input`, worded by `needs_you.rs:101` | have | |
@@ -385,13 +385,13 @@ A typed DeepSeek key is stored in **Windows Credential Manager** through the sto
 
 ## Protocol
 
-`crates/protocol/src/lib.rs`. The summary types (`AlertKind`, `AlertTrigger`, `SummarySource`, `PendingAsk`, `SessionSummary`, `SessionSnapshot.summary`, `WaitingAlert`, `Attention.alert_id`, `RepoEntry.spoken_name`, `WorkspaceEntry.spoken_name`) landed with SA.1 (RT-444).
+`crates/protocol/src/{session,summary,daemon_message,workspace}.rs`. The summary types (`AlertKind`, `AlertTrigger`, `SummarySource`, `PendingAsk`, `SessionSummary`, `SessionSnapshot.summary`, `WaitingAlert`, `Attention.alert_id`, `RepoEntry.spoken_name`, `WorkspaceEntry.spoken_name`) landed with SA.1 (RT-444).
 
 The app is unreleased, so the changes below are made outright. The need-you band's accounts card adds no Dashboard message: they read what the accounts feature (RT-39) already sends every client.
 
 **Orchestrator decision (not an owner ruling):** removed (DB.1), as nothing without speech reads them: both `spoken_name` fields; `WaitingAlert`'s `prefix`, `speech`, `alert_id` and `trigger`; `Attention.alert_id`; `AlertTrigger`; `SessionSummary.pending` and `PendingAsk`, since the Dashboard reads `pending_input`, which carries the structured question.
 
-The shapes DB.2 settled where this section leaves them open (`NowLine`, `StuckReason`, `PromptChoice`, `SummaryTestResult`, `RecentWork`, the summarizer settings and key states, ten one-minute counts for `activity`) are the definitions in `crates/protocol/src/lib.rs`, recorded on RT-482. Until each handler lands, the daemon answers a new request carrying an id with `Error { message: "not supported yet" }`; `WatchDashboard` and `GetSessionDetail` have handlers (`crates/daemon/src/server/dashboard.rs`).
+The shapes DB.2 settled where this section leaves them open (`NowLine`, `StuckReason`, `PromptChoice`, `SummaryTestResult`, `RecentWork`, the summarizer settings and key states, ten one-minute counts for `activity`) are the definitions in `crates/protocol/src/{dashboard,history,summary,client_message}.rs`, recorded on RT-482. Until each handler lands, the daemon answers a new request carrying an id with `Error { message: "not supported yet" }`; `WatchDashboard` and `GetSessionDetail` have handlers (`crates/daemon/src/server/dashboard.rs`).
 
 Added and reshaped (DB.2), each new nested enum with `#[serde(other)] Unknown`:
 
@@ -461,8 +461,8 @@ Ids: **SA** for the summarizer service, **DB** for the Dashboard. Each names its
 - [x] SA.6 Summarize each finished turn into the session's summary ring. `crates/daemon/src/summarizer/turns.rs` (new: stop trigger, 60 s coalescing, ring, template fallback, `WaitingAlert`), `crates/daemon/src/session.rs` (the ring on the record, the snapshot's two lines), `crates/daemon/src/hook_status.rs` (a `Stop`'s message reaches the pipeline), `crates/daemon/src/orphan.rs` (`summary.json` restored on reattach), `crates/daemon/src/paths.rs`.
 
   Proof: a daemon test feeding fake `Stop` events against a fake provider, asserting `SessionUpdated` with the line and one `WaitingAlert`, two quick stops making one call, and the ring surviving a reattach. Waits on SA.4, SA.5.
-- [x] DB.1 Remove the speech-only wire fields. `crates/protocol/src/lib.rs` and the literal sites the compiler names (`crates/daemon/src/presets.rs`, `registry.rs`, `server/git.rs`, `env_secrets.rs`, `branch_names.rs`, `branch_fate.rs`, `server/spawn.rs`, `server/test_support.rs`, `workspace.rs`, `apps/native/src/launch_last.rs`: one-line deletions): the removals under "Protocol". Proof: the workspace builds and the protocol tests pass with the round-trip tests reshaped. Waits on nothing.
-- [x] DB.2 Add the Dashboard's wire types. `crates/protocol/src/lib.rs`, `apps/native/tests/support/mod.rs` (session setters; the facts builder comes with DB.12 or later), `crates/daemon/src/server/test_support.rs`: everything under "Added and reshaped". Proof: a round-trip test per message and type, an `Unknown` test per new nested enum, and a tab list with an unknown tab kind decoding. Waits on DB.1.
+- [x] DB.1 Remove the speech-only wire fields. `crates/protocol/src/{client_message,daemon_message,dashboard}.rs` and the literal sites the compiler names (`crates/daemon/src/presets.rs`, `registry.rs`, `server/git.rs`, `env_secrets.rs`, `branch_names.rs`, `branch_fate.rs`, `server/spawn.rs`, `server/test_support.rs`, `workspace.rs`, `apps/native/src/launch_last.rs`: one-line deletions): the removals under "Protocol". Proof: the workspace builds and the protocol tests pass with the round-trip tests reshaped. Waits on nothing.
+- [x] DB.2 Add the Dashboard's wire types. `crates/protocol/src/{dashboard,client_message,daemon_message}.rs`, `apps/native/tests/support/mod.rs` (session setters; the facts builder comes with DB.12 or later), `crates/daemon/src/server/test_support.rs`: everything under "Added and reshaped". Proof: a round-trip test per message and type, an `Unknown` test per new nested enum, and a tab list with an unknown tab kind decoding. Waits on DB.1.
 - [x] DB.3 Read a session's transcript for the Dashboard. `crates/agents/api/src/lib.rs` (`Agent::activity_reader`), `crates/agents/api/src/activity.rs` (new: the reader's output types), `crates/agents/claude/src/activity.rs` (new: the incremental main-transcript reader), `crates/agents/claude/src/pricing.rs` (new: list prices and context windows), `crates/agents/claude/src/lib.rs`.
 
   Proof: unit tests over transcript fixtures for open calls, background tasks, usage and cost, minute counts, the failure run (a denial neither counts nor resets), the first prompt, a shrunk file read again. Waits on nothing.

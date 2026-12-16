@@ -1,0 +1,470 @@
+//! The build gate: its slots, pools, claims and queue, and the history of its runs.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// The host's gate slots as the Gates view shows them
+/// ([`crate::DaemonMessage::GateState`]): the daemon's own types, converted from
+/// the gate's dashboard state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateState {
+    /// The moment the state describes.
+    #[serde(default)]
+    pub now: Option<DateTime<Utc>>,
+    /// The machine's name.
+    #[serde(default)]
+    pub machine: String,
+    /// The machine's logical processor count.
+    #[serde(default)]
+    pub processors: u32,
+    /// The critical request: the gate holding the critical mutex, and the
+    /// critical gates waiting for it.
+    #[serde(default)]
+    pub critical: Option<GateCriticalState>,
+    /// The arrival tickets of the live gates waiting for a slot or for the
+    /// machine, oldest first.
+    #[serde(default)]
+    pub queue: Vec<GateQueueTicket>,
+    /// The heavy pool, then the light one.
+    #[serde(default)]
+    pub pools: Vec<GatePool>,
+    /// The remote pool, whose slots the gate runs on a build box; `None`
+    /// while the gate has no remote configuration and no remote claim.
+    #[serde(default)]
+    pub remote: Option<GateRemotePool>,
+    /// Each builder's own remote pool.
+    #[serde(default)]
+    pub builders: Vec<GateBuilderPool>,
+    /// The live gates running under a parent gate's slot, oldest first.
+    #[serde(default)]
+    pub covered: Vec<GateCoveredRun>,
+}
+
+/// A gate slot pool's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateSlotKind {
+    Heavy,
+    Light,
+    /// Forward-compat fallback: a kind the current build doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What holds a gate slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateSlotState {
+    /// No process has the slot's mutex open.
+    Free,
+    /// A live gate holds the slot and its claim names it.
+    Busy,
+    /// The slot's mutex is open but no live claim names its holder.
+    Held,
+    /// Forward-compat fallback: a state the current build doesn't know, or
+    /// none sent.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One local pool of gate slots.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GatePool {
+    pub kind: GateSlotKind,
+    /// The slots gates may take: the counts file's value, or `default`.
+    #[serde(default)]
+    pub count: u32,
+    /// The count the processor count gives.
+    #[serde(default)]
+    pub default: u32,
+    /// The counts file's valid value for the kind, or `None`.
+    #[serde(default)]
+    pub set: Option<u32>,
+    /// Why the gate ignores the counts file or its value for the kind.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// The slots `0..count`, plus any slot past the count that has a claim.
+    #[serde(default)]
+    pub slots: Vec<GateSlot>,
+    /// The gates waiting for a slot of the kind, listed only when no slot
+    /// within the count is free or a critical request bars the pool.
+    #[serde(default)]
+    pub waiting: Vec<GateWaiting>,
+}
+
+/// The remote pool: heavy gates the gate routes to a build box.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateRemotePool {
+    /// The slots gates may take; 0 when the remote configuration is absent
+    /// or ignored.
+    #[serde(default)]
+    pub count: u32,
+    /// Why the remote configuration was ignored, or that it is absent while
+    /// a remote claim exists.
+    #[serde(default)]
+    pub problem: Option<String>,
+    #[serde(default)]
+    pub slots: Vec<GateSlot>,
+}
+
+/// One builder's own remote pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateBuilderPool {
+    /// The pool id the pool's slot mutex names carry.
+    pub id: String,
+    /// The builder's alias; `None` for a pooled claim no builder names.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The builder's ssh destination; `None` as for `name`.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// The builder's operating system, `windows` or `macos`.
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub count: u32,
+    /// Why the gate refuses the remote configuration, or the pool id no
+    /// builder names.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// Whether a pick may send a run to the builder; `false` for one only a
+    /// pinned run reaches.
+    #[serde(default)]
+    pub routed: bool,
+    #[serde(default)]
+    pub slots: Vec<GateSlot>,
+}
+
+/// One gate slot's row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateSlot {
+    /// The slot's index in its pool.
+    pub index: u32,
+    /// The slot's mutex name.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub state: GateSlotState,
+    /// The claim of the live gate holding the slot, when it is busy.
+    #[serde(default)]
+    pub claim: Option<GateClaim>,
+    /// A claim that is not live.
+    #[serde(default)]
+    pub stale: Option<GateClaim>,
+    /// The number of processes under the holding gate, the gate excluded.
+    #[serde(default)]
+    pub processes: u32,
+    /// The last non-blank line of the holding gate's log.
+    #[serde(default)]
+    pub last_line: Option<String>,
+    /// True for a held pool slot while a gate holds or is taking the
+    /// critical mutex: the critical gate holds it.
+    #[serde(default)]
+    pub critical: bool,
+    /// For a pool's slot, true when it is past the pool's count and shown
+    /// only because it has a claim; `None` for the critical row.
+    #[serde(default)]
+    pub extra: Option<bool>,
+}
+
+/// A slot's claim, as the gate holding it wrote it. Every field is optional,
+/// since the claim is another program's file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateClaim {
+    /// The holding gate's process id.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// When the gate took the slot.
+    #[serde(default)]
+    pub started: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// The gated command.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// The gate's log file.
+    #[serde(default)]
+    pub log: Option<String>,
+    /// The gate's ceiling for the command, in seconds.
+    #[serde(default)]
+    pub timeout_seconds: Option<f64>,
+    /// `command` as the gate's journal normalizes it, the key of its
+    /// [`GateCommandSummary`] row.
+    #[serde(default)]
+    pub command_key: Option<String>,
+    /// The repo `cwd` belongs to, named as [`GateHistoryRun::repo`] names it.
+    #[serde(default)]
+    pub repo: Option<String>,
+}
+
+/// A live gate's arrival ticket, kept while it waits for its slot; a
+/// critical gate keeps its own to its end.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateQueueTicket {
+    /// The slot the gate asked for: `heavy`, `light` or `critical`; a string
+    /// because `critical` is not a [`GateSlotKind`].
+    pub kind: String,
+    /// True for a critical gate that holds the machine.
+    #[serde(default)]
+    pub holds: bool,
+    /// True for a heavy gate routed to the remote pool and waiting for a
+    /// remote slot.
+    #[serde(default)]
+    pub remote: bool,
+    /// The id of the builder's pool the gate queues for.
+    #[serde(default)]
+    pub pool: Option<String>,
+    /// True for a run pinned to one builder.
+    #[serde(default)]
+    pub pinned: bool,
+    /// The gate's process id.
+    pub pid: u32,
+    /// When the gate arrived.
+    #[serde(default)]
+    pub arrived: Option<DateTime<Utc>>,
+    /// Whole seconds from the arrival to the state's `now`.
+    #[serde(default)]
+    pub age_seconds: f64,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub command_line: Option<String>,
+    /// The free text the gate was given as its reason when it queued.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// What the gate's durations store expected of the run as it queued.
+    #[serde(default)]
+    pub expected: Option<GateExpected>,
+    /// `command_line` as the gate's journal normalizes it, the key of its
+    /// [`GateCommandSummary`] row.
+    #[serde(default)]
+    pub command_key: Option<String>,
+    /// The repo `cwd` belongs to, named as [`GateHistoryRun::repo`] names it.
+    #[serde(default)]
+    pub repo: Option<String>,
+}
+
+/// What a gate's durations store expected of a run as it queued.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateExpected {
+    /// The median run time, in seconds.
+    #[serde(default)]
+    pub p50: Option<f64>,
+    /// The 90th percentile run time, in seconds.
+    #[serde(default)]
+    pub p90: Option<f64>,
+    /// The number of runs the figures come from.
+    #[serde(default)]
+    pub n: Option<u32>,
+    /// The durations store's key for the command.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// A gate waiting for a slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateWaiting {
+    /// The waiting gate's process id.
+    pub pid: u32,
+    /// When it started; `None` when unknown.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub command_line: String,
+    /// `command_line` as the gate's journal normalizes it, the key of its
+    /// [`GateCommandSummary`] row.
+    #[serde(default)]
+    pub command_key: Option<String>,
+    /// The repo `cwd` belongs to, named as [`GateHistoryRun::repo`] names it.
+    #[serde(default)]
+    pub repo: Option<String>,
+}
+
+/// A live gate a parent gate's slot covers: it takes no slot of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateCoveredRun {
+    /// The covered gate's process id.
+    pub pid: u32,
+    /// The covered gate's process start.
+    #[serde(default)]
+    pub start: Option<DateTime<Utc>>,
+    /// The process id of the parent gate whose slot covers it.
+    #[serde(default)]
+    pub parent_pid: u32,
+    /// The gated command.
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub cwd: String,
+    /// When the covered gate wrote its marker.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+}
+
+/// The critical request: who holds the machine and who waits to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateCriticalState {
+    /// The critical mutex's row: busy once its gate holds every slot, held
+    /// while that gate waits for the slots' holders, free when there is none.
+    #[serde(default)]
+    pub holder: Option<GateSlot>,
+    /// The critical gates that hold no live claim yet.
+    #[serde(default)]
+    pub waiting: Vec<GateWaiting>,
+}
+
+/// How a gate run stands ([`GateHistoryRun::state`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateRunState {
+    /// Released with status 0.
+    Ok,
+    /// Released with a non-zero status, or failed before its command ran.
+    Failed,
+    /// Queued, then ended without a slot.
+    Abandoned,
+    /// Not ended, and its gate is still running.
+    Running,
+    /// Not ended, and its gate is gone.
+    Unrecorded,
+    /// Ran on its parent gate's slot, under the parent's run, which owns its
+    /// time.
+    Parent,
+    /// Ran under a parent gate whose held slot covers its kind, taking no
+    /// slot; the parent's run owns its time.
+    Covered,
+    /// Forward-compat fallback: a state the current build doesn't know, or
+    /// none sent.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One gate run from the gate's journal ([`crate::DaemonMessage::GateHistory`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateHistoryRun {
+    /// The gated command, normalised.
+    #[serde(default)]
+    pub command: String,
+    /// The folder the gate ran in.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// The repository the run's folder belongs to.
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// The gate's slot request: `heavy`, `light`, `critical` or `none`; a
+    /// string because `critical` and `none` are not a [`GateSlotKind`].
+    pub kind: String,
+    /// The index of the first slot the run took; `None` when it took none.
+    #[serde(default)]
+    pub slot: Option<u32>,
+    /// True for a run routed to the remote pool.
+    #[serde(default)]
+    pub remote: bool,
+    /// The build box a remote run waits for or runs on.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// Why a remote run was sent back to the local queue, such as `full` or
+    /// `unreachable`; `None` when it was not.
+    #[serde(default)]
+    pub fallback: Option<String>,
+    /// The free text the run was given as its reason.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The run's own gate's process id; with `process_start` the run's key.
+    pub pid: u32,
+    /// The run's own gate's process start.
+    #[serde(default)]
+    pub process_start: Option<DateTime<Utc>>,
+    /// The gate whose slot a `parent` or `covered` run ran on.
+    #[serde(default)]
+    pub parent_pid: Option<u32>,
+    #[serde(default)]
+    pub state: GateRunState,
+    /// True while the run's own gate is live, whatever its state.
+    #[serde(default)]
+    pub running: bool,
+    /// When the gate queued.
+    #[serde(default)]
+    pub queued: Option<DateTime<Utc>>,
+    /// When the gate took its slot.
+    #[serde(default)]
+    pub started: Option<DateTime<Utc>>,
+    /// How long the gate waited for its slot.
+    #[serde(default)]
+    pub waited_seconds: Option<f64>,
+    /// How long the gate held its slot; for a `parent` or `covered` run, how
+    /// long its parent's run held its slot. The status, verdict, wall and
+    /// adjusted seconds follow the same rule.
+    #[serde(default)]
+    pub held_seconds: Option<f64>,
+    /// The gate's exit status.
+    #[serde(default)]
+    pub status: Option<i64>,
+    /// How the command ended, as the gate's release wrote it.
+    #[serde(default)]
+    pub verdict: Option<String>,
+    /// The command's wall time.
+    #[serde(default)]
+    pub wall_seconds: Option<f64>,
+    /// The command's load-adjusted seconds.
+    #[serde(default)]
+    pub adjusted_seconds: Option<f64>,
+    /// The slots and journal mutex the run took from a gate that died
+    /// holding them.
+    #[serde(default)]
+    pub abandoned: Vec<String>,
+    /// The remote slot the run held before a fallback sent it back.
+    #[serde(default)]
+    pub remote_take: Option<GateRemoteTake>,
+    /// Whether the run was routed to a builder with a cold work folder.
+    #[serde(default)]
+    pub cold: Option<bool>,
+    /// The critical request's gate whose barrier sent this light run to a
+    /// builder.
+    #[serde(default)]
+    pub critical_pid: Option<u32>,
+}
+
+/// The remote slot a routed run held before it fell back to run locally.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateRemoteTake {
+    /// When the run took the remote slot.
+    #[serde(default)]
+    pub started: Option<DateTime<Utc>>,
+    /// How long the run waited for the remote slot.
+    #[serde(default)]
+    pub waited_seconds: Option<f64>,
+    /// When the run fell back.
+    #[serde(default)]
+    pub fell_back_at: Option<DateTime<Utc>>,
+}
+
+/// How long the passed runs of one command in one repository held their
+/// slot over the last seven days, the remote runs apart from the local ones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateCommandSummary {
+    /// The command, normalised.
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// True for the runs that held a remote slot.
+    #[serde(default)]
+    pub remote: bool,
+    /// The runs counted.
+    #[serde(default)]
+    pub count: u32,
+    /// The median held time, by nearest rank.
+    #[serde(default)]
+    pub p50_seconds: f64,
+    /// The 90th percentile held time, by nearest rank.
+    #[serde(default)]
+    pub p90_seconds: f64,
+    /// The longest held time.
+    #[serde(default)]
+    pub max_seconds: f64,
+}

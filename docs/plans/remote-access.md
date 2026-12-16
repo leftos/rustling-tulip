@@ -57,7 +57,7 @@ Design for Wave 3's remote desktop (Linear RT-33, RT-34 and their sub-issues). R
 
 The daemon side (the `crates/tailnet` CLI wrapper and owner rule, the tailnet listener, device tokens, `ConfigureRemote` and `RemoteStatus`, the retired LAN listener) and the native client's remote mode (transport seam, remote-mode rules, typed host paths, host manager, Remote access panel, autostart, remote tests, hand checklist and installer) are on `main`; Linear's "Remote hosts and connections" project holds any follow-up.
 
-- **Hotspots run one at a time:** a change touching `crates/protocol/src/lib.rs` or `crates/daemon/src/server.rs`, whose `dispatch` routes every message, does not run beside another.
+- **Hotspots run one at a time:** a change touching `crates/protocol/src/{client_message,daemon_message}.rs` or `crates/daemon/src/server.rs`, whose `dispatch` routes every message, does not run beside another.
 - **Device tokens (TS.3b):** a whois-authorized device without a token waits as a pending request; the token is issued once it presents the one-time approval the host PC shows (a QR code to scan, or the pairing code beside it), started from a local (loopback) client. Tokens are stored hashed and checked in `Hello`.
 - **Remote devices:** the daemon, the native model and the Settings Devices section list approved tailnet devices and block one (RT-96).
 - **The transport seam (P6.1):** `Target::{Local, Tailnet(host)}` in `net.rs` over public-CA TLS. Remote-mode rules (P6.2a: local-file actions disabled with a reason, quit only disconnects, Stop hidden) live in `remote_mode.rs`, and a remote host's folders are chosen by a typed host path in place of the pickers (P6.2b).

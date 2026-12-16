@@ -82,7 +82,7 @@ The cost is a second list in the native client's sidebar model and a view of its
 
 ### 5. Protocol (additive, no version bump)
 
-New types in `crates/protocol/src/lib.rs`:
+New types in `crates/protocol/src/dispatch.rs`:
 
 - `DispatchRunSnapshot { run_id, title, backend, tier: Option<u8>, worktree, main_checkout: Option<String>, run_dir, started_at, status: DispatchRunStatus, metrics: SessionMetrics, recent_actions: Vec<String>, agent_session_id: Option<String>, session_id: Option<String>, resumed_from: Option<String>, auto_resume: bool }`. Every field after `status` is `#[serde(default)]`.
 
@@ -249,10 +249,10 @@ This repo's steps are dormant (an empty folder, no leaves) until the dispatch to
 
 ## Checklist
 
-Proving commands run from the repo root through the gate, written here as `gate … -- <command>` for `pwsh -NoProfile -File tools/gate.ps1 run --log .tmp/<step>.log --timeout 1800 --slot heavy -- <command>`. DF.11 calls `rt.ps1` bare, since it gates its own steps. Hotspots: `crates/protocol/src/lib.rs`, `crates/daemon/src/server.rs`, `apps/native/src/lib.rs`.
+Proving commands run from the repo root through the gate, written here as `gate … -- <command>` for `pwsh -NoProfile -File tools/gate.ps1 run --log .tmp/<step>.log --timeout 1800 --slot heavy -- <command>`. DF.11 calls `rt.ps1` bare, since it gates its own steps. Hotspots: `crates/protocol/src/{client_message,daemon_message}.rs`, `crates/daemon/src/server.rs`, `apps/native/src/lib.rs`.
 
 - [x] **DF.1 Protocol types.** The dispatch-run snapshot, status, three daemon messages and `FEATURE_DISPATCH_RUNS` on the wire. `StopDispatchRun` lands with its handler in DF.6, since the daemon's `dispatch` must handle every client message.
-  - Files: `crates/protocol/src/lib.rs`, `apps/pwa/src/protocol.ts` (regenerated with `cargo run -p protocol-ts`).
+  - Files: `crates/protocol/src/{dispatch,client_message,daemon_message}.rs`, `apps/pwa/src/protocol.ts` (regenerated with `cargo run -p protocol-ts`).
   - Proof: `gate … -- cargo nextest run -p protocol --cargo-profile test-release dispatch_run` (a round trip per message, an unknown status decodes as `Unknown`, a snapshot missing every defaulted field decodes), then `gate … -- cargo nextest run -p protocol-ts --cargo-profile test-release generated_protocol_ts_is_current`.
   - Waits on: nothing. Hotspot: protocol.
 - [x] **DF.2 Stream state.** `HeadlessEvent::SessionId` from the Claude plugin's `init` line, and a pure `StreamState` accumulator the headless session path shares, keeping the recent-actions cap in one place.
@@ -272,7 +272,7 @@ Proving commands run from the repo root through the gate, written here as `gate 
   - Proof: `gate … -- cargo nextest run -p daemon --cargo-profile test-release -E 'test(/dispatch_runs::|repo_path_for_worktree/)'`. The tests use a scratch folder and a live-run file for the test's own child process: appended stream lines show as actions, killing the child removes the run and deletes its file, a dead-pid file is dropped at startup, and a file whose start time does not match is rejected.
   - Waits on: DF.2, DF.3. Hotspot: none.
 - [x] **DF.6 Server wiring and Stop.** The hub holds the runs; `DispatchRuns` follows `Welcome`, with `dispatch_runs` in the feature list only when a folder is watched; broadcasts with the lag resend; `ClientMessage::StopDispatchRun { run_id, request_id }` added to the protocol with its handler (guard held, `Stopping`, marker, tree kill, `ActionFailed` with `request_id`).
-  - Files: `crates/protocol/src/lib.rs` and the regenerated `apps/pwa/src/protocol.ts` (the client message), `crates/daemon/src/server.rs`, `crates/daemon/src/server/handshake.rs`, `crates/daemon/src/server/connection.rs`, `crates/daemon/src/server/dispatch_runs.rs` (new), `crates/daemon/src/main.rs`.
+  - Files: `crates/protocol/src/client_message.rs` and the regenerated `apps/pwa/src/protocol.ts` (the client message), `crates/daemon/src/server.rs`, `crates/daemon/src/server/handshake.rs`, `crates/daemon/src/server/connection.rs`, `crates/daemon/src/server/dispatch_runs.rs` (new), `crates/daemon/src/main.rs`.
   - Proof: `gate … -- cargo nextest run -p daemon --cargo-profile test-release -E 'test(/dispatch_run|handshake/)'`, including `stop_dispatch_run_kills_the_tree_and_writes_the_marker` with a parent and a grandchild process.
   - Waits on: DF.1, DF.5. Hotspot: `server.rs`.
 - [x] **DF.7 Background flag from a linked run.** `SessionRecord::snapshot()` reports `background` while a live run's `session_id` matches the record's `conversation_id`, through the registry's `DispatchLinks`, and the watcher pushes session updates when a link changes.
@@ -280,7 +280,7 @@ Proving commands run from the repo root through the gate, written here as `gate 
   - Proof: `gate … -- cargo nextest run -p daemon --cargo-profile test-release -E 'test(/dispatch_link|trigger::/)'` (a linked run sets the flag, its removal clears it, an unmatched run changes nothing, an idle session with a linked run is not Finished).
   - Waits on: DF.5. Hotspot: none.
 - [x] **DF.8 Pane follow.** `follow: Option<PaneFollow>` on `GridNode::Pane`, `CreateTab`, `SplitPane` and `ReplacePaneSession`, and the daemon's tab rules: exclusive with a session, never empty, carried by moves and swaps, cleared at startup after the first live-folder scan; plus an old-layout load test.
-  - Files: `crates/protocol/src/lib.rs`, `apps/pwa/src/protocol.ts`, `crates/daemon/src/tabs.rs`, `crates/daemon/src/server/tabs.rs`, `crates/daemon/src/main.rs`, plus any `GridNode::Pane` destructuring the compiler names.
+  - Files: `crates/protocol/src/{tabs,client_message}.rs`, `apps/pwa/src/protocol.ts`, `crates/daemon/src/tabs.rs`, `crates/daemon/src/server/tabs.rs`, `crates/daemon/src/main.rs`, plus any `GridNode::Pane` destructuring the compiler names.
   - Proof: `gate … -- cargo nextest run -p protocol -p daemon --cargo-profile test-release -E 'test(/follow/)'`, then the `generated_protocol_ts_is_current` run.
   - Waits on: DF.1, DF.6. Hotspot: protocol.
 - [x] **DF.9 Sidebar DS leaves.** Per-host run lists, placement by `main_checkout` else worktree, `LeafKind::Dispatch`, the `DS` tag, dot, hover and ordering, a click or drop that opens a follow pane, and the Open / Stop / Copy run folder menu.

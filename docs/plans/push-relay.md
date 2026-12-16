@@ -162,14 +162,14 @@ These are the native app's steps, named here so the relay's steps can wait on th
 
 ## Steps
 
-Each step is one brief. Daemon steps that touch `crates/protocol/src/lib.rs` run one at a time.
+Each step is one brief. Daemon steps that touch `crates/protocol/src/{client_message,daemon_message}.rs` run one at a time.
 
 - [x] **PR.1 Share the RFC 8291 code as a `push-crypto` crate with decrypt.** Move `encrypt` and `Subscriber` from `crates/daemon/src/push/webpush.rs` into a new workspace crate `crates/push-crypto` (no daemon, tokio or GPUI dependency, builds for iOS targets), add the `decrypt` the tests already carry as public API, and have the daemon call it.
   - Files: `Cargo.toml`, `crates/push-crypto/Cargo.toml`, `crates/push-crypto/src/lib.rs`, `crates/daemon/Cargo.toml`, `crates/daemon/src/push/webpush.rs`, `crates/daemon/src/push/trigger.rs`.
   - Proof: `pwsh -NoProfile -File tools/gate.ps1 run --log .tmp/pr1-crypto.log --timeout 1800 --slot heavy -- cargo nextest run -p push-crypto --cargo-profile test-release`, then the same with `-p daemon --cargo-profile test-release push::` (the RFC 8291 Appendix A vector both ways, a round trip, and the daemon's push tests unchanged).
   - Waits on: nothing. Needs the owner: no.
 - [x] **PR.2 Add the `apns` and `fcm` registrations and the push notice to the wire.** `PushRegistration::Apns` and `Fcm`, `ApnsEnvironment`, `PushNotice` with its `kind` enum, `PushStatus.device_token`, and the `FEATURE_RELAY_PUSH` constant (`relay_push`, not yet advertised); regenerate `apps/pwa/src/protocol.ts` with `cargo run -p protocol-ts`.
-  - Files: `crates/protocol/src/lib.rs`, `apps/pwa/src/protocol.ts`, `docs/wire-protocol.md`.
+  - Files: `crates/protocol/src/`, `apps/pwa/src/protocol.ts`, `docs/wire-protocol.md`.
   - Proof: `pwsh -NoProfile -File tools/gate.ps1 run --log .tmp/pr2-wire.log --timeout 1800 --slot heavy -- cargo nextest run -p protocol --cargo-profile test-release push` (round trips, an unknown environment and an unknown notice kind decode as `Unknown`, a `PushStatus` without `device_token` decodes), then `-p protocol-ts --cargo-profile test-release generated_protocol_ts_is_current`.
   - Waits on: nothing. Needs the owner: no.
 - [x] **PR.3 Store a subscription as switches plus a `kind`-tagged channel.** `Subscription` becomes the switches and a flattened `Channel`; `remove_if_endpoint` becomes `remove_if_address`; the callers in `state.rs`, `trigger.rs` and `server/push.rs` follow.

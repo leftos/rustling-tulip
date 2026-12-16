@@ -74,7 +74,7 @@ These are the native app's settled design decisions; the phases below build them
 
 ## Phases
 
-Item ids are MA.1, MA.2, … (the native mobile app), distinct from the web app's PW ids, the relay's PR ids and the macOS plan's M0–M4. Each step is one brief and names its proving command. Steps that touch `crates/protocol/src/lib.rs` or `crates/daemon/src/server.rs` run one at a time; none here plans to. Each step that adds a source file adds its row to `tools/test-map.json`.
+Item ids are MA.1, MA.2, … (the native mobile app), distinct from the web app's PW ids, the relay's PR ids and the macOS plan's M0–M4. Each step is one brief and names its proving command. Steps that touch `crates/protocol/src/{client_message,daemon_message}.rs` or `crates/daemon/src/server.rs` run one at a time; none here plans to. Each step that adds a source file adds its row to `tools/test-map.json`.
 
 ### Phase 1: the GPUI upgrade (branch `feat/gpui-upgrade`)
 

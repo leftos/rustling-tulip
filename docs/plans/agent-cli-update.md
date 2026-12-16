@@ -144,7 +144,7 @@ pub async fn wait(ticket: UpdateTicket, limit: Duration) -> UpdateOutcome;
 
 ### Protocol (additive, no bump)
 
-`ClientMessage::SetAgentUpdates`, `DaemonMessage::AgentUpdatesStatus`, `DaemonMessage::AgentUpdateFailed` in `crates/protocol/src/lib.rs`. New variants reach an older native client as `InboundDaemonMessage::Unknown`, and `supported` does not change.
+`ClientMessage::SetAgentUpdates`, `DaemonMessage::AgentUpdatesStatus`, `DaemonMessage::AgentUpdateFailed` in `crates/protocol/src/{client_message,daemon_message}.rs`. New variants reach an older native client as `InboundDaemonMessage::Unknown`, and `supported` does not change.
 
 ### What it does not do
 
@@ -154,7 +154,7 @@ pub async fn wait(ticket: UpdateTicket, limit: Duration) -> UpdateOutcome;
 
 ## Steps
 
-Order: AU.1 → AU.2 → AU.3 → AU.4; AU.5 needs AU.4; AU.6 needs AU.3 and AU.5; AU.7 needs AU.4; AU.8 last. `server.rs` is touched by AU.4 and AU.5, `protocol/src/lib.rs` by AU.5.
+Order: AU.1 → AU.2 → AU.3 → AU.4; AU.5 needs AU.4; AU.6 needs AU.3 and AU.5; AU.7 needs AU.4; AU.8 last. `server.rs` is touched by AU.4 and AU.5, `protocol/src/{client_message,daemon_message}.rs` by AU.5.
 
 - [ ] **AU.1 Measure the Windows lock behaviour.** A throwaway script (not committed) on a machine where each CLI is one version behind: start one session of each CLI, then run `claude update`, `codex update` (standalone install; and on a WinGet install, to confirm it refuses) and `cursor-agent update`, recording exit code, output, elapsed time and whether the running session survives; repeat with no session running.
 
@@ -168,7 +168,7 @@ Order: AU.1 → AU.2 → AU.3 → AU.4; AU.5 needs AU.4; AU.6 needs AU.3 and AU.
 - [ ] **AU.4 Spawn wiring.** `Hub.agent_updater`; `spawn_session` calls `begin` before the git work and `wait` before program resolution for interactive and headless modes (never plain shells); the `recent_actions` entry; the `SpawnSession` and `DuplicateSession` arms run `spawn_session` in a spawned task. Files: `crates/daemon/src/server.rs`, `agent_update.rs`, `agents/mod.rs` (a `ResolvedProgram` the plan reads, if `resolve_agent_program` moves there).
 
   Proof: `test_hub` tests with a fake runner: a Claude spawn with the override unset runs the update before the tracer spawn and records "claude 1.0.0 → 1.0.1"; a spawn with `RUSTLING_TULIP_CLAUDE` set runs nothing; a runner that never finishes delays the spawn by the limit only; a `SendInput` sent while a spawn waits is handled before the spawn returns; existing spawn, duplicate, preset and recover tests stay green. `cargo test -p daemon`.
-- [ ] **AU.5 Setting and failure toast, protocol and daemon.** `PersistedState::agent_updates`; `SetAgentUpdates`, `AgentUpdatesStatus`, `AgentUpdateFailed`; initial state; the once-per-streak rule. Files: `crates/protocol/src/lib.rs`, `crates/daemon/src/state.rs`, `server.rs`, `agent_update.rs`.
+- [ ] **AU.5 Setting and failure toast, protocol and daemon.** `PersistedState::agent_updates`; `SetAgentUpdates`, `AgentUpdatesStatus`, `AgentUpdateFailed`; initial state; the once-per-streak rule. Files: `crates/protocol/src/{client_message,daemon_message}.rs`, `crates/daemon/src/state.rs`, `server.rs`, `agent_update.rs`.
 
   Proof, red first: `set_agent_updates_round_trips`, `agent_update_failed_round_trips` in `-p protocol`; `agent_updates_defaults_to_enabled_for_old_state_files` in `state.rs`; `test_hub` tests that `SetAgentUpdates { enabled: false }` persists, broadcasts and makes the next spawn skip, and that two failures in a row send one `AgentUpdateFailed` and a success re-arms it.
 - [ ] **AU.6 Native client.** The Settings → General toggle, `AgentUpdatesStatus` and `AgentUpdateFailed` arms in `RootView::on_message` (`lib.rs`), a warning toast "Couldn't update Codex (in use by running sessions); launched 0.156.1". Files: `apps/native/src/lib.rs`, the Settings General view, `tests/support/mod.rs` builders.

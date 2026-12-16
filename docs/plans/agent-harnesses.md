@@ -23,7 +23,7 @@ Research note: [docs/research/2026-09-30-agent-harnesses.md](../research/2026-09
 
 ### Found in the code
 
-- `protocol::Agent` (`crates/protocol/src/lib.rs` ~31) has no `#[serde(other)] Unknown`, unlike the nested enums CLAUDE.md requires to carry one. A new variant in a `Sessions` or `SessionUpdated` broadcast fails to decode in a client that predates it, so a harness variant is a breaking change for such a client (Open question 9).
+- `protocol::Agent` (`crates/protocol/src/agent.rs`) has no `#[serde(other)] Unknown`, unlike the nested enums CLAUDE.md requires to carry one. A new variant in a `Sessions` or `SessionUpdated` broadcast fails to decode in a client that predates it, so a harness variant is a breaking change for such a client (Open question 9).
 - `AgentOptions` is a tagged enum with one variant per agent; each new harness adds a variant (additive) and its options.
 
 ## The two named first: Pi and the DeepSeek Harness

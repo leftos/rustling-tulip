@@ -5,7 +5,7 @@
     "rust-toolchain.toml",
     "protocol-version.json",
     "**/build.rs",
-    "crates/protocol/src/lib.rs",
+    "crates/protocol/src/**",
     "apps/native/src/lib.rs",
     "apps/native/src/net.rs",
     "apps/native/src/hosts.rs",

@@ -16,7 +16,7 @@ A worktree session is usually about one GitHub issue or one pull request, but no
 
 ### What the code does today (measured)
 
-- `SpawnRequest` (`crates/protocol/src/lib.rs`) carries no link. `SpawnConfig::from_request` captures the replayable subset; it is stored in `meta.json` (`orphan::meta_from_record`), `history/<id>.json` (`HistoryEntry.spawn_config`) and `state.json` (`last_spawn_config`), and replayed by `to_clone_request` (Restart, `resume_abandoned`, Recover's `history::claude_request`, Launch last) and `to_duplicate_request` (`server::duplicate_session`).
+- `SpawnRequest` (`crates/protocol/src/spawn.rs`) carries no link. `SpawnConfig::from_request` captures the replayable subset; it is stored in `meta.json` (`orphan::meta_from_record`), `history/<id>.json` (`HistoryEntry.spawn_config`) and `state.json` (`last_spawn_config`), and replayed by `to_clone_request` (Restart, `resume_abandoned`, Recover's `history::claude_request`, Launch last) and `to_duplicate_request` (`server::duplicate_session`).
 
   `SpawnConfig` has a hand-written `Deserialize` through a `Helper` struct, so a new field is added there too.
 - `SessionSnapshot` derives spawn-config facts in `SessionRecord::snapshot` (`crates/daemon/src/session.rs`), as its other spawn-config facts are.
@@ -56,7 +56,7 @@ A worktree session is usually about one GitHub issue or one pull request, but no
 
 Order: GL.1 → GL.2 → GL.3 → GL.4 → GL.5; GL.6 needs GL.1; GL.7 needs GL.3, GL.6 and PT.8b; GL.8 needs GL.5, GL.6, PT.6b and PT.7; GL.9 follows the rest. Gates are the nextup profile's (`.claude/skills/rustling-tulip-nextup/SKILL.md`, "Agents and gates").
 
-- [ ] **GL.1 Protocol types.** `IssueLink`, `LinkKind`, `PrInfo`, `PrState`, `SpawnRequest.link`, `SpawnConfig.link` (with the `Helper` field, `from_request`, `to_clone_request`, `to_duplicate_request`), `SessionSnapshot.link` / `.pr`, `LookupIssues`, `IssueLookup`, `LookupOutcome`. Files: `crates/protocol/src/lib.rs`.
+- [ ] **GL.1 Protocol types.** `IssueLink`, `LinkKind`, `PrInfo`, `PrState`, `SpawnRequest.link`, `SpawnConfig.link` (with the `Helper` field, `from_request`, `to_clone_request`, `to_duplicate_request`), `SessionSnapshot.link` / `.pr`, `LookupIssues`, `IssueLookup`, `LookupOutcome`. Files: `crates/protocol/src/{spawn,session,linear}.rs`.
 
   Proof, red first: new tests `issue_link_round_trips`, `unlinked_spawn_request_has_no_link_key`, `unknown_link_kind_and_pr_state_decode`, `spawn_config_carries_link_through_clone`, `lookup_issues_round_trips`; `cargo test -p protocol`.
 - [ ] **GL.2 `gh` module.** New `crates/daemon/src/gh.rs` (`github_repo`, `Query::parse`, argument builders, JSON parsers, `classify`, `GhRunner` and the process runner), its `mod` line in `main.rs`, `parse_forge` made `pub(crate)`. Proof: unit tests `query_parses_hash_number_owner_repo_and_urls`, `non_github_remote_is_none`, `parses_issue_pr_search_and_pr_list_json`, `classify_missing_and_unauthenticated`, `runner_sets_prompt_disabled_env`; `cargo test -p daemon gh::`.

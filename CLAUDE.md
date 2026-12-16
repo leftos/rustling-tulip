@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `rustling-tulip` is a native desktop client + a long-lived Rust daemon that orchestrates many parallel `claude` CLI sessions across single repos and multi-repo "workspaces". The daemon owns all PTYs and child processes; the client is just a client. **No code in this repo makes model calls to the Anthropic API** — the daemon always shells out to the `claude` CLI, which is the stable boundary. There are two exceptions. The Claude plugin's account service (`crates/agents/claude/src/accounts.rs`) calls Anthropic's OAuth account endpoints (usage, profile, token refresh) for the user's saved logins. The Dashboard summarizer's DeepSeek provider posts a Messages request over HTTP to DeepSeek's endpoint with the user's key (`crates/daemon/src/summarizer/http.rs`), only once the user turns summaries on and picks it; the summarizer's CLI provider shells out to `claude` like everything else.
 
 ```
-crates/protocol/        shared wire types (serde JSON over WS) — the contract between daemon and clients
+crates/protocol/        shared wire types (serde JSON over WS), one module per area under a short lib.rs root that re-exports them — the contract between daemon and clients
 crates/daemon/          binary = rustling-tulipd: WS server, PTY pool, registry, git/scrollback/orphan logic
 crates/tracer/          binary = rt-tracer.exe: per-session ConPTY supervisor that survives daemon restarts
 crates/tracer-protocol/ stable ABI between daemon and tracer (additive-only; see docs/tracer-abi.md)
@@ -176,7 +176,7 @@ To show a change no fixed view draws — a click, a key, a real session — driv
 
 ## Architecture invariants
 
-**Single source of truth for the wire protocol.** All daemon/client messages live in `crates/protocol/src/lib.rs` as tagged enums (`#[serde(tag = "type", rename_all = "snake_case")]`).
+**Single source of truth for the wire protocol.** All daemon/client messages live in `crates/protocol/src/{client_message,daemon_message}.rs` as tagged enums (`#[serde(tag = "type", rename_all = "snake_case")]`).
 
 When adding a message, update both directions (`ClientMessage` + `DaemonMessage` if it's a request/response) and the matching handler arm in the domain module's `handle` under `crates/daemon/src/server/` plus its variant in `dispatch`'s or-pattern in `crates/daemon/src/server.rs` and the native client's handling (`RootView`'s message folds, `on_message` in `apps/native/src/lib.rs`, and chat messages fold in `apps/native/src/chat_view/fold.rs` (`fold_chat_or_agents`); `net.rs` only forwards). Changes stay additive where they can (see "When to bump" below).
 **App code never names an agent.** The daemon, protocol, native client and tracer ask the registry and the plugin's descriptor; agent-specific behaviour lives in `crates/agents/<agent>/`. `tools/check-agent-names.ps1` (a prek hook and the first step of `.\rt.ps1 clippy`) fails on `claude`, `anthropic` or `deepseek` elsewhere, apart from test code and the hits listed in `tools/agent-names-allow.txt`.
