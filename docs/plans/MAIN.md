@@ -462,6 +462,7 @@
 - [ ] RT-1847 Show a plain Windows path, not the \?\ form, in TailFile and FetchFile refusal messages
 - [ ] RT-1854 Fetch an HTML page's media when the page is fetched by host path
 - [ ] RT-1855 Keep host-path copies apart from a repo named C, unc or root in the remote-files folder
+- [ ] RT-2426 Centre Markdown checklist boxes on their text line
 
 ## Phone app
 
@@ -499,12 +500,9 @@
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
 - [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
   - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
-  - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
 - [/] RT-56 Plan tab with the Linear board in the Dashboard · release vNext
-  - [ ] RT-2411 Serve the Plan board to watching clients (PT.4) · release vNext
-    - [/] RT-2421 Answer the Plan backlog and issue detail asks (PT.4c) · release vNext
-  - [/] RT-2414 Draw the Plan board and its rail icon (PT.7) · release vNext
   - [ ] RT-2415 Dock the Plan issue detail with Start and Go to session (PT.8) · release vNext
+    - [ ] RT-2425 Start or answer an issue in a session from the Plan detail (PT.8b) · release vNext
   - [ ] RT-2416 Document the Plan tab and prove it against a live daemon (PT.9) · release vNext
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
 - [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
@@ -556,6 +554,7 @@
 - [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive
 - [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix
 - [ ] RT-2423 Make the Linear hub own requests wait out a rate limit
+- [ ] RT-2427 Show the project of a Backlog issue in the Plan detail
 
 ## Repos, workspaces and worktrees
 
@@ -668,9 +667,7 @@
 
 ## Backlog
 
-- [ ] RT-2400 Split crates/protocol/src/lib.rs into modules (sub-issue of RT-59) · release vNext
-- [ ] RT-2403 Split apps/native/src/sidebar.rs into modules (sub-issue of RT-59) · release vNext
-- [/] RT-2404 Split apps/native/src/spawn_form.rs and spawn_view.rs into modules (sub-issue of RT-59) · release vNext
+- [/] RT-2403 Split apps/native/src/sidebar.rs into modules (sub-issue of RT-59) · release vNext
 - [ ] RT-2407 Split apps/native/examples/shot.rs into modules (sub-issue of RT-59) · release vNext
 - [ ] RT-191 Plan a built-in browser that agents can navigate
 - [ ] RT-604 Bring the native client's oversized functions within the parameter and length limits
@@ -817,7 +814,7 @@
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
 - [costs.md](costs.md) — RT-2348, RT-2350
-- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-739, RT-779, RT-1509, RT-1574, RT-2284
+- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-739, RT-779, RT-1509, RT-1574
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
@@ -832,7 +829,7 @@
 - [open-unbound.md](open-unbound.md) — RT-1357, RT-1358, RT-1359, RT-1639
 - [perf-monitor.md](perf-monitor.md) — RT-1089, RT-1091, RT-1093, RT-1597
 - [phone-text-controls.md](phone-text-controls.md) — RT-2039
-- [plan-tab.md](plan-tab.md) — RT-56, RT-2411, RT-2414, RT-2415, RT-2416
+- [plan-tab.md](plan-tab.md) — RT-56, RT-2415, RT-2416
 - [push-relay.md](push-relay.md) — RT-1519
 - [remote-access.md](remote-access.md) — Remote hosts and connections
 - [remote-file-manager.md](remote-file-manager.md) — RT-1360, RT-1363, RT-1364, RT-1365, RT-1366, RT-1367
