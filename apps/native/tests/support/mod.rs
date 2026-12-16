@@ -4444,6 +4444,14 @@ impl<'a> Harness<'a> {
         self.click(at, Modifiers::none());
     }
 
+    /// Presses what `selector` tags with the press that brings the window
+    /// forward, as the platform marks the click that activates a window
+    /// behind another app.
+    pub fn activating_click_on(&mut self, selector: &str) {
+        let at = self.center(selector);
+        activating_click_at(self.cx, at);
+    }
+
     /// Finger 1 at `at` in `phase`, as a phone's platform reports a touch;
     /// gpui's recogniser makes the taps, pans and long presses of them.
     pub fn touch(&mut self, phase: TouchPhase, at: Point<Pixels>) {
@@ -4809,4 +4817,34 @@ impl<'a> Harness<'a> {
         self.cx.run_until_parked();
         closed
     }
+}
+
+/// Presses and releases the left button at `at` in `view`'s window, the
+/// press carrying the platform's mark that it is the one that brings the
+/// window forward.
+pub fn activating_click_at(view: &mut VisualTestContext, at: Point<Pixels>) {
+    view.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: true,
+    });
+    view.simulate_event(MouseUpEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+    });
+    view.run_until_parked();
+}
+
+/// [`activating_click_at`] on what `selector` tags in `view`'s window.
+pub fn activating_click_on(view: &mut VisualTestContext, selector: &str) {
+    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+    view.run_until_parked();
+    let bounds = view
+        .debug_bounds(selector)
+        .expect("the control is drawn in the window");
+    activating_click_at(view, bounds.center());
 }

@@ -8,6 +8,7 @@
 mod accounts;
 mod accounts_settings;
 mod accounts_view;
+mod activating_press;
 mod activity_bar;
 mod activity_track;
 mod agent_options;

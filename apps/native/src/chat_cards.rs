@@ -1287,7 +1287,12 @@ fn card_button(
             base.tooltip(crate::tooltip(tip))
         })
         .when(!busy, move |base| {
-            base.on_click(move |_: &ClickEvent, window, cx| on_press(&answer, window, cx))
+            base.on_click(move |event: &ClickEvent, window, cx| {
+                if crate::activating_press::raised_the_window(event) {
+                    return;
+                }
+                on_press(&answer, window, cx);
+            })
         });
     match text_box {
         Some(input) => div()

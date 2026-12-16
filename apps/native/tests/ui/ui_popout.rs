@@ -10,7 +10,8 @@ use gpui::{
     size,
 };
 use protocol::{
-    AttentionReason, ClientMessage, DaemonMessage, PaneDropEdge, SplitDirection, SuggestTarget,
+    AttentionReason, ChatAnswerKind, ChatOption, ChatPrompt, ChatPromptKind, ChatScreen,
+    ClientMessage, ComposerState, DaemonMessage, PaneDropEdge, SplitDirection, SuggestTarget,
     TabEntry,
 };
 use rustling_tulip_native::target::{HostKey, Target};
@@ -5334,5 +5335,109 @@ fn the_appearance_editor_opened_from_a_popout_closes_on_esc_after_the_popout_clo
         appearance_title(&mut h),
         None,
         "Esc in the hex field closes the editor"
+    );
+}
+
+/// A permission prompt asking for `id`, with three answers.
+fn permission_prompt(id: &str) -> ChatPrompt {
+    let options = [
+        (1, "Yes"),
+        (2, "Yes, and don't ask again for: python *"),
+        (3, "No"),
+    ]
+    .iter()
+    .map(|(number, label)| ChatOption {
+        number: *number,
+        label: (*label).to_owned(),
+        description: None,
+        selected: false,
+    })
+    .collect();
+    ChatPrompt {
+        id: id.to_owned(),
+        kind: ChatPromptKind::Permission,
+        subject: "calc.py".to_owned(),
+        body: "Do you want to make this edit?".to_owned(),
+        options,
+        questions: Vec::new(),
+        can_amend: true,
+        always_allow_tip: None,
+        multi: false,
+        cursor: None,
+        adjust: None,
+        preview: None,
+    }
+}
+
+/// The `ChatAnswer`s sent for `s1` since the last drain.
+fn chat_answers(h: &mut Harness<'_>) -> Vec<ChatAnswerKind> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::ChatAnswer {
+                session_id, answer, ..
+            } if session_id == "s1" => Some(answer),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn an_activating_click_on_a_card_in_a_popout_sends_no_answer(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));
+    h.answer_scrollback("s1", b"");
+    h.sent();
+    h.click_on("pane-view-chat-p1");
+    let load = h
+        .sent()
+        .into_iter()
+        .find_map(|msg| match msg {
+            ClientMessage::LoadChat {
+                session_id,
+                request_id,
+            } if session_id == "s1" => request_id,
+            _ => None,
+        })
+        .expect("the toggle asks for the chat");
+    h.send(DaemonMessage::Chat {
+        session_id: "s1".to_owned(),
+        entries: Vec::new(),
+        hidden: 0,
+        screen: ChatScreen {
+            composer: ComposerState::Ready,
+            prompt: None,
+        },
+        request_id: Some(load),
+        catching_up: false,
+    });
+    h.send(DaemonMessage::ChatScreenChanged {
+        session_id: "s1".to_owned(),
+        screen: ChatScreen {
+            composer: ComposerState::Dialog,
+            prompt: Some(permission_prompt("p1")),
+        },
+    });
+    h.sent();
+    pop_out(&mut h, "t1", "p1");
+
+    let mut popout = h.popout_window();
+    support::activating_click_on(&mut popout, "chat-card-1");
+    assert!(
+        chat_answers(&mut h).is_empty(),
+        "the press that brings the pop-out forward sends no answer"
+    );
+
+    popout.run_until_parked();
+    let at = popout
+        .debug_bounds("chat-card-1")
+        .expect("the card is still drawn in the pop-out")
+        .center();
+    popout.simulate_click(at, Modifiers::none());
+    popout.run_until_parked();
+    assert_eq!(
+        chat_answers(&mut h),
+        [ChatAnswerKind::Option { number: 1 }],
+        "the next click answers"
     );
 }

@@ -1232,7 +1232,10 @@ fn ask_choice_button(
         button.tooltip(crate::description_tooltip(description))
     })
     .when_some(answer_at, |button, since| {
-        button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        button.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if crate::activating_press::raised_the_window(event) {
+                return;
+            }
             let host = this.host_of_session(&session);
             this.answer_from_dashboard(&host, &session, since, answer.clone(), cx);
         }))

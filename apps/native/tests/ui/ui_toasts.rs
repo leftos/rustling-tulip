@@ -1439,3 +1439,13 @@ fn a_toast_answer_uses_its_own_hosts_wait(cx: &mut TestAppContext) {
         "a second press sends nothing"
     );
 }
+
+#[gpui::test]
+fn an_activating_press_on_a_toast_answer_still_answers(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = raised(cx, &dir, permission());
+    let mut toast = h.popout_window();
+    support::activating_click_on(&mut toast, "toast-answer-0");
+    let sent = answers(h.sent());
+    assert_eq!(sent.len(), 1, "a toast's answer still answers: {sent:?}");
+}

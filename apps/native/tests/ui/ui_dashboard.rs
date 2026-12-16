@@ -2078,6 +2078,25 @@ fn a_choice_button_sends_answer_prompt(cx: &mut TestAppContext) {
     assert!(request_id.is_some(), "the answer carries a request id");
 }
 
+#[gpui::test]
+fn an_activating_click_on_an_ask_choice_sends_no_answer(cx: &mut TestAppContext) {
+    let since = minutes_ago(3);
+    let dir = TestDir::new();
+    let fixture = on_dashboard(vec![waiting_on("q1", since, single_question())]);
+    let mut h = Harness::with(cx, &dir, &fixture);
+    show_dashboard(&mut h);
+    assert!(drawn(&mut h, "dash-ask-choice-q1-2"));
+    answers(&mut h);
+    h.activating_click_on("dash-ask-choice-q1-2");
+    assert!(
+        answers(&mut h).is_empty(),
+        "the press that brings the window forward sends no answer"
+    );
+    h.click_on("dash-ask-choice-q1-2");
+    let sent = answers(&mut h);
+    assert_eq!(sent.len(), 1, "the next click answers: {sent:?}");
+}
+
 /// Whether resting the mouse on `selector` draws a tooltip reading `text`
 /// against the mouse there. gpui puts a tooltip's corner a pixel from the
 /// mouse, so one drawn for an earlier control elsewhere does not count.

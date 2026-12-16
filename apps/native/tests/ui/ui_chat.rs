@@ -1681,6 +1681,34 @@ fn each_permission_button_sends_its_chat_answer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_activating_click_on_a_card_button_sends_no_answer(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    show(&mut h, permission("p1"));
+    h.activating_click_on("chat-card-1");
+    assert!(
+        answer_kinds(&mut h).is_empty(),
+        "the press that brings the window forward sends no answer"
+    );
+    h.click_on("chat-card-1");
+    assert_eq!(answer_kinds(&mut h), [opt(1)], "the next click answers");
+}
+
+#[gpui::test]
+fn an_activating_click_on_a_question_option_sends_no_answer(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    show(&mut h, type_something("q1"));
+    h.activating_click_on("chat-card-2");
+    assert!(
+        answer_kinds(&mut h).is_empty(),
+        "the press that brings the window forward sends no answer"
+    );
+    h.click_on("chat-card-2");
+    assert_eq!(answer_kinds(&mut h), [opt(2)], "the next click answers");
+}
+
+#[gpui::test]
 fn an_mcp_server_card_offers_its_three_options_and_sends_the_pick(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = loaded(cx, &dir);

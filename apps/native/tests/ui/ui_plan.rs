@@ -1629,6 +1629,28 @@ fn start_opens_a_form_that_sends_one_spawn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_activating_click_on_start_session_sends_no_spawn(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = start_open(cx, &dir);
+    h.keys("x");
+    h.sent();
+    h.activating_click_on("plan-start-session");
+    assert!(
+        spawns(&mut h).is_empty(),
+        "the press that brings the window forward starts no session"
+    );
+    assert_eq!(
+        start_text(&mut h, "RT-1"),
+        Some(rt_1_text("x")),
+        "the form keeps its text"
+    );
+    assert!(drawn(&mut h, "plan-start"), "the form stays open");
+    h.click_on("plan-start-session");
+    let sent = spawns(&mut h);
+    assert_eq!(sent.len(), 1, "the next click starts one session: {sent:?}");
+}
+
+#[gpui::test]
 fn ctrl_enter_in_the_prompt_and_enter_in_the_branch_send(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = start_open(cx, &dir);

@@ -488,7 +488,10 @@ fn form_buttons(
                 .child(label),
         )
         .when(enabled, |button| {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            button.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if crate::activating_press::raised_the_window(event) {
+                    return;
+                }
                 this.submit_plan_start(&send, cx);
             }))
         });
