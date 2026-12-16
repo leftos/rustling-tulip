@@ -29,4 +29,4 @@ To rebuild the shots, check out `b960eff8` and run, from the repo root:
 bash docs/design/ui-language/shoot.sh "current a b c" "menu main connections settings"
 ```
 
-It writes `.tmp/shots/<direction>-<view>.png`. The four views are among the many `apps/native/examples/shot.rs` draws today; the current list is the `native-shot` line under "Common commands" in `CLAUDE.md`, and `.\rt.ps1 native-shot <view>` shoots one at the current look.
+It writes `.tmp/shots/<direction>-<view>.png`. The four views are among the many `apps/native/examples/shot/` draws today; the current list is the `native-shot` line under "Common commands" in `CLAUDE.md`, and `.\rt.ps1 native-shot <view>` shoots one at the current look.

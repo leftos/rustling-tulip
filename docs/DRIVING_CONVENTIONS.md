@@ -154,12 +154,12 @@ Source: `apps/native/src/driver/`, `docs/plans/headless-drive.md`; a survey of d
 
 Drive the real client against a real isolated daemon (an `rt-driver` session) for anything that touches the daemon, the PTYs or the window procedure. Each lesser route is a different app, and what it cannot see is written down here so a run that "shows nothing" is not mistaken for a bug:
 
-- `native-shot` runs the real window over a fake daemon scripted in `examples/shot.rs`: no daemon, PTY, tracer, git watcher or agent CLI runs, and only the views it fixtures exist.
+- `native-shot` runs the real window over a fake daemon scripted in `examples/shot/`: no daemon, PTY, tracer, git watcher or agent CLI runs, and only the views it fixtures exist.
 - The UI specs run headless GPUI (`test-support`): no real window, window procedure, posted input, cloak or `PrintWindow` capture, and text is shaped as fixed 0.6 em glyphs.
 - The OS smoke specs without the driver post window messages from outside: no state reads, no chords or modified clicks, and hover-only UI never shows.
 
 In another project a plain browser pointed at the frontend got the SPA's HTML for every API request and counted as remote mode, and that fact reached its docs five months after the route was first documented.
-Source: `docs/native-client.md` ("Tests"), `apps/native/examples/shot.rs`, `apps/native/tests/support/mod.rs`; another project's instructions and history on driving routes. Seen: 0 here (seeded from towercab-3d).
+Source: `docs/native-client.md` ("Tests"), `apps/native/examples/shot/`, `apps/native/tests/support/mod.rs`; another project's instructions and history on driving routes. Seen: 0 here (seeded from towercab-3d).
 
 ### Launch isolated and in the background, start driving when the hook answers, and close what you opened
 <!-- rule: launch-isolated-lifecycle -->
@@ -252,7 +252,7 @@ A drive is launch, look, act, wait, check, then stop. After each act, wait with 
 
 Wait on the value needed, not "not empty" (a placeholder holds too early): the live drive check waits for the pane's prompt to name the scratch folder before typing, not for any text.
 
-Without such waits, in another project, hitting a given moment depended on tool-call latency and a hand-written runner carried fixed 500 ms, 3000 ms and 8000 ms sleeps; `examples/shot.rs` still waits fixed times. Because timeouts stretch under load, a timeout is never a pause.
+Without such waits, in another project, hitting a given moment depended on tool-call latency and a hand-written runner carried fixed 500 ms, 3000 ms and 8000 ms sleeps; `examples/shot/` still waits fixed times. Because timeouts stretch under load, a timeout is never a pause.
 
 A fixed sequence goes through one `batch` call, which stops at the first error and closes the round-trip gap between steps.
 
@@ -286,7 +286,7 @@ Source: `apps/native/src/driver/handlers.rs`, `docs/native-client.md` ("Driver e
 Do not wait for a rare real condition to test what renders it: a dev-only control forces it. Here the fake CLIs are that control: a driven run's agent overrides point at fake-claude (and the remote specs at fake-tailscale and fake-ssh), which play a scripted agent, tailnet or SSH host, and `native-shot`'s fake daemon holds sessions in every status.
 
 Know what a fake replaces: a fake agent CLI exercises the client and daemon around the agent, never the real CLI's output. In another project a weather panel's Apply replaced all weather, clouds included, so a run that applied rain lost the clouds.
-Source: `crates/agents/claude/fake/`, `tools/e2e/`, `apps/native/examples/shot.rs`; another project's instructions and a rendering design. Seen: 0 here (seeded from towercab-3d).
+Source: `crates/agents/claude/fake/`, `tools/e2e/`, `apps/native/examples/shot/`; another project's instructions and a rendering design. Seen: 0 here (seeded from towercab-3d).
 
 ### Know what a capture leaves out, and capture from inside the app where you can
 <!-- rule: what-capture-misses -->

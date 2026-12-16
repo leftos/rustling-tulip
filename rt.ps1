@@ -1302,7 +1302,7 @@ function Invoke-NativeDriveCheck {
 }
 
 # Writes a PNG of the native client's window showing one view, over a fake
-# daemon with fixed content (apps/native/examples/shot.rs). No daemon starts,
+# daemon with fixed content (apps/native/examples/shot/). No daemon starts,
 # so none is built; the window stays cloaked and never takes focus. The first
 # extra argument is the view; the rest go to the example.
 function Invoke-NativeShot {

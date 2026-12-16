@@ -1829,7 +1829,7 @@ Three tiers, all Rust tests:
   `smoke_keys_posted_while_the_client_stalls_reach_the_shell_in_order` suspends the client's UI thread (`SuspendThread`) right after the `o` of `echo` is posted, so the Space after it must wait for the thaw, which reproduces a load-only fault without a CPU burn.
 
   Pixels are read with `PrintWindow(PW_RENDERFULLCONTENT)` from the threaded show and probed for known UI colours and for a change in the pane after typing; the spec checks the window is still cloaked and not foreground after each capture. `smoke_window_has_noactivate_and_sits_below_foreground` checks the extended style and that the foreground window is above the smoke window in the Z order.
-- **Screenshots** (`examples/shot.rs`, `.\rt.ps1 native-shot [<view>] [-Out <path>]`): not a test tier but the way to look at a change.
+- **Screenshots** (`examples/shot/`, `.\rt.ps1 native-shot [<view>] [-Out <path>]`): not a test tier but the way to look at a change.
 
   It opens the real window cloaked over `RootView::with_transport` and a fake daemon behind a `Transport` scripted in the example (four repos, a workspace, seven sessions in every status, a split tab, a diff tab), drives it to the view with the app's own keys (a posted click for the rail), waits for two equal captures (5 s at most), and writes `.tmp\shots\<view>.png` with the smoke tier's `PrintWindow` capture.
 
