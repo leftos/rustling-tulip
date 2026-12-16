@@ -1,7 +1,7 @@
 //! The status-change log: `<config>/activity/<key>.jsonl`, one file per
 //! session and one `{at, status}` line per status change, so the Dashboard's
 //! two-hour activity track is whole when one opens (design in
-//! `docs/plans/dashboard.md`).
+//! `docs/dashboard.md`, "The status-change log and the activity track").
 //!
 //! Every function takes the folder and the clock as arguments, so tests drive
 //! it with fixed times. A log write never fails or delays a status update

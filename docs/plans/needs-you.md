@@ -1,6 +1,6 @@
 # The "Needs You" view
 
-Design for the "Needs You" item in [MAIN.md](./MAIN.md) (Wave 5). Origin and the user's placement ruling: [borrowed-ideas.md](./borrowed-ideas.md). Status source: [hook-status.md](./hook-status.md) (Wave 2). Summaries: [dashboard.md](./dashboard.md) (Wave 9, the summarizer and the Dashboard it sits beside).
+Design for the "Needs You" item in [MAIN.md](./MAIN.md) (Wave 5). Origin and the user's placement ruling: [borrowed-ideas.md](./borrowed-ideas.md). Status source: [hook-status.md](./hook-status.md) (Wave 2). Summaries: [dashboard.md](../dashboard.md#the-summarizer-service) (the summarizer and the Dashboard it sits beside).
 
 ## Problem
 
@@ -9,8 +9,8 @@ With many sessions open, the only signs that one is waiting are the leaf's amber
 ## Rulings recap
 
 - A view on the native client's activity rail, beside Sessions and Source control, not a sidebar filter (borrowed-ideas.md).
-- Kept beside the Dashboard: the Dashboard groups needs-you sessions among all others, and this view stays as a compact always-visible list (dashboard.md, Q5).
-- Option buttons that answer a question belong to the Dashboard's waiting rows, driven by the hook's structured question data, with "Go to pane" as the fallback (dashboard.md, Q6). The compact list carries none: a click goes to the pane (Q3).
+- Kept beside the Dashboard: the Dashboard groups needs-you sessions among all others, and this view stays as a compact always-visible list ([dashboard.md](../dashboard.md#rulings), "Needs You").
+- Option buttons that answer a question belong to the Dashboard's waiting rows, driven by the hook's structured question data, with "Go to pane" as the fallback ([dashboard.md](../dashboard.md#rulings), "Answering"). The compact list carries none: a click goes to the pane (Q3).
 
 ## Design
 
