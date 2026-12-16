@@ -211,12 +211,6 @@
     },
     {
       "paths": [
-        "crates/agents/*/src/dialogs.rs"
-      ],
-      "filter": "rdeps(agent-api)"
-    },
-    {
-      "paths": [
         "crates/dev-daemon/**"
       ],
       "filter": "package(dev-daemon) | package(rustling-tulip-native) | package(rt-driver-mcp)"

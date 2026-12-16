@@ -268,7 +268,7 @@ Because the rules are a serde type, a plugin's rules can later load from a versi
 
 ## Testing
 
-**Per-plugin tests** live in the agent crate and need no daemon: argv for each spawn shape, the environment plan, hook plans and the mapping of recorded hook payloads, the screen rules over recorded screens, the stream parser over recorded lines, transcript reading over fixture folders, recovery options and the tracer-log import. They run with `-p agent-claude`, mapped by a `crates/agents/claude/**` row in `tools/test-map.json`.
+**Per-plugin tests** live in the agent crate and need no daemon: argv for each spawn shape, the environment plan, hook plans and the mapping of recorded hook payloads, the screen rules over recorded screens, the stream parser over recorded lines, transcript reading over fixture folders, recovery options and the tracer-log import. They run with `-p agent-claude`, mapped by a `crates/agents/**` row in `tools/test-map.json`.
 
 **The conformance test.** `agent-api`'s `test-support` feature exposes `conformance::check::<A: Agent>(&A)`: every field's default, every choice of every Choice field, each `when` rule's override and the empty map are validated by the app's schema function and then decoded into `A::Options`, and the struct's own serialization re-validates. Each agent crate calls it in one test, so a schema and its struct cannot drift.
 
