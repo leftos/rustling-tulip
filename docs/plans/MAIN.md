@@ -18,6 +18,7 @@
 - [ ] RT-2232 Recapture cui screen fixtures for every surface since 2.1.307
 - [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
 - [ ] RT-2320 Split hook_status apply_report under the complexity limit
+- [ ] RT-2433 Find out why Claude's exit sends the daemon no SessionEnd
 
 ## Updates and installer
 
@@ -81,7 +82,8 @@
 - [ ] RT-1457 Check rustling-tulipd's output and exit code when a script runs it on Windows
 - [ ] RT-1462 Keep session labels across auto-resume at daemon start
 - [ ] RT-1463 Report a send that never reached the agent from rustling-tulipd send
-- [ ] RT-2429 Keep a backgrounded session's conversation id off Claude's idle spare · release vNext
+- [ ] RT-2432 Resume and chat open the conversation right after a session is backgrounded
+- [ ] RT-2435 Make sure killing a session never stops a task another session's agents view started
 
 ## Build, test and driver tooling
 
@@ -245,7 +247,6 @@
   - [ ] RT-1085 Send the preset wizard's inline prompt with Ctrl+Enter
 - [ ] RT-1295 Close the held-back press's edges: a second button, hover reports during its drag
 - [ ] RT-1296 Close the start guard's last edges: a held guard file, unc_hosts in a non-UTF-8 file, a killed reset's notice
-- [ ] RT-1315 Keep a click that brings the window forward from pressing a toast, Dashboard or chat card answer · release vNext
 - [ ] RT-1348 Close every open menu, in any window, when another menu opens
 - [ ] RT-1349 Split the native client's key and pane-event chains under the complexity limit
 - [ ] RT-1357 Open and lay out all of a machine's unbound sessions at once
@@ -403,7 +404,6 @@
 - [ ] RT-87 Daemon attention feed: one event stream for needs-you, hand-offs, progress, done and fleet items
 - [ ] RT-88 Turn Needs You into an attention inbox with streams, unread state and mark unread
 - [ ] RT-90 Sounds per attention stream and a taskbar badge
-- [/] RT-1896 Show a waiting session's sidebar mark after the client restarts or reconnects · release vNext
 - [ ] RT-91 Clear and continue: one click runs /clear then /nextup, refused while work runs
 - [ ] RT-93 Fleet items: stuck agents and per-repo inbox requests
 - [ ] RT-159 Corner status window: Needs you, Just finished and a Working ticker
@@ -419,6 +419,7 @@
 - [ ] RT-1318 Carry a dashboard answer's request in one struct instead of six parameters
 - [ ] RT-1661 Toast position picker: say it applies only to the app's own toasts, and show the chosen spot clearly
 - [ ] RT-1663 Keep the test toast from dropping or overlapping real toasts, and decide tall cards at middle spots
+- [ ] RT-2431 Drop the Needs you mark of a waiting session the owner stops or parks
 
 ## Files, fetch and viewers
 
@@ -496,11 +497,6 @@
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
 - [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
   - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
-- [/] RT-56 Plan tab with the Linear board in the Dashboard · release vNext
-  - [ ] RT-2415 Dock the Plan issue detail with Start and Go to session (PT.8) · release vNext
-    - [/] RT-2425 Start or answer an issue in a session from the Plan detail (PT.8b) · release vNext
-  - [ ] RT-2416 Document the Plan tab and prove it against a live daemon (PT.9) · release vNext
-    - [/] RT-2428 Prove the Plan board against a live daemon over a scripted Linear (PT.9a) · release vNext
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
 - [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
   - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext
@@ -552,6 +548,7 @@
 - [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix
 - [ ] RT-2423 Make the Linear hub own requests wait out a rate limit
 - [ ] RT-2427 Show the project of a Backlog issue in the Plan detail
+- [ ] RT-2434 Keep the Plan detail's Start button still while the issue loads
 
 ## Repos, workspaces and worktrees
 
@@ -743,7 +740,6 @@
 - [ ] RT-1957 Open the web page without a Windows error box when the Linear app fails to start
 - [ ] RT-1966 Log each phone push round at info in the daemon
 - [ ] RT-1971 Match the Settings › Accounts keyboard order to the drawn row
-- [/] RT-1986 Deliver a chat send made in the first second of a turn, or report its refusal · release vNext
 - [ ] RT-1987 Stop reading a command's output record as a user prompt in the chat mirror
 - [ ] RT-2031 Stop naming Windows Credential Manager in secret-store messages on a Mac host
 - [ ] RT-2032 Count the issue dot in the Compact agent chip's width estimate
@@ -772,7 +768,6 @@
 - [ ] RT-2156 Read a dialog drawn above a labelled session-name rule in the daemon's rule regions
 - [ ] RT-2158 Keep an isolated Claude spawn from loading the real home's plugin dirs
 - [ ] RT-2159 Clear a background flag left on an Idle session whose CLI hangs
-- [/] RT-2160 Stop a backgrounded Claude session's host copy when the session is killed · release vNext
 - [ ] RT-2167 Report Claude's 2.1.330 sessions list as an overlay in the chat reader
 - [ ] RT-2169 Keep quoted heads-up text from reading as a heads-up overlay
 - [ ] RT-2192 Open a tapped .html page on the phone
@@ -823,7 +818,6 @@
 - [open-unbound.md](open-unbound.md) — RT-1357, RT-1358, RT-1359, RT-1639
 - [perf-monitor.md](perf-monitor.md) — RT-1089, RT-1091, RT-1093, RT-1597
 - [phone-text-controls.md](phone-text-controls.md) — RT-2039
-- [plan-tab.md](plan-tab.md) — RT-56, RT-2415, RT-2416, RT-2428
 - [push-relay.md](push-relay.md) — RT-1519
 - [remote-access.md](remote-access.md) — Remote hosts and connections
 - [remote-file-manager.md](remote-file-manager.md) — RT-1360, RT-1363, RT-1364, RT-1365, RT-1366, RT-1367
