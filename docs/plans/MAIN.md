@@ -502,11 +502,8 @@
   - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
   - [ ] RT-2284 Show Next up, the To-do count and Open plan in the Dashboard repo lanes · release vNext
 - [/] RT-56 Plan tab with the Linear board in the Dashboard · release vNext
-  - [ ] RT-2409 Find and save each repo's Linear team (PT.2) · release vNext
-  - [ ] RT-2410 Read a Linear team's board in the daemon (PT.3) · release vNext
   - [ ] RT-2411 Serve the Plan board to watching clients (PT.4) · release vNext
-  - [ ] RT-2412 Add the Plan tab kind to the daemon and the client (PT.5) · release vNext
-  - [ ] RT-2413 Build the Plan board's client model (PT.6) · release vNext
+    - [ ] RT-2421 Answer the Plan backlog and issue detail asks (PT.4c) · release vNext
   - [ ] RT-2414 Draw the Plan board and its rail icon (PT.7) · release vNext
   - [ ] RT-2415 Dock the Plan issue detail with Start and Go to session (PT.8) · release vNext
   - [ ] RT-2416 Document the Plan tab and prove it against a live daemon (PT.9) · release vNext
@@ -559,6 +556,7 @@
 - [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts
 - [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive
 - [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix
+- [ ] RT-2423 Make the Linear hub own requests wait out a rate limit
 
 ## Repos, workspaces and worktrees
 
@@ -672,12 +670,8 @@
 ## Backlog
 
 - [ ] RT-2400 Split crates/protocol/src/lib.rs into modules (sub-issue of RT-59) · release vNext
-- [ ] RT-2401 Split crates/daemon/src/pty_state.rs into modules (sub-issue of RT-59) · release vNext
-- [ ] RT-2402 Split apps/native/src/chat_view.rs into modules (sub-issue of RT-59) · release vNext
 - [ ] RT-2403 Split apps/native/src/sidebar.rs into modules (sub-issue of RT-59) · release vNext
 - [ ] RT-2404 Split apps/native/src/spawn_form.rs and spawn_view.rs into modules (sub-issue of RT-59) · release vNext
-- [ ] RT-2405 Split crates/agents/claude/src/dialogs.rs into modules (sub-issue of RT-59) · release vNext
-- [ ] RT-2406 Split the tests of screen/dialogs.rs and push/trigger.rs into files (sub-issue of RT-59) · release vNext
 - [ ] RT-2407 Split apps/native/examples/shot.rs into modules (sub-issue of RT-59) · release vNext
 - [ ] RT-191 Plan a built-in browser that agents can navigate
 - [ ] RT-604 Bring the native client's oversized functions within the parameter and length limits
@@ -840,7 +834,7 @@
 - [open-unbound.md](open-unbound.md) — RT-1357, RT-1358, RT-1359, RT-1639
 - [perf-monitor.md](perf-monitor.md) — RT-1089, RT-1091, RT-1093, RT-1597
 - [phone-text-controls.md](phone-text-controls.md) — RT-2039
-- [plan-tab.md](plan-tab.md) — RT-56, RT-2409, RT-2410, RT-2411, RT-2412, RT-2413, RT-2414, RT-2415, RT-2416
+- [plan-tab.md](plan-tab.md) — RT-56, RT-2411, RT-2414, RT-2415, RT-2416
 - [push-relay.md](push-relay.md) — RT-1519
 - [remote-access.md](remote-access.md) — Remote hosts and connections
 - [remote-file-manager.md](remote-file-manager.md) — RT-1360, RT-1363, RT-1364, RT-1365, RT-1366, RT-1367
