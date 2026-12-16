@@ -20,7 +20,7 @@ use std::process::Command;
 use gpui::{TestAppContext, px, size};
 use protocol::{
     ClientMessage, DaemonMessage, PlanBoard, PlanColumn, PlanIssue, PlanIssueDetail, PlanRepo,
-    PlanTeamSource, SpawnTarget,
+    PlanTeamSource, SessionSnapshot, SpawnTarget,
 };
 use support::Harness;
 use support::linear_server::{FAKE_KEY, LinearServer, Query, Script, ScriptedIssue, title_of};
@@ -218,6 +218,35 @@ fn wait_detail(h: &mut Harness<'_>, client: &LiveClient, identifier: &str) -> Pl
     found.expect("the wait just found the detail")
 }
 
+/// Waits for the newest snapshot of session `id`, from a `SessionUpdated` or
+/// `Sessions` message.
+fn wait_snapshot(h: &mut Harness<'_>, client: &LiveClient, id: &str) -> SessionSnapshot {
+    let mut found = None;
+    h.wait_until("the session's snapshot", |_| {
+        found = client.find_message(|msg| match msg {
+            DaemonMessage::SessionUpdated { session, .. } if session.id == id => {
+                Some(session.clone())
+            }
+            DaemonMessage::Sessions { sessions } => {
+                sessions.iter().find(|session| session.id == id).cloned()
+            }
+            _ => None,
+        });
+        found.is_some()
+    });
+    found.expect("the wait just found the snapshot")
+}
+
+/// `title`'s words in lower-case ASCII, joined by `-`, as a branch names them.
+fn branch_title(title: &str) -> String {
+    title
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// Every request so far carried the fake key and asked something the server
 /// knows, and the daemon said at start where its Linear requests go.
 fn assert_only_scripted_asks(server: &LinearServer, daemon: &LiveDaemon) {
@@ -356,6 +385,112 @@ fn a_session_on_an_issues_branch_joins_its_card(cx: &mut TestAppContext) {
         .unwrap_or_default();
     assert_eq!(sessions.len(), 1, "the one session: {sessions:?}");
     wait_drawn(&mut h, &format!("plan-session-{DOING}-{}", sessions[0]));
+
+    assert_only_scripted_asks(&server, &daemon);
+}
+
+#[gpui::test]
+#[ignore = "e2e: run via .\\rt.ps1 native-e2e"]
+fn starting_a_session_from_the_detail_joins_its_card(cx: &mut TestAppContext) {
+    assert_node();
+    let server = LinearServer::start(script());
+    let daemon = start_daemon("plan-start", &server);
+    let repo = daemon.git_fixture();
+    let (mut h, client) = open_connected(cx, &daemon);
+    let repo_id = register(&mut h, &client, &daemon, &repo);
+    open_plan(&mut h);
+
+    wait_team(&mut h, &client, "RT");
+    client.send(ClientMessage::SetRepoLinearTeam {
+        repo_id: repo_id.clone(),
+        team_key: Some("RT".to_owned()),
+        request_id: None,
+    });
+    let saved = PlanRepo {
+        repo_id: repo_id.clone(),
+        team_key: Some("RT".to_owned()),
+        source: PlanTeamSource::Saved,
+    };
+    wait_board(&mut h, &client, "the saved team's board", |board| {
+        board.repos.contains(&saved) && issue_on(board, TODO).is_some()
+    });
+    wait_drawn(&mut h, &format!("plan-card-{TODO}"));
+
+    h.click_on(&format!("plan-card-{TODO}"));
+    wait_drawn(&mut h, "plan-detail");
+    // The answer settles the pane's layout before Start is pressed.
+    wait_detail(&mut h, &client, TODO);
+    wait_drawn(&mut h, "plan-detail-meta");
+    wait_drawn(&mut h, "plan-detail-start");
+    h.click_on("plan-detail-start");
+    wait_drawn(&mut h, "plan-start-session");
+    let branch = h
+        .root(|root, cx| root.plan_start_branch(TODO, cx))
+        .expect("the form opened on the issue");
+    assert_eq!(
+        branch,
+        format!("feat/rt-101-{}", branch_title(&title_of(TODO))),
+        "the form's branch names the identifier and the title's words"
+    );
+    let prompt = h
+        .root(|root, cx| root.plan_start_prompt(TODO, cx))
+        .expect("the form opened on the issue");
+    assert!(
+        prompt.starts_with("Work on RT-101: "),
+        "the form's prompt starts with the issue: {prompt:?}"
+    );
+
+    h.click_on("plan-start-session");
+    h.wait_until("the Start form to close", |h| {
+        !h.root(|root, _| root.plan_start_open(TODO))
+    });
+    // The board is watched only while its tab shows: return to it, then to
+    // the session's own tab.
+    h.wait_until("the new session's tab to show", |h| {
+        !h.root(|root, _| root.plan_active())
+    });
+    h.click_on("activity-plan");
+    h.wait_until("the Plan tab to show again", |h| {
+        h.root(|root, _| root.plan_active())
+    });
+    let board = wait_board(&mut h, &client, "the session on the To do card", |board| {
+        issue_on(board, TODO).is_some_and(|issue| issue.session_ids.len() == 1)
+    });
+    let session_id = issue_on(&board, TODO)
+        .and_then(|issue| issue.session_ids.first())
+        .cloned()
+        .expect("the wait found the one session");
+    let session = wait_snapshot(&mut h, &client, &session_id);
+    let member = session.members.first().expect("the session's member");
+    assert_eq!(member.branch, branch);
+    assert!(
+        session.has_per_session_worktree,
+        "the spawn makes a worktree"
+    );
+    assert_eq!(
+        session.worktree_paths,
+        std::slice::from_ref(&member.worktree_path),
+        "the snapshot lists the member's worktree"
+    );
+    assert_ne!(
+        std::fs::canonicalize(Path::new(&member.worktree_path)).expect("the worktree exists"),
+        std::fs::canonicalize(&repo).expect("the fixture repo exists"),
+        "the session checks out a worktree, not the fixture repo"
+    );
+    let leaf = format!("leaf-{session_id}");
+    h.wait_until("the session's leaf in the sidebar", |h| {
+        h.in_model(&leaf) && h.bounds(&leaf).size.height > px(0.0)
+    });
+    h.click_on(&leaf);
+    h.wait_until("a pane of the active tab showing the session", |h| {
+        h.root(|root, _| {
+            !root.plan_active()
+                && root
+                    .active_pane_ids()
+                    .iter()
+                    .any(|pane| root.pane_session(pane).as_deref() == Some(session_id.as_str()))
+        })
+    });
 
     assert_only_scripted_asks(&server, &daemon);
 }

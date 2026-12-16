@@ -1539,7 +1539,7 @@ Driver selectors: `costs-view`, `costs-header`, `costs-empty`, `costs-partly`, `
 
 ## Plan
 
-The Plan tab (`TabContent::Plan`; model `plan.rs`, the open flow, watch and repaint timer `plan_tab.rs`, the body `plan_view.rs` with `plan_view/` for the cards, the words, the Backlog column and the team menus) draws the Linear board This PC's daemon pushes (`docs/plans/plan-tab.md`, `docs/wire-protocol.md`); another host's board is ignored.
+The Plan tab (`TabContent::Plan`; model `plan.rs`, the open flow, watch and repaint timer `plan_tab.rs`, the body `plan_view.rs` with `plan_view/` for the cards, the words, the Backlog column and the team menus) draws the Linear board This PC's daemon pushes (`docs/architecture.md` "Plan board", `docs/wire-protocol.md`); another host's board is ignored. The tab kind carries no field and there is one per window set, as Costs and the Dashboard have; the phone has no Plan tab, and there is no all-hosts switch.
 
 The rail's Plan button (`activity-plan`, tooltip "Plan", under the Dashboard's) shows only while This PC lists `plan_board`, is lit while the tab is active and has no badge; a restored Plan tab on a daemon without the feature still shows, with the line "This host's daemon does not serve the Plan board. Update it to see the plan." (`plan-unsupported`).
 
