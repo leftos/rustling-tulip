@@ -173,7 +173,7 @@ impl RootView {
     /// `message`; returns whether there was one.
     fn plan_request_refused(&mut self, id: &str, message: &str, cx: &mut Context<Self>) -> bool {
         let refused = self.plan_backlog_refused(id, message)
-            || self.plan_ui.detail.refused(id, message)
+            || self.plan_detail_refused(id, message)
             || self.plan_team_refused(id, message, cx);
         if refused {
             tracing::warn!("the daemon refused a Plan request: {message}");

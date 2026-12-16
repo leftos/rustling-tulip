@@ -866,6 +866,21 @@ fn open_plan_and_an_issue_click_show_the_plan_tab_on_that_repo(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn open_plan_keeps_the_issue_details_saved_width(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(
+        &dir,
+        &json!({ "plan": { "repo": "r2", "detail_width": 512.0 } }),
+    );
+    let mut h = planned_lanes(cx, &dir, &on_lanes(vec![working("w1")]));
+    send_plan(&mut h, 1, true);
+    h.click_on("lane-open-plan-r1");
+    let saved = saved_ui(&dir);
+    assert_eq!(saved["plan"]["repo"], "r1");
+    assert_eq!(saved["plan"]["detail_width"], 512.0);
+}
+
+#[gpui::test]
 fn open_plan_asks_for_the_tab_when_none_is_listed(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = planned_lanes(cx, &dir, &on_lanes(vec![working("w1")]));

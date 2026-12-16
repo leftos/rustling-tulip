@@ -1434,3 +1434,88 @@ fn the_eleventh_comment_waits_behind_read_all_in_linear(cx: &mut TestAppContext)
     let web = "https://linear.app/acme/issue/RT-1".to_owned();
     assert_eq!(h.opened(), [Opened::Url(web)]);
 }
+
+/// A board that says only why the host has none.
+fn problem_board() -> PlanBoard {
+    serde_json::from_value(json!({ "problem": "no_key" })).expect("a problem")
+}
+
+#[gpui::test]
+fn an_issue_is_asked_for_under_a_problem_board_and_once_more_after_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = detail_open(cx, &dir);
+    h.lose_connection();
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    h.load(&fixture());
+    send_board(&mut h, problem_board());
+    let id = one_ask(&mut h, "RT-1");
+    refuse(&mut h, &id, "no Linear API key");
+    assert!(drawn(&mut h, "plan-detail-error=no Linear API key"));
+    assert!(!drawn(&mut h, "plan-detail-loading"));
+    send_board(&mut h, problem_board());
+    assert!(detail_asks(&mut h).is_empty(), "the same problem");
+
+    send_board(&mut h, dated_board(0));
+    let id = one_ask(&mut h, "RT-1");
+    refuse(&mut h, &id, "timed out");
+    send_board(&mut h, dated_board(0));
+    assert!(detail_asks(&mut h).is_empty(), "once for the good board");
+
+    send_board(&mut h, dated_board(1));
+    let id = one_ask(&mut h, "RT-1");
+    let mut issue = dated("RT-1", "blocked", 1);
+    issue["waits_on"] = json!({ "blockers": [{ "identifier": "RT-2", "title": "Board read" }] });
+    answer_detail(&mut h, &id, &issue, &json!({}));
+    let failed = PlanBoard {
+        stale: true,
+        error: Some("timed out".to_owned()),
+        ..PlanBoard::default()
+    };
+    send_board(&mut h, failed);
+    h.click_on("plan-detail-blocker-RT-2");
+    let id = one_ask(&mut h, "RT-2");
+    send_board(&mut h, dated_board(1));
+    assert!(detail_asks(&mut h).is_empty(), "one is in flight");
+    refuse(&mut h, &id, "timed out");
+    let id = one_ask(&mut h, "RT-2");
+    answer_detail(&mut h, &id, &dated("RT-2", "doing", 0), &json!({}));
+    send_board(&mut h, problem_board());
+    send_board(&mut h, dated_board(1));
+    assert!(detail_asks(&mut h).is_empty(), "a held detail stays");
+}
+
+#[gpui::test]
+fn a_held_detail_wins_over_a_backlog_copy_and_the_board_over_both(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, asks) = backlog_open(cx, &dir);
+    let copy = |state: &str, sessions: &[&str]| {
+        let mut issue = dated("RT-50", "backlog", 0);
+        issue["state"] = json!({ "name": state, "kind": "backlog", "color": "#bec2c8" });
+        issue["session_ids"] = json!(sessions);
+        issue
+    };
+    let backlog = json!({
+        "type": "plan_backlog",
+        "request_id": asks[0].1,
+        "team_key": asks[0].0,
+        "issues": [copy("Backlog", &[])],
+        "fetched_at": Utc::now(),
+        "stale": false,
+    });
+    h.send(serde_json::from_value(backlog).expect("a backlog answer"));
+    h.click_on("plan-card-RT-50");
+    let id = one_ask(&mut h, "RT-50");
+    assert!(
+        drawn(&mut h, "plan-detail-state=Backlog"),
+        "nothing is held"
+    );
+
+    answer_detail(&mut h, &id, &copy("In Progress", &["s1"]), &json!({}));
+    assert!(drawn(&mut h, "plan-detail-state=In Progress"));
+    assert!(!drawn(&mut h, "plan-detail-state=Backlog"));
+    assert!(drawn(&mut h, "plan-detail-session-s1"));
+
+    send_board(&mut h, board(&[copy("In Review", &[])]));
+    assert!(drawn(&mut h, "plan-detail-state=In Review"));
+    assert!(!drawn(&mut h, "plan-detail-session-s1"));
+}

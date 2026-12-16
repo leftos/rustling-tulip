@@ -292,14 +292,19 @@ impl PlanStore {
         project_name(self.board.as_ref()?, Some(id))
     }
 
+    /// Finds an issue on the board itself.
+    #[must_use]
+    pub fn board_issue(&self, identifier: &str) -> Option<&PlanIssue> {
+        let mut issues = self.board.iter().flat_map(|board| &board.issues);
+        issues.find(|issue| issue.identifier == identifier)
+    }
+
     /// Finds an issue on the board, else in any team's backlog.
     #[must_use]
     pub fn issue(&self, identifier: &str) -> Option<&PlanIssue> {
-        let board = self.board.iter().flat_map(|board| board.issues.iter());
-        let backlogs = self.backlogs.values().flat_map(|a| a.issues.iter());
-        board
-            .chain(backlogs)
-            .find(|issue| issue.identifier == identifier)
+        let mut backlogs = self.backlogs.values().flat_map(|a| &a.issues);
+        self.board_issue(identifier)
+            .or_else(|| backlogs.find(|issue| issue.identifier == identifier))
     }
 
     /// Everything the Plan board draws after `filter`.

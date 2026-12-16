@@ -140,6 +140,12 @@ pub(crate) struct PlanDetailUi {
     pending: Option<String>,
     /// Whether the selected issue was asked for on this connection.
     asked: bool,
+    /// Whether the last board was read, and not a problem or a failed first
+    /// read.
+    board_read: bool,
+    /// Whether a board that was not read came since the last ask over one
+    /// that was.
+    missed: bool,
     /// The latest change of the issue an ask or an answer covers.
     covered: Option<DateTime<Utc>>,
     held: Option<HeldDetail>,
@@ -191,11 +197,19 @@ impl PlanDetailUi {
         };
     }
 
+    /// Notes whether the board now held was `read`.
+    pub(crate) fn note_board(&mut self, read: bool) {
+        self.board_read = read;
+        self.missed |= !read;
+    }
+
     /// The identifier to ask for now, when the board says the issue last
     /// changed at `updated_at`: the selected one while no request is out, once,
-    /// and again after a later change than an ask or an answer covers.
+    /// again after a later change than an ask or an answer covers, and once
+    /// more when a board is read after one that was not and nothing is held.
     pub(crate) fn due(&self, updated_at: Option<DateTime<Utc>>) -> Option<&str> {
-        let due = self.pending.is_none() && (!self.asked || updated_at > self.covered);
+        let recovered = self.board_read && self.missed && self.held.is_none();
+        let due = self.pending.is_none() && (!self.asked || recovered || updated_at > self.covered);
         self.selected().filter(|_| due)
     }
 
@@ -205,6 +219,7 @@ impl PlanDetailUi {
         let id = format!("{REQUEST_PREFIX}{}", crate::new_request_id());
         self.pending = Some(id.clone());
         self.asked = true;
+        self.missed = !self.board_read;
         self.covered = self.covered.max(updated_at);
         self.error = None;
         id

@@ -113,8 +113,12 @@ impl RootView {
     /// issue's detail when none was asked for or the board has a later
     /// change of it.
     pub(crate) fn sync_plan_detail(&mut self) {
-        let on_screen = self.plan_active() && self.plan_supported();
-        if !on_screen || !self.plan_ui.store.was_read() {
+        if !self.plan_board_known() {
+            return;
+        }
+        let read = self.plan_ui.store.was_read();
+        self.plan_ui.detail.note_board(read);
+        if !self.plan_active() || !self.plan_supported() {
             return;
         }
         let Some(identifier) = self.plan_ui.detail.selected() else {
@@ -136,6 +140,17 @@ impl RootView {
                 request_id: Some(id),
             },
         );
+    }
+
+    /// Ends detail request `id`, refused with `message`; returns whether it
+    /// was one of the pane's.
+    pub(crate) fn plan_detail_refused(&mut self, id: &str, message: &str) -> bool {
+        let refused = self.plan_ui.detail.refused(id, message);
+        if refused {
+            // The board may have been read while the request was out.
+            self.sync_plan_detail();
+        }
+        refused
     }
 
     /// Holds `detail`, the answer to request `id`; one not in flight is
@@ -223,8 +238,11 @@ impl RootView {
         let t = &scene.t;
         let ui = &self.plan_ui.detail;
         let held = ui.held();
-        let on_board = self.plan_ui.store.issue(identifier);
-        let known = on_board.or(held.map(|held| &held.issue));
+        let store = &self.plan_ui.store;
+        let known = store
+            .board_issue(identifier)
+            .or(held.map(|held| &held.issue))
+            .or_else(|| store.issue(identifier));
         let back = back.then(|| {
             state_button("plan-detail-back", t, cx)
                 .child("‹ Board")
