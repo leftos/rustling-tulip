@@ -179,23 +179,26 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let child_start_time = child_pid.and_then(crate::proc_tree::start_time_of);
 
     // Bind the child (and every descendant) to a Job object with
-    // KILL_ON_JOB_CLOSE so killing the PTY child — or the tracer just
-    // exiting — takes out the entire process tree. Without this, the agent's
+    // KILL_ON_JOB_CLOSE. A `Stop` terminates the job at once, ending the child
+    // and every descendant; if the tracer exits by any path (normal shutdown
+    // or the daemon killing it), closing the job handle fires
+    // KILL_ON_JOB_CLOSE and takes whatever remains. Without this, the agent's
     // grandchildren (node.exe from pnpm install, cargo from a build,
     // dev servers, the user's editor opened through `code .`) survive
     // TerminateProcess on the PTY child and pin worktree files open,
-    // breaking the worktree cleanup path. Best-effort: if anything
-    // here fails we still proceed without the job (legacy behavior).
-    // The job handle is kept alive in `_job_guard` for the lifetime of
-    // this fn — when the tracer process exits, the OS closes the
-    // handle, KILL_ON_JOB_CLOSE fires, and every descendant goes with
-    // it.
+    // breaking the worktree cleanup path. Best-effort: if anything here
+    // fails we still proceed without the job (legacy behavior).
+    // The job handle is held in an `Option<Arc<_>>` kept alive in
+    // `job_guard` for the lifetime of `run`; a clone goes to `stop_handler`
+    // to terminate the job on a `Stop`. When the tracer process exits, the OS
+    // closes the last handle, KILL_ON_JOB_CLOSE fires, and any descendant
+    // still in the job goes with it.
     #[cfg(windows)]
-    let _job_guard = if let Some(pid) = child_pid {
+    let job_guard: Option<Arc<crate::job_object::JobGuard>> = if let Some(pid) = child_pid {
         match crate::job_object::assign_kill_on_close(pid) {
             Ok(guard) => {
                 info!(?child_pid, "supervisor: child bound to kill-on-close job");
-                Some(guard)
+                Some(Arc::new(guard))
             }
             Err(err) => {
                 tracing::warn!(
@@ -408,6 +411,8 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let tree_stash: Arc<Mutex<Option<Vec<crate::proc_tree::Proc>>>> = Arc::new(Mutex::new(None));
     #[cfg(unix)]
     let stop_tree_stash = Arc::clone(&tree_stash);
+    #[cfg(windows)]
+    let stop_job_guard = job_guard.clone();
     let stop_handler = tokio::spawn(async move {
         while stop_rx.recv().await.is_some() {
             info!("supervisor: stop request received, killing child");
@@ -419,13 +424,31 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
                     *stash = Some(crate::proc_tree::merge(earlier, snapshot));
                 }
             }
-            let result = child_killer.kill();
-            // portable-pty 0.9's WinChildKiller::kill inverts TerminateProcess's check: Err on success.
             #[cfg(windows)]
-            debug!(kill_result = ?result, "supervisor: child kill requested");
+            {
+                if let Some(job) = stop_job_guard.as_deref() {
+                    match job.terminate() {
+                        Ok(()) => {
+                            info!("supervisor: stop terminated the job");
+                            continue;
+                        }
+                        Err(err) => {
+                            warn!(
+                                ?err,
+                                "supervisor: stop could not terminate the job; killing the child directly"
+                            );
+                        }
+                    }
+                }
+                let result = child_killer.kill();
+                // portable-pty 0.9's WinChildKiller::kill inverts TerminateProcess's check: Err on success.
+                debug!(kill_result = ?result, "supervisor: child kill requested");
+            }
             #[cfg(not(windows))]
-            if let Err(err) = result {
-                debug!(?err, "supervisor: child kill failed (likely already gone)");
+            {
+                if let Err(err) = child_killer.kill() {
+                    debug!(?err, "supervisor: child kill failed (likely already gone)");
+                }
             }
         }
     });
@@ -520,11 +543,13 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
 
     // Release the PTY master before waiting for the reader. On Windows the
     // output pipe only reaches EOF once the pseudoconsole is closed, and a
-    // grandchild still attached to the console (the job object only kills it
-    // when the tracer exits) keeps it open indefinitely. Dropping the last
-    // master reference closes the pseudoconsole, which disconnects every
-    // client still attached. The resize task holds the other reference;
-    // awaiting the aborted task guarantees its clone has been dropped.
+    // grandchild still attached to the console keeps it open indefinitely.
+    // After a Stop the job is already terminated, so such a grandchild is
+    // only left by a child that exited by itself; the job object kills it
+    // when the tracer exits. Dropping the last master reference closes the
+    // pseudoconsole, which disconnects every client still attached. The
+    // resize task holds the other reference; awaiting the aborted task
+    // guarantees its clone has been dropped.
     resize_task.abort();
     let _ = resize_task.await;
     info!("supervisor: resize task awaited");

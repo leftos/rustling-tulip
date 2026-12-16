@@ -1,11 +1,11 @@
 //! The tracer exits promptly after `TracerRequest::Stop`, even when a
 //! grandchild still holds the child's console open.
 //!
-//! The child is `cmd.exe`, which starts a background `ping` on the same
-//! console before printing a marker and running a long foreground `ping`.
-//! `Stop` kills `cmd.exe` but not the background `ping`, which keeps the
-//! pseudoconsole — and with it the PTY output pipe — alive. A tracer that
-//! waits for PTY EOF before closing the pseudoconsole never exits.
+//! The child is `cmd.exe`, which starts a long-lived background process on
+//! the same console before printing a marker and running a long foreground
+//! `ping`. `Stop` terminates the job object, ending `cmd.exe` and the
+//! background process, so a tracer that still closes the pseudoconsole on
+//! shutdown never waits on the grandchild.
 
 #![cfg(windows)]
 
@@ -28,7 +28,7 @@ use tracer_protocol::{
     TracerResponse,
 };
 use widestring::U16CStr;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -38,7 +38,9 @@ use windows::Win32::Security::{
     LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_INFORMATION_CLASS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
 use windows::core::PWSTR;
 
 /// Same flag the daemon spawns the tracer with, so the tracer has no console
@@ -241,11 +243,62 @@ async fn wait_for_exit(tracer: &mut TracerProcess) -> anyhow::Result<Option<i32>
     Ok(None)
 }
 
+/// Waits for the child to create `path` holding a decimal pid, failing at
+/// once if the tracer exits.
+async fn wait_for_pid(path: &Path, tracer: &mut TracerProcess) -> anyhow::Result<u32> {
+    let started = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return Ok(pid);
+        }
+        if let Some(status) = tracer.0.try_wait()? {
+            bail!(
+                "the tracer exited ({status}) before {} held a pid",
+                path.display()
+            );
+        }
+        ensure!(
+            started.elapsed() < HANG_GUARD,
+            "hung: {} did not hold a pid within {HANG_GUARD:?}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Opens `pid` with wait rights; the handle closes when dropped.
+fn open_for_wait(pid: u32) -> anyhow::Result<OwnedHandle> {
+    // SAFETY: OpenProcess returns a new handle owned by this test, which
+    // OwnedHandle closes.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
+        .with_context(|| format!("opening process {pid} for wait"))?;
+    Ok(OwnedHandle(handle))
+}
+
+/// Waits for `handle` to be signalled, up to the hang guard.
+fn wait_signalled(handle: HANDLE, what: &str) -> anyhow::Result<()> {
+    let timeout_ms = u32::try_from(HANG_GUARD.as_millis())?;
+    // SAFETY: `handle` is a live process handle opened with SYNCHRONIZE.
+    let wait = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    ensure!(
+        wait.0 == WAIT_OBJECT_0.0,
+        "hung: {what} was not signalled within {HANG_GUARD:?} (wait {:#x})",
+        wait.0
+    );
+    Ok(())
+}
+
 #[tokio::test]
-async fn tracer_exits_after_stop_while_a_grandchild_holds_the_console() -> anyhow::Result<()> {
+async fn stop_ends_the_grandchild_and_the_tracer_exits() -> anyhow::Result<()> {
     let case = Case::new()?;
+    std::fs::write(
+        case.dir.join("grandchild.ps1"),
+        "Set-Content -Path grandchild.pid -Value $PID -Encoding ascii\nStart-Sleep -Seconds 600\n",
+    )?;
     let script = format!(
-        "start /b ping -n 60 127.0.0.1 >nul & echo {READY_MARKER} & ping -n 60 127.0.0.1 >nul"
+        "start /b powershell -NoProfile -ExecutionPolicy Bypass -File grandchild.ps1 & echo {READY_MARKER} & ping -n 600 127.0.0.1 >nul"
     );
     let mut tracer = case.spawn_tracer(&script)?;
     let (mut reader, mut write_half) = attach(&case.pipe_name).await?;
@@ -256,7 +309,12 @@ async fn tracer_exits_after_stop_while_a_grandchild_holds_the_console() -> anyho
             "hung: the child printed no ready marker within {HANG_GUARD:?}"
         ))??;
 
+    let grandchild_pid = wait_for_pid(&case.dir.join("grandchild.pid"), &mut tracer).await?;
+    let grandchild = open_for_wait(grandchild_pid)?;
+
     write_line(&mut write_half, &TracerRequest::Stop).await?;
+
+    wait_signalled(grandchild.0, "the grandchild")?;
 
     let exited = wait_for_exit(&mut tracer).await?;
     if exited.is_none() {
@@ -266,6 +324,53 @@ async fn tracer_exits_after_stop_while_a_grandchild_holds_the_console() -> anyho
             case.dir.join("tracer.log").display()
         );
     }
+    let log = std::fs::read_to_string(case.dir.join("tracer.log"))?;
+    ensure!(
+        log.contains("supervisor: stop terminated the job"),
+        "the tracer log has no stop-terminated-the-job line: {log}"
+    );
+    drop(tracer);
+    remove_test_dir(&case.dir).await
+}
+
+#[tokio::test]
+async fn a_child_exiting_by_itself_leaves_the_tracer_exit_to_end_the_grandchild()
+-> anyhow::Result<()> {
+    let case = Case::new()?;
+    std::fs::write(
+        case.dir.join("grandchild.ps1"),
+        "Set-Content -Path grandchild.pid -Value $PID -Encoding ascii\nStart-Sleep -Seconds 600\n",
+    )?;
+    let script = format!(
+        "start /b powershell -NoProfile -ExecutionPolicy Bypass -File grandchild.ps1 & echo {READY_MARKER} & set /p go="
+    );
+    let mut tracer = case.spawn_tracer(&script)?;
+    let (mut reader, mut write_half) = attach(&case.pipe_name).await?;
+
+    tokio::time::timeout(HANG_GUARD, read_to_ready(&mut reader))
+        .await
+        .context(format!(
+            "hung: the child printed no ready marker within {HANG_GUARD:?}"
+        ))??;
+
+    let grandchild_pid = wait_for_pid(&case.dir.join("grandchild.pid"), &mut tracer).await?;
+    let grandchild = open_for_wait(grandchild_pid)?;
+
+    // The child waits for a line, so it exits only once the handle is open.
+    let enter = TracerRequest::Input {
+        data_b64: B64.encode("\r"),
+    };
+    write_line(&mut write_half, &enter).await?;
+
+    let exited = wait_for_exit(&mut tracer).await?;
+    if exited.is_none() {
+        let stacks = capture_stacks(&tracer, &case.dir).await;
+        bail!(
+            "hung: the tracer did not exit within {HANG_GUARD:?} after its child exited (log: {}, {stacks})",
+            case.dir.join("tracer.log").display()
+        );
+    }
+    wait_signalled(grandchild.0, "the grandchild")?;
     drop(tracer);
     remove_test_dir(&case.dir).await
 }
@@ -577,9 +682,10 @@ async fn run_cdb(cdb: &Path, pid: u32, stacks: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Remove the test dir after a passing run. The job object takes the
-/// background `ping` (whose cwd is this dir) down as the tracer exits, which
-/// can lag the tracer's own exit, so removal is retried up to the hang guard.
+/// Remove the test dir after a passing run. A grandchild left by a child that
+/// exited by itself (whose cwd is this dir) is taken down by the job object as
+/// the tracer exits, which can lag the tracer's own exit; after a Stop the job
+/// was already terminated. Removal is retried up to the hang guard.
 async fn remove_test_dir(dir: &Path) -> anyhow::Result<()> {
     let started = Instant::now();
     loop {

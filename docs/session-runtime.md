@@ -297,7 +297,9 @@ On macOS every child, headless ones too, inherits the daemon's process PATH, whi
 
 Spawn site: `crates/daemon/src/tracer_client.rs::spawn`. Tracer ABI: `crates/tracer-protocol/src/lib.rs` — frozen surface; additive changes (new fields with `#[serde(default)]`, new variants with `#[serde(other)] Unknown`) are not a bump. Headless (`claude --print`) does NOT go through the tracer — it's piped stdio and lives in `crates/daemon/src/headless.rs`. The tracer binary must be present next to `rustling-tulipd.exe`: `cargo build` emits both into `target/<profile>/`.
 
-A session's exit means its direct child's exit. Descendants the child left outlive it until the tracer exits (a short grace, up to its reader join), and can pin their working directory meanwhile, which is why removing a folder a session ran in can fail until then.
+A session's exit means its direct child's exit. On Windows a stop (kill, discard, shutdown) ends the child and everything it started at once, since the tracer terminates their job object.
+
+Descendants of a child that exits by itself, and on macOS and Linux those of a stopped one too, outlive it until the tracer exits (a short grace, up to its reader join), and can pin their working directory meanwhile, which is why removing a folder a session ran in can fail until then.
 
 An interactive Claude session's tracer child is the user's shell (`RUSTLING_TULIP_SHELL`, else the host's Default shell setting, else Automatic: the platform's usual shell), not `claude`; the tracer never runs or knows the agent, and only logs an optional `--agent-note <json>` (given before the program, for an agent typed into the shell and never for env rows) as the line `rt-tracer agent note agent_note=<json>` after `rt-tracer starting`, which the tracer-log import reads (`server/spawn.rs` `shell_agent_note`, `tracer_log.rs`).
 
