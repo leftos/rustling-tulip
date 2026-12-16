@@ -98,7 +98,7 @@ Risks the spike left open: compile-clean is not behaviour-clean for the desktop 
   Proof: `pwsh -NoProfile -File tools/gate.ps1 run --log .tmp/ma2-native.log --timeout 3600 --slot heavy -- cargo nextest run -p rustling-tulip-native --cargo-profile test-release`
 
   Waits on: MA.1. Owner's iPhone: not needed.
-- [x] **MA.3 Clear the upgrade's warnings and runtime traps.** Move `ScrollWheelEvent` and `on_scroll_wheel` to `ScrollEvent` and `on_scroll` (`chat_view.rs`, `diff_view.rs`, `link_menu_view.rs`, `session_menu.rs`, `term_view.rs`), and replace the driver's `secondary-v` keystroke (`driver/handlers.rs`), which `Keystroke::parse` now refuses.
+- [x] **MA.3 Clear the upgrade's warnings and runtime traps.** Move `ScrollWheelEvent` and `on_scroll_wheel` to `ScrollEvent` and `on_scroll` (`chat_view/tool_rows.rs`, `diff_view.rs`, `link_menu_view.rs`, `session_menu.rs`, `term_view.rs`), and replace the driver's `secondary-v` keystroke (`driver/handlers.rs`), which `Keystroke::parse` now refuses.
 
   Raise `rust-version` in `Cargo.toml` and `.gate/toolchain.toml` to the floor the pinned GPUI needs (it uses `cfg_select!`), found by building with that floor, and keep `cargo deny check` green on the regenerated lock (`deny.toml`). The UI specs build `RootView`, which registers every key binding the app binds at launch, so a refused keystroke fails a spec rather than a launch.
 
@@ -204,7 +204,7 @@ These wait on MA.12, so no screen is built before the device and the connection 
   Waits on: MA.12. Owner's iPhone: not needed (MA.16 checks it on the device).
 - [x] **MA.14 Build the phone's session screen with its chat.** The header (back, label, status, the Terminal toggle), the desktop's chat view at the phone's width in the chat look ruled above, the composer (a multi-line `TextInput` with Send, Paste, Quick and Keys buttons), the prompt bottom sheet (answer buttons typing the option's number, Esc, up, down; a swipe puts it away), and back by the button or the back gesture.
 
-  Files: `apps/native/src/phone/session_view.rs`, `apps/native/src/phone/prompt_sheet.rs`, `apps/native/src/chat_view.rs`, `apps/native/src/phone/root_view.rs`, `apps/native/examples/shot.rs` (view `phone-session`), `apps/native/tests/ui/ui_phone_session.rs`.
+  Files: `apps/native/src/phone/session_view.rs`, `apps/native/src/phone/prompt_sheet.rs`, `apps/native/src/chat_view.rs` and `chat_view/`, `apps/native/src/phone/root_view.rs`, `apps/native/examples/shot.rs` (view `phone-session`), `apps/native/tests/ui/ui_phone_session.rs`.
 
   Proof: `pwsh -NoProfile -File tools/gate.ps1 run --log .tmp/ma14-session.log --timeout 1800 --slot heavy -- cargo nextest run -p rustling-tulip-native --cargo-profile test-release --test ui ui_phone_session`
 

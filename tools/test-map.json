@@ -302,10 +302,11 @@
     {
       "paths": [
         "apps/native/src/chat_view.rs",
+        "apps/native/src/chat_view/**",
         "apps/native/src/work_strip.rs",
         "apps/native/tests/ui/ui_chat.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native::ui) & test(/^ui_chat::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^chat_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_chat::/))"
     },
     {
       "paths": [
