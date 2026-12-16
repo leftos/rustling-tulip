@@ -14,6 +14,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - A session waiting on you keeps its `!` in the sidebar after the app restarts or reconnects.
+- Stopping or parking a Claude session also stops the copy Claude keeps working on in the background, and a backgrounded session keeps its conversation for Restart, Resume and chat.
 - A session's status stays right while Claude Code's file panel is open beside the conversation.
 - On Windows, stopping a session ends everything it started at once, so its worktree can be removed right away.
 - A chat message sent right after another is typed instead of refused, and `rustling-tulipd send` fails with the reason when a message was not typed.

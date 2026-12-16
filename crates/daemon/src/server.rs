@@ -59,7 +59,7 @@ pub(crate) use self::recovery::RecoveryClaims;
 mod sessions;
 /// What the account login's runner and its start-up sweep stop, wait on and
 /// discard sessions with.
-pub(crate) use self::sessions::{child_gone, discard_session, stop_session_if_live};
+pub(crate) use self::sessions::{CopyStops, child_gone, discard_session, stop_session_if_live};
 
 mod spawn;
 pub(crate) use self::spawn::resolve_agent_program;
@@ -111,6 +111,8 @@ use tracing::{error, info, warn};
 pub struct Hub {
     pub state: Arc<AppState>,
     pub sessions: Arc<SessionRegistry>,
+    /// The background copy stops running now, by session.
+    pub(crate) copy_stops: CopyStops,
     pub auth_token: String,
     /// This daemon's stable id (`paths::resolve_daemon_id_file`), sent in every
     /// `Welcome`; kept across restarts.
@@ -700,6 +702,7 @@ pub async fn run(
     let hub = Hub {
         state,
         sessions,
+        copy_stops: crate::server::CopyStops::default(),
         proof_key: tracer_protocol::daemon_proof_key(&auth_token),
         auth_token: auth_token.clone(),
         daemon_id,
@@ -1205,6 +1208,9 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
                 // by the next daemon start; any that can't be reattached are
                 // listed as abandoned so the user can resume or dismiss them.
                 info!("dispatch: shutdown without drain; sidecars retained for resume");
+                // The background copies a Stop or a Park is still stopping
+                // would otherwise outlive the daemon.
+                hub.copy_stops.wait_running().await;
             }
             // Hand the client an explicit ack BEFORE we flip the shutdown
             // signal. The ack rides the existing out_tx → send_task → WS

@@ -234,6 +234,7 @@ pub(super) fn build_test_hub(
     let hub = Hub {
         state,
         sessions,
+        copy_stops: crate::server::CopyStops::default(),
         auth_token: "test-token".to_string(),
         daemon_id: "test-daemon-id".to_string(),
         proof_key: tracer_protocol::daemon_proof_key("test-token"),
@@ -548,6 +549,7 @@ pub(crate) fn idle_record(id: &str) -> SessionRecord {
         scrollback_snapshot_req: None,
         spawn_origin: None,
         conversation_id: None,
+        background_copies: Vec::new(),
         pending_input: None,
         last_hook_time: None,
         main_hook_time: None,

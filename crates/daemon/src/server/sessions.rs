@@ -5,12 +5,13 @@ use super::recovery::{
     mark_history_recovered, record_end, recovery_conversation_exists, resume_abandoned_for,
 };
 use super::spawn::{
-    SpawnExtras, is_repo_folder, remove_hook_settings, send_spawn_failure,
-    spawn_session_with_extras,
+    SpawnExtras, VersionInput, agent_program, fresh_agent_version, is_repo_folder,
+    remove_hook_settings, send_spawn_failure, spawn_session_with_extras,
 };
 use super::tabs::close_session_panes;
 use super::{Hub, StateEvent};
 use crate::branch_fate::{FateInput, SessionBase};
+use crate::conversations::pre_create::{self, PreCreateSpec};
 use crate::paths::Dirs;
 use crate::registry::{set_repo_appearance, set_workspace_appearance};
 use crate::session::{
@@ -18,6 +19,7 @@ use crate::session::{
     push_recent_action,
 };
 use crate::{branch_fate, branch_names, orphan};
+use agent_api::{AgentPlugin, ResolvedRows};
 use anyhow::{Context as _, anyhow};
 use base64::Engine as _;
 use protocol::{
@@ -265,6 +267,133 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> 
     Ok(())
 }
 
+/// How long stopping the background copies of the sessions one call ends may
+/// take, their version probes included, for all of them together.
+const BACKGROUND_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The background copy stops running now, by session. A Discard, a Resume
+/// and the daemon's exit wait for a session's before they act, each wait no
+/// longer than the stop's own limit; a stop leaves when it ends.
+#[derive(Clone, Default)]
+pub(crate) struct CopyStops(Arc<std::sync::Mutex<RunningStops>>);
+
+/// The stops [`CopyStops`] holds, and the serial the next one gets.
+#[derive(Default)]
+struct RunningStops {
+    next: u64,
+    by_session: std::collections::HashMap<String, Vec<RunningStop>>,
+}
+
+/// One running stop: its serial, the channel its end closes, and its limit.
+struct RunningStop {
+    serial: u64,
+    done: tokio::sync::watch::Sender<()>,
+    deadline: tokio::time::Instant,
+}
+
+/// A running stop's place in [`CopyStops`]; dropping it ends the stop there
+/// and releases every waiter.
+struct StopGuard {
+    stops: CopyStops,
+    session_id: String,
+    serial: u64,
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        let mut running = self.stops.lock();
+        if let Some(stops) = running.by_session.get_mut(&self.session_id) {
+            stops.retain(|stop| stop.serial != self.serial);
+            if stops.is_empty() {
+                running.by_session.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+impl CopyStops {
+    fn lock(&self) -> std::sync::MutexGuard<'_, RunningStops> {
+        crate::sync::lock(&self.0)
+    }
+
+    /// Note a stop of `session_id`'s copies, running until `deadline`.
+    fn start(&self, session_id: &str, deadline: tokio::time::Instant) -> StopGuard {
+        let mut running = self.lock();
+        let serial = running.next;
+        running.next += 1;
+        let (done, _) = tokio::sync::watch::channel(());
+        running
+            .by_session
+            .entry(session_id.to_owned())
+            .or_default()
+            .push(RunningStop {
+                serial,
+                done,
+                deadline,
+            });
+        StopGuard {
+            stops: self.clone(),
+            session_id: session_id.to_owned(),
+            serial,
+        }
+    }
+
+    /// The ends of the stops running now, of `session_id` or of every
+    /// session, each with its limit.
+    fn ends(
+        &self,
+        session_id: Option<&str>,
+    ) -> Vec<(tokio::sync::watch::Receiver<()>, tokio::time::Instant)> {
+        let running = self.lock();
+        running
+            .by_session
+            .iter()
+            .filter(|(id, _)| session_id.is_none_or(|wanted| wanted == id.as_str()))
+            .flat_map(|(_, stops)| stops.iter())
+            .map(|stop| (stop.done.subscribe(), stop.deadline))
+            .collect()
+    }
+
+    /// Wait for every stop in `ends` to end, or its limit or `deadline`,
+    /// whichever comes first.
+    async fn wait_for(
+        ends: Vec<(tokio::sync::watch::Receiver<()>, tokio::time::Instant)>,
+        deadline: Option<tokio::time::Instant>,
+    ) {
+        let waits = ends.into_iter().map(|(mut end, limit)| async move {
+            let until = deadline.map_or(limit, |deadline| deadline.min(limit));
+            // The channel closes when the stop ends; nothing is ever sent.
+            let _ = tokio::time::timeout_at(until, end.changed()).await;
+        });
+        futures::future::join_all(waits).await;
+    }
+
+    /// Wait for `session_id`'s running stops, if any.
+    pub(crate) async fn wait(&self, session_id: &str) {
+        Self::wait_for(self.ends(Some(session_id)), None).await;
+    }
+
+    /// Wait for every running stop, none past `deadline`.
+    async fn wait_all(&self, deadline: tokio::time::Instant) {
+        Self::wait_for(self.ends(None), Some(deadline)).await;
+    }
+
+    /// Wait for every running stop, for at most [`BACKGROUND_STOP_TIMEOUT`].
+    pub(crate) async fn wait_running(&self) {
+        self.wait_all(tokio::time::Instant::now() + BACKGROUND_STOP_TIMEOUT)
+            .await;
+    }
+
+    /// Whether something waits on one of `session_id`'s running stops.
+    #[cfg(test)]
+    fn waiting(&self, session_id: &str) -> bool {
+        self.lock()
+            .by_session
+            .get(session_id)
+            .is_some_and(|stops| stops.iter().any(|stop| stop.done.receiver_count() > 0))
+    }
+}
+
 /// Stop every active session (kill PTY / headless child, drop orphan sidecar)
 /// and clear the registry. Worktrees are intentionally left in place — exit
 /// is the wrong moment to ask the user about per-member cleanup.
@@ -276,14 +405,243 @@ pub(super) async fn shutdown_all(hub: &Hub) {
     for id in &ids {
         record_end(hub, id, SessionEnd::DaemonShutdown);
     }
+    let mut killed: Vec<&str> = Vec::new();
     for id in &ids {
         info!(session_id = %id, "shutdown_all: stopping session");
-        if let Err(err) = stop_session(hub, id).await {
-            warn!(session_id = %id, ?err, "stop_session during shutdown failed");
+        match kill_session(hub, id).await {
+            Ok(true) => killed.push(id),
+            Ok(false) => {}
+            Err(err) => {
+                warn!(session_id = %id, ?err, "stop_session during shutdown failed");
+            }
         }
+    }
+    // Every session is down before the copies' one wait, which the daemon
+    // sees through before it exits, and each sidecar keeps its list until
+    // that wait is over.
+    // Stops a Stop or a Park started are waited for under the same limit.
+    let batches = killed
+        .iter()
+        .filter_map(|id| gather_copies(hub, id))
+        .collect();
+    let deadline = tokio::time::Instant::now() + BACKGROUND_STOP_TIMEOUT;
+    Box::pin(async {
+        tokio::join!(
+            stop_background_copies(batches, deadline),
+            hub.copy_stops.wait_all(deadline)
+        )
+    })
+    .await;
+    for id in &ids {
+        drop_stopped_files(hub, id);
         info!(session_id = %id, "shutdown_all: session stopped");
     }
     info!("shutdown_all: complete");
+}
+
+/// What stopping one session's background copies needs, gathered from its
+/// record once its process is killed: the copies, the agent's plugin, the
+/// program a spawn would launch now, the session's own rows and its folder,
+/// else the user's home. The stop reads nothing else, so a later change to
+/// the record, or its removal, changes nothing it does.
+struct CopiesToStop {
+    session_id: String,
+    copies: Vec<String>,
+    plugin: &'static dyn AgentPlugin,
+    program: String,
+    leading_args: Vec<String>,
+    rows: ResolvedRows,
+    cwd: PathBuf,
+}
+
+impl CopiesToStop {
+    /// The rows as variables set over the daemon's own environment.
+    fn env_set(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
+    }
+}
+
+/// Stop session `session_id`'s background copies in a task of their own, so
+/// the caller, and the client it answers, never waits on the agent's program.
+fn spawn_background_stop(hub: &Hub, session_id: &str) {
+    if let Some(batch) = gather_copies(hub, session_id) {
+        let deadline = tokio::time::Instant::now() + BACKGROUND_STOP_TIMEOUT;
+        let running = hub.copy_stops.start(session_id, deadline);
+        tokio::spawn(async move {
+            stop_background_copies(vec![batch], deadline).await;
+            drop(running);
+        });
+    }
+}
+
+/// Stop the copies of every batch side by side, all by `deadline`, the
+/// version probes included. A copy that cannot be stopped is logged and never
+/// fails the caller.
+async fn stop_background_copies(batches: Vec<CopiesToStop>, deadline: tokio::time::Instant) {
+    if batches.is_empty() {
+        return;
+    }
+    // Boxed, so the runs do not swell every caller's own future.
+    Box::pin(futures::future::join_all(
+        batches
+            .into_iter()
+            .map(|batch| stop_session_copies(batch, deadline)),
+    ))
+    .await;
+}
+
+/// Ask the program its version, then stop each copy the plugin gives
+/// arguments for at that version, logging how many were asked and confirmed.
+/// A plugin that asks a version and gets none stops nothing.
+async fn stop_session_copies(batch: CopiesToStop, deadline: tokio::time::Instant) {
+    let session_id = batch.session_id.as_str();
+    let Ok(version) = version_for_stop(&batch, deadline).await else {
+        warn!(
+            %session_id,
+            "could not read the agent's version; its background copies were not stopped"
+        );
+        return;
+    };
+    let stops: Vec<(String, Vec<String>)> = batch
+        .copies
+        .iter()
+        .filter_map(|id| {
+            batch
+                .plugin
+                .background_stop_args(id, version.as_deref(), &batch.rows)
+                .map(|args| (id.clone(), args))
+        })
+        .collect();
+    if stops.is_empty() {
+        debug!(%session_id, ?version, "no background copy is on record to stop");
+    }
+    let asked = stops.len();
+    let env_set = batch.env_set();
+    let runs = stops.into_iter().map(|(copy_id, args)| {
+        let spec = PreCreateSpec {
+            program: batch.program.clone(),
+            args: batch.leading_args.iter().cloned().chain(args).collect(),
+            cwd: batch.cwd.clone(),
+            env_set: env_set.clone(),
+            env_remove: Vec::new(),
+        };
+        run_copy_stop(session_id, copy_id, spec, deadline)
+    });
+    let confirmed = futures::future::join_all(runs)
+        .await
+        .into_iter()
+        .filter(|stopped| *stopped)
+        .count();
+    info!(%session_id, asked, confirmed, "background copies stopped");
+}
+
+/// The version the batch's program reports to the plugin's version probe,
+/// asked afresh in the folder and with the rows the stop uses: `Ok(None)`
+/// when the plugin asks none, `Err` when the program gives none before
+/// `deadline`.
+async fn version_for_stop(
+    batch: &CopiesToStop,
+    deadline: tokio::time::Instant,
+) -> Result<Option<String>, ()> {
+    let Some(probe) = batch.plugin.version_probe() else {
+        return Ok(None);
+    };
+    let env_set = batch.env_set();
+    let input = VersionInput {
+        probe: &probe,
+        program: &batch.program,
+        leading_args: &batch.leading_args,
+        cwd: &batch.cwd,
+        env_set: &env_set,
+        env_remove: &[],
+    };
+    fresh_agent_version(input, tokio::time::sleep_until(deadline))
+        .await
+        .map(Some)
+        .ok_or(())
+}
+
+/// Run one copy's stop until its program names the copy as stopped or
+/// `deadline` passes, answering whether it did.
+async fn run_copy_stop(
+    session_id: &str,
+    copy_id: String,
+    spec: PreCreateSpec,
+    deadline: tokio::time::Instant,
+) -> bool {
+    let expire = tokio::time::sleep_until(deadline);
+    let stopped = pre_create::run_until_parsed(spec, parse_stopped, expire).await;
+    let confirmed = stopped.is_some_and(|short| !short.is_empty() && copy_id.starts_with(&short));
+    if !confirmed {
+        warn!(
+            %session_id,
+            %copy_id,
+            "the agent's program did not say it stopped a background copy; it may still run"
+        );
+    }
+    confirmed
+}
+
+/// The short id on the program's `stopped <short id>` line.
+fn parse_stopped(out: &str) -> Option<String> {
+    out.lines()
+        .find_map(|line| line.trim().strip_prefix("stopped "))
+        .map(|id| id.trim().to_owned())
+}
+
+/// What stopping session `session_id`'s background copies needs (see
+/// [`CopiesToStop`]), read from its record now; `None` when it holds none.
+fn gather_copies(hub: &Hub, session_id: &str) -> Option<CopiesToStop> {
+    let record = hub.sessions.get(session_id)?;
+    let (copies, agent, plugin, extra_env, folder) = {
+        let record = crate::sync::lock(&record);
+        if record.background_copies.is_empty() {
+            return None;
+        }
+        let extra_env = record
+            .spawn_config
+            .as_ref()
+            .map(|config| config.extra_env.clone())
+            .unwrap_or_default();
+        (
+            record.background_copies.clone(),
+            record.hook_plugin_agent()?,
+            hub.pending_hooks.plugin_for(&record)?,
+            extra_env,
+            crate::history::primary_cwd(&record),
+        )
+    };
+    let (program, leading_args) = match agent_program(hub, plugin, &agent) {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            warn!(%session_id, ?err, "no program to stop the background copies with");
+            return None;
+        }
+    };
+    let Some(cwd) = existing_folder_or_home(folder) else {
+        warn!(%session_id, "no folder to stop the background copies from");
+        return None;
+    };
+    Some(CopiesToStop {
+        session_id: session_id.to_owned(),
+        copies,
+        plugin,
+        program,
+        leading_args,
+        rows: crate::conversations::lookup_rows(&extra_env),
+        cwd,
+    })
+}
+
+/// `folder` when it exists, else the user's home.
+fn existing_folder_or_home(folder: Option<String>) -> Option<PathBuf> {
+    folder
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_dir())
+        .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
 }
 
 /// How long the `LoadScrollback` handler waits for `attach_lifecycle`'s task
@@ -749,6 +1107,8 @@ fn source_config(
 /// wherever it sits; and its conversation continued while its agent still
 /// holds it for that pinned folder, looked up with the source's own rows.
 pub(super) async fn rerun_request(hub: &Hub, session_id: &str) -> anyhow::Result<Rerun> {
+    // A conversation whose copy still runs cannot be continued.
+    hub.copy_stops.wait(session_id).await;
     wait_for_source_exit(hub, session_id).await?;
     let (stored, members) = source_config(hub, session_id)?;
     let stored_env = stored.extra_env.clone();
@@ -1052,11 +1412,16 @@ async fn park_session(hub: &Hub, session_id: &str) {
         }
         push_recent_action(r, "parked — worktree retained".to_string());
     });
+    let was_live = pty.is_some() || headless_handle.is_some();
     if let Some(pty) = pty {
         pty.kill();
     }
     if let Some(h) = headless_handle {
         h.kill().await;
+    }
+    // A conversation whose copy still runs cannot be resumed.
+    if was_live {
+        spawn_background_stop(hub, session_id);
     }
     // Auto-close panes bound to this session in every client's layout; the
     // session record itself lives on in the registry for the Resume button.
@@ -1312,6 +1677,10 @@ pub(crate) async fn discard_session(
         return;
     }
 
+    // A background stop still running holds the session's folder as its
+    // working directory, and may still be writing there.
+    hub.copy_stops.wait(session_id).await;
+
     // Brief grace period before touching the filesystem. The typical
     // call sequence is stop_session → discard_session back-to-back, and
     // stop_session's pty.kill() is fire-and-forget — the actual
@@ -1453,12 +1822,31 @@ pub(crate) async fn stop_session_if_live(hub: &Hub, session_id: &str) -> bool {
     if let Some(h) = headless_handle {
         h.kill().await;
     }
-    hub.sessions.delete_sidecar(session_id);
-    remove_hook_settings(hub, session_id);
+    spawn_background_stop(hub, session_id);
+    drop_stopped_files(hub, session_id);
     true
 }
 
+/// Stop session `session_id`: kill its process, start stopping the background
+/// copies it leaves when a live process was ended, then drop its sidecar.
 pub(crate) async fn stop_session(hub: &Hub, session_id: &str) -> anyhow::Result<()> {
+    if kill_session(hub, session_id).await? {
+        spawn_background_stop(hub, session_id);
+    }
+    drop_stopped_files(hub, session_id);
+    Ok(())
+}
+
+/// Drop what a stopped session keeps on disk for a reattach: its sidecar and
+/// its hook settings.
+fn drop_stopped_files(hub: &Hub, session_id: &str) {
+    hub.sessions.delete_sidecar(session_id);
+    remove_hook_settings(hub, session_id);
+}
+
+/// Mark session `session_id` stopped and kill its process, answering whether
+/// that ended a live one.
+async fn kill_session(hub: &Hub, session_id: &str) -> anyhow::Result<bool> {
     if hub.sessions.get(session_id).is_none() {
         return Err(anyhow!("unknown session: {session_id}"));
     }
@@ -1500,6 +1888,7 @@ pub(crate) async fn stop_session(hub: &Hub, session_id: &str) -> anyhow::Result<
     if let Some(h) = headless_handle {
         h.kill().await;
     }
+    let mut ended_live = had_live_handle;
     if !had_live_handle {
         // Orphan session — neither PTY nor headless handle survived the
         // daemon restart. Read the sidecar to recover the pid and try a
@@ -1508,7 +1897,8 @@ pub(crate) async fn stop_session(hub: &Hub, session_id: &str) -> anyhow::Result<
         // agent / shell process running forever.
         match orphan::load_meta(&hub.dirs, session_id) {
             Ok(meta) => {
-                if orphan::kill_pid(&meta) {
+                ended_live = orphan::kill_pid(&meta);
+                if ended_live {
                     tracing::info!(%session_id, pid = meta.pid, "killed orphan process");
                 } else {
                     tracing::warn!(
@@ -1523,9 +1913,7 @@ pub(crate) async fn stop_session(hub: &Hub, session_id: &str) -> anyhow::Result<
             }
         }
     }
-    hub.sessions.delete_sidecar(session_id);
-    remove_hook_settings(hub, session_id);
-    Ok(())
+    Ok(ended_live)
 }
 
 #[cfg(test)]
@@ -3740,5 +4128,316 @@ mod tests {
             "{reply:?}"
         );
         assert!(other_client.try_recv().is_err(), "nothing changed");
+    }
+
+    /// Stopping a session's background copies, with a script standing in for
+    /// the agent's program.
+    #[cfg(windows)]
+    mod background_copies {
+        use super::*;
+        use crate::hook_status::PendingHooks;
+        use crate::server::test_support::ScratchDir;
+        use agent_api::test_agent::TestAgent;
+        use std::sync::LazyLock;
+
+        static STOP_AGENT: LazyLock<TestAgent> = LazyLock::new(TestAgent::default);
+
+        #[expect(clippy::unnecessary_wraps, reason = "a PluginLookup answers an Option")]
+        fn stop_agent(_agent: &protocol::AgentId) -> Option<&'static dyn agent_api::AgentPlugin> {
+            Some(&*STOP_AGENT)
+        }
+
+        /// A hub whose agent's program is a batch file of `body`, where
+        /// `{ran}` is the folder [`ran`] lists.
+        fn stop_hub(tag: &str, body: &str) -> (Hub, ScratchDir) {
+            let (mut hub, scratch) = test_hub(tag);
+            with_stop_program(&mut hub, &scratch, body);
+            (hub, scratch)
+        }
+
+        /// Makes `hub`'s agent's program a batch file of `body`, where `{ran}`
+        /// is the folder [`ran`] lists and `{release}` the file [`release`]
+        /// writes.
+        fn with_stop_program(hub: &mut Hub, scratch: &ScratchDir, body: &str) {
+            hub.pending_hooks = PendingHooks::with_plugins(stop_agent);
+            let ran = scratch.path().join("ran");
+            std::fs::create_dir_all(&ran).expect("create the ran folder");
+            let script = scratch.path().join("agent.cmd");
+            let body = body.replace("{ran}", &ran.to_string_lossy()).replace(
+                "{release}",
+                &scratch.path().join("release").to_string_lossy(),
+            );
+            std::fs::write(&script, format!("@echo off\r\n{body}\r\n")).expect("write the script");
+            let command = crate::state::AgentCommand {
+                program: script.to_string_lossy().into_owned(),
+                args: String::new(),
+            };
+            hub.state
+                .set_agent_command(&agent_registry::default_agent(), command)
+                .expect("set the launch command");
+        }
+
+        /// Lets a [`BLOCKS`] program answer.
+        fn release(scratch: &ScratchDir) {
+            std::fs::write(scratch.path().join("release"), "").expect("write the release file");
+        }
+
+        /// Waits until `id`'s running background stop is over.
+        async fn stop_over(hub: &Hub, id: &str) {
+            tokio::time::timeout(HANG_GUARD, hub.copy_stops.wait(id))
+                .await
+                .expect("hung: the background stop never ended");
+        }
+
+        /// Waits until something waits on `id`'s running stop, or `task`
+        /// ended without waiting.
+        async fn waits_on_the_stop<T>(hub: &Hub, id: &str, task: &tokio::task::JoinHandle<T>) {
+            wait_until("a wait on the stop, or the task's end", || {
+                hub.copy_stops.waiting(id) || task.is_finished()
+            })
+            .await;
+        }
+
+        /// Leaves a file named after the id it stops, then answers.
+        const ANSWERS: &str = ">\"{ran}\\%2\" echo %1\r\necho stopped %2";
+        /// Leaves a file named after the id it stops, then answers once the
+        /// release file exists.
+        const BLOCKS: &str = ">\"{ran}\\%2\" echo %1\r\n:wait\r\nif exist \"{release}\" goto done\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:done\r\necho stopped %2";
+        /// Says nothing and stays.
+        const HANGS: &str = "ping -n 600 127.0.0.1 >nul";
+
+        /// The ids the program was run to stop, sorted.
+        fn ran(scratch: &ScratchDir) -> Vec<String> {
+            let mut ids: Vec<String> = std::fs::read_dir(scratch.path().join("ran"))
+                .expect("list the ran folder")
+                .map(|entry| {
+                    let name = entry.expect("read an entry").file_name();
+                    name.to_string_lossy().into_owned()
+                })
+                .collect();
+            ids.sort();
+            ids
+        }
+
+        /// Inserts live session `id` holding `copies`, every one on record
+        /// with the agent, and writes its sidecar.
+        fn insert_with_copies(hub: &Hub, id: &str, copies: &[&str]) -> FakeExit {
+            insert_record_with_copies(hub, idle_record(id), copies)
+        }
+
+        /// Inserts `rec` live, holding `copies`, every one on record with the
+        /// agent, and writes its sidecar.
+        fn insert_record_with_copies(
+            hub: &Hub,
+            mut rec: crate::session::SessionRecord,
+            copies: &[&str],
+        ) -> FakeExit {
+            let (pty, exit) = fake_pty();
+            let id = rec.id.clone();
+            let id = id.as_str();
+            rec.background_copies = copies.iter().map(|copy| (*copy).to_owned()).collect();
+            for copy in copies {
+                STOP_AGENT.set_stoppable(copy);
+            }
+            insert_live(&hub.sessions, &hub.dirs, rec, &pty);
+            crate::history::test_support::write_meta_for(&hub.dirs, id);
+            exit
+        }
+
+        #[tokio::test]
+        async fn a_killed_session_stops_exactly_its_background_copies() {
+            let (hub, scratch) = stop_hub("copies-stop", ANSWERS);
+            let _one = insert_with_copies(&hub, "s1", &["copy-1a", "copy-1b"]);
+            let _two = insert_with_copies(&hub, "s2", &["copy-2a"]);
+            // The agent has no such copy on record: an idle spare.
+            hub.sessions
+                .update("s1", |r| r.background_copies.push("spare-1".to_owned()));
+            stop_session(&hub, "s1").await.expect("stop");
+            assert!(orphan::load_meta(&hub.dirs, "s1").is_err(), "sidecar gone");
+            stop_over(&hub, "s1").await;
+            assert_eq!(ran(&scratch), ["copy-1a", "copy-1b"]);
+            assert!(
+                orphan::load_meta(&hub.dirs, "s2").is_ok(),
+                "the other's stays"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_session_that_had_ended_stops_no_background_copy() {
+            let (hub, scratch) = stop_hub("copies-ended", ANSWERS);
+            STOP_AGENT.set_stoppable("copy-1a");
+            let mut rec = idle_record("s1");
+            rec.status = SessionStatus::Stopped;
+            rec.background_copies = vec!["copy-1a".to_owned()];
+            hub.sessions.insert(rec);
+            stop_session(&hub, "s1").await.expect("stop");
+            assert!(!stop_session_if_live(&hub, "s1").await);
+            park_session(&hub, "s1").await;
+            shutdown_all(&hub).await;
+            assert_eq!(ran(&scratch), Vec::<String>::new());
+        }
+
+        #[tokio::test]
+        async fn every_other_kill_stops_the_background_copies() {
+            let (hub, scratch) = stop_hub("copies-sites", ANSWERS);
+            let _live = insert_with_copies(&hub, "s1", &["copy-1a"]);
+            assert!(stop_session_if_live(&hub, "s1").await);
+            stop_over(&hub, "s1").await;
+            assert_eq!(ran(&scratch), ["copy-1a"]);
+            let _parked = insert_with_copies(&hub, "s2", &["copy-2a"]);
+            park_session(&hub, "s2").await;
+            stop_over(&hub, "s2").await;
+            assert_eq!(ran(&scratch), ["copy-1a", "copy-2a"]);
+            let _three = insert_with_copies(&hub, "s3", &["copy-3a"]);
+            let _four = insert_with_copies(&hub, "s4", &["copy-4a"]);
+            shutdown_all(&hub).await;
+            assert_eq!(ran(&scratch), ["copy-1a", "copy-2a", "copy-3a", "copy-4a"]);
+            for id in ["s3", "s4"] {
+                assert!(orphan::load_meta(&hub.dirs, id).is_err(), "{id}'s sidecar");
+            }
+        }
+
+        /// A stop returns while the program still runs, the session Stopped
+        /// and its sidecar gone; a shutdown waits for the program until the
+        /// limit and no longer.
+        #[tokio::test(start_paused = true)]
+        async fn a_program_that_never_answers_leaves_the_background_session_stopped() {
+            let (hub, _scratch) = stop_hub("copies-hang", HANGS);
+            let _one = insert_with_copies(&hub, "s1", &["copy-1a"]);
+            let mut stop = Box::pin(stop_session(&hub, "s1"));
+            assert!(
+                matches!(futures::poll!(&mut stop), std::task::Poll::Ready(Ok(()))),
+                "the stop returns at once"
+            );
+            assert_eq!(snapshot_of(&hub, "s1").status, SessionStatus::Stopped);
+            assert!(orphan::load_meta(&hub.dirs, "s1").is_err(), "sidecar gone");
+
+            let _two = insert_with_copies(&hub, "s2", &["copy-2a"]);
+            let mut shutdown = Box::pin(shutdown_all(&hub));
+            assert!(
+                futures::poll!(&mut shutdown).is_pending(),
+                "the shutdown waits for the program"
+            );
+            let last = Duration::from_millis(1);
+            let before_limit = BACKGROUND_STOP_TIMEOUT
+                .checked_sub(last)
+                .expect("the limit is longer than a millisecond");
+            tokio::time::advance(before_limit).await;
+            assert!(
+                futures::poll!(&mut shutdown).is_pending(),
+                "the limit has not passed"
+            );
+            tokio::time::advance(last).await;
+            shutdown.await;
+            assert_eq!(snapshot_of(&hub, "s2").status, SessionStatus::Stopped);
+            assert!(orphan::load_meta(&hub.dirs, "s2").is_err(), "sidecar gone");
+        }
+
+        #[tokio::test]
+        async fn a_discard_removes_the_worktree_only_after_the_background_stop() {
+            use crate::server::test_support::{git_init, git_ok};
+            let (hub, scratch) = stop_hub("copies-discard", BLOCKS);
+            let web = scratch.path().join("web");
+            std::fs::create_dir_all(&web).expect("create the git repo");
+            git_init(&web);
+            git_ok(&web, &["commit", "--allow-empty", "-m", "seed"]);
+            let tree = hub.state.worktrees_dir().join("wt.feat").join("web");
+            git_ok(
+                &web,
+                &["worktree", "add", "-b", "feat", &tree.to_string_lossy()],
+            );
+            hub.state
+                .mutate(|s| s.repos.push(repo_entry("web", "web", &web)))
+                .expect("register the repo");
+            let mut rec = idle_record("s1");
+            rec.members = vec![SessionMember {
+                repo_id: "web".to_owned(),
+                repo_name: "web".to_owned(),
+                branch: "feat".to_owned(),
+                worktree_path: tree.to_string_lossy().into_owned(),
+                start_sha: None,
+            }];
+            rec.worktree_paths = vec![tree.to_string_lossy().into_owned()];
+            let _exit = insert_record_with_copies(&hub, rec, &["copy-1a"]);
+            stop_session(&hub, "s1").await.expect("stop");
+            wait_until("the stop's program running", || !ran(&scratch).is_empty()).await;
+
+            let cleanup = vec![protocol::CleanupAction {
+                repo_id: "web".to_owned(),
+                remove_worktree: true,
+                branch: BranchCleanup::Keep,
+            }];
+            let discard = tokio::spawn({
+                let hub = hub.clone();
+                async move {
+                    let (out_tx, _out_rx) = mpsc::unbounded_channel();
+                    discard_session(&hub, "s1", &cleanup, &out_tx).await;
+                }
+            });
+            waits_on_the_stop(&hub, "s1", &discard).await;
+            assert!(!discard.is_finished(), "the discard waits for the stop");
+            assert!(tree.exists(), "the worktree stays while the stop runs");
+            release(&scratch);
+            tokio::time::timeout(HANG_GUARD, discard)
+                .await
+                .expect("hung: the discard")
+                .expect("the discard task");
+            assert!(
+                !tree.exists(),
+                "the worktree is removed once the stop is over"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_resume_after_a_park_spawns_only_after_the_background_stop() {
+            let (mut hub, scratch) = spawnless_test_hub("copies-resume");
+            with_stop_program(&mut hub, &scratch, BLOCKS);
+            let folder = scratch.path().to_string_lossy().into_owned();
+            let rec = rerunnable_record("s1", &folder, Vec::new());
+            let exit = insert_record_with_copies(&hub, rec, &["copy-1a"]);
+            park_session(&hub, "s1").await;
+            exit.send(PtyExit::Code(0)).expect("report the exit");
+            wait_until("the parked child's exit", || {
+                hub.sessions
+                    .get("s1")
+                    .is_some_and(|rec| child_gone(&crate::sync::lock(&rec)))
+            })
+            .await;
+            wait_until("the stop's program running", || !ran(&scratch).is_empty()).await;
+
+            let resume = tokio::spawn({
+                let hub = hub.clone();
+                async move { dispatch_one(&hub, resume_message("s1", "req-1")).await }
+            });
+            waits_on_the_stop(&hub, "s1", &resume).await;
+            assert!(!resume.is_finished(), "the resume waits for the stop");
+            release(&scratch);
+            let reply = tokio::time::timeout(HANG_GUARD, resume)
+                .await
+                .expect("hung: the resume")
+                .expect("the resume task");
+            assert!(is_spawn_failure_for(&reply, "req-1"), "{reply:?}");
+        }
+
+        #[tokio::test]
+        async fn a_shutdown_without_drain_waits_for_a_running_background_stop() {
+            let (hub, scratch) = stop_hub("copies-no-drain", BLOCKS);
+            let _exit = insert_with_copies(&hub, "s1", &["copy-1a"]);
+            stop_session(&hub, "s1").await.expect("stop");
+            wait_until("the stop's program running", || !ran(&scratch).is_empty()).await;
+
+            let shutdown = tokio::spawn({
+                let hub = hub.clone();
+                async move { dispatch_one(&hub, ClientMessage::Shutdown { drain: false }).await }
+            });
+            waits_on_the_stop(&hub, "s1", &shutdown).await;
+            assert!(!shutdown.is_finished(), "the shutdown waits for the stop");
+            release(&scratch);
+            let reply = tokio::time::timeout(HANG_GUARD, shutdown)
+                .await
+                .expect("hung: the shutdown")
+                .expect("the shutdown task");
+            assert!(matches!(reply, DaemonMessage::ShutdownAck {}), "{reply:?}");
+        }
     }
 }

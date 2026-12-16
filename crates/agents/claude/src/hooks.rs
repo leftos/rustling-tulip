@@ -2,7 +2,7 @@
 //! the argv that names it, the edit that adds or removes the same hooks in
 //! Claude Code's user settings, and the mapping of the events they report.
 
-use crate::ClaudeOptions;
+use crate::{ClaudeOptions, background};
 use agent_api::{
     AgentError, HOOKS_INJECTED_ENV, HookFile, HookPlan, HookReport, HookShim, UserHooksState,
     hook_vocabulary,
@@ -12,7 +12,10 @@ use serde_json::{Map, Value};
 use std::path::Path;
 
 /// What one of Claude's hook payloads says about its session: the shared
-/// hook vocabulary's report, plus the permission mismatch a prompt reveals.
+/// hook vocabulary's report, plus the permission mismatch a prompt reveals and
+/// the copy a start by Claude Code's background host names. A `startup` by
+/// that host is an idle spare, not the conversation on screen, so its report
+/// carries nothing else.
 pub(crate) fn map_hook_event(
     body: &serde_json::Value,
     spawn: Option<&ClaudeOptions>,
@@ -21,6 +24,12 @@ pub(crate) fn map_hook_event(
     let details = hook_vocabulary::details(body);
     if details.event == "UserPromptSubmit" {
         report.permission_mismatch = mode_mismatch(spawn, details.permission_mode.as_deref());
+    }
+    if let Some(id) = background::started_copy(body, &details) {
+        if details.source.as_deref() == Some("startup") {
+            return Some(HookReport::background_copy_only(id));
+        }
+        report.background_copy = Some(id);
     }
     Some(report)
 }
@@ -75,6 +84,10 @@ const NEWER_EVENTS: &[&str] = &["SubagentStop"];
 /// an older one warns about it in a dialog before the first prompt.
 const MESSAGE_DISPLAY_SINCE: (u32, u32, u32) = (2, 1, 152);
 
+/// The first Claude Code release measured to know `claude stop <short id>`;
+/// an older one sends an unknown verb to the model as a prompt.
+const BACKGROUND_STOP_SINCE: (u32, u32, u32) = (2, 1, 348);
+
 /// The event an older CLI does not know (see [`MESSAGE_DISPLAY_SINCE`]).
 const MESSAGE_DISPLAY: &str = "MessageDisplay";
 
@@ -100,23 +113,33 @@ pub(crate) fn parse_cli_version(out: &str) -> Option<String> {
     Some(token.to_owned())
 }
 
-/// Whether `version` is known to be older than [`MESSAGE_DISPLAY_SINCE`]:
-/// read as `major.minor.patch`, a missing part reading 0; a part that is not
-/// a number, or no version at all, is unknown and so not older.
+/// Whether `version` is known to be older than [`MESSAGE_DISPLAY_SINCE`]: a
+/// version [`version_parts`] cannot read, or no version at all, is unknown
+/// and so not older.
 fn predates_message_display(version: Option<&str>) -> bool {
-    let Some(version) = version else {
-        return false;
-    };
+    version
+        .and_then(version_parts)
+        .is_some_and(|parts| parts < MESSAGE_DISPLAY_SINCE)
+}
+
+/// Whether `version` is known to be [`BACKGROUND_STOP_SINCE`] or newer: a
+/// version [`version_parts`] cannot read, or no version at all, is not.
+pub(crate) fn knows_background_stop(version: Option<&str>) -> bool {
+    version
+        .and_then(version_parts)
+        .is_some_and(|parts| parts >= BACKGROUND_STOP_SINCE)
+}
+
+/// `version` read as `major.minor.patch`, a missing part reading 0; `None`
+/// when one of those parts is not a number.
+fn version_parts(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.split('.');
     let mut next = || {
         parts
             .next()
             .map_or(Some(0), |part| part.parse::<u32>().ok())
     };
-    let (Some(major), Some(minor), Some(patch)) = (next(), next(), next()) else {
-        return false;
-    };
-    (major, minor, patch) < MESSAGE_DISPLAY_SINCE
+    Some((next()?, next()?, next()?))
 }
 
 /// The name the plan's settings file lands under inside the session's own

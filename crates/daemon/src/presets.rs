@@ -3229,6 +3229,7 @@ mod tests {
         let hub = Hub {
             state,
             sessions,
+            copy_stops: crate::server::CopyStops::default(),
             auth_token: "test-token".to_string(),
             daemon_id: "test-daemon-id".to_string(),
             proof_key: tracer_protocol::daemon_proof_key("test-token"),

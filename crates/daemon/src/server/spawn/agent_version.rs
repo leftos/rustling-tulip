@@ -26,13 +26,13 @@ const VERSION_CACHE_TTL: Duration = Duration::from_secs(600);
 
 /// What [`agent_version`] probes: the plugin's probe, the resolved program and
 /// its leading arguments, and the spawn's folder and environment changes.
-pub(super) struct VersionInput<'a> {
-    pub(super) probe: &'a VersionProbe,
-    pub(super) program: &'a str,
-    pub(super) leading_args: &'a [String],
-    pub(super) cwd: &'a Path,
-    pub(super) env_set: &'a [(String, String)],
-    pub(super) env_remove: &'a [String],
+pub(in crate::server) struct VersionInput<'a> {
+    pub(in crate::server) probe: &'a VersionProbe,
+    pub(in crate::server) program: &'a str,
+    pub(in crate::server) leading_args: &'a [String],
+    pub(in crate::server) cwd: &'a Path,
+    pub(in crate::server) env_set: &'a [(String, String)],
+    pub(in crate::server) env_remove: &'a [String],
 }
 
 /// One program word's file stamp: its size and modification time, or `None`
@@ -56,7 +56,7 @@ static CACHE: LazyLock<Mutex<HashMap<Vec<String>, CachedVersion>>> =
 /// when `expire` resolves. An answer cached for the same words whose files
 /// still carry the same stamps, and stored less than [`VERSION_CACHE_TTL`]
 /// ago, is answered without running anything.
-pub(super) async fn agent_version(
+pub(in crate::server) async fn agent_version(
     input: VersionInput<'_>,
     expire: impl Future<Output = ()>,
 ) -> Option<String> {
@@ -68,6 +68,25 @@ pub(super) async fn agent_version(
     if let Some(hit) = cached(&key, &stamps) {
         return hit.answer;
     }
+    let answer = fresh_agent_version(input, expire).await;
+    lock().insert(
+        key,
+        CachedVersion {
+            stamps,
+            answer: answer.clone(),
+            stored_at: Instant::now(),
+        },
+    );
+    answer
+}
+
+/// The version `input`'s program reports, asked now whatever the cache
+/// holds, and left out of it: `None` when the run fails, prints none or is
+/// still running when `expire` resolves.
+pub(in crate::server) async fn fresh_agent_version(
+    input: VersionInput<'_>,
+    expire: impl Future<Output = ()>,
+) -> Option<String> {
     let spec = PreCreateSpec {
         program: input.program.to_owned(),
         args: input
@@ -82,14 +101,6 @@ pub(super) async fn agent_version(
     };
     let answer = pre_create::run_until_parsed(spec, input.probe.parse, expire).await;
     info!(version = ?answer, "agent version probe");
-    lock().insert(
-        key,
-        CachedVersion {
-            stamps,
-            answer: answer.clone(),
-            stored_at: Instant::now(),
-        },
-    );
     answer
 }
 

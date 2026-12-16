@@ -413,6 +413,7 @@ fn report(signal: Signal, details: &HookDetails, delivered: bool) -> HookReport 
         turn_prompt: begun,
         turn_conversation,
         conversation_kept: keeps_conversation(details),
+        background_copy: None,
     }
 }
 

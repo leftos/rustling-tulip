@@ -1611,3 +1611,82 @@ fn live_a_relaunch_into_a_shorter_pane_sizes_the_pty_to_it(
         row.ends_with(">echo before-relaunch") && !row.starts_with(' ')
     });
 }
+
+/// The ids fake-claude's `stop` ran with, one a line, as its log in the
+/// agent home holds them.
+fn stopped_log(daemon: &LiveDaemon) -> String {
+    let home = daemon.agent_home(&agent_registry::default_agent());
+    std::fs::read_to_string(home.join("fake-claude-stopped.log")).unwrap_or_default()
+}
+
+/// Moves session `id` to the background with the fake CLI's cue and returns
+/// the copy it went on in, once the session's snapshot names it.
+fn move_to_background(h: &mut Harness<'_>, client: &LiveClient, id: &str) -> String {
+    wait_scrollback(h, client, id, "[fake-claude] ready");
+    let settled = wait_status(h, client, 0, id, SessionStatus::Idle);
+    let before = settled.conversation_id;
+    client.send(ClientMessage::SendInput {
+        session_id: id.to_owned(),
+        data_b64: base64::engine::general_purpose::STANDARD.encode("/rt-hook moved\r"),
+        automatic: false,
+    });
+    let moved = wait_snapshot(h, client, "the session on its background copy", |s| {
+        s.id == id && s.conversation_id.is_some() && s.conversation_id != before
+    });
+    moved.conversation_id.expect("the wait just found it")
+}
+
+/// Two sessions moved to the background, one killed: the kill stops that
+/// session's copy, never its idle spare and never the other session's copy.
+#[gpui::test]
+#[ignore = "e2e: run via .\\rt.ps1 native-e2e"]
+fn live_a_killed_session_stops_its_own_background_copy_alone(cx: &mut TestAppContext) {
+    let daemon = LiveDaemon::start("background-copies");
+    let (mut h, client) = Harness::open_live(cx, &daemon);
+    wait_connected(&mut h, &client, &daemon);
+    request_fake_claude(&mut h, &client, &daemon);
+    let first = wait_snapshot(&mut h, &client, "the first claude session", |_| true).id;
+    let repo_id = daemon
+        .repo_id(&daemon.dir().join("fixture"))
+        .expect("the fixture repo is registered");
+    client.send(spawn_default_agent_in_place(&repo_id));
+    let second = wait_snapshot(&mut h, &client, "the second claude session", |s| {
+        s.id != first
+    })
+    .id;
+
+    let copy = move_to_background(&mut h, &client, &first);
+    let other = move_to_background(&mut h, &client, &second);
+    assert_ne!(copy, other, "each session has its own copy");
+    assert_eq!(
+        stopped_log(&daemon),
+        "",
+        "nothing is stopped before the kill"
+    );
+
+    let from = client.message_count();
+    client.send(ClientMessage::StopSession {
+        session_id: first.clone(),
+        cleanup: Vec::new(),
+    });
+    wait_status(&mut h, &client, from, &first, SessionStatus::Stopped);
+    h.wait_until("the first session's copy stopped", |_| {
+        !stopped_log(&daemon).is_empty()
+    });
+    // The daemon's stop of the first session is over once it says so: any
+    // other id it would run the program with is in the fake's log by then.
+    h.wait_until(
+        "the daemon done stopping the first session's copies",
+        |_| {
+            daemon
+                .daemon_log()
+                .lines()
+                .any(|line| line.contains("background copies stopped") && line.contains(&first))
+        },
+    );
+    assert_eq!(
+        stopped_log(&daemon),
+        format!("{}\n", &copy[..8]),
+        "only the killed session's copy is stopped: never its spare, never {other}"
+    );
+}

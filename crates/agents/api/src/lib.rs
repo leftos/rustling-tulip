@@ -153,6 +153,8 @@ pub enum PendingUpdate {
     Set(PendingInput),
     /// Keep what is pending; when nothing is pending, use this.
     KeepOr(PendingInput),
+    /// Change nothing.
+    Keep,
 }
 
 /// What one hook event says about its session, as [`Agent::map_hook_event`]
@@ -227,9 +229,50 @@ pub struct HookReport {
     /// (a compaction's), whose prompt ids survive it; false for every other
     /// event, whatever [`Self::agent_started`] says.
     pub conversation_kept: bool,
+    /// A conversation the agent's own background host runs under this
+    /// session, with the session's injected hooks: it can outlive the
+    /// session's process, so the daemon stops it with the session.
+    pub background_copy: Option<String>,
 }
 
 impl HookReport {
+    /// The report of an event that says one thing: the agent's background
+    /// host runs conversation `id` under this session.
+    #[must_use]
+    pub fn background_copy_only(id: String) -> Self {
+        Self {
+            status: None,
+            pending: PendingUpdate::Keep,
+            finished_tool: None,
+            conversation_id: None,
+            last_message: None,
+            failure: None,
+            permission_mismatch: None,
+            agent_ended: false,
+            agent_started: false,
+            subagent: false,
+            agent_id: None,
+            subagent_stopped: false,
+            background: None,
+            stop_work: None,
+            weak_idle: false,
+            delivered: false,
+            turn_prompt: None,
+            turn_conversation: None,
+            conversation_kept: false,
+            background_copy: Some(id),
+        }
+    }
+
+    /// Whether the report says nothing beyond its background copy, as
+    /// [`Self::background_copy_only`] builds it.
+    #[must_use]
+    pub fn is_background_copy_only(&self) -> bool {
+        self.background_copy
+            .clone()
+            .is_some_and(|id| *self == Self::background_copy_only(id))
+    }
+
     /// Whether the event leaves a waiting prompt alone: a subagent's event, a weak idle, or a delivered result.
     #[must_use]
     pub fn spares_pending(&self) -> bool {
@@ -845,6 +888,21 @@ pub trait Agent: Send + Sync + 'static {
         None
     }
 
+    /// The arguments that make the agent's program stop background copy `id`
+    /// (a [`HookReport::background_copy`]) of a session with resolved rows
+    /// `rows`, for the program whose [`Agent::version_probe`] read `version`
+    /// (`None` when it read none). `None` when the agent has no such copy on
+    /// record, when that version may not know the stop, and for an agent with
+    /// no background host: the program is then not run.
+    fn background_stop_args(
+        &self,
+        _id: &str,
+        _version: Option<&str>,
+        _rows: &ResolvedRows,
+    ) -> Option<Vec<String>> {
+        None
+    }
+
     /// The transcript of subagent `agent_id`, which conversation
     /// `conversation_id` launched for a session that ran in `folder` with
     /// resolved rows `rows`; `None` for an agent that keeps no subagent
@@ -1262,6 +1320,14 @@ pub trait AgentPlugin: Send + Sync {
         rows: &ResolvedRows,
     ) -> Option<PathBuf>;
 
+    /// See [`Agent::background_stop_args`].
+    fn background_stop_args(
+        &self,
+        id: &str,
+        version: Option<&str>,
+        rows: &ResolvedRows,
+    ) -> Option<Vec<String>>;
+
     /// See [`Agent::subagent_transcript_path`].
     fn subagent_transcript_path(
         &self,
@@ -1561,6 +1627,15 @@ impl<A: Agent> AgentPlugin for A {
         rows: &ResolvedRows,
     ) -> Option<PathBuf> {
         Agent::transcript_path(self, folder, conversation_id, rows)
+    }
+
+    fn background_stop_args(
+        &self,
+        id: &str,
+        version: Option<&str>,
+        rows: &ResolvedRows,
+    ) -> Option<Vec<String>> {
+        Agent::background_stop_args(self, id, version, rows)
     }
 
     fn subagent_transcript_path(

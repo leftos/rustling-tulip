@@ -427,9 +427,23 @@ pub fn deliver(
     let (line, report) = map_event(hub, record, body);
     if let Some(line) = line {
         hub.live_lines.publish(session_id, line, headers.time);
-    } else if let Some(report) = report {
+    } else if let Some(report) = report.and_then(|report| own_copies_only(report, headers.source)) {
         apply_signal(hub, session_id, headers.time, &report, event_name(body));
     }
+}
+
+/// `report` as `source` may make it: a background copy inherits the
+/// environment of whichever session started the agent's background host, so
+/// only the injected hook's own session route says whose copy it is. A
+/// user-layer report loses its copy, and is nothing when that is all it says.
+fn own_copies_only(mut report: HookReport, source: HookSource) -> Option<HookReport> {
+    if source == HookSource::User {
+        if report.is_background_copy_only() {
+            return None;
+        }
+        report.background_copy = None;
+    }
+    Some(report)
 }
 
 /// What `report` means for `session_id`'s kept live lines: an agent end, or
@@ -595,6 +609,8 @@ fn confirms_turn(report: &HookReport) -> bool {
 
 /// Apply one mapped event to `record`: the ordering check, the stamp and the
 /// state writes, as [`apply_signal`] and the pending-event replay both need.
+/// A report that carries only a background copy is kept in the record's list
+/// whatever its order, and neither stamps nor changes anything else.
 pub(crate) fn apply_to_record(
     record: &mut SessionRecord,
     event_time: Option<u128>,
@@ -603,6 +619,10 @@ pub(crate) fn apply_to_record(
     let Some(event_time) = event_time else {
         return Applied::default();
     };
+    if report.is_background_copy_only() {
+        keep_background_copy(record, report);
+        return Applied::default();
+    }
     if record.last_hook_time.is_some_and(|last| event_time <= last)
         && !late_raiser_stop(record, report, event_time)
     {
@@ -749,6 +769,7 @@ fn apply_pending(
 ) {
     match &report.pending {
         PendingUpdate::Clear => record.clear_pending(),
+        PendingUpdate::Keep => {}
         PendingUpdate::Set(pending) => {
             let owner = if report.subagent {
                 PromptOwner::Subagent
@@ -1012,7 +1033,7 @@ impl PendingHooks {
     /// The plugin that reads `record`'s hook events: its hook agent's. A
     /// plain shell without a hook agent has none, and an unregistered agent
     /// has none and is logged.
-    fn plugin_for(&self, record: &SessionRecord) -> Option<&'static dyn AgentPlugin> {
+    pub(crate) fn plugin_for(&self, record: &SessionRecord) -> Option<&'static dyn AgentPlugin> {
         let agent = record.hook_plugin_agent()?;
         let plugin = (self.plugins)(&agent);
         if plugin.is_none() {
@@ -1131,7 +1152,8 @@ impl PendingHooks {
                 hub.live_lines.publish(&record.id, line, event.event_time);
                 continue;
             }
-            let Some(report) = report else {
+            let Some(report) = report.and_then(|report| own_copies_only(report, event.source))
+            else {
                 continue;
             };
             // An agent's end held before its session was published has no
@@ -1246,6 +1268,7 @@ pub(crate) fn apply_details(
     if let Some(id) = report.conversation_id.as_deref() {
         update_conversation_id(record, id);
     }
+    keep_background_copy(record, report);
     // A subagent's turn end is not the main agent's.
     if !report.subagent
         && let Some(message) = report.last_message.as_deref()
@@ -1286,6 +1309,18 @@ pub(crate) fn apply_details(
 fn update_conversation_id(record: &mut SessionRecord, id: &str) {
     if agent_api::is_plain_id(id) && record.conversation_id.as_deref() != Some(id) {
         record.conversation_id = Some(id.to_owned());
+    }
+}
+
+/// A report naming a background copy adds its id to the record's list, once; a
+/// value that is not a plain id is refused, since it later becomes an argument
+/// of the agent's program.
+fn keep_background_copy(record: &mut SessionRecord, report: &HookReport) {
+    if let Some(id) = report.background_copy.as_deref()
+        && agent_api::is_plain_id(id)
+        && !record.background_copies.iter().any(|copy| copy == id)
+    {
+        record.background_copies.push(id.to_owned());
     }
 }
 

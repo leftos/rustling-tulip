@@ -9,6 +9,7 @@
 
 pub mod accounts;
 mod activity;
+mod background;
 mod catalog;
 mod chat_entries;
 mod dialogs;
@@ -474,6 +475,18 @@ impl Agent for ClaudePlugin {
         rows: &ResolvedRows,
     ) -> Option<PathBuf> {
         transcripts::transcript_path(folder, conversation_id, rows)
+    }
+
+    /// `stop <short id>` for a copy Claude Code's background host has on
+    /// record in the Claude home `rows` give the session, when the program
+    /// reports a version that knows the verb.
+    fn background_stop_args(
+        &self,
+        id: &str,
+        version: Option<&str>,
+        rows: &ResolvedRows,
+    ) -> Option<Vec<String>> {
+        background::stop_args(id, version, rows)
     }
 
     fn subagent_transcript_path(

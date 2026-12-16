@@ -313,6 +313,11 @@ pub struct SessionRecord {
     /// headless runs and sessions whose conversation is not known yet; a
     /// hook-reported id can fill it in.
     pub conversation_id: Option<String>,
+    /// The conversations the agent's own background host runs under this
+    /// session, as its injected hooks reported them, oldest first. They can
+    /// outlive the session's process, so the daemon stops them with it.
+    /// Mirrored into the sidecar; neither the wire nor the history has it.
+    pub background_copies: Vec<String>,
     /// The session's subagents, in tree order, as its snapshot lists them;
     /// rebuilt from the agent's own files by the list service. Runtime-only:
     /// the sidecar and the history entry carry none, so a daemon restart
@@ -1398,6 +1403,7 @@ impl SessionRegistry {
             label: guard.label.clone(),
             appearance: guard.appearance.clone(),
             conversation_id: guard.conversation_id.clone(),
+            background_copies: guard.background_copies.clone(),
             busy_excluded: guard.busy_excluded,
             program_name: guard.program_name.clone(),
             agent_in_shell: guard.agent_in_shell,
@@ -2289,6 +2295,7 @@ impl SessionRegistry {
             scrollback_snapshot_req: None,
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
+            background_copies: meta.background_copies.clone(),
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,
@@ -2390,6 +2397,7 @@ impl SessionRegistry {
             scrollback_snapshot_req: None,
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
+            background_copies: meta.background_copies.clone(),
             pending_input,
             last_hook_time: None,
             main_hook_time: None,
@@ -2468,6 +2476,7 @@ impl SessionRegistry {
             scrollback_snapshot_req: None,
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
+            background_copies: meta.background_copies.clone(),
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,
@@ -2575,6 +2584,7 @@ mod tests {
             scrollback_snapshot_req: None,
             spawn_origin: None,
             conversation_id: None,
+            background_copies: Vec::new(),
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,
@@ -4337,6 +4347,31 @@ mod tests {
             let snapshots = registry.snapshots();
             assert_eq!(snapshots[0].resumed_from, lineage, "the {name} insert");
         }
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[tokio::test]
+    async fn background_copies_survive_each_insert() {
+        use crate::history::test_support::{fake_pty, scratch_dirs};
+        let dirs = scratch_dirs("background-copies-inserts");
+        let copies = vec!["copy-1".to_string(), "copy-2".to_string()];
+        let mut meta = standalone_meta();
+        meta.background_copies.clone_from(&copies);
+        let of = |registry: &SessionRegistry| {
+            let arc = registry.get("s1").expect("the inserted session");
+            lock(&arc).background_copies.clone()
+        };
+
+        let orphan = SessionRegistry::new(dirs.clone());
+        orphan.insert_orphan(&meta);
+        assert_eq!(of(&orphan), copies, "the orphan insert");
+        let abandoned = SessionRegistry::new(dirs.clone());
+        abandoned.insert_abandoned(&meta);
+        assert_eq!(of(&abandoned), copies, "the abandoned insert");
+        let reattached = SessionRegistry::new(dirs.clone());
+        let (pty, _exit_tx) = fake_pty();
+        reattached.insert_reattached(&meta, pty).publish();
+        assert_eq!(of(&reattached), copies, "the reattached insert");
         let _ = std::fs::remove_dir_all(&dirs.config);
     }
 

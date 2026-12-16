@@ -13,7 +13,9 @@ pub(super) use self::shell::{
 };
 pub(super) use self::worktree::is_repo_folder;
 
-use self::agent_version::{VERSION_PROBE_TIMEOUT, VersionInput, agent_version};
+use self::agent_version::VERSION_PROBE_TIMEOUT;
+use self::agent_version::agent_version;
+pub(super) use self::agent_version::{VersionInput, fresh_agent_version};
 use self::hook_settings::{HookSettings, write_hook_files, write_hook_settings};
 use self::shell::{
     AgentLaunch, Launch, ShellFamily, ShellProgram, TypedCommand, choose_agent_command,
@@ -65,6 +67,23 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
+
+/// The program `agent`'s sessions launch now and its leading arguments, as a
+/// spawn resolves them.
+///
+/// # Errors
+///
+/// The launch command's extra arguments cannot be split.
+pub(super) fn agent_program(
+    hub: &Hub,
+    plugin: &dyn AgentPlugin,
+    agent: &AgentId,
+) -> anyhow::Result<(String, Vec<String>)> {
+    let command = choose_agent_command(plugin, &hub.state.agent_command(agent), &|name| {
+        std::env::var(name).ok()
+    })?;
+    Ok(resolve_agent_program(&command.program))
+}
 
 /// Handle the spawn and spawn-preview messages `dispatch` routes here.
 pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::Result<()> {
@@ -1448,6 +1467,7 @@ fn interactive_record(
         scrollback_snapshot_req: None,
         spawn_origin: None,
         conversation_id: new.conversation_id,
+        background_copies: Vec::new(),
         pending_input: None,
         last_hook_time: None,
         main_hook_time: None,
@@ -1549,6 +1569,7 @@ fn plain_shell_record(
         scrollback_snapshot_req: None,
         spawn_origin: None,
         conversation_id: None,
+        background_copies: Vec::new(),
         pending_input: None,
         last_hook_time: None,
         main_hook_time: None,
@@ -2798,6 +2819,7 @@ impl HeadlessRecord<'_> {
             scrollback_snapshot_req: None,
             spawn_origin: None,
             conversation_id: None,
+            background_copies: Vec::new(),
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,

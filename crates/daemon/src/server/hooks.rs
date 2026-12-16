@@ -1683,6 +1683,198 @@ mod tests {
         );
     }
 
+    /// Backgrounding a session starts an idle spare beside the forked copy,
+    /// under the same injected hooks. Its `startup` can come last, and the
+    /// record must stay on the conversation the user is in. A `startup` with
+    /// no job folder is a Claude started by hand, whose id is taken.
+    #[tokio::test]
+    async fn a_background_spares_session_start_keeps_the_conversation_id() {
+        const COPY: &str = "8a76770f-d515-450c-ae35-3e5087925cb6";
+        const SPARE: &str = "8f7625ea-7465-43d7-9551-909b1de5ab0c";
+        const BY_HAND: &str = "f2064264-26a3-4cf4-9d3c-0d6b0a1f7f10";
+        let (hub, scratch) = test_hub("hook-background-spare");
+        let home = scratch.path().join("claude-home");
+        for id in [COPY, SPARE] {
+            std::fs::create_dir_all(home.join("jobs").join(&id[..8]).join("tmp"))
+                .expect("create the job folder");
+        }
+        std::fs::write(home.join("jobs").join(&COPY[..8]).join("state.json"), "{}")
+            .expect("write the copy's state");
+        hub.sessions.insert(idle_record("s1"));
+        let start = async |time: &str, source: &str, id: &str| {
+            let transcript = home
+                .join("projects")
+                .join("proj")
+                .join(format!("{id}.jsonl"));
+            let body = serde_json::json!({ "hook_event_name": "SessionStart", "source": source, "session_id": id, "transcript_path": transcript }).to_string();
+            let response = build_loopback_router(hub.clone())
+                .oneshot(hook_request("s1", Some("test-token"), Some(time), &body))
+                .await
+                .expect("router answers");
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            conversation_id_of(&hub, "s1")
+        };
+        assert_eq!(start("100", "fork", COPY).await.as_deref(), Some(COPY));
+        assert_eq!(
+            start("200", "startup", SPARE).await.as_deref(),
+            Some(COPY),
+            "an idle spare is not the conversation on screen"
+        );
+        assert_eq!(
+            start("300", "startup", BY_HAND).await.as_deref(),
+            Some(BY_HAND),
+            "a Claude started by hand in the shell is"
+        );
+    }
+
+    const COPY: &str = "8a76770f-d515-450c-ae35-3e5087925cb6";
+    const SPARE: &str = "8f7625ea-7465-43d7-9551-909b1de5ab0c";
+
+    /// The `SessionStart` body for conversation `id`, started from `source`
+    /// by the background host of the agent home `home`, its job folder made.
+    fn background_start(home: &std::path::Path, source: &str, id: &str) -> String {
+        std::fs::create_dir_all(home.join("jobs").join(&id[..8])).expect("create the job folder");
+        let transcript = home
+            .join("projects")
+            .join("proj")
+            .join(format!("{id}.jsonl"));
+        serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "source": source,
+            "session_id": id,
+            "transcript_path": transcript,
+        })
+        .to_string()
+    }
+
+    /// Posts the injected hook `body` for `s1` at `hook_time`.
+    async fn send_injected(hub: &Hub, hook_time: &str, body: &str) {
+        let response = build_loopback_router(hub.clone())
+            .oneshot(hook_request(
+                "s1",
+                Some("test-token"),
+                Some(hook_time),
+                body,
+            ))
+            .await
+            .expect("router answers");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// The background copies `id`'s record holds.
+    fn background_copies_of(hub: &Hub, id: &str) -> Vec<String> {
+        let rec = hub.sessions.get(id).expect("session is in the registry");
+        crate::sync::lock(&rec).background_copies.clone()
+    }
+
+    /// A working, hook-driven record waiting on nothing, last stamped at 50.
+    fn working_record() -> crate::session::SessionRecord {
+        let mut rec = idle_record("s1");
+        rec.status = SessionStatus::Working;
+        rec.hook_driven = true;
+        rec.last_hook_time = Some(50);
+        rec.main_hook_time = Some(50);
+        rec
+    }
+
+    /// Live and replayed, a move to the background leaves a working session
+    /// working, and the record keeps both ids once each, in order.
+    #[tokio::test]
+    async fn a_background_move_leaves_a_working_session_working() {
+        for held in [false, true] {
+            let (hub, scratch) = test_hub("hook-background-working");
+            let home = scratch.path().join("claude-home");
+            if !held {
+                hub.sessions.insert(working_record());
+            }
+            send_injected(&hub, "100", &background_start(&home, "fork", COPY)).await;
+            send_injected(&hub, "200", &background_start(&home, "startup", SPARE)).await;
+            send_injected(&hub, "300", &background_start(&home, "startup", SPARE)).await;
+            if held {
+                insert_held(&hub, working_record());
+            }
+            assert_eq!(
+                snapshot_of(&hub, "s1").status,
+                SessionStatus::Working,
+                "held: {held}"
+            );
+            assert_eq!(
+                background_copies_of(&hub, "s1"),
+                [COPY, SPARE],
+                "held: {held}"
+            );
+            assert_eq!(
+                conversation_id_of(&hub, "s1").as_deref(),
+                Some(COPY),
+                "held: {held}"
+            );
+        }
+    }
+
+    /// An idle spare's start, however late, adds its id and touches nothing
+    /// else: the pending prompt, the stamps and the recent actions stay.
+    #[tokio::test]
+    async fn a_background_spare_changes_only_the_list() {
+        for (held, hook_time) in [(false, "40"), (false, "100"), (true, "100")] {
+            let (hub, scratch) = test_hub("hook-background-spare-only");
+            let home = scratch.path().join("claude-home");
+            let mut rec = working_record();
+            rec.status = SessionStatus::AwaitingInput;
+            rec.pending_input = Some(protocol::PendingInput::Other {
+                message: "approve?".to_owned(),
+            });
+            rec.recent_actions = vec!["before".to_owned()];
+            let since = rec.status_since;
+            let body = background_start(&home, "startup", SPARE);
+            if held {
+                send_injected(&hub, hook_time, &body).await;
+                insert_held(&hub, rec);
+            } else {
+                hub.sessions.insert(rec);
+                send_injected(&hub, hook_time, &body).await;
+            }
+            let rec = hub.sessions.get("s1").expect("the session");
+            let rec = crate::sync::lock(&rec);
+            let case = format!("held: {held}, at {hook_time}");
+            assert_eq!(rec.background_copies, [SPARE], "{case}");
+            assert_eq!(rec.status, SessionStatus::AwaitingInput, "{case}");
+            assert_eq!(rec.status_since, since, "{case}");
+            assert!(rec.pending_input.is_some(), "{case}");
+            assert_eq!(rec.recent_actions, ["before"], "{case}");
+            assert_eq!(rec.last_hook_time, Some(50), "{case}");
+            assert_eq!(rec.conversation_id, None, "{case}");
+            assert!(!rec.agent_in_shell, "{case}");
+        }
+    }
+
+    /// A copy inherits the environment of the session that started the host,
+    /// so a user-settings hook does not say whose copy it is.
+    #[tokio::test]
+    async fn a_user_hook_names_no_background_copy() {
+        for held in [false, true] {
+            let (hub, scratch) = test_hub("hook-background-user");
+            let home = scratch.path().join("claude-home");
+            if !held {
+                hub.sessions.insert(idle_record("s1"));
+            }
+            send_user(&hub, "100", &background_start(&home, "startup", SPARE)).await;
+            send_user(&hub, "200", &background_start(&home, "fork", COPY)).await;
+            if held {
+                insert_held(&hub, idle_record("s1"));
+            }
+            assert_eq!(
+                background_copies_of(&hub, "s1"),
+                Vec::<String>::new(),
+                "held: {held}"
+            );
+            assert_eq!(
+                conversation_id_of(&hub, "s1").as_deref(),
+                Some(COPY),
+                "held: {held}"
+            );
+        }
+    }
+
     /// The id the hook wrote is the one an ended session's history entry
     /// carries.
     #[tokio::test]

@@ -11,7 +11,7 @@ use protocol::{
     ShiftEnter, SpawnPlacement, TitleRules,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -106,6 +106,7 @@ type Script = HashMap<String, Vec<FoundConversation>>;
 /// one, and ignores the window. Clones share one script, so a test holding a
 /// clone can make a conversation appear while the daemon holds the agent.
 /// After [`TestAgent::set_panics`], `find_conversations` panics instead.
+/// It stops the background copies named with [`TestAgent::set_stoppable`].
 /// Its interactive argv is its `mode` and `sandbox` options, its
 /// environment sets `TEST_MODE` to its `mode`, and it maps a hook body
 /// naming a `test_status` (see its `map_hook_event`).
@@ -114,6 +115,7 @@ pub struct TestAgent {
     pub plan: ConversationPlan,
     script: Arc<Mutex<Script>>,
     panics: Arc<AtomicBool>,
+    stoppable: Arc<Mutex<HashSet<String>>>,
 }
 
 impl TestAgent {
@@ -136,6 +138,15 @@ impl TestAgent {
     /// names it, compared verbatim) answers `found`.
     pub fn set_found(&self, folder: &str, found: Vec<FoundConversation>) {
         self.script().insert(folder.to_string(), found);
+    }
+
+    /// From now on, background copy `id` is on record, so
+    /// `background_stop_args` answers `stop <id>` for it.
+    pub fn set_stoppable(&self, id: &str) {
+        self.stoppable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_string());
     }
 
     fn script(&self) -> MutexGuard<'_, Script> {
@@ -233,7 +244,21 @@ impl Agent for TestAgent {
             turn_prompt: None,
             turn_conversation: None,
             conversation_kept: false,
+            background_copy: None,
         })
+    }
+
+    fn background_stop_args(
+        &self,
+        id: &str,
+        _version: Option<&str>,
+        _rows: &ResolvedRows,
+    ) -> Option<Vec<String>> {
+        self.stoppable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(id)
+            .then(|| vec!["stop".to_string(), id.to_string()])
     }
 
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation> {

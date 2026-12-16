@@ -189,6 +189,12 @@ pub struct OrphanMeta {
     /// conversation is not known yet.
     #[serde(default)]
     pub conversation_id: Option<String>,
+    /// The conversations the agent's own background host runs under the
+    /// session (see [`crate::session::SessionRecord::background_copies`]), so
+    /// a reattached session still stops them. Empty for sidecars written
+    /// before this field existed.
+    #[serde(default)]
+    pub background_copies: Vec<String>,
     /// True when the user asked that this session not count as busy, so a
     /// reattached session keeps it. False for sidecars written before this
     /// field existed.
@@ -712,6 +718,7 @@ pub fn meta_from_record(
         tracer_pipe,
         tracer_exe_path,
         conversation_id,
+        background_copies: Vec::new(),
         // Mirrored from the record, like the status.
         busy_excluded: false,
         agent_in_shell: false,
@@ -743,6 +750,7 @@ pub struct RecordMirror {
     pub label: String,
     pub appearance: AppearanceOverrides,
     pub conversation_id: Option<String>,
+    pub background_copies: Vec<String>,
     pub busy_excluded: bool,
     pub program_name: Option<String>,
     pub agent_in_shell: bool,
@@ -769,6 +777,7 @@ impl RecordMirror {
             && meta.appearance == self.appearance
             && meta.accent_color.is_none()
             && meta.conversation_id == self.conversation_id
+            && meta.background_copies == self.background_copies
             && meta.busy_excluded == self.busy_excluded
             && meta.program_name == self.program_name
             && meta.agent_in_shell == self.agent_in_shell
@@ -794,6 +803,7 @@ impl RecordMirror {
         meta.accent_color = None;
         meta.appearance = self.appearance.clone();
         meta.conversation_id.clone_from(&self.conversation_id);
+        meta.background_copies.clone_from(&self.background_copies);
         meta.busy_excluded = self.busy_excluded;
         meta.program_name.clone_from(&self.program_name);
         meta.agent_in_shell = self.agent_in_shell;
@@ -1111,6 +1121,7 @@ mod tests {
             tracer_pipe: Some(r"\\.\pipe\rt-tracer-s1".to_string()),
             tracer_exe_path: Some(r"C:\cache\rt-tracer-aaaaaaaaaaaaaaaa.exe".to_string()),
             conversation_id: None,
+            background_copies: Vec::new(),
             busy_excluded: false,
             agent_in_shell: false,
             shell_label: None,
@@ -1455,6 +1466,7 @@ mod tests {
             label: "s1".to_owned(),
             appearance: AppearanceOverrides::default(),
             conversation_id: conversation_id.map(str::to_owned),
+            background_copies: Vec::new(),
             busy_excluded: false,
             program_name: Some("rt-tracer".to_owned()),
             agent_in_shell: false,
@@ -1535,6 +1547,35 @@ mod tests {
         );
         mirror.apply(&mut meta);
         assert_eq!(meta.conversation_id.as_deref(), Some("new-conv"));
+    }
+
+    /// The background copies reach the sidecar and load back, and their change
+    /// alone is a mismatch.
+    #[test]
+    fn record_mirror_carries_the_background_copies() {
+        let dirs = scratch_dirs("mirror-background-copies");
+        write_meta(&dirs, &s1_meta(None)).expect("write meta");
+        sync_record_fields(&dirs, "s1", &mirror_for(None)).expect("sync the rest");
+        let mut mirror = mirror_for(None);
+        mirror.background_copies = vec!["copy-1".to_owned(), "copy-2".to_owned()];
+        sync_record_fields(&dirs, "s1", &mirror).expect("sync the copies");
+        let loaded = load_meta(&dirs, "s1").expect("load meta");
+        assert_eq!(loaded.background_copies, ["copy-1", "copy-2"]);
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
+    fn a_sidecar_without_background_copies_loads_an_empty_list() {
+        let mut older = serde_json::to_value(s1_meta(Some("conv"))).expect("serialize");
+        let fields = older.as_object_mut().expect("a sidecar is an object");
+        assert!(
+            fields.remove("background_copies").is_some(),
+            "a current sidecar has the field"
+        );
+        let bytes = serde_json::to_vec(&older).expect("serialize");
+        let meta = load_meta_from_bytes(&bytes).expect("parse a sidecar without the list");
+        assert_eq!(meta.conversation_id.as_deref(), Some("conv"));
+        assert_eq!(meta.background_copies, Vec::<String>::new());
     }
 
     #[test]

@@ -119,6 +119,7 @@ pub(super) fn test_record(id: &str) -> SessionRecord {
         scrollback_snapshot_req: None,
         spawn_origin: None,
         conversation_id: None,
+        background_copies: Vec::new(),
         pending_input: None,
         last_hook_time: None,
         main_hook_time: None,

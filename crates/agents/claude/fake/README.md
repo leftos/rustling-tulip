@@ -14,7 +14,11 @@ It echoes stdin lines back, reports an EOT-terminated paste as `RT_PASTE_RESULT 
 
 It reads the flags the daemon passes: `-p`/`--print` is print mode, so it prints `[fake-claude] print: <prompt>` and exits 0; otherwise `--` ends the options and a bare argument is the prompt, printed as `[fake-claude] prompt: <prompt>`, and the session stays interactive; the values of `--add-dir`, `--append-system-prompt`, `--effort`, `--model`, `--permission-mode`, `--output-format` and `--verbose` are read and ignored.
 
-It takes the conversation id its transcript is named after from `--session-id` or `--resume`; started with neither (typed into a shell by hand), it mints a uuid for it at start, as Claude Code does. It reads the `--settings` hooks document the daemon injects: on `/rt-hook prompt`, `/rt-hook ask` and `/rt-hook bg` it runs the configured hook commands with the event JSON on stdin.
+It takes the conversation id its transcript is named after from `--session-id` or `--resume`; started with neither (typed into a shell by hand), it mints a uuid for it at start, as Claude Code does. It reads the `--settings` hooks document the daemon injects: on `/rt-hook prompt`, `/rt-hook ask`, `/rt-hook bg` and `/rt-hook moved` it runs the configured hook commands with the event JSON on stdin.
+
+`/rt-hook moved` stands in for a move to Claude Code's background host. It mints a copy's id, writes `<CLAUDE_CONFIG_DIR>/jobs/<first 8 characters of the id>/state.json` with `sessionId` the full id, and runs `SessionStart` with source `fork` and that id. It then makes an empty job folder for a second minted id, the idle spare, and runs `SessionStart` with source `startup` for it. Each payload carries a `transcript_path` under `<CLAUDE_CONFIG_DIR>/projects/`, and the screen shows `[fake-claude] moved: <copy> spare: <spare>`.
+
+Run as `stop <short id>`, the shim stands in for `claude stop` instead of a session: it appends the id to `<CLAUDE_CONFIG_DIR>/fake-claude-stopped.log`, prints `stopped <short id>` and exits 0.
 
 It also loads hooks from the user layer, `<CLAUDE_CONFIG_DIR>/settings.json`, and runs that layer's groups before the `--settings` groups for each event, as Claude Code merges its layers; a missing or malformed user file leaves the layer empty. A missing one is silent on the screen, as under the real CLI: its `user-settings-missing <path>` line goes to `fake-claude.log` in the OS temp dir; a malformed one prints `user-settings-invalid <path>`.
 

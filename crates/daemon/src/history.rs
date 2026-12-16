@@ -2012,6 +2012,7 @@ pub(crate) mod test_support {
             scrollback_snapshot_req: None,
             spawn_origin: None,
             conversation_id: None,
+            background_copies: Vec::new(),
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,

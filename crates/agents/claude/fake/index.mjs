@@ -63,7 +63,12 @@
  *     event, paints the question dialog, then runs the `Stop` hooks 5 s later
  *     and paints the idle box; on "/rt-hook bg" it runs the `UserPromptSubmit`
  *     hooks and then a `Stop` whose `background_tasks` lists a running shell,
- *     and paints the background footer. A missing or unreadable settings file
+ *     and paints the background footer; on "/rt-hook moved" it stands in for a
+ *     move to Claude Code's background host: it mints a copy's id, writes
+ *     `<CLAUDE_CONFIG_DIR>/jobs/<first 8 of the id>/state.json` naming it, runs
+ *     the `SessionStart` hooks with source `fork` for it, then makes an empty
+ *     job folder for a second id (the idle spare) and runs them with source
+ *     `startup` for that one. A missing or unreadable settings file
  *     leaves the run hookless rather than failing it.
  *   - Run as `auth login …`, it stands in for `claude auth login` instead of
  *     a session: it prints the login's lines and, as the `FAKE_CLAUDE_LOGIN`
@@ -79,6 +84,9 @@
  *     counting up, each ended by `\n`. It never writes a `result` line and
  *     never exits on its own (a value that is not a positive whole number
  *     exits 2).
+ *   - Run as `stop <short id>`, it stands in for `claude stop`: it appends the
+ *     id to `<CLAUDE_CONFIG_DIR>/fake-claude-stopped.log`, prints
+ *     `stopped <short id>` and exits 0 before anything else.
  *   - Run with `--version`, it prints `2.1.999 (Claude Code)` and exits 0
  *     before anything else, as the daemon's version probe expects.
  *   - Exits cleanly on "/exit\n" or SIGTERM/SIGBREAK.
@@ -232,6 +240,11 @@ if (streamInterval !== "") {
   await streamJson(streamInterval);
 }
 const args = process.argv.slice(2);
+// `claude stop <short id>` ends one copy the background host runs; it is
+// not a session, so it answers before anything else.
+if (args[0] === "stop" && args.length === 2) {
+  stopBackgroundCopy(args[1]);
+}
 // `--version` answers as Claude Code does and ends the run before anything
 // else, as the daemon's version probe runs it.
 if (args.includes("--version")) {
@@ -563,6 +576,66 @@ function clearRegion() {
 }
 
 /**
+ * Stands in for `claude stop <id>`: logs the id in the Claude home, says it
+ * stopped, and ends the run.
+ *
+ * @param {string} id
+ */
+function stopBackgroundCopy(id) {
+  const home = process.env.CLAUDE_CONFIG_DIR;
+  if (home !== undefined && home !== "") {
+    appendFileSync(join(home, "fake-claude-stopped.log"), `${id}\n`);
+  }
+  process.stdout.write(`stopped ${id}\n`);
+  process.exit(0);
+}
+
+/**
+ * Stands in for a move to Claude Code's background host: a forked copy whose
+ * job folder holds a `state.json` naming it, then an idle spare whose job
+ * folder holds nothing, each reporting its start through the injected hooks.
+ */
+function moveToBackground() {
+  const home = process.env.CLAUDE_CONFIG_DIR;
+  if (home === undefined || home === "") {
+    paint("idle", [`${TAG} moved ignored: no CLAUDE_CONFIG_DIR`]);
+    return;
+  }
+  const copy = randomUUID();
+  const spare = randomUUID();
+  const copyJob = join(home, "jobs", copy.slice(0, 8));
+  mkdirSync(copyJob, { recursive: true });
+  writeFileSync(join(copyJob, "state.json"), JSON.stringify({ sessionId: copy }));
+  startInBackground(home, "fork", copy);
+  mkdirSync(join(home, "jobs", spare.slice(0, 8)), { recursive: true });
+  startInBackground(home, "startup", spare);
+  paint("idle", [`${TAG} moved: ${copy} spare: ${spare}`]);
+}
+
+/**
+ * Runs the `SessionStart` hooks for conversation `id`, started from `source`
+ * by the background host of Claude home `home`.
+ *
+ * @param {string} home
+ * @param {string} source
+ * @param {string} id
+ */
+function startInBackground(home, source, id) {
+  const cwd = process.cwd();
+  runHooks(
+    "SessionStart",
+    {
+      hook_event_name: "SessionStart",
+      session_id: id,
+      source,
+      cwd,
+      transcript_path: join(home, "projects", encodeProjectDir(cwd), `${id}.jsonl`),
+    },
+    source,
+  );
+}
+
+/**
  * Print `line` to the log without repainting the region after it.
  *
  * @param {string} line
@@ -631,6 +704,10 @@ function handleLine(line) {
       permission_mode: "auto",
     });
     paint("working", [`${TAG} working`]);
+    return;
+  }
+  if (line === "/rt-hook moved") {
+    moveToBackground();
     return;
   }
   if (line === "/rt-hook bg") {
