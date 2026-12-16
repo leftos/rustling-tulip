@@ -190,7 +190,7 @@ Driver ids are `dashboard-drawer-{id}`, with `-summary`, `-summary-{n}`, `-promp
 
 **Orchestrator decision (not an owner ruling):** the Dashboard is a daemon-stored tab kind, `TabContent::Dashboard`, at most one per client layout, opened or focused by `OpenDashboardTab` as `OpenViewerTab` does for a viewer (`docs/native-client.md`, "Tab layouts"; `crates/daemon/src/server/tabs.rs`, `open_dashboard_tab` and `open_viewer_tab`), so it survives restarts with the rest of the client's tabs.
 
-A Dashboard button on the activity rail (not an `Activity` panel, `apps/native/src/sidebar.rs:379`) opens or focuses it and carries the needs-you count as a badge, as does the tab itself. The client sends `WatchDashboard { on: true }` while the tab is the active tab of a shown window and `false` when it stops being one.
+A Dashboard button on the activity rail (not an `Activity` panel, the enum in `apps/native/src/sidebar/view_prefs.rs`) opens or focuses it and carries the needs-you count as a badge, as does the tab itself. The client sends `WatchDashboard { on: true }` while the tab is the active tab of a shown window and `false` when it stops being one.
 
 ## Data sources
 
@@ -199,7 +199,7 @@ What each field needs, and whether the tree has it today (paths at `main` b4b55b
 | Field | Source | Today | Added by |
 |---|---|---|---|
 | Label, repo, branch | `SessionSnapshot.label` / `user_label` / `terminal_title` (`crates/protocol/src/session.rs`), `members[].repo_name` and `branch` (`SessionMember`); the container accent from the sidebar model | have | |
-| Glyph, state word, age | `status` (`:596`), `status_since` (`:599`), `pending_input` (`:708`), `background` (`:713`), the client's `Leaf.unseen` (`apps/native/src/sidebar.rs:196`) | have | |
+| Glyph, state word, age | `status` (`:596`), `status_since` (`:599`), `pending_input` (`:708`), `background` (`:713`), the client's `Leaf.unseen` (`apps/native/src/sidebar/rows.rs`) | have | |
 | Linear key, state, priority, title | issue detection plus the daemon's Linear client and cache, documented in [architecture.md](../architecture.md) "Linear issue links" | have: `crates/daemon/src/dashboard/linear.rs` (`session_issue`: the branch, else the first prompt filtered by the workspace's team keys) names the issue, the daemon's cache (`crates/daemon/src/linear.rs`, `crates/daemon/src/server/linear.rs`) holds its copy, and the native Linear column draws key, state and title from the client's copy | RT-133, DB.7 (RT-735) |
 | Now line, rule 1 | `pending_input`, worded by `needs_you.rs:101` | have | |
 | Now line, rules 2 to 6 | open tool calls, running subagents and background tasks from the transcript; gate claims from the daemon's gate reader, the gate reader in [architecture.md](../architecture.md) "Gates view" (RT-55, around the `gate-state` crate) | transcript side have: the activity reader's `open_calls`, `subagents` and `background` (`ActivitySnapshot`, `crates/agents/api/src/activity.rs`); the gate reader exists (`crates/daemon/src/gate_state.rs`), and the `Stop` hook's `background_tasks` is read only as one flag (`crates/agents/api/src/hook_vocabulary.rs`) | DB.3, DB.4, DB.8 |
@@ -522,7 +522,7 @@ Ids: **SA** for the summarizer service, **DB** for the Dashboard. Each names its
 
   Built: the Need you and Accounts columns, the calm and due states, the queue strip's accounts chip and the `+1` in every need-you count; the band is drawn above the lanes only.
 - [x] DB.24 Draw the repo lanes. `apps/native/src/dashboard_lanes.rs` (lanes in the sidebar's sort, live and total counts, the No live agent table, Show all lanes), `apps/native/src/dashboard_lanes_view.rs` (lane head with chart and caption, the plan strip, session rows with nested rows, the No live agent table), `apps/native/src/activity_track.rs` (the lane caption), `apps/native/src/dashboard_view.rs`, `apps/native/tests/ui/ui_dashboard_lanes.rs`, `apps/native/examples/shot.rs` (the `dashboard-repo` view). The lanes carry no Questions (owner ruling 2026-12-03); a repo lane's plan strip (To do count, issues next up, Open plan) is RT-2284's.
-- [x] DB.25 Switch between By repo and By status, remembered per client. The `Compact | By repo | By status` toggle and `"repo"` as a saved `native-ui.json` `dashboard.view` value (default): `apps/native/src/dashboard_view.rs`, `apps/native/src/sidebar.rs`, `apps/native/src/lib.rs` (a lane row click opens By status with that row's drawer), `apps/native/tests/ui/ui_dashboard.rs`.
+- [x] DB.25 Switch between By repo and By status, remembered per client. The `Compact | By repo | By status` toggle and `"repo"` as a saved `native-ui.json` `dashboard.view` value (default): `apps/native/src/dashboard_view.rs`, `apps/native/src/sidebar/settings.rs` (`DashboardView`), `apps/native/src/sidebar/model/settings.rs` (`set_dashboard_view`), `apps/native/src/lib.rs` (a lane row click opens By status with that row's drawer), `apps/native/tests/ui/ui_dashboard.rs`.
 
   Proof: specs that the toggle offers By repo, picking it survives a reload of the UI state, and a lane row click lands on its drawer. Waits on DB.14, DB.24.
 - [ ] SA.11 Document the summarizer and the Dashboard.

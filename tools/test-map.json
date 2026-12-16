@@ -1118,7 +1118,8 @@
     },
     {
       "paths": [
-        "apps/native/src/sidebar.rs"
+        "apps/native/src/sidebar.rs",
+        "apps/native/src/sidebar/**"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^sidebar::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_appearance|ui_connections|ui_font_size|ui_launch_last|ui_perf|ui_preset_wizard|ui_recover|ui_settings|ui_sidebar|ui_sidebar_drag|ui_spawn_dialog)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_host_routing::/))"
     },
