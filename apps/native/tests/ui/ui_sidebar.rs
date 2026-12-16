@@ -701,6 +701,47 @@ fn a_leaf_click_keeps_a_waiting_sessions_needs_you_marks(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn connecting_to_a_list_with_a_waiting_session_marks_it_and_its_container(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = Fixture::single(session("s1").in_repo("r1").status("awaiting_input").build());
+    fixture.repos = vec![repo("r1", "D:/src/r1")];
+    let mut h = Harness::with(cx, &dir, &fixture);
+
+    assert_eq!(
+        home_of(&mut h, "s1").map(|home| (home.2, home.3)),
+        Some((true, true)),
+        "the list alone marks the leaf and its container"
+    );
+    assert!(drawn(&mut h, "leaf-badge-s1"), "the leaf draws its `!`");
+    assert!(
+        drawn(&mut h, "container-repo:r1-badge"),
+        "the container draws its `!`"
+    );
+
+    h.click_on("leaf-s1");
+
+    assert_eq!(
+        home_of(&mut h, "s1").map(|home| (home.2, home.3)),
+        Some((true, true)),
+        "a look is not an answer: both keep the mark"
+    );
+    assert!(
+        drawn(&mut h, "leaf-badge-s1"),
+        "the `!` stays while s1 waits"
+    );
+
+    h.send(DaemonMessage::SessionUpdated {
+        session: session("s1").in_repo("r1").status("working").build(),
+        request_id: None,
+    });
+    assert_eq!(
+        home_of(&mut h, "s1").map(|home| (home.2, home.3)),
+        Some((false, false)),
+        "working clears it"
+    );
+}
+
+#[gpui::test]
 fn view_toggle_switches_to_tabs_and_saves(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut fixture = Fixture::single(session("s1").in_repo("r1").build());

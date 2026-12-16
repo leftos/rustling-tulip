@@ -12,6 +12,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- A session waiting on you keeps its `!` in the sidebar after the app restarts or reconnects.
 - A session's status stays right while Claude Code's file panel is open beside the conversation.
 - On Windows, stopping a session ends everything it started at once, so its worktree can be removed right away.
 - Copying from a terminal pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.

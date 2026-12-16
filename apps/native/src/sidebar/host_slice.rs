@@ -8,7 +8,7 @@ use protocol::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::labels::agent_is_up;
-use super::rows::TreeInputs;
+use super::rows::{LeafState, TreeInputs};
 use super::tree::Groups;
 use crate::target::{HostKey, Target};
 
@@ -110,6 +110,7 @@ impl HostSlice {
                     .retain(|id| sessions.iter().any(|s| &s.id == id));
                 self.agent_up
                     .retain(|id| sessions.iter().any(|s| &s.id == id));
+                self.sync_attention(sessions);
                 sessions.clone_into(&mut self.sessions);
                 self.sessions_loaded = true;
             }
@@ -136,11 +137,23 @@ impl HostSlice {
             Some(existing) => existing.clone_from(session),
             None => self.sessions.push(session.clone()),
         }
-        if matches!(
-            session.status,
-            SessionStatus::Working | SessionStatus::Idle | SessionStatus::Spawning
-        ) {
+        if settled(session.status) {
             self.attention.remove(&session.id);
+        }
+    }
+
+    /// Brings the attention set in line with a whole session list: ids the
+    /// list lacks leave, live waiting sessions join, settled ones leave, and
+    /// every other listed session keeps the mark it had.
+    fn sync_attention(&mut self, sessions: &[SessionSnapshot]) {
+        self.attention
+            .retain(|id| sessions.iter().any(|s| &s.id == id));
+        for session in sessions {
+            if waits_live(session) {
+                self.attention.insert(session.id.clone());
+            } else if settled(session.status) {
+                self.attention.remove(&session.id);
+            }
         }
     }
 
@@ -294,6 +307,25 @@ impl HostSlice {
         }
         s.members.first().map(|m| m.repo_name.clone())
     }
+}
+
+/// Whether `status` has settled back into work, so the session no longer
+/// needs attention.
+fn settled(status: SessionStatus) -> bool {
+    matches!(
+        status,
+        SessionStatus::Working | SessionStatus::Idle | SessionStatus::Spawning
+    )
+}
+
+/// Whether `session` waits on the user while live, rather than parked,
+/// abandoned or otherwise past.
+fn waits_live(session: &SessionSnapshot) -> bool {
+    session.status == SessionStatus::AwaitingInput
+        && !matches!(
+            LeafState::of(session),
+            LeafState::Inactive { .. } | LeafState::Abandoned { .. }
+        )
 }
 
 /// The key a container of `host` folds by: This PC's keeps the plain `key`,

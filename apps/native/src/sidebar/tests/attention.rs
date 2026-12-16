@@ -45,6 +45,109 @@ fn calm_status_update_clears_attention() {
     }
 }
 
+#[test]
+fn a_session_list_marks_a_live_waiting_session_and_its_container() {
+    let mut waiting = in_repo("a", "r1");
+    waiting.status = SessionStatus::AwaitingInput;
+    let model = model_with(vec![waiting]);
+    assert!(attention_of(&model, "a"), "the listed leaf is marked");
+    assert!(
+        model.containers().first().is_some_and(|c| c.attention),
+        "the mark rolls up to its container"
+    );
+}
+
+#[test]
+fn a_session_list_keeps_a_parked_or_abandoned_waiting_sessions_mark() {
+    let mut parked = in_repo("a", "r1");
+    parked.status = SessionStatus::AwaitingInput;
+    parked.is_inactive = true;
+    let mut abandoned = in_repo("a", "r1");
+    abandoned.status = SessionStatus::AwaitingInput;
+    abandoned.is_abandoned = true;
+    for (state, waiting) in [("parked", parked), ("abandoned", abandoned)] {
+        let quiet = model_with(vec![waiting.clone()]);
+        assert!(
+            !attention_of(&quiet, "a"),
+            "{state}: an unmarked session stays unmarked"
+        );
+        let mut marked = model_with(vec![in_repo("a", "r1")]);
+        flag(&mut marked, "a");
+        marked.apply(
+            &crate::target::HostKey::Local,
+            &DaemonMessage::Sessions {
+                sessions: vec![waiting],
+            },
+        );
+        assert!(
+            attention_of(&marked, "a"),
+            "{state}: a marked session keeps its mark"
+        );
+    }
+}
+
+#[test]
+fn a_session_list_clears_a_settled_sessions_mark() {
+    for status in [
+        SessionStatus::Working,
+        SessionStatus::Idle,
+        SessionStatus::Spawning,
+    ] {
+        let mut calm = in_repo("a", "r1");
+        calm.status = status;
+        let mut model = model_with(vec![in_repo("a", "r1")]);
+        flag(&mut model, "a");
+        model.apply(
+            &crate::target::HostKey::Local,
+            &DaemonMessage::Sessions {
+                sessions: vec![calm],
+            },
+        );
+        assert!(!attention_of(&model, "a"), "{status:?} clears the mark");
+    }
+}
+
+#[test]
+fn a_session_list_keeps_a_stopped_or_failed_sessions_mark() {
+    for status in [SessionStatus::Stopped, SessionStatus::Error] {
+        let mut ended = in_repo("a", "r1");
+        ended.status = status;
+        let quiet = model_with(vec![ended.clone()]);
+        assert!(
+            !attention_of(&quiet, "a"),
+            "{status:?}: an unmarked session stays unmarked"
+        );
+        let mut marked = model_with(vec![in_repo("a", "r1")]);
+        flag(&mut marked, "a");
+        marked.apply(
+            &crate::target::HostKey::Local,
+            &DaemonMessage::Sessions {
+                sessions: vec![ended],
+            },
+        );
+        assert!(
+            attention_of(&marked, "a"),
+            "{status:?}: a marked session keeps its mark"
+        );
+    }
+}
+
+#[test]
+fn a_session_list_drops_a_mark_of_an_id_it_no_longer_lists() {
+    let mut model = model_with(vec![in_repo("a", "r1"), in_repo("b", "r1")]);
+    flag(&mut model, "a");
+    model.apply(
+        &crate::target::HostKey::Local,
+        &DaemonMessage::Sessions {
+            sessions: vec![in_repo("b", "r1")],
+        },
+    );
+    assert!(
+        !model.local.attention.contains("a"),
+        "the dropped id's mark is gone"
+    );
+}
+
 fn excluded_in_repo(id: &str) -> SessionSnapshot {
     let mut s = in_repo(id, "r1");
     s.busy_excluded = true;
