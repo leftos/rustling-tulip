@@ -1622,7 +1622,9 @@ pub enum ClientMessage {
     },
     /// Send text to the session's agent from the chat composer, during a turn
     /// too. A refusal is answered with [`crate::DaemonMessage::Error`] carrying this
-    /// `request_id`.
+    /// `request_id`, and a delivered message, once typed with its Enter
+    /// pressed, with [`crate::DaemonMessage::ChatSent`] carrying it (a daemon
+    /// listing [`crate::FEATURE_CHAT_SENT`]).
     ChatSend {
         session_id: String,
         text: String,

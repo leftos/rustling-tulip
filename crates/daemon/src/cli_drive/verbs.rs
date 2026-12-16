@@ -18,9 +18,9 @@ use regex::Regex;
 use std::io::Write;
 use std::time::Duration;
 
-/// The request id a `ChatSend` asks with, so a refusal of the text is told
-/// apart from the barrier's reply.
-const SEND_REQUEST_ID: &str = "drive-send";
+/// The request id a `ChatSend` asks with: its delivered `ChatSent` or its
+/// refusal carries it, so it is told apart from a barrier's reply.
+pub(super) const SEND_REQUEST_ID: &str = "drive-send";
 
 /// How often `wait --text` reads a screen no message has shown changing.
 const SCREEN_TICK: Duration = Duration::from_millis(250);
@@ -347,6 +347,36 @@ async fn await_barrier(connection: &mut Connection) -> Result<(), Failure> {
     }
 }
 
+/// Whether `welcome` lists [`protocol::FEATURE_CHAT_SENT`], so the daemon
+/// answers a delivered `ChatSend` with a `ChatSent`.
+fn supports_chat_sent(welcome: &Welcome) -> bool {
+    welcome
+        .features
+        .iter()
+        .any(|feature| feature == protocol::FEATURE_CHAT_SENT)
+}
+
+/// Read on until the daemon answers the send asked with `SEND_REQUEST_ID`: a
+/// `ChatSent` for the message, or a refusal of it.
+async fn await_chat_sent(connection: &mut Connection) -> Result<(), Failure> {
+    loop {
+        match connection.next_message().await {
+            None => return Err(closed_early("the message")),
+            Some(DaemonMessage::ChatSent { request_id, .. }) if request_id == SEND_REQUEST_ID => {
+                return Ok(());
+            }
+            Some(DaemonMessage::Error {
+                message,
+                request_id,
+                code,
+            }) if request_id.as_deref() == Some(SEND_REQUEST_ID) => {
+                return Err(Failure::refused(code, message));
+            }
+            Some(_) => {}
+        }
+    }
+}
+
 pub(super) async fn send(
     connection: &mut Connection,
     welcome: &Welcome,
@@ -354,15 +384,23 @@ pub(super) async fn send(
     payload: &Payload,
     json: bool,
 ) -> Result<String, Failure> {
-    check_screen_dump(welcome)?;
     let sessions = initial_sessions(connection).await?;
     let session = find(&sessions, session_id)?;
     if waiting::is_over(session.status) {
         return Err(Failure::ended(session_id));
     }
-    ask(connection, &input_message(session, payload)).await?;
-    dump_screen(connection, session_id).await?;
-    await_barrier(connection).await?;
+    let message = input_message(session, payload);
+    let answered = matches!(message, ClientMessage::ChatSend { .. }) && supports_chat_sent(welcome);
+    if !answered {
+        check_screen_dump(welcome)?;
+    }
+    ask(connection, &message).await?;
+    if answered {
+        await_chat_sent(connection).await?;
+    } else {
+        dump_screen(connection, session_id).await?;
+        await_barrier(connection).await?;
+    }
     Ok(id_reply(session_id, json))
 }
 

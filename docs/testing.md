@@ -115,6 +115,7 @@ More a real-Claude rig needs:
 - Code Mode needs a settings download from Anthropic, so `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` turns it off: leave it unset for a run that needs Code Mode.
 - A scratch folder under the user's home triggers the external-imports dialog.
 - Real hook payloads can be captured with a hook in the isolated Claude home's own `settings.json`.
+- A Claude executable path without its `.exe` starts nothing from pwsh, so name the file with the extension.
 - Submit text with `send --keys` and then a separate `<Enter>`: `send --raw` arrives as a paste and does not submit.
 - A daemon CLI verb started through `cmd /c` mangles `<Enter>`.
 - In a PowerShell capture script `$d` and `$D` are the same variable, since PowerShell names are case-insensitive.

@@ -36,12 +36,36 @@ pub enum Holder {
     ChatClear,
 }
 
+/// The lane's holder, whether that turn is settling, and whether a send
+/// already waits for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Held {
+    who: Holder,
+    settling: bool,
+    waiting: bool,
+}
+
+/// What a send asking for the lane may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendPlace {
+    /// A settling send holds the lane and no send waits yet: the caller
+    /// claimed that one place and waits for the lane.
+    Wait,
+    /// A chat writer holds the lane, or a send already waits behind the
+    /// settling one: refused at once.
+    Busy(Holder),
+    /// Nobody, a view switch or an injector holds the lane: taken as any
+    /// writer takes it.
+    Take,
+}
+
 /// A session's typing lane: at most one [`TypingTurn`] at a time.
 #[derive(Debug, Default)]
 pub struct TypingLane {
     lock: Arc<tokio::sync::Mutex<()>>,
-    /// Who holds the lane, for the refusal a waiting writer reports.
-    holder: Mutex<Option<Holder>>,
+    /// Who holds the lane and whether that turn is settling, for the refusal
+    /// a waiting writer reports.
+    holder: Mutex<Option<Held>>,
     /// When any holder last typed through the lane.
     last_key: Mutex<Option<Instant>>,
     /// Bumped by each owner key.
@@ -69,7 +93,11 @@ impl TypingLane {
     }
 
     fn turn(self: &Arc<Self>, guard: OwnedMutexGuard<()>, who: Holder) -> TypingTurn {
-        *crate::sync::lock(&self.holder) = Some(who);
+        *crate::sync::lock(&self.holder) = Some(Held {
+            who,
+            settling: false,
+            waiting: false,
+        });
         TypingTurn {
             _guard: guard,
             lane: Arc::clone(self),
@@ -78,9 +106,41 @@ impl TypingLane {
         }
     }
 
+    /// What a send asking for the lane may do, decided under the holder's
+    /// lock: a send claims the one waiting place behind a settling send, and
+    /// any other chat writer refuses it at once.
+    pub fn place_for_send(&self) -> SendPlace {
+        let mut guard = crate::sync::lock(&self.holder);
+        let Some(held) = guard.as_mut() else {
+            return SendPlace::Take;
+        };
+        if !matches!(
+            held.who,
+            Holder::ChatSend | Holder::ChatAnswer | Holder::ChatPull | Holder::ChatClear
+        ) {
+            return SendPlace::Take;
+        }
+        if held.who == Holder::ChatSend && held.settling && !held.waiting {
+            held.waiting = true;
+            return SendPlace::Wait;
+        }
+        SendPlace::Busy(held.who)
+    }
+
+    /// Who holds the lane now, and whether that turn is settling.
+    pub fn held(&self) -> Option<(Holder, bool)> {
+        crate::sync::lock(&self.holder).map(|held| (held.who, held.settling))
+    }
+
     /// Who holds the lane now.
     pub fn holder(&self) -> Option<Holder> {
-        *crate::sync::lock(&self.holder)
+        self.held().map(|(who, _)| who)
+    }
+
+    /// Whether the lane's holder has marked its turn settling.
+    #[cfg(test)]
+    pub fn holder_settling(&self) -> bool {
+        self.held().is_some_and(|(_, settling)| settling)
     }
 
     /// The owner typed a key.
@@ -120,6 +180,15 @@ impl TypingTurn {
     pub fn press(&self, pty: &PtyHandle, bytes: Vec<u8>) {
         pty.write_input(bytes);
         *crate::sync::lock(&self.lane.last_key) = Some(Instant::now());
+    }
+
+    /// Mark the held turn as settling: its Enter is pressed and it waits out
+    /// one settled reading before it gives the lane back.
+    pub fn settling(&self) {
+        let mut holder = crate::sync::lock(&self.lane.holder);
+        if let Some(held) = holder.as_mut() {
+            held.settling = true;
+        }
     }
 
     /// The lane's owner epoch when the turn began.

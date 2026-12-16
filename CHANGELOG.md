@@ -16,6 +16,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A session waiting on you keeps its `!` in the sidebar after the app restarts or reconnects.
 - A session's status stays right while Claude Code's file panel is open beside the conversation.
 - On Windows, stopping a session ends everything it started at once, so its worktree can be removed right away.
+- A chat message sent right after another is typed instead of refused, and `rustling-tulipd send` fails with the reason when a message was not typed.
 - Copying from a terminal pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.
 - The Dashboard's two-hour track shows every gate run of its window as soon as it opens, not only the machine's latest few.
 - Updating a host starts at once when only SSH or tailnet clients are attached, and the host names a request made over SSH "an SSH client".

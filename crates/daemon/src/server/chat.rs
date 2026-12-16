@@ -3,8 +3,9 @@
 //! `LoadSummary` and `UnloadSummary` do the same for the session's summary
 //! lines (see [`crate::chat_mirror`]). `ChatSend` types a message into the
 //! session's terminal on a task of its own ([`crate::inject::type_message`]),
-//! and `ChatAnswer` types the keys that answer its prompt the same way
-//! ([`crate::chat_answer::answer`]); both answer only a refusal.
+//! answering a delivered message with a `ChatSent` when it carried a
+//! `request_id`; `ChatAnswer` types the keys that answer its prompt the same
+//! way ([`crate::chat_answer::answer`]), answering only a refusal.
 //! `ChatPullDraft` pulls the draft in the terminal's box into the chat
 //! ([`crate::chat_draft::pull`]), answering the requester alone with a
 //! `ChatDraft`, and `ChatSendDraft` sends that draft as it stands
@@ -41,7 +42,7 @@ use protocol::{
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Handle the chat messages `dispatch` routes here.
 pub(super) fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
@@ -165,7 +166,7 @@ fn pull_draft(hub: &Hub, ctx: &ConnCtx<'_>, session_id: &str, request_id: Option
                 });
             }
             Err(refusal) => {
-                debug!(
+                info!(
                     session_id = %target.session_id,
                     code = refusal.code,
                     message = %refusal.message,
@@ -188,7 +189,7 @@ fn send_draft(hub: &Hub, ctx: &ConnCtx<'_>, session_id: &str, request_id: Option
     let out_tx = ctx.out_tx.clone();
     tokio::spawn(async move {
         if let Err(refusal) = inject::send_draft(&target).await {
-            debug!(
+            info!(
                 session_id = %target.session_id,
                 code = refusal.code,
                 message = %refusal.message,
@@ -213,7 +214,7 @@ fn clear_draft(hub: &Hub, ctx: &ConnCtx<'_>, session_id: &str, request_id: Optio
         match chat_draft::clear_draft(&target, &out_tx).await {
             Ok(()) => debug!(session_id = %target.session_id, "chat draft cleared"),
             Err(refusal) => {
-                debug!(
+                info!(
                     session_id = %target.session_id,
                     code = refusal.code,
                     message = %refusal.message,
@@ -243,7 +244,7 @@ fn answer(
     let out_tx = ctx.out_tx.clone();
     tokio::spawn(async move {
         if let Err(refusal) = chat_answer::answer(&target, &prompt_id, &kind).await {
-            debug!(
+            info!(
                 session_id = %target.session_id,
                 code = refusal.code,
                 message = %refusal.message,
@@ -256,7 +257,8 @@ fn answer(
 
 /// Type `text` into `session_id`'s terminal on a task of its own, after the
 /// checks that need no waiting; a refusal, now or from the task, is answered
-/// with an `Error` carrying `request_id`.
+/// with an `Error` carrying `request_id`, and a delivered message that had one
+/// with a `ChatSent` carrying it.
 fn send(hub: &Hub, ctx: &ConnCtx<'_>, session_id: &str, text: &str, request_id: Option<String>) {
     let target = match send_target(hub, session_id) {
         Ok(target) => target,
@@ -268,14 +270,24 @@ fn send(hub: &Hub, ctx: &ConnCtx<'_>, session_id: &str, text: &str, request_id: 
     };
     let out_tx = ctx.out_tx.clone();
     tokio::spawn(async move {
-        if let Err(refusal) = type_message(&target, &text).await {
-            debug!(
-                session_id = %target.session_id,
-                code = refusal.code,
-                message = %refusal.message,
-                "chat send refused"
-            );
-            refuse(&out_tx, refusal.code, refusal.message, request_id);
+        match type_message(&target, &text).await {
+            Ok(()) => {
+                if let Some(request_id) = request_id {
+                    let _ = out_tx.send(DaemonMessage::ChatSent {
+                        session_id: target.session_id.clone(),
+                        request_id,
+                    });
+                }
+            }
+            Err(refusal) => {
+                info!(
+                    session_id = %target.session_id,
+                    code = refusal.code,
+                    message = %refusal.message,
+                    "chat send refused"
+                );
+                refuse(&out_tx, refusal.code, refusal.message, request_id);
+            }
         }
     });
 }
@@ -3520,6 +3532,17 @@ mod tests {
                 .await
                 .expect("hung: the typing lane was never given back");
             }
+
+            /// Wait until the lane's holder marks its turn settling.
+            async fn lane_settling(&self) {
+                tokio::time::timeout(HANG, async {
+                    while !self.pty.typing().holder_settling() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("hung: the turn never marked itself settling");
+            }
         }
 
         /// Draw `capture` whole on `screen`, sized as `screen_from` sizes it;
@@ -3652,6 +3675,21 @@ mod tests {
             }
         }
 
+        /// `msg` must be the delivered send's `ChatSent` for `s1` carrying
+        /// `request_id`.
+        fn sent(msg: DaemonMessage, request_id: &str) {
+            match msg {
+                DaemonMessage::ChatSent {
+                    session_id,
+                    request_id: id,
+                } => {
+                    assert_eq!(session_id, "s1");
+                    assert_eq!(id, request_id);
+                }
+                other => panic!("expected a ChatSent, got {other:?}"),
+            }
+        }
+
         async fn next_refusal(inbox: &mut Inbox) -> (String, String) {
             refusal_of(next_message(inbox).await)
         }
@@ -3732,7 +3770,216 @@ mod tests {
             );
             term.show(V176).await;
             term.lane_free().await;
-            assert!(drain(&mut s_rx).is_empty(), "the send was not refused");
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(drain(&mut s_rx).is_empty(), "nothing follows the ChatSent");
+        }
+
+        #[tokio::test]
+        async fn a_send_right_after_anothers_enter_is_typed_next() {
+            let (fx, mut term) = Fixture::with_terminal("send-after-enter", None, V176);
+            let (first_tx, _first_rx) = mpsc::unbounded_channel();
+            let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+            fx.send(&first_tx, "first").await;
+            assert_eq!(term.typed().await, paste("first"));
+            term.show(&with_box(V176, "first")).await;
+            assert_eq!(term.typed().await, ENTER);
+            // No frame has followed the Enter: the first send still has the lane.
+            assert_eq!(term.pty.typing().holder(), Some(Holder::ChatSend));
+            term.lane_settling().await;
+            fx.send(&s_tx, "second").await;
+            term.show(C32).await;
+            tokio::select! {
+                refusal = next_message(&mut s_rx) => panic!("the second send was refused: {refusal:?}"),
+                typed = term.typed() => assert_eq!(typed, paste("second")),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_delivered_send_answers_with_one_chat_sent_for_its_id() {
+            let (fx, mut term) = Fixture::with_terminal("send-answered", None, V176);
+            let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+            send_through(&fx, &mut term, &s_tx, "hello").await;
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(drain(&mut s_rx).is_empty(), "only the one ChatSent");
+        }
+
+        #[tokio::test]
+        async fn a_refused_send_answers_with_its_error_alone() {
+            let (fx, mut term) = Fixture::with_terminal("send-refused-alone", None, PERMISSION);
+            let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+            fx.send(&s_tx, "hi").await;
+            assert_eq!(
+                next_refusal(&mut s_rx).await,
+                refused(CHAT_REFUSED, "a dialog is open in the terminal")
+            );
+            assert!(drain(&mut s_rx).is_empty(), "no ChatSent follows the Error");
+            assert!(term.typed_now().is_empty(), "nothing is typed");
+        }
+
+        #[tokio::test]
+        async fn a_send_without_a_request_id_answers_nothing() {
+            let (fx, mut term) = Fixture::with_terminal("send-no-id", None, V176);
+            let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+            let msg = ClientMessage::ChatSend {
+                session_id: "s1".to_owned(),
+                text: "hello".to_owned(),
+                request_id: None,
+            };
+            dispatch_on(&fx.hub, msg, 9, &s_tx).await;
+            assert_eq!(term.typed().await, paste("hello"));
+            term.show(&with_box(V176, "hello")).await;
+            assert_eq!(term.typed().await, ENTER);
+            term.show(V176).await;
+            term.lane_free().await;
+            assert!(
+                drain(&mut s_rx).is_empty(),
+                "a send with no id is answered with nothing"
+            );
+        }
+
+        /// On a paused clock: a send behind a send that is not settling is
+        /// refused at once; a clear, a pull and an answer behind a settling
+        /// send are refused at once; only a send waits for the settling one.
+        #[tokio::test(start_paused = true)]
+        async fn a_settling_send_refuses_every_chat_writer_but_another_send() {
+            let (fx, mut term) = Fixture::with_terminal("send-settling-busy", None, V176);
+            let busy = refused(BUSY, "another message is being typed");
+            let plain = term
+                .pty
+                .typing()
+                .try_take(Holder::ChatSend)
+                .expect("a free lane");
+            let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+            fx.send(&s_tx, "hi").await;
+            let answer = at_once(&mut s_rx).await.expect("a send is refused at once");
+            assert_eq!(
+                refusal_of(answer),
+                busy,
+                "a send behind a send not settling"
+            );
+            drop(plain);
+
+            let held = term
+                .pty
+                .typing()
+                .try_take(Holder::ChatSend)
+                .expect("a free lane");
+            held.settling();
+            fx.send(&s_tx, "hi").await;
+            assert!(
+                at_once(&mut s_rx).await.is_none(),
+                "a send waits out the settling send"
+            );
+            let (c_tx, mut c_rx) = mpsc::unbounded_channel();
+            fx.clear_draft(&c_tx).await;
+            let clear = at_once(&mut c_rx)
+                .await
+                .expect("a clear is refused at once");
+            assert_eq!(clear_refusal(clear), busy, "a clear behind a settling send");
+            let (p_tx, mut p_rx) = mpsc::unbounded_channel();
+            fx.pull_draft(&p_tx).await;
+            let pull = at_once(&mut p_rx).await.expect("a pull is refused at once");
+            assert_eq!(pull_refusal(pull), busy, "a pull behind a settling send");
+            let answer = ClientMessage::ChatAnswer {
+                session_id: "s1".to_owned(),
+                prompt_id: "p1".to_owned(),
+                answer: protocol::ChatAnswerKind::Submit,
+                request_id: Some("r-send".to_owned()),
+            };
+            dispatch_on(&fx.hub, answer, 9, &s_tx).await;
+            let answer = at_once(&mut s_rx)
+                .await
+                .expect("an answer is refused at once");
+            assert_eq!(refusal_of(answer), busy, "an answer behind a settling send");
+            assert!(term.typed_now().is_empty(), "nothing is typed");
+            drop(held);
+        }
+
+        /// On a paused clock: a settling holder that never lets go refuses
+        /// the waiting send once its wait for the lane is spent.
+        #[tokio::test(start_paused = true)]
+        async fn a_settling_send_that_never_lets_go_refuses_a_waiting_send() {
+            let (fx, mut term) = Fixture::with_terminal("send-settling-hold", None, V176);
+            let held = term
+                .pty
+                .typing()
+                .try_take(Holder::ChatSend)
+                .expect("a free lane");
+            held.settling();
+            let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+            fx.send(&s_tx, "hi").await;
+            assert!(
+                at_once(&mut s_rx).await.is_none(),
+                "the send waits for the settling turn"
+            );
+            assert_eq!(
+                next_refusal(&mut s_rx).await,
+                refused(BUSY, "another message is being typed")
+            );
+            assert!(term.typed_now().is_empty(), "nothing is typed");
+            drop(held);
+        }
+
+        /// On a paused clock: only one send waits behind a settling send. A
+        /// second is refused at once and types nothing; once the settling
+        /// turn ends the first send is typed, and its own settling turn lets
+        /// the next send wait again, so the waiting flag does not leak into
+        /// the next turn.
+        #[tokio::test(start_paused = true)]
+        async fn only_one_send_waits_behind_a_settling_send() {
+            let (fx, mut term) = Fixture::with_terminal("send-one-waiter", None, V176);
+            let held = term
+                .pty
+                .typing()
+                .try_take(Holder::ChatSend)
+                .expect("a free lane");
+            held.settling();
+            let (first_tx, mut first_rx) = mpsc::unbounded_channel();
+            fx.send(&first_tx, "first").await;
+            assert!(
+                at_once(&mut first_rx).await.is_none(),
+                "the first send waits for the settling turn"
+            );
+            let (second_tx, mut second_rx) = mpsc::unbounded_channel();
+            fx.send(&second_tx, "second").await;
+            let refusal = at_once(&mut second_rx)
+                .await
+                .expect("the second waiting send is refused at once");
+            assert_eq!(
+                refusal_of(refusal),
+                refused(BUSY, "another message is being typed")
+            );
+            assert!(
+                term.typed_now().is_empty(),
+                "nothing is typed while one send waits"
+            );
+            drop(held);
+            assert_eq!(
+                term.typed().await,
+                paste("first"),
+                "the first waiting send goes next"
+            );
+            term.show(&with_box(V176, "first")).await;
+            assert_eq!(term.typed().await, ENTER);
+            term.lane_settling().await;
+            let (third_tx, mut third_rx) = mpsc::unbounded_channel();
+            fx.send(&third_tx, "third").await;
+            assert!(
+                at_once(&mut third_rx).await.is_none(),
+                "the next settling turn lets another send wait"
+            );
+            term.show(V176).await;
+            assert_eq!(
+                term.typed().await,
+                paste("third"),
+                "the third send waits and goes next"
+            );
+            term.show(&with_box(V176, "third")).await;
+            assert_eq!(term.typed().await, ENTER);
+            term.show(V176).await;
+            term.lane_free().await;
+            sent(next_message(&mut first_rx).await, "r-send");
+            sent(next_message(&mut third_rx).await, "r-send");
         }
 
         #[tokio::test]
@@ -3803,7 +4050,8 @@ mod tests {
             assert_eq!(term.typed().await, ENTER);
             term.show(V176).await;
             term.lane_free().await;
-            assert!(drain(&mut s_rx).is_empty(), "the send was not refused");
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(drain(&mut s_rx).is_empty(), "nothing follows the ChatSent");
         }
 
         #[tokio::test]
@@ -3939,7 +4187,8 @@ mod tests {
             assert_eq!(term.typed().await, ENTER);
             term.show(SUGGESTION).await;
             term.lane_free().await;
-            assert!(drain(&mut s_rx).is_empty(), "the send was not refused");
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(drain(&mut s_rx).is_empty(), "nothing follows the ChatSent");
         }
 
         #[tokio::test]
@@ -4662,7 +4911,8 @@ mod tests {
             let (fx, mut term) = Fixture::with_terminal("send-try-text", None, V176);
             let (s_tx, mut s_rx) = mpsc::unbounded_channel();
             send_through(&fx, &mut term, &s_tx, "Try \"npm test\" again").await;
-            assert!(drain(&mut s_rx).is_empty(), "the send was not refused");
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(drain(&mut s_rx).is_empty(), "nothing follows the ChatSent");
         }
 
         #[tokio::test]
@@ -4719,7 +4969,12 @@ mod tests {
             let (s_tx, mut s_rx) = mpsc::unbounded_channel();
             send_through(&fx, &mut term, &s_tx, "/compact").await;
             send_through(&fx, &mut term, &s_tx, " !ls").await;
-            assert!(drain(&mut s_rx).is_empty(), "neither send was refused");
+            sent(next_message(&mut s_rx).await, "r-send");
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(
+                drain(&mut s_rx).is_empty(),
+                "nothing follows the two ChatSents"
+            );
             assert_eq!(
                 pending_added(&mut a_rx),
                 Vec::<(String, String)>::new(),
@@ -4847,7 +5102,12 @@ mod tests {
             let (s_tx, mut s_rx) = mpsc::unbounded_channel();
             send_through(&fx, &mut term, &s_tx, "same").await;
             send_through(&fx, &mut term, &s_tx, "same").await;
-            assert!(drain(&mut s_rx).is_empty(), "neither send was refused");
+            sent(next_message(&mut s_rx).await, "r-send");
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(
+                drain(&mut s_rx).is_empty(),
+                "nothing follows the two ChatSents"
+            );
             let pending: Vec<String> = pending_added(&mut a_rx)
                 .into_iter()
                 .map(|(id, _)| id)
@@ -4869,7 +5129,8 @@ mod tests {
             fx.append("conv-a", &[user(1)]);
             let (s_tx, mut s_rx) = mpsc::unbounded_channel();
             send_through(&fx, &mut term, &s_tx, "solo").await;
-            assert!(drain(&mut s_rx).is_empty(), "the send was not refused");
+            sent(next_message(&mut s_rx).await, "r-send");
+            assert!(drain(&mut s_rx).is_empty(), "nothing follows the ChatSent");
             let (a_tx, mut a_rx) = mpsc::unbounded_channel();
             fx.load(1, &a_tx, "ra").await;
             let shown = ids_until(&mut a_rx, "u-1").await;

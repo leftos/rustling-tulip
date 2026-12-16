@@ -73,8 +73,10 @@ async fn scripted_daemon(
                 socket.send(frame(answer)).await.expect("send the answer");
             }
             while let Some(Ok(message)) = socket.next().await {
-                if message.is_close() {
-                    break;
+                match message {
+                    Message::Text(text) => read.push(text.to_string()),
+                    message if message.is_close() => break,
+                    _ => {}
                 }
             }
         }
@@ -274,6 +276,88 @@ async fn send_reaches_the_barrier() {
         unknown.err,
         "rustling-tulipd send: unknown session: ghost\n"
     );
+}
+
+#[tokio::test]
+async fn send_reports_a_refusal_made_after_the_barrier() {
+    let (hub, scratch) = test_hub("cli-drive-send-refused");
+    let (pty, mut input, _exit) = recording_pty();
+    let mut live = record("s1", SessionMode::Interactive);
+    live.screen = Some(Arc::new(Mutex::new(Screen::new(80, 24))));
+    insert_live(&hub.sessions, &hub.dirs, live, &pty);
+    let _held = pty
+        .typing()
+        .try_take(crate::typing_lane::Holder::Injector)
+        .expect("a free lane");
+    let port = serve_loopback(&hub).await;
+    let file = handshake_file(&scratch, port);
+
+    let sent = run_verb(&file, &["send", "s1", "hello"]).await;
+
+    assert!(input.try_recv().is_err(), "nothing was typed");
+    assert_eq!(sent.exit, EXIT_FAILED, "a message never typed is a failure");
+    assert_eq!(sent.err, "rustling-tulipd send: the session is starting\n");
+}
+
+#[tokio::test]
+async fn send_waits_for_the_daemons_chat_sent() {
+    let (hub, scratch) = test_hub("cli-drive-send-sent");
+    let hub_port = serve_loopback(&hub).await;
+    let opening = vec![
+        welcome(&[protocol::FEATURE_CHAT_SENT]),
+        DaemonMessage::Sessions {
+            sessions: vec![record("s1", SessionMode::Interactive).snapshot()],
+        },
+    ];
+    let reply = DaemonMessage::ChatSent {
+        session_id: "s1".to_owned(),
+        request_id: verbs::SEND_REQUEST_ID.to_owned(),
+    };
+    let (port, script) = scripted_daemon(hub_port, opening, Some(reply)).await;
+
+    let sent = run_verb(&handshake_file(&scratch, port), &["send", "s1", "hello"]).await;
+
+    assert_eq!(sent.exit, EXIT_OK, "{}", sent.err);
+    assert_eq!(sent.out, "");
+    let read = script.await.expect("the script finished");
+    assert_eq!(read.len(), 2, "only the Hello and the send: {read:?}");
+    assert!(read[1].contains(r#""type":"chat_send""#), "{read:?}");
+    assert!(!read[1].contains("dump_screen"), "{read:?}");
+}
+
+#[tokio::test]
+async fn send_uses_the_barrier_for_a_daemon_without_chat_sent() {
+    let (hub, scratch) = test_hub("cli-drive-send-barrier");
+    let hub_port = serve_loopback(&hub).await;
+    let opening = vec![
+        welcome(&["screen_dump"]),
+        DaemonMessage::Sessions {
+            sessions: vec![record("s1", SessionMode::Interactive).snapshot()],
+        },
+    ];
+    let reply = DaemonMessage::ScreenDump {
+        session_id: "s1".to_owned(),
+        request_id: Some(REQUEST_ID.to_owned()),
+        cols: 80,
+        rows: 24,
+        grid: Vec::new(),
+        title: None,
+        agent: None,
+        explanation: protocol::ScreenExplanation::default(),
+    };
+    let (port, script) = scripted_daemon(hub_port, opening, Some(reply)).await;
+
+    let sent = run_verb(&handshake_file(&scratch, port), &["send", "s1", "hello"]).await;
+
+    assert_eq!(sent.exit, EXIT_OK, "{}", sent.err);
+    let read = script.await.expect("the script finished");
+    assert_eq!(
+        read.len(),
+        3,
+        "the Hello, the send and its barrier: {read:?}"
+    );
+    assert!(read[1].contains(r#""type":"chat_send""#), "{read:?}");
+    assert!(read[2].contains(r#""type":"dump_screen""#), "{read:?}");
 }
 
 #[tokio::test]

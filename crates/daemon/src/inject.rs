@@ -53,7 +53,7 @@ use crate::screen::dialogs::{self, next_view_key};
 use crate::screen::{Screen, SharedScreen};
 use crate::session::{SessionRecord, SessionRegistry};
 use crate::sync::lock;
-use crate::typing_lane::{Holder, TypingTurn};
+use crate::typing_lane::{Holder, SendPlace, TypingTurn};
 use crate::view_drive::{DriveAction, KEY_WAIT, Reading, ScreenReader, ViewDrive};
 
 /// How long a chain waits for the typing lane when another writer holds it
@@ -841,7 +841,7 @@ pub const MAX_TYPED_BYTES: usize = 65_536;
 pub(crate) const SEND_LANE_WAIT: Duration = Duration::from_millis(250);
 
 /// The longest a chat send types for, from taking the lane to its Enter.
-const SEND_CEILING: Duration = Duration::from_secs(30);
+pub(crate) const SEND_CEILING: Duration = Duration::from_secs(30);
 
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -935,8 +935,11 @@ impl TypeRefusal {
 /// terminal as the user's message: return to the main conversation if an
 /// agent is in view, paste the text, and press Enter once the box shows it,
 /// adding the chat's pending entry for it just before. Holds the session's
-/// typing lane throughout, and gives it back one settled reading after the
-/// Enter. A send clears no pending prompt.
+/// typing lane throughout, marks the turn settling at the Enter until one
+/// settled reading after it, and gives the lane back then. A send behind a
+/// settling send waits for the lane (only one does; another send is refused
+/// at once), then runs every check on the screen it finds. A send clears no
+/// pending prompt.
 ///
 /// # Errors
 ///
@@ -966,6 +969,7 @@ pub async fn type_message(target: &TypeTarget, text: &str) -> Result<(), TypeRef
         Err(_) => return Err(TypeRefusal::refused(NO_RESPONSE)),
     }
     // The next writer starts from the frame the Enter brought.
+    turn.settling();
     reader.after_key().await;
     drop(turn);
     Ok(())
@@ -975,8 +979,11 @@ pub async fn type_message(target: &TypeTarget, text: &str) -> Result<(), TypeRef
 /// settled reading shows the draft in main's box with nothing in the way,
 /// checked again under the record's and the screen's locks. Adds the chat's
 /// pending entry only for a one-row draft with no paste that is not a
-/// command. Holds the session's typing lane throughout, and gives it back one
-/// settled reading after the Enter.
+/// command. Holds the session's typing lane throughout, marks the turn
+/// settling at the Enter until one settled reading after it, and gives the
+/// lane back then; a send behind a settling send waits for the lane (only
+/// one does; another send is refused at once), then runs every check on the
+/// screen it finds.
 ///
 /// # Errors
 ///
@@ -1005,24 +1012,41 @@ pub async fn send_draft(target: &TypeTarget) -> Result<(), TypeRefusal> {
         Err(_) => return Err(TypeRefusal::refused(NO_RESPONSE)),
     }
     // The next writer starts from the frame the Enter brought.
+    turn.settling();
     reader.after_key().await;
     drop(turn);
     Ok(())
 }
 
-/// `target`'s typing lane for `who`, a chat writer: refused at once while a
-/// send, an answer, a pull or a clear holds it, else once its holder has kept
-/// it for [`SEND_LANE_WAIT`].
+/// `target`'s typing lane for `who`, a chat writer.
+///
+/// A send waits up to [`KEY_WAIT`] behind another send settling after its
+/// Enter, then takes the lane; only one send waits behind a settling send,
+/// and another send, answer, pull or clear is refused at once behind a chat
+/// writer. Any writer waits out a view switch or an injector for
+/// [`SEND_LANE_WAIT`].
 ///
 /// # Errors
 ///
-/// Another writer holds the lane ([`BUSY`]).
+/// Another chat writer holds the lane, or a send already waits behind the
+/// settling one ([`BUSY`]).
 pub(crate) async fn take_lane(target: &TypeTarget, who: Holder) -> Result<TypingTurn, TypeRefusal> {
     let lane = target.pty.typing();
-    // Another message is refused at once, never queued behind the one typed.
-    if let Some(
-        holder @ (Holder::ChatSend | Holder::ChatAnswer | Holder::ChatPull | Holder::ChatClear),
-    ) = lane.holder()
+    if who == Holder::ChatSend {
+        return match lane.place_for_send() {
+            SendPlace::Wait => lane.take(who, KEY_WAIT).await.map_err(TypeRefusal::busy),
+            SendPlace::Busy(holder) => Err(TypeRefusal::busy(Some(holder))),
+            SendPlace::Take => lane
+                .take(who, SEND_LANE_WAIT)
+                .await
+                .map_err(TypeRefusal::busy),
+        };
+    }
+    if let Some((holder, _)) = lane.held()
+        && matches!(
+            holder,
+            Holder::ChatSend | Holder::ChatAnswer | Holder::ChatPull | Holder::ChatClear
+        )
     {
         return Err(TypeRefusal::busy(Some(holder)));
     }

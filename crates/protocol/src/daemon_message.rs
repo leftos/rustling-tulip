@@ -1244,6 +1244,13 @@ pub enum DaemonMessage {
         text: String,
         cleared: bool,
     },
+    /// The answer to [`crate::ClientMessage::ChatSend`] that carried a
+    /// `request_id`, sent to the requester alone once the message was typed
+    /// and its Enter pressed. A send without one gets no answer.
+    ChatSent {
+        session_id: String,
+        request_id: String,
+    },
     /// The answer to [`crate::ClientMessage::SearchFiles`], sent to the requester
     /// with its `request_id`: the session folder's files whose path matches
     /// the query, best first, each with the reference the session's agent

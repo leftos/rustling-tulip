@@ -206,6 +206,12 @@ pub const FEATURE_CHAT_TOOL_RESULT: &str = "chat_tool_result";
 /// model the session's main agent answers with ([`crate::DaemonMessage::ChatModel`]).
 pub const FEATURE_CHAT_MODEL: &str = "chat_model";
 
+/// `Welcome.features` entry: the daemon answers a delivered
+/// [`crate::ClientMessage::ChatSend`] carrying a `request_id` with
+/// [`crate::DaemonMessage::ChatSent`] carrying it. A client waits for that
+/// answer only on a host that lists it.
+pub const FEATURE_CHAT_SENT: &str = "chat_sent";
+
 /// `Welcome.features` entry: the daemon detects Linear issue identifiers in
 /// terminal text: it sends [`crate::DaemonMessage::LinearContext`] at connect and
 /// again whenever any of it changes, and answers

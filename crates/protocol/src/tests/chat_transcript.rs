@@ -333,6 +333,27 @@ fn chat_clear_draft_message_round_trips() {
 }
 
 #[test]
+fn chat_sent_message_round_trips() {
+    let msg = DaemonMessage::ChatSent {
+        session_id: "s1".to_string(),
+        request_id: "req-send".to_string(),
+    };
+    let json = serde_json::to_string(&msg).expect("serialize");
+    assert!(json.contains(r#""type":"chat_sent""#), "{json}");
+    assert!(json.contains(r#""request_id":"req-send""#), "{json}");
+    match serde_json::from_str::<DaemonMessage>(&json).expect("deserialize") {
+        DaemonMessage::ChatSent {
+            session_id,
+            request_id,
+        } => {
+            assert_eq!(session_id, "s1");
+            assert_eq!(request_id, "req-send");
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+}
+
+#[test]
 fn chat_draft_message_round_trips() {
     let msg = DaemonMessage::ChatDraft {
         session_id: "s1".to_string(),

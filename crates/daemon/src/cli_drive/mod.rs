@@ -30,6 +30,13 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A spawn must answer inside this: it may check out and start a process.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long `send` has: the daemon's wait for the typing lane, its typing
+/// ceiling and the settle after the Enter, plus the ordinary exchange.
+const SEND_TIMEOUT: Duration = crate::view_drive::KEY_WAIT
+    .saturating_add(crate::inject::SEND_CEILING)
+    .saturating_add(crate::view_drive::KEY_WAIT)
+    .saturating_add(EXCHANGE_TIMEOUT);
+
 /// The request id a verb asks with, so its reply is told apart.
 const REQUEST_ID: &str = "drive";
 
@@ -239,11 +246,10 @@ fn verb_budget(verb: &Verb, budgets: Budgets) -> Option<Duration> {
     match verb {
         Verb::Spawn(_) => Some(budgets.spawn),
         Verb::Wait { .. } | Verb::Watch { .. } => None,
-        Verb::Sessions
-        | Verb::Read { .. }
-        | Verb::Send { .. }
-        | Verb::Kill { .. }
-        | Verb::PushFallback => Some(budgets.exchange),
+        Verb::Send { .. } => Some(SEND_TIMEOUT),
+        Verb::Sessions | Verb::Read { .. } | Verb::Kill { .. } | Verb::PushFallback => {
+            Some(budgets.exchange)
+        }
     }
 }
 
@@ -519,6 +525,27 @@ pub(super) mod tests {
         let json = serde_json::to_vec(&handshake).expect("serialize the handshake");
         std::fs::write(&path, json).expect("write the handshake file");
         path
+    }
+
+    #[test]
+    fn send_takes_a_limit_covering_the_daemons_whole_run() {
+        let send = Verb::Send {
+            session_id: "s1".to_owned(),
+            payload: args::Payload::Text {
+                text: "hi".to_owned(),
+                raw: false,
+            },
+        };
+
+        let limit = verb_budget(&send, BUDGETS).expect("a send has a limit");
+
+        assert!(
+            limit
+                >= crate::view_drive::KEY_WAIT
+                    + crate::inject::SEND_CEILING
+                    + crate::view_drive::KEY_WAIT,
+            "the limit covers the lane wait, the typing ceiling and the settle: {limit:?}"
+        );
     }
 
     #[tokio::test]

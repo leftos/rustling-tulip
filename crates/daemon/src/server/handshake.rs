@@ -305,6 +305,7 @@ const DAEMON_FEATURES: &[&str] = &[
     protocol::FEATURE_CHAT_CATALOG,
     protocol::FEATURE_CHAT_TOOL_RESULT,
     protocol::FEATURE_CHAT_MODEL,
+    protocol::FEATURE_CHAT_SENT,
     protocol::FEATURE_RESUME_SESSION,
     protocol::FEATURE_LAUNCH_LAST,
     protocol::FEATURE_PRESET_JOB_REPEAT,
