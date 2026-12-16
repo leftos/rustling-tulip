@@ -1,19 +1,21 @@
-//! The Plan board's messages on a daemon that serves no board: a repo's
-//! Linear team key is saved or forgotten by `SetRepoLinearTeam`, and every
-//! board message is refused with `unsupported_message`, since this host lists
-//! no Plan board feature.
+//! The Plan board's messages: `WatchPlan` starts and stops a connection's
+//! watch with the board's owner task, `SetRepoLinearTeam` saves or forgets a
+//! repo's Linear team key and tells it, and the backlog and issue detail
+//! messages are refused with `unsupported_message`, since this host serves
+//! neither.
 use super::Hub;
 use super::connection::ConnCtx;
+use crate::plan_hub::OwnerGone;
 use protocol::{ClientMessage, DaemonMessage, error_codes};
 use tracing::warn;
 
-/// The `Error` every board message gets on a daemon that serves no board.
+/// The `Error` a backlog or issue detail message gets.
 pub(super) const NO_PLAN_BOARD: &str = "this host serves no Plan board";
 
-/// Handle the Plan messages `dispatch` routes here: `SetRepoLinearTeam` saves
-/// or forgets a repo's Linear team key, and each board message is answered
-/// with an `Error` saying this host serves no Plan board. Every `Error` echoes
-/// the `request_id` the message carries; a successful save sends no reply.
+/// Handle the Plan messages `dispatch` routes here. None waits: a watch and a
+/// save only send the board's owner task a command, so they are applied in the
+/// order they came. Every `Error` echoes the `request_id` the message carries;
+/// a successful watch or save is answered by the owner's `PlanBoard`.
 pub(super) fn handle(hub: &Hub, msg: &ClientMessage, ctx: &ConnCtx<'_>) {
     match msg {
         ClientMessage::SetRepoLinearTeam {
@@ -21,16 +23,31 @@ pub(super) fn handle(hub: &Hub, msg: &ClientMessage, ctx: &ConnCtx<'_>) {
             team_key,
             request_id,
         } => set_repo_team(hub, repo_id, team_key.as_deref(), request_id.clone(), ctx),
-        ClientMessage::WatchPlan { .. }
-        | ClientMessage::GetPlanBacklog { .. }
-        | ClientMessage::GetPlanIssue { .. } => refuse(msg, ctx),
+        ClientMessage::WatchPlan { on } => {
+            let sent = if *on {
+                hub.plan.watch(ctx.connection, ctx.out_tx.clone())
+            } else {
+                hub.plan.unwatch(ctx.connection)
+            };
+            answer_gone(sent, None, ctx);
+        }
+        ClientMessage::GetPlanBacklog { .. } | ClientMessage::GetPlanIssue { .. } => {
+            refuse(msg, ctx);
+        }
         _ => {
             warn!("plan::handle: a message that is not the Plan board's was routed here");
         }
     }
 }
 
-/// Answer a board message with `unsupported_message`, echoing `request_id`.
+/// Answer with an `Error` when `sent` says the board's owner task is gone.
+fn answer_gone(sent: Result<(), OwnerGone>, request_id: Option<String>, ctx: &ConnCtx<'_>) {
+    if let Err(gone) = sent {
+        send_error(ctx, gone.to_string(), error_codes::INTERNAL, request_id);
+    }
+}
+
+/// Answer a backlog or issue detail message with `unsupported_message`, echoing `request_id`.
 fn refuse(msg: &ClientMessage, ctx: &ConnCtx<'_>) {
     let request_id = match msg {
         ClientMessage::GetPlanBacklog { request_id, .. }
@@ -47,7 +64,8 @@ fn refuse(msg: &ClientMessage, ctx: &ConnCtx<'_>) {
 
 /// Save `team_key` for `repo_id`, or forget it when `None`, refusing an
 /// unknown repo, a key the host's Linear teams do not hold, and a save that
-/// fails. Success sends nothing.
+/// fails. Success tells the board's owner task, which sends every watcher the
+/// board again.
 fn set_repo_team(
     hub: &Hub,
     repo_id: &str,
@@ -82,7 +100,9 @@ fn set_repo_team(
             error_codes::INTERNAL,
             request_id,
         );
+        return;
     }
+    answer_gone(hub.plan.team_saved(), request_id, ctx);
 }
 
 /// The key to save: `None` when forgetting, else the trimmed, uppercased key
@@ -123,10 +143,13 @@ mod tests {
 
     use super::NO_PLAN_BOARD;
     use crate::linear::test_support::{Fake, context_reply, keyed};
+    use crate::plan_hub::test_support::{Asked, Rig, issues};
     use crate::server::Hub;
+    use crate::server::connection::AuthKind;
     use crate::server::linear::LinearHub;
     use crate::server::test_support::{
-        ScratchDir, dispatch_all, dispatch_one, repo_entry, test_hub,
+        HANG_GUARD, MemClient, ScratchDir, dispatch_all, dispatch_on, dispatch_one,
+        enable_plan_hub, hello, mem_session, next_message, repo_entry, test_hub,
     };
     use protocol::{ClientMessage, DaemonMessage, error_codes};
 
@@ -148,6 +171,7 @@ mod tests {
             .await
             .expect("the context parses");
         hub.linear = LinearHub::with_client(client);
+        enable_plan_hub(&mut hub);
         (hub, scratch)
     }
 
@@ -176,10 +200,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_board_messages_are_refused_as_unsupported() {
+    async fn the_backlog_and_detail_messages_are_refused_as_unsupported() {
         let (hub, _scratch) = test_hub("plan-unsupported");
         let cases = [
-            (ClientMessage::WatchPlan { on: true }, None),
             (
                 ClientMessage::GetPlanBacklog {
                     team_key: "RT".to_owned(),
@@ -204,6 +227,80 @@ mod tests {
                 expected_id,
             );
         }
+    }
+
+    /// The next `PlanBoard` a connection is sent, past everything else.
+    async fn next_board(client: &mut MemClient) -> protocol::PlanBoard {
+        loop {
+            let message = tokio::time::timeout(HANG_GUARD, client.next(true))
+                .await
+                .expect("hung: no board arrived")
+                .expect("the connection is open");
+            if let DaemonMessage::PlanBoard { board } = message {
+                return board;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn watching_without_an_owner_task_is_internal() {
+        let (hub, _scratch) = test_hub("plan-no-owner");
+        for on in [true, false] {
+            let reply = dispatch_one(&hub, ClientMessage::WatchPlan { on }).await;
+            assert_error(
+                &reply,
+                error_codes::INTERNAL,
+                "the Plan board stopped; restart the host's daemon",
+                None,
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saved_team_pushes_the_board_to_a_watcher() {
+        let mut rig = Rig::new("plan-dispatch-save", &[("r1", Some("RT"))]).await;
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        dispatch_on(&rig.hub, ClientMessage::WatchPlan { on: true }, 7, &out_tx).await;
+        let first = next_message(&mut out_rx).await;
+        let _parked = rig.next_call(Asked::Open).await;
+
+        let reply = dispatch_all(&rig.hub, set_team("r1", Some("CITY"), "req-save")).await;
+
+        assert!(reply.is_empty(), "the board is the answer: {reply:?}");
+        let second = next_message(&mut out_rx).await;
+        let teams: Vec<Option<String>> = [first, second]
+            .iter()
+            .map(|message| match message {
+                DaemonMessage::PlanBoard { board } => board.repos[0].team_key.clone(),
+                other => panic!("unexpected message: {other:?}"),
+            })
+            .collect();
+        assert_eq!(teams, [Some("RT".to_owned()), Some("CITY".to_owned())]);
+    }
+
+    /// A connection that goes without an unwatch leaves no watcher, so the
+    /// next request is the one a later watcher's read makes, long after a
+    /// refresh was due.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_connection_stops_the_reads() {
+        let mut rig = Rig::new("plan-dropped", &[("r1", Some("RT"))]).await;
+        let token = rig.hub.auth_token.clone();
+        let (mut client, session) = mem_session(&rig.hub, AuthKind::Local);
+        client.send(&hello(&token, None));
+        client.send(&ClientMessage::WatchPlan { on: true });
+        assert!(next_board(&mut client).await.fetched_at.is_none());
+        rig.serve(&["RT-1"], &[]).await;
+        assert_eq!(next_board(&mut client).await.issues.len(), 1);
+
+        drop(client);
+        session.await.expect("the connection ends");
+        rig.pass_without_a_request(600).await;
+
+        let mut later = rig.watch(9);
+        later.board().await;
+        let call = rig.next_call(Asked::Open).await;
+        assert_eq!(call.at.as_secs(), 600, "no request came before");
+        call.answer(issues(&["RT-1"]));
     }
 
     #[tokio::test]

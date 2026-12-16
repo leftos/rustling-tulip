@@ -274,6 +274,9 @@ pub struct Hub {
     /// know, and what the clients were last sent; every connection, the
     /// title scan, the 5-minute refresh and the Dashboard share it.
     pub(crate) linear: Arc<linear::LinearHub>,
+    /// The Plan board's owner task: who watches it, its last good read and
+    /// when it is read again.
+    pub(crate) plan: crate::plan_hub::PlanHub,
 }
 
 impl Hub {
@@ -693,6 +696,7 @@ pub async fn run(
         dispatch_runs.as_ref().map(|hub| Arc::clone(&hub.runs)),
     );
     let (fallback_push, fallback_rx) = tokio::sync::mpsc::channel(4);
+    let (plan, plan_inbox) = crate::plan_hub::PlanHub::new();
     let hub = Hub {
         state,
         sessions,
@@ -742,8 +746,10 @@ pub async fn run(
         perf: crate::perf::Perf::new(crate::perf::os::machine_source()),
         host_update: Arc::new(HostUpdate::for_this_daemon()?),
         linear,
+        plan,
     };
     start_hub_tasks(&hub, client_count_rx, fallback_rx);
+    start_plan_hub(&hub, plan_inbox);
     let resume_ids = start_logins(&hub, &login_hub, resume_ids).await;
 
     let app = loopback_service(hub.clone());
@@ -1443,6 +1449,25 @@ async fn start_logins(
         .into_iter()
         .filter(|id| !swept.contains(id))
         .collect()
+}
+
+/// Start the Plan board's owner task over `hub`, serving `inbox`. It reads
+/// Linear only while a connection watches the board.
+fn start_plan_hub(
+    hub: &Hub,
+    inbox: tokio::sync::mpsc::UnboundedReceiver<crate::plan_hub::Command>,
+) {
+    crate::plan_hub::spawn(
+        inbox,
+        crate::plan_hub::Sources {
+            state: Arc::clone(&hub.state),
+            sessions: Arc::clone(&hub.sessions),
+            linear: Arc::clone(&hub.linear),
+            events: hub.state_events.clone(),
+            teams: Arc::new(crate::plan_teams::PlanTeams::new()),
+            clock: linear::Clock::System,
+        },
+    );
 }
 
 /// Start the tasks that watch the hub for the daemon's lifetime.

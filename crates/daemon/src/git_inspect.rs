@@ -116,13 +116,6 @@ pub async fn list_commits(
 
 /// The last `limit` commit messages from `HEAD`, newest first, each a whole
 /// message (subject and body) kept as one entry.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "this host serves no Plan board, the one reader of a repo's team"
-    )
-)]
 pub(crate) async fn commit_messages(repo: &Path, limit: u32) -> anyhow::Result<Vec<String>> {
     let limit_arg = format!("-n{limit}");
     let format_arg = "--format=%B%x00".to_owned();

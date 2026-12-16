@@ -61,21 +61,8 @@ mod orphan;
 mod osc_title;
 mod paths;
 mod perf;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "this host serves no Plan board, the one reader of these issues"
-    )
-)]
 mod plan_board;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "this host serves no Plan board, the one reader of a repo's team"
-    )
-)]
+mod plan_hub;
 mod plan_teams;
 mod presence;
 mod presets;

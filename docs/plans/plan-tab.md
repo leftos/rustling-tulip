@@ -27,9 +27,11 @@ The Linear board inside rustling-tulip (RT-56): every issue of the host's repos 
 ## Parts
 
 - [x] **PT.1 Wire types.** The feature string, and the watch, backlog, detail and team messages with their types, in `crates/protocol/src/plan.rs`. The daemon refuses them until PT.4 serves them; docs/wire-protocol.md gets their rules there. PT.5 adds the tab kind and its open messages.
-- [x] **PT.2 A repo's Linear team.** The saved key (`linear_teams` in `state.json`, set or forgotten by `SetRepoLinearTeam`, which sends no reply on success), and the inference (`crates/daemon/src/plan_teams.rs`, `PlanTeams::resolve`). A tie between teams is no team, and an inference is cached ten minutes per repo. Nothing calls `resolve` until PT.4.
+- [x] **PT.2 A repo's Linear team.** The saved key (`linear_teams` in `state.json`, set or forgotten by `SetRepoLinearTeam`, which sends no reply on success), and the inference (`crates/daemon/src/plan_teams.rs`, `PlanTeams::resolve`). A tie between teams is no team, and an inference is cached ten minutes per repo.
 - [x] **PT.3 Board read.** `crates/daemon/src/plan_board.rs`: the paged query, mapping, order, blocked reasons, Done and Backlog, and the wait after a rate limit. An issue in both the open and the done read is listed once, the later `updated_at` winning; a blocker closed as a duplicate is not listed.
-- [ ] **PT.4 Board service.** The hub, the watch, the session join, the issue detail read.
+- [x] **PT.4a Hub feed.** The Linear hub publishes its key generation and state to the board's owner.
+- [x] **PT.4b Watched board.** `crates/daemon/src/plan_hub.rs` and `plan_hub/`: one owner task holds the board; `WatchPlan` answers with `PlanBoard` at once and on each change, a saved team sends every watcher a fresh one, and each issue's `session_ids` join from live sessions. The daemon does not list `plan_board` yet.
+- [ ] **PT.4c Backlog and detail.** `GetPlanBacklog` and `GetPlanIssue`, still refused with `unsupported_message`, and listing `plan_board`.
 - [x] **PT.5 Tab plumbing.** The daemon's tab kind and every client site a new kind touches. `TabContent::Plan`, `OpenPlanTab` and `PlanTabOpened`, the daemon's singleton open (`holds_another_singleton`), the client's `plan_tab.rs` open flow over `TabOpens`, the saved `plan` filters, and a body of one loading line.
 - [x] **PT.6 Client model.** `apps/native/src/plan.rs`: the store, filters, grouping, the backlog list, and the lane summary RT-2284 reads. A repo is active with a live session, a Doing issue or an issue a session works on; a picked repo shows even when inactive.
 - [ ] **PT.7 Board view.** The rail icon, header, columns, cards, empty and error states.

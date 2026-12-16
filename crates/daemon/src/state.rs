@@ -370,13 +370,6 @@ impl AppState {
     }
 
     /// The Linear team key saved for each repo, keyed by the repo's id.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "this host serves no Plan board, the one reader of a repo's saved team"
-        )
-    )]
     pub fn linear_teams(&self) -> BTreeMap<String, String> {
         self.with_persisted(|s| s.linear_teams.clone())
     }

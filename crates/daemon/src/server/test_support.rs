@@ -283,8 +283,35 @@ pub(super) fn build_test_hub(
         perf: crate::perf::Perf::new(None),
         host_update: Arc::new(super::HostUpdate::nothing_installed()),
         linear,
+        // Its inbox is dropped: a test hub runs no Plan board task until
+        // [`enable_plan_hub`].
+        plan: crate::plan_hub::PlanHub::new().0,
     };
     (hub, scratch, attention_rx)
+}
+
+/// Start `hub`'s Plan board task over the Linear hub it holds now, as the
+/// daemon does, its wall clock on tokio's; returns that clock and the teams
+/// its reads infer.
+pub(crate) fn enable_plan_hub(
+    hub: &mut Hub,
+) -> (super::linear::Clock, Arc<crate::plan_teams::PlanTeams>) {
+    let clock = super::linear::Clock::tokio();
+    let teams = Arc::new(crate::plan_teams::PlanTeams::new());
+    let (plan, inbox) = crate::plan_hub::PlanHub::new();
+    hub.plan = plan;
+    crate::plan_hub::spawn(
+        inbox,
+        crate::plan_hub::Sources {
+            state: Arc::clone(&hub.state),
+            sessions: Arc::clone(&hub.sessions),
+            linear: Arc::clone(&hub.linear),
+            events: hub.state_events.clone(),
+            teams: Arc::clone(&teams),
+            clock,
+        },
+    );
+    (clock, teams)
 }
 
 /// Give `hub` a fallback-push sender whose receiver the test holds, as a hub

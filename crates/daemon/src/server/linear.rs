@@ -66,7 +66,7 @@ const SCAN_RETRY: TimeDelta = TimeDelta::minutes(5);
 /// Where the wiring reads the time from: the wall clock, or in tests tokio's
 /// clock, so a paused test moves it with `tokio::time::advance`.
 #[derive(Debug, Clone, Copy)]
-enum Clock {
+pub(crate) enum Clock {
     System,
     #[cfg(test)]
     Tokio {
@@ -77,14 +77,14 @@ enum Clock {
 
 impl Clock {
     #[cfg(test)]
-    fn tokio() -> Self {
+    pub(crate) fn tokio() -> Self {
         Self::Tokio {
             base: Utc::now(),
             start: tokio::time::Instant::now(),
         }
     }
 
-    fn now(self) -> DateTime<Utc> {
+    pub(crate) fn now(self) -> DateTime<Utc> {
         match self {
             Self::System => Utc::now(),
             #[cfg(test)]
@@ -428,13 +428,6 @@ pub(crate) struct LinearFeed {
 
 /// A key and the transport to use it with, for requests made without the hub's
 /// lock.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "this host serves no Plan board, the one borrower of the key"
-    )
-)]
 pub(crate) struct LinearLoan {
     pub(crate) key: Secret,
     pub(crate) transport: Arc<dyn LinearTransport>,
@@ -443,13 +436,6 @@ pub(crate) struct LinearLoan {
 
 impl LinearLoan {
     /// The generation the loan was made at.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "this host serves no Plan board, the one borrower of the key"
-        )
-    )]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
@@ -525,13 +511,6 @@ impl LinearHub {
     }
 
     /// A receiver of the hub's feed, starting at its current value.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "this host serves no Plan board, the one borrower of the key"
-        )
-    )]
     pub(crate) fn feed(&self) -> watch::Receiver<LinearFeed> {
         self.feed.subscribe()
     }
@@ -583,6 +562,23 @@ impl LinearHub {
             no_key,
             false,
         )
+    }
+
+    /// Use `key`, reading as saved, as after a key change, and publish it.
+    #[cfg(test)]
+    pub(crate) async fn swap_key(
+        &self,
+        key: Option<Secret>,
+        events: &broadcast::Sender<StateEvent>,
+    ) {
+        let state = if key.is_some() {
+            LinearKeyState::Stored
+        } else {
+            LinearKeyState::Missing
+        };
+        let mut service = self.service.lock().await;
+        service.use_key((key, state));
+        self.publish(&service, events);
     }
 
     /// A test hub's: no key, so nothing is ever posted.
@@ -754,13 +750,6 @@ impl LinearHub {
     /// # Errors
     ///
     /// The reason the hub lends no key, checked in [`LoanRefusal`]'s order.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "this host serves no Plan board, the one borrower of the key"
-        )
-    )]
     pub(crate) async fn lend(&self) -> Result<LinearLoan, LoanRefusal> {
         let service = self.service.lock().await;
         if self.offline {
@@ -784,13 +773,6 @@ impl LinearHub {
 
     /// Record how a request that used `loan` ended and publish it, only while
     /// the key in use is still the one the loan was made at; whether it did.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "this host serves no Plan board, the one borrower of the key"
-        )
-    )]
     pub(crate) async fn settle_loan(
         &self,
         loan: &LinearLoan,
@@ -808,13 +790,6 @@ impl LinearHub {
 
     /// Fetch the team keys when they are due (never fetched with the key in
     /// use, or more than four minutes old), then broadcast what changed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "this host serves no Plan board, the one borrower of the key"
-        )
-    )]
     pub(crate) async fn read_teams(&self, events: &broadcast::Sender<StateEvent>) {
         let mut service = self.service.lock().await;
         self.refresh_context(&mut service, events, false).await;
@@ -1112,7 +1087,7 @@ fn spawn_test(hub: &Hub, out_tx: mpsc::UnboundedSender<DaemonMessage>, request_i
 }
 
 /// The identifiers in `snapshot`'s label, user label and terminal title.
-fn session_identifiers(snapshot: &SessionSnapshot, team_keys: &[String]) -> Vec<String> {
+pub(crate) fn session_identifiers(snapshot: &SessionSnapshot, team_keys: &[String]) -> Vec<String> {
     [
         Some(snapshot.label.as_str()),
         snapshot.user_label.as_deref(),
@@ -1125,7 +1100,7 @@ fn session_identifiers(snapshot: &SessionSnapshot, team_keys: &[String]) -> Vec<
 }
 
 /// Whether `snapshot`'s session has a live child.
-fn is_live(snapshot: &SessionSnapshot) -> bool {
+pub(crate) fn is_live(snapshot: &SessionSnapshot) -> bool {
     !snapshot.is_abandoned
         && !matches!(
             snapshot.status,

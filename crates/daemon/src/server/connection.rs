@@ -280,7 +280,7 @@ pub(super) async fn client_session(hub: Hub, socket: WebSocket, auth: AuthKind) 
     client_session_until(hub, socket, auth, None).await;
 }
 
-/// The guards that end `connection`'s Dashboard watch, unload its chats,
+/// The guards that end `connection`'s Dashboard and Plan watches, unload its chats,
 /// unfollow its transcripts, stop it counting as at the desk and drop its
 /// client record when dropped, on every way out, panic included.
 fn connection_watches(
@@ -296,6 +296,7 @@ fn connection_watches(
     crate::subagents::tail::SubagentFollowGuard,
     crate::presence::PresenceGuard,
     crate::perf::WatchGuard,
+    crate::plan_hub::WatchGuard,
     ClientGuard,
 ) {
     (
@@ -307,6 +308,7 @@ fn connection_watches(
         hub.subagent_tails.follow_guard(connection),
         crate::presence::PresenceGuard::new(Arc::clone(&hub.presence), connection),
         hub.perf.watch_guard(connection),
+        hub.plan.watch_guard(connection),
         register_client(hub, connection, handshake, out_tx, auth),
     )
 }
@@ -453,7 +455,7 @@ pub(super) async fn client_session_until<S: Socket>(
     // Subscribe to global session events. After splitting PtyOutput out, this
     // channel only carries low-volume control events.
     let connection = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
-    // End any Dashboard watch, chat load and transcript follow of this
+    // End any Dashboard or Plan watch, chat load and transcript follow of this
     // connection, stop it counting as at the desk and drop its client record,
     // on every way out, panic included; dropped before `out_tx`, since they
     // hold clones.

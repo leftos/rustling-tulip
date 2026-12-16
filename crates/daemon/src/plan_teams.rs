@@ -115,6 +115,17 @@ impl PlanTeams {
         );
     }
 
+    /// Answer `team_key` for `repo` from now on, as if its history had just
+    /// been read, so a test changes an inference without git.
+    #[cfg(test)]
+    pub(crate) fn assume(&self, repo: &RepoEntry, team_keys: &[String], team_key: Option<&str>) {
+        let answer = team_key.map_or_else(Answer::none, |key| Answer {
+            team_key: Some(key.to_owned()),
+            source: PlanTeamSource::Inferred,
+        });
+        self.remember(&repo.id, &repo.path, team_keys, &answer, Instant::now());
+    }
+
     fn prune_cache(&self, repos: &[RepoEntry]) {
         let mut cache = lock(&self.cache);
         cache.retain(|id, _| repos.iter().any(|repo| repo.id == *id));

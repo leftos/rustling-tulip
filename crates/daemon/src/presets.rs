@@ -3277,6 +3277,7 @@ mod tests {
             perf: crate::perf::Perf::new(None),
             host_update: Arc::new(crate::server::HostUpdate::nothing_installed()),
             linear,
+            plan: crate::plan_hub::PlanHub::new().0,
         };
         (hub, preset_rx, scratch)
     }

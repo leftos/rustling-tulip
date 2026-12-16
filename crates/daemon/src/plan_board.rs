@@ -123,6 +123,10 @@ pub(crate) async fn read_done(
 /// # Errors
 ///
 /// Any page failure fails the whole read; see [`LinearError`].
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "this host serves no Plan backlog, its one reader")
+)]
 pub(crate) async fn read_backlog(
     transport: &dyn LinearTransport,
     key: &Secret,
@@ -194,6 +198,27 @@ fn done_wins(open: &PlanIssue, done: &PlanIssue) -> bool {
         (Some(open_at), Some(done_at)) => done_at > open_at,
         _ => false,
     }
+}
+
+/// The delay before the next read when `reply`, on its own, limits it; see
+/// [`next_delay`].
+pub(crate) fn reply_delay(reply: &LinearReply, now_ms: u64) -> Option<Duration> {
+    let usage = Usage {
+        last_rate: reply.rate,
+        rate_limited: !is_refused(reply) && is_rate_limited(reply),
+        ..Usage::default()
+    };
+    next_delay(&usage, now_ms)
+}
+
+/// Whether Linear refused the key.
+fn is_refused(reply: &LinearReply) -> bool {
+    reply.status == 401 || reply.status == 403 || is_authentication_error(error_list(&reply.body))
+}
+
+/// Whether Linear refused the request for its rate limit.
+fn is_rate_limited(reply: &LinearReply) -> bool {
+    reply.status == 429 || is_rate_limited_error(error_list(&reply.body))
 }
 
 /// The delay before the next read when the last reply limited it: until the
@@ -295,15 +320,15 @@ fn request_body(team_keys: &[String], scope: Scope, after: Option<&str>) -> Valu
 }
 
 fn read_page(reply: LinearReply, usage: &mut Usage) -> Result<IssuePage, LinearError> {
-    let mut body = reply.body;
-    let errors = error_list(&body);
-    if reply.status == 401 || reply.status == 403 || is_authentication_error(errors) {
+    if is_refused(&reply) {
         return Err(LinearError::Rejected);
     }
-    if reply.status == 429 || is_rate_limited_error(errors) {
+    if is_rate_limited(&reply) {
         usage.rate_limited = true;
         return Err(LinearError::RateLimited);
     }
+    let mut body = reply.body;
+    let errors = error_list(&body);
     if !(200..=299).contains(&reply.status) {
         return Err(status_error(reply.status));
     }
