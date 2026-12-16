@@ -75,8 +75,13 @@ function Read-AllowEntries([string]$path) {
 }
 
 # Matches of a search over the scan roots, as (path, line, text) with `/` paths.
+# The ripgrep program itself, never a PowerShell function, alias or script
+# named rg earlier on PATH: such a wrapper can add its own globs or ignore
+# rules, and a scan that silently skips files reports every allow entry unused.
+$rgProgram = (Get-Command rg -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+
 function Invoke-Search([string[]]$rgArgs) {
-    $output = & rg --no-heading --color never -n @rgArgs -- @scanRoots
+    $output = & $rgProgram --no-heading --color never -n @rgArgs -- @scanRoots
     if ($LASTEXITCODE -gt 1) { throw "rg failed with exit code ${LASTEXITCODE}: rg $rgArgs" }
     foreach ($row in @($output | Where-Object { $_ })) {
         $m = [regex]::Match($row, '^(?<path>[^:]+):(?<line>\d+):(?<text>.*)$')
