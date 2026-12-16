@@ -94,7 +94,7 @@ Both sides resolve the config dir via the `directories` crate as `ProjectDirs::f
   The collapsed containers are saved as `collapsed_containers`: a host group's fold as `host:local` or `host:<host key>`, a session's fold of its nested dispatch runs as `session:{id}`, or `{host key}::session:{id}` for a remote host.
   Keys of sessions a connected host no longer lists are pruned when the tab list changes, and a disconnected host's keys are kept.
 
-  A `native-ui.json` that does not parse is copied to `native-ui.json.corrupt-<UTC stamp>`, each top-level field that still reads is kept, and the result is saved back (`load_ui_state`). Choosing Start without tabs at the prompt after a crashed start (see `start-guard.json`) drops the restored views too: `active_tab_id`, pop-outs, session views and the Dashboard's view; other settings stay.
+  A `native-ui.json` that does not parse is copied to `native-ui.json.corrupt-<UTC stamp>`, each top-level field that still reads is kept, and the result is saved back (`load_ui_state`). Choosing Start without tabs at the prompt after a crashed start (see `start-guard.json`) drops the restored views too: `active_tab_id`, pop-outs, session views, the Dashboard's view and the Plan tab's filters; other settings stay.
 
   The client's Detailed logging switch is `general.detailed_logging` (bool, default off; a file without it loads it off).
 

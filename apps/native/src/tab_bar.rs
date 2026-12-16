@@ -1209,6 +1209,7 @@ impl RootView {
             || self.flyout_open
             || self.accounts_popover_open()
             || self.viewer_menu.is_some()
+            || self.plan_menu_open()
     }
 
     /// Shows `tab_id` as a click on its pill does.

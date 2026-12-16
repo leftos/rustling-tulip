@@ -110,7 +110,9 @@
 //! over Open in Linear.
 //! `plan` shows the Plan tab over a fresh board of three repos, with every
 //! kind of card; `plan-empty` that tab on a host with no Linear key, and
-//! `plan-error` the board kept after a failed read.
+//! `plan-error` the board kept after a failed read. `plan-backlog` is the
+//! `plan` board with the Backlog column open over a fresh team and a stale
+//! one, and a fourth repo with no team.
 //! `phone-linear-title` shows the `phone-session` page with its working
 //! session titled [`PHONE_TITLE_LINE`]: the header's title leading with
 //! the `RT-12` chip behind a dot, the rest of the title after it,
@@ -473,6 +475,7 @@ enum View {
     Plan,
     PlanEmpty,
     PlanError,
+    PlanBacklog,
     OpenShell,
     SafeStart,
     PanesAccent,
@@ -522,7 +525,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 93] = [
+    const ALL: [Self; 94] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -569,6 +572,7 @@ impl View {
         Self::Plan,
         Self::PlanEmpty,
         Self::PlanError,
+        Self::PlanBacklog,
         Self::Toast,
         Self::OpenShell,
         Self::SafeStart,
@@ -620,7 +624,10 @@ impl View {
 
     /// Whether the view draws the Plan tab.
     fn shows_plan(self) -> bool {
-        matches!(self, Self::Plan | Self::PlanEmpty | Self::PlanError)
+        matches!(
+            self,
+            Self::Plan | Self::PlanEmpty | Self::PlanError | Self::PlanBacklog
+        )
     }
 
     /// Whether the view is the phone app's, drawn over `PhoneRoot`.
@@ -766,6 +773,7 @@ impl View {
             Self::Plan => "plan",
             Self::PlanEmpty => "plan-empty",
             Self::PlanError => "plan-error",
+            Self::PlanBacklog => "plan-backlog",
             Self::OpenShell => "open-shell",
             Self::SafeStart => "safe-start",
             Self::PanesAccent => "panes-accent",
@@ -859,7 +867,7 @@ impl View {
         match self {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
             Self::Costs => COSTS_WINDOW_SIZE,
-            Self::Plan | Self::PlanEmpty | Self::PlanError => PLAN_WINDOW_SIZE,
+            Self::Plan | Self::PlanEmpty | Self::PlanError | Self::PlanBacklog => PLAN_WINDOW_SIZE,
             Self::Toast => TOAST_WINDOW_SIZE,
             Self::DashboardCompact | Self::DashboardRepo => DASHBOARD_COMPACT_WINDOW_SIZE,
             Self::DashboardRepoNarrow => DASHBOARD_REPO_NARROW_WINDOW_SIZE,
@@ -985,6 +993,7 @@ impl View {
             Self::Plan | Self::PlanEmpty | Self::PlanError => {
                 root.plan_active() && root.plan_board_known()
             }
+            Self::PlanBacklog => root.plan_active() && root.plan_backlog_known(),
             Self::OpenShell => root.shell_dialog_open(),
             Self::SafeStart => root.start_prompt_open(),
             // The tulip tab's session pane beside the pane following a
@@ -1260,6 +1269,7 @@ impl Shot {
             | View::Plan
             | View::PlanEmpty
             | View::PlanError
+            | View::PlanBacklog
             | View::OpenShell
             | View::SafeStart
             | View::PanesAccent
@@ -3165,6 +3175,7 @@ fn drive(
         View::Gates => show_gates(window, cx),
         View::Costs => open_costs(window, cx),
         View::Plan | View::PlanEmpty | View::PlanError => open_plan(window, cx),
+        View::PlanBacklog => open_plan_backlog(window, cx),
         View::Perf => open_perf_menu(window, cx),
         View::HostRebind => drive_host_rebind(step, window, cx),
         View::OpenShell => open_shell(window, cx),
@@ -5153,6 +5164,7 @@ impl FakeDaemon {
             ClientMessage::OpenCostsTab { id } => return costs_opened(id),
             ClientMessage::OpenPlanTab { id } => return plan_opened(id),
             ClientMessage::WatchPlan { on: true } => shot_plan(self.view, self.now)?,
+            ClientMessage::GetPlanBacklog { .. } => shot_backlog(msg, self.now)?,
             ClientMessage::WatchDashboard { on: true } => return self.watch_replies(),
             ClientMessage::GetSessionDetail {
                 session_id,
@@ -5772,6 +5784,56 @@ fn open_plan(window: &mut Window, cx: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Opens the Plan tab with its Backlog column, as presses on the rail's Plan
+/// button and the header's Backlog chip do.
+fn open_plan_backlog(window: &mut Window, cx: &mut App) -> Result<()> {
+    open_plan(window, cx)?;
+    let root = window
+        .root::<RootView>()
+        .flatten()
+        .context("the window has no root view")?;
+    root.update(cx, RootView::toggle_plan_backlog);
+    Ok(())
+}
+
+/// The `plan-backlog` shot's answer to the `GetPlanBacklog` `msg`: four
+/// fresh issues of RT, two of YA from a copy 25 minutes old, none else.
+fn shot_backlog(msg: &ClientMessage, now: DateTime<Utc>) -> Result<DaemonMessage> {
+    let ClientMessage::GetPlanBacklog {
+        team_key,
+        request_id,
+    } = msg
+    else {
+        bail!("not a backlog request");
+    };
+    let team = team_key.as_str();
+    let issue = |id, priority, title| shot_plan_issue(id, "backlog", priority, title, json!({}));
+    let issues = match team {
+        "RT" => vec![
+            issue("RT-150", 3, "Group the Done column by day"),
+            issue("RT-151", 4, "Drag a card between the columns of the board"),
+            issue("RT-152", 0, "Colour the cards by label"),
+            issue("RT-153", 4, "Show an issue's estimate"),
+        ],
+        "YA" => vec![
+            issue("YA-70", 2, "Read the winds aloft forecast"),
+            issue("YA-71", 0, "Replay a recorded approach"),
+        ],
+        _ => Vec::new(),
+    };
+    let stale = team == "YA";
+    let minutes = if stale { 25 } else { 1 };
+    parse_message(json!({
+        "type": "plan_backlog",
+        "request_id": request_id,
+        "team_key": team,
+        "issues": issues,
+        "fetched_at": now - chrono::Duration::minutes(minutes),
+        "stale": stale,
+    }))
+    .context("the Plan backlog")
+}
+
 /// The daemon's answer to a Plan shot's `OpenPlanTab` `id`: the new tab,
 /// then the open's reply naming it.
 fn plan_opened(id: &str) -> Result<Vec<DaemonMessage>> {
@@ -5808,6 +5870,11 @@ fn shot_plan(view: View, now: DateTime<Utc>) -> Result<DaemonMessage> {
             "issues": shot_plan_issues(now),
         })
     };
+    if view == View::PlanBacklog
+        && let Some(repos) = board["repos"].as_array_mut()
+    {
+        repos.push(json!({ "repo_id": DECK_CLIENT, "source": "none" }));
+    }
     if view == View::PlanError {
         board["fetched_at"] = json!(now - chrono::Duration::minutes(14));
         board["stale"] = json!(true);

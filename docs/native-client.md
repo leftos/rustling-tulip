@@ -447,7 +447,7 @@ A client has at most one Dashboard tab (`TabContent::Dashboard`, a non-grid tab 
 
 The Costs tab is the same kind of singleton (`TabContent::Costs`, `{"kind":"costs"}`; `OpenCostsTab` and `CostsTabOpened`, error `OPEN_FAILED`, tab named "Costs", added last; see "Costs"): a second one is not restored, and Undo of a closed one while one is open focuses it. Like the Dashboard it is never renamed or popped out (the tab menu has no Rename row), and its merge row reads "Costs tabs can't be merged".
 
-The Plan tab is the third singleton (`TabContent::Plan`, `{"kind":"plan"}`; `OpenPlanTab` and `PlanTabOpened`, tab named "Plan"; the open flow is `plan_tab.rs`): nothing in the app opens it yet and its body is one loading line. The Dashboard, Costs and Plan open flows share `TabOpens` (`tab_opens.rs`), which holds the requests in flight, and its filters are saved in `native-ui.json` `plan`.
+The Plan tab is the third singleton (`TabContent::Plan`, `{"kind":"plan"}`; `OpenPlanTab` and `PlanTabOpened`, tab named "Plan"; the open flow is `plan_tab.rs`): the rail's Plan button opens or focuses it and its body is the board (see "Plan"). The Dashboard, Costs and Plan open flows share `TabOpens` (`tab_opens.rs`), which holds the requests in flight, and its filters are saved in `native-ui.json` `plan`.
 
 The tab body draws one of three views, chosen by the header's `Compact | By repo | By status` toggle (`dashboard-view-compact`, `dashboard-view-by-repo`, `dashboard-view-by-status`) and saved per client in `native-ui.json` `dashboard.view` (`"repo"` the default, `"compact"` or `"by_status"`; a file without the key, or an unknown value, loads as By repo): Compact (`dashboard_compact.rs` the model, `dashboard_compact_view.rs` the drawing), By repo (`dashboard_lanes.rs` the model, `dashboard_lanes_view.rs` the drawing) and By status (`dashboard_view.rs`). A click on a By repo lane row opens By status (saved), opens that session's drawer and scrolls its row to the top of the body with the drawer under it.
 
@@ -1528,6 +1528,38 @@ A line under the tiles in All hosts reads "Not counted: {host} ({reason}), …",
 **Empty states** (`costs-empty`): "Loading costs…" before any reply, "This host keeps no costs." when the reply holds no report, and "This host's daemon does not report costs." without the feature; All hosts with no report from any host reads "No host answered with costs."
 
 Driver selectors: `costs-view`, `costs-header`, `costs-empty`, `costs-partly`, `costs-tile-today`, `costs-tile-week`, `costs-tile-month`, `costs-tile-all`, `costs-chart`, `costs-by-repo`, `costs-by-day`, `costs-by-day-more`, `costs-by-session`, `costs-session-today`, `costs-session-week`, `costs-session-month`.
+
+## Plan
+
+The Plan tab (`TabContent::Plan`; model `plan.rs`, the open flow, watch and repaint timer `plan_tab.rs`, the body `plan_view.rs` with `plan_view/` for the cards, the words, the Backlog column and the team menus) draws the Linear board This PC's daemon pushes (`docs/plans/plan-tab.md`, `docs/wire-protocol.md`); another host's board is ignored.
+
+The rail's Plan button (`activity-plan`, tooltip "Plan", under the Dashboard's) shows only while This PC lists `plan_board`, is lit while the tab is active and has no badge; a restored Plan tab on a daemon without the feature still shows, with the line "This host's daemon does not serve the Plan board. Update it to see the plan." (`plan-unsupported`).
+
+**Watch.** `WatchPlan { on: true }` goes to This PC while the Plan tab is the active tab and its connection is open and lists `plan_board`, and `on: false` when either stops; the last board stays in the store, so a return draws it at once. Leaving that daemon clears the board, the backlogs and every request and sends nothing. While the tab is active a one-minute timer repaints it so ages count up.
+
+**States in place of the columns** (the header stays): "Loading the plan…" before a board arrives; a problem line for each `PlanProblem` (`plan-problem`), where a missing key, a refused key and Linear off add an "Open Linear settings" button; "The plan could not be read: {error}" when the first read failed (stale, no `fetched_at`), never an empty board; "No issues match these filters" with "Show all repos" when the filter hides every issue of a board that has some.
+
+A stale board with a copy keeps drawing its columns, and the sync line goes red: "Linear · {age} ago · {error}".
+
+**Board.** Four columns, To do, Doing, Blocked and Done · 7 d, each with its count, scrolling on its own; under 200 px a column makes the board scroll sideways instead of squeezing. To do is one group per team and project (a sub-issue indented), seven cards then "{n} more · Show all", expanded in memory only.
+
+A Doing card lists the live sessions the client knows for it, a Blocked card its blockers or else its note, a Done card its age; a card has no click action beyond hover. An age of an hour or more drops its minutes ("done 2h ago").
+
+**Header.** The pills (`All` and one per repo; picking the picked one again goes back to All) and the Active only switch are the saved filter (`native-ui.json` `plan`, no second copy in the view); the Backlog chip, the sync line, and a "{n} with no team" chip when the board has repos with no team. A safe start resets the saved filter, and the Backlog column and the expanded groups are in memory only.
+
+**Backlog column.** The "Backlog" chip ("Backlog {n}" once every shown team has answered) toggles a fifth column left of To do. Opening it, and every filter or board change while it is open, sends `GetPlanBacklog` to This PC for each shown team with no answer and no request pending; an answer older than five minutes is asked for again on the minute timer while the column is open, never while it is closed.
+
+An answer folds in only when its request id is pending; an `Error` echoing a pending id ends that request and shows "The backlog could not be read: {message}" with Retry (`plan-backlog-retry`), and that team is not asked again until the column is reopened or Retry is pressed. Closing keeps the answers and clears the errors; the store alone holds answers.
+
+A team is named by one repo for the card's repo dot: the picked repo, else the first shown pill on that team, else the board's first repo on it.
+
+**No team menu.** The "{n} with no team" chip opens a menu in the header menus' popup style with one row per repo that has no team and a picker over the team keys This PC's `LinearContext` already holds ("This host has not read its Linear teams yet." when none).
+
+Picking sends `SetRepoLinearTeam`; the row reads "Saving…" until the next `PlanBoard` lists the repo with a team, and an `Error` echoing the request puts its message in the row. A repo whose team was saved (`PlanTeamSource::Saved`) has a right-click menu on its pill with "Forget this repo's Linear team", which sends the key as `None`.
+
+Escape and a click outside close the menu, and it is among the menus the Escape and modal checks list.
+
+Driver selectors: `plan-view`, `plan-header`, `plan-board`, `plan-loading`, `plan-problem`, `plan-failed`, `plan-pill-all`, `plan-pill-{repo id}`, `plan-active-only`, `plan-backlog`, `plan-no-team`, `plan-sync`, `plan-card-{identifier}`, `plan-more-{team}-{project}`.
 
 ## Text viewer
 

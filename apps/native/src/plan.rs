@@ -4,9 +4,10 @@
 //! rule here is testable without GPUI.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use protocol::{PlanBoard, PlanColumn, PlanIssue, PlanProblem, PlanRepo};
+use protocol::{PlanBoard, PlanColumn, PlanIssue, PlanProblem, PlanRepo, PlanTeamSource};
 use serde::{Deserialize, Serialize};
 
 use crate::sidebar::read_choice;
@@ -15,6 +16,8 @@ use crate::sidebar::read_choice;
 pub const TODO_GROUP_SHOWN: usize = 7;
 /// How many To-do issues a repo lane's summary lists as next up.
 pub const REPO_NEXT_UP: usize = 3;
+/// How long a backlog answer is kept before an open column asks again.
+const BACKLOG_KEPT: Duration = Duration::from_secs(300);
 
 /// The board's state as the store sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,11 +173,17 @@ pub struct PlanBacklogView<'a> {
     pub fetched_at: Option<DateTime<Utc>>,
 }
 
+/// One team's backlog as its host answered it.
 #[derive(Debug, Clone)]
-struct BacklogAnswer {
-    issues: Vec<PlanIssue>,
-    fetched_at: Option<DateTime<Utc>>,
-    stale: bool,
+pub struct BacklogAnswer {
+    /// The team's backlog issues, in the daemon's order.
+    pub issues: Vec<PlanIssue>,
+    /// When the daemon read them, when known.
+    pub fetched_at: Option<DateTime<Utc>>,
+    /// Whether the daemon's last read failed, so the issues are a kept copy.
+    pub stale: bool,
+    /// When the answer arrived, on this client's clock.
+    pub received: Instant,
 }
 
 struct GroupBuild<'a> {
@@ -197,21 +206,38 @@ impl PlanStore {
     }
 
     /// Replaces one team's backlog answer.
-    pub fn set_backlog(
-        &mut self,
-        team_key: String,
-        issues: Vec<PlanIssue>,
-        fetched_at: Option<DateTime<Utc>>,
-        stale: bool,
-    ) {
-        self.backlogs.insert(
-            team_key,
-            BacklogAnswer {
-                issues,
-                fetched_at,
-                stale,
-            },
-        );
+    pub fn keep_backlog(&mut self, team_key: String, answer: BacklogAnswer) {
+        self.backlogs.insert(team_key, answer);
+    }
+
+    /// The shown teams whose backlog is missing or was answered five minutes
+    /// or more before `now`, in team order.
+    #[must_use]
+    pub fn backlog_due<'a>(
+        &'a self,
+        filter: &PlanFilter,
+        live_repo_ids: &BTreeSet<String>,
+        now: Instant,
+    ) -> Vec<&'a str> {
+        let fresh =
+            |answer: &BacklogAnswer| now.saturating_duration_since(answer.received) < BACKLOG_KEPT;
+        self.teams_shown(filter, live_repo_ids)
+            .into_iter()
+            .filter(|team| !self.backlogs.get(*team).is_some_and(fresh))
+            .collect()
+    }
+
+    /// The ids of the board's repos with no team key, in the board's order.
+    #[must_use]
+    pub fn without_team(&self) -> Vec<&str> {
+        self.board.as_ref().map(without_team).unwrap_or_default()
+    }
+
+    /// Whether `repo_id`'s team is one saved on the repo.
+    #[must_use]
+    pub fn team_saved(&self, repo_id: &str) -> bool {
+        let mut repos = self.board.iter().flat_map(|board| &board.repos);
+        repos.any(|repo| repo.repo_id == repo_id && repo.source == PlanTeamSource::Saved)
     }
 
     /// Forgets the board and every team's backlog answer.
@@ -285,19 +311,27 @@ impl PlanStore {
     }
 
     /// The repo that stands for each team key, by its id: the picked repo for
-    /// its own team, else the board's first repo on that team.
+    /// its own team, else the first shown pill's repo on that team, else the
+    /// board's first repo on it.
     #[must_use]
-    pub fn team_repos<'a>(&'a self, filter: &PlanFilter) -> HashMap<&'a str, &'a str> {
+    pub fn team_repos<'a>(
+        &'a self,
+        filter: &PlanFilter,
+        live_repo_ids: &BTreeSet<String>,
+    ) -> HashMap<&'a str, &'a str> {
+        let Some(board) = self.board.as_ref() else {
+            return HashMap::new();
+        };
         let mut named = HashMap::new();
-        for repo in self.board.iter().flat_map(|board| &board.repos) {
-            let Some(team) = repo.team_key.as_deref() else {
-                continue;
-            };
-            let id = repo.repo_id.as_str();
-            if filter.repo.as_deref() == Some(id) {
-                named.insert(team, id);
-            } else {
-                named.entry(team).or_insert(id);
+        let pills = pills(board, filter, live_repo_ids);
+        // The picked repo first, then the other shown ones.
+        let (picked, shown): (Vec<_>, Vec<_>) = pills.iter().partition(|pill| pill.selected);
+        for pill in picked.into_iter().chain(shown) {
+            named.entry(pill.team_key).or_insert(pill.repo_id);
+        }
+        for repo in &board.repos {
+            if let Some(team) = repo.team_key.as_deref() {
+                named.entry(team).or_insert(repo.repo_id.as_str());
             }
         }
         named
@@ -717,16 +751,34 @@ mod tests {
     fn a_shared_team_is_named_by_its_first_repo_unless_another_is_picked() {
         let rs = repos(&[("a", Some("RT")), ("b", Some("RT")), ("c", None)]);
         let store = store_of(rs, vec![]);
-        let named = |picked| store.team_repos(&filter(picked, false));
+        let named = |picked| store.team_repos(&filter(picked, false), &live(&[]));
         assert_eq!(named(None), HashMap::from([("RT", "a")]));
         assert_eq!(named(Some("a")), HashMap::from([("RT", "a")]));
         assert_eq!(named(Some("b")), HashMap::from([("RT", "b")]));
         assert_eq!(named(Some("c")), HashMap::from([("RT", "a")]));
         assert!(
             PlanStore::default()
-                .team_repos(&filter(None, false))
+                .team_repos(&filter(None, false), &live(&[]))
                 .is_empty()
         );
+    }
+    #[test]
+    fn active_only_names_a_team_by_its_shown_repo() {
+        let rs = repos(&[("a", Some("RT")), ("b", Some("RT"))]);
+        let store = store_of(rs, vec![todo("RT-1", "RT", None)]);
+        let (only, live_b) = (filter(None, true), live(&["b"]));
+        let shown = store.columns(&only, &live_b, &BTreeSet::new());
+        let pills: Vec<&str> = shown.pills.iter().map(|pill| pill.repo_id).collect();
+        assert_eq!(pills, ["b"]);
+        let named = store.team_repos(&only, &live_b);
+        assert_eq!(named, HashMap::from([("RT", "b")]));
+    }
+    #[test]
+    fn a_live_repo_does_not_rename_its_team_with_active_only_off() {
+        let rs = repos(&[("a", Some("RT")), ("b", Some("RT"))]);
+        let store = store_of(rs, vec![todo("RT-1", "RT", None)]);
+        let named = store.team_repos(&filter(None, false), &live(&["b"]));
+        assert_eq!(named, HashMap::from([("RT", "a")]));
     }
     #[test]
     fn the_counts_total_every_column() {
@@ -890,6 +942,58 @@ mod tests {
         assert_eq!(columns.counts.todo, 8);
         assert_eq!(tally(&columns), [8, 0, 0, 0]);
     }
+    fn keep(
+        store: &mut PlanStore,
+        team_key: String,
+        issues: Vec<PlanIssue>,
+        fetched_at: Option<DateTime<Utc>>,
+        stale: bool,
+    ) {
+        let received = Instant::now();
+        let answer = BacklogAnswer {
+            issues,
+            fetched_at,
+            stale,
+            received,
+        };
+        store.keep_backlog(team_key, answer);
+    }
+    #[test]
+    fn a_backlog_is_due_until_answered_and_again_after_five_minutes() {
+        let mut store = store_of(repos(&[("a", Some("RT")), ("b", Some("OT"))]), vec![]);
+        let (all, none) = (filter(None, false), live(&[]));
+        let start = Instant::now();
+        assert_eq!(store.backlog_due(&all, &none, start), ["RT", "OT"]);
+        let answer = BacklogAnswer {
+            issues: vec![],
+            fetched_at: None,
+            stale: false,
+            received: start,
+        };
+        store.keep_backlog("RT".to_owned(), answer);
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(store.backlog_due(&all, &none, after(299)), ["OT"]);
+        assert_eq!(store.backlog_due(&all, &none, after(300)), ["RT", "OT"]);
+        let picked = filter(Some("a"), false);
+        let due = store.backlog_due(&picked, &none, after(1));
+        assert_eq!(due, Vec::<&str>::new());
+    }
+    #[test]
+    fn only_a_saved_team_counts_as_saved() {
+        let mut board = board(
+            repos(&[("a", Some("RT")), ("b", Some("OT")), ("c", None)]),
+            vec![],
+            vec![],
+        );
+        board.repos[0].source = PlanTeamSource::Saved;
+        board.repos[1].source = PlanTeamSource::Inferred;
+        board.repos[2].source = PlanTeamSource::None;
+        let mut store = PlanStore::default();
+        store.set_board(board);
+        let saved = ["a", "b", "c", "ghost"].map(|id| store.team_saved(id));
+        assert_eq!(saved, [true, false, false, false]);
+        assert_eq!(store.without_team(), ["c"]);
+    }
     #[test]
     fn the_backlog_keeps_answered_teams_issues_and_names_the_rest() {
         let rs = repos(&[("a", Some("RT")), ("b", Some("RT")), ("c", Some("OT"))]);
@@ -899,7 +1003,7 @@ mod tests {
             ["RT", "OT"]
         );
         let issues = vec![todo("RT-100", "RT", None), todo("RT-101", "RT", None)];
-        store.set_backlog("RT".to_owned(), issues, Some(stamp()), false);
+        keep(&mut store, "RT".to_owned(), issues, Some(stamp()), false);
         let view = store.backlog(&filter(None, false), &live(&[]));
         assert_eq!(ids(&view.issues), ["RT-100", "RT-101"]);
         assert_eq!(view.unanswered, ["OT"]);
@@ -913,9 +1017,9 @@ mod tests {
     fn a_second_answer_replaces_a_backlog_and_clear_forgets_everything() {
         let mut store = store_rt(vec![], vec![todo("RT-1", "RT", None)]);
         let issues = vec![todo("RT-100", "RT", None)];
-        store.set_backlog("RT".to_owned(), issues, None, false);
+        keep(&mut store, "RT".to_owned(), issues, None, false);
         let issues = vec![todo("RT-101", "RT", None)];
-        store.set_backlog("RT".to_owned(), issues, None, false);
+        keep(&mut store, "RT".to_owned(), issues, None, false);
         let view = store.backlog(&filter(None, false), &live(&[]));
         assert_eq!(ids(&view.issues), ["RT-101"]);
         assert_eq!(store.issue("RT-100"), None);
@@ -973,16 +1077,16 @@ mod tests {
         let older = time("2026-11-18T08:00:00Z");
         let newer = time("2026-11-18T09:30:00Z");
         let first = vec![todo("RT-1", "RT", None)];
-        store.set_backlog("RT".to_owned(), first, Some(older), true);
+        keep(&mut store, "RT".to_owned(), first, Some(older), true);
         let second = vec![todo("OT-1", "OT", None)];
-        store.set_backlog("OT".to_owned(), second, Some(newer), false);
+        keep(&mut store, "OT".to_owned(), second, Some(newer), false);
         let view = store.backlog(&filter(None, false), &live(&[]));
         assert_eq!(ids(&view.issues), ["RT-1", "OT-1"]);
         assert_eq!(view.unanswered, Vec::<&str>::new());
         assert_eq!((view.stale, view.fetched_at), (true, Some(older)));
         let mut no_time = store_of(repos(&[("r1", Some("RT"))]), vec![]);
         let first = vec![todo("RT-1", "RT", None)];
-        no_time.set_backlog("RT".to_owned(), first, None, false);
+        keep(&mut no_time, "RT".to_owned(), first, None, false);
         let view = no_time.backlog(&filter(None, false), &live(&[]));
         assert_eq!((view.stale, view.fetched_at), (false, None));
     }
@@ -991,9 +1095,9 @@ mod tests {
         let rs = repos(&[("a", Some("RT")), ("b", Some("OT"))]);
         let mut store = store_of(rs, vec![]);
         let rt = vec![todo("RT-1", "RT", None)];
-        store.set_backlog("RT".to_owned(), rt, Some(stamp()), false);
+        keep(&mut store, "RT".to_owned(), rt, Some(stamp()), false);
         let ot = vec![todo("OT-1", "OT", None)];
-        store.set_backlog("OT".to_owned(), ot, Some(stamp()), false);
+        keep(&mut store, "OT".to_owned(), ot, Some(stamp()), false);
         let picked = filter(Some("a"), false);
         assert_eq!(store.teams_shown(&picked, &live(&[])), ["RT"]);
         let view = store.backlog(&picked, &live(&[]));
@@ -1006,9 +1110,9 @@ mod tests {
         let doing = issue("OT-2", "OT", &PlanColumn::Doing);
         let mut store = store_of(rs, vec![doing]);
         let rt = vec![todo("RT-1", "RT", None)];
-        store.set_backlog("RT".to_owned(), rt, Some(stamp()), false);
+        keep(&mut store, "RT".to_owned(), rt, Some(stamp()), false);
         let ot = vec![todo("OT-1", "OT", None)];
-        store.set_backlog("OT".to_owned(), ot, Some(stamp()), false);
+        keep(&mut store, "OT".to_owned(), ot, Some(stamp()), false);
         let only = filter(None, true);
         let live_ids = live(&["c"]);
         assert_eq!(store.teams_shown(&only, &live_ids), ["OT", "LT"]);

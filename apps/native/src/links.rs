@@ -433,6 +433,12 @@ impl IssueContext {
         }
     }
 
+    /// The workspace's team keys; empty until the host read them.
+    #[must_use]
+    pub fn team_keys(&self) -> &[String] {
+        &self.team_keys
+    }
+
     /// The context with Linear on (`enabled`) or off on its host.
     #[must_use]
     pub fn with_enabled(mut self, enabled: bool) -> Self {

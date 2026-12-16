@@ -1,7 +1,8 @@
 //! The Plan tab on the root view: its open or focus, the `OpenPlanTab`
 //! requests out and the tab one of them waits to activate, the watch on This
 //! PC's board and the board it keeps, and the tab's saved filter. Its body
-//! is drawn by [`crate::plan_view`].
+//! is drawn by [`crate::plan_view`], whose modules also hold the Backlog
+//! column's requests and the header's team menus.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -12,7 +13,9 @@ use protocol::{ClientMessage, DaemonMessage, TabContent};
 use crate::RootView;
 use crate::connection::Connection;
 use crate::notices::ToastKind;
-use crate::plan::{GroupKey, PlanFilter, PlanStatus, PlanStore};
+use crate::plan::{BacklogAnswer, GroupKey, PlanFilter, PlanStatus, PlanStore};
+use crate::plan_view::backlog::BacklogUi;
+use crate::plan_view::teams::TeamsUi;
 use crate::repo_remove::is_live;
 use crate::target::HostKey;
 
@@ -24,7 +27,7 @@ const REPAINT_INTERVAL: Duration = Duration::from_secs(60);
 /// The Plan tab's own state, in memory only.
 #[derive(Default)]
 pub(crate) struct PlanUi {
-    /// The last board This PC's daemon sent.
+    /// The last board and backlogs This PC's daemon sent.
     pub(crate) store: PlanStore,
     /// Whether `WatchPlan { on: true }` was the last one sent on This PC's
     /// connection.
@@ -33,6 +36,20 @@ pub(crate) struct PlanUi {
     pub(crate) expanded: BTreeSet<GroupKey>,
     /// Repaints the tab every minute while it shows.
     timer: Option<Task<()>>,
+    /// The Backlog column's switch and requests.
+    pub(crate) backlog: BacklogUi,
+    /// The header's team menus and the saves under way.
+    pub(crate) teams: TeamsUi,
+}
+
+impl PlanUi {
+    /// Forgets everything the daemon sent and every request out to it.
+    fn forget_daemon(&mut self) {
+        self.store.clear();
+        self.watching = false;
+        self.backlog.forget();
+        self.teams.forget();
+    }
 }
 
 impl RootView {
@@ -76,8 +93,8 @@ impl RootView {
         cx.notify();
     }
 
-    /// Folds a Plan tab open's answer in; returns whether nothing else is
-    /// owed it.
+    /// Folds a Plan tab open's answer in, and the refusal of a backlog
+    /// request or a team save; returns whether nothing else is owed it.
     pub(crate) fn on_plan_tab_message(
         &mut self,
         host: &HostKey,
@@ -111,8 +128,29 @@ impl RootView {
                 );
                 true
             }
+            DaemonMessage::Error {
+                message,
+                request_id: Some(id),
+                ..
+            } if self.plan_request_refused(id, message, cx) => true,
+            DaemonMessage::PlanBoard { .. } => {
+                self.drop_stale_plan_menu(window, cx);
+                false
+            }
             _ => false,
         }
+    }
+
+    /// Ends the backlog request or team save sent under `id`, refused with
+    /// `message`; returns whether there was one.
+    fn plan_request_refused(&mut self, id: &str, message: &str, cx: &mut Context<Self>) -> bool {
+        let refused =
+            self.plan_backlog_refused(id, message) || self.plan_team_refused(id, message, cx);
+        if refused {
+            tracing::warn!("the daemon refused a Plan request: {message}");
+            cx.notify();
+        }
+        refused
     }
 
     /// Activates the tab an `OpenPlanTab` named before the tab list held it,
@@ -128,13 +166,12 @@ impl RootView {
         }
     }
 
-    /// For This PC, forgets the open requests, the board and the watch, as
-    /// the connection leaves that daemon; sends nothing.
+    /// For This PC, forgets the open requests, the board, the backlogs and
+    /// the watch, as the connection leaves that daemon; sends nothing.
     pub(crate) fn reset_plan_for_target(&mut self, host: &HostKey) {
         if *host == HostKey::Local {
             self.plan_opens.reset();
-            self.plan_ui.store.clear();
-            self.plan_ui.watching = false;
+            self.plan_ui.forget_daemon();
         }
     }
 
@@ -155,9 +192,14 @@ impl RootView {
 
     /// Sends `WatchPlan` when whether the board is wanted (the Plan tab is
     /// active and This PC serves it) differs from the last one sent, and
-    /// keeps the tab's ages repainting while it is active.
+    /// keeps the tab's ages repainting while it is active. A daemon that does
+    /// not serve the board leaves nothing of an earlier one behind.
     pub(crate) fn sync_plan_watch(&mut self, cx: &mut Context<Self>) {
-        let on = self.plan_active() && self.plan_supported();
+        let supported = self.plan_supported();
+        if !supported {
+            self.plan_ui.forget_daemon();
+        }
+        let on = self.plan_active() && supported;
         if on != self.plan_ui.watching {
             self.plan_ui.watching = on;
             self.send_to(&HostKey::Local, ClientMessage::WatchPlan { on });
@@ -167,6 +209,7 @@ impl RootView {
         } else if self.plan_ui.timer.is_none() {
             self.arm_plan_repaint(cx);
         }
+        self.sync_plan_backlog();
     }
 
     fn arm_plan_repaint(&mut self, cx: &mut Context<Self>) {
@@ -177,29 +220,56 @@ impl RootView {
         }));
     }
 
-    /// The timer fired: repaint the ages and go again while the tab is
-    /// still the active one.
+    /// The timer fired: repaint the ages, ask for what an open Backlog
+    /// column holds too long and go again while the tab is still the active
+    /// one.
     fn repaint_plan(&mut self, cx: &mut Context<Self>) {
         if !self.plan_active() {
             self.plan_ui.timer = None;
             return;
         }
+        self.sync_plan_backlog();
         cx.notify();
         self.arm_plan_repaint(cx);
     }
 
-    /// Keeps the board This PC sent; another host's is ignored.
+    /// Keeps the board and the backlog answers This PC sent; another host's
+    /// are ignored.
     pub(crate) fn on_plan_message(
         &mut self,
         host: &HostKey,
         msg: &DaemonMessage,
         cx: &mut Context<Self>,
     ) {
-        if *host == HostKey::Local
-            && let DaemonMessage::PlanBoard { board } = msg
-        {
-            self.plan_ui.store.set_board(board.clone());
-            cx.notify();
+        if *host != HostKey::Local {
+            return;
+        }
+        match msg {
+            DaemonMessage::PlanBoard { board } => {
+                self.plan_ui.store.set_board(board.clone());
+                self.plan_ui
+                    .teams
+                    .settle(&self.plan_ui.store.without_team());
+                self.sync_plan_backlog();
+                cx.notify();
+            }
+            DaemonMessage::PlanBacklog {
+                request_id: Some(id),
+                issues,
+                fetched_at,
+                stale,
+                ..
+            } => {
+                let answer = BacklogAnswer {
+                    issues: issues.clone(),
+                    fetched_at: *fetched_at,
+                    stale: *stale,
+                    received: (self.now)(),
+                };
+                self.on_plan_backlog(id, answer);
+                cx.notify();
+            }
+            _ => {}
         }
     }
 
@@ -219,6 +289,7 @@ impl RootView {
         if self.sidebar.set_plan_filter(filter) {
             self.save_ui();
         }
+        self.sync_plan_backlog();
         cx.notify();
     }
 

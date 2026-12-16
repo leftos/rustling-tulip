@@ -5031,6 +5031,7 @@ impl RootView {
         }
         self.sync_dashboard_watch();
         self.sync_plan_watch(cx);
+        self.drop_stale_plan_menu(window, cx);
         self.sync_dashboard_repaint(cx);
         self.arm_costs(cx);
         if self.sidebar.set_active_tab(self.tabs.active_id()) {
@@ -5543,6 +5544,7 @@ impl RootView {
             self.forget_gate_state();
             self.forget_host_update(cx);
             self.reset_plan_for_target(host);
+            self.drop_stale_plan_menu(window, cx);
         }
         // The handshake, the fetches streaming over the connection and the
         // remote access status are the old target's daemon's.
@@ -7346,7 +7348,8 @@ impl RootView {
         if self.on_settings_layer_key(event, window, cx) {
             return;
         }
-        if self.on_container_menu_key(ks, window, cx)
+        if self.on_plan_menu_key(ks, window, cx)
+            || self.on_container_menu_key(ks, window, cx)
             || self.on_link_menu_key(ks, window, cx)
             || self.on_container_row_key(ks, window, cx)
             || self.on_dashboard_toggle_key(ks, event.is_held, window, cx)
@@ -7905,7 +7908,7 @@ impl Render for RootView {
             .children(self.link_menu_layer(here, cx).into_iter().flatten())
             .children(self.tab_menu_layer(cx).into_iter().flatten())
             .children(self.pane_menu_layers(here, cx))
-            .children(self.sidebar_menu_layers(cx))
+            .children(self.sidebar_and_plan_menu_layers(cx))
             .children(self.sidebar_toolbar_menu_layers(cx))
             .children(self.footer_menu_layers(cx))
             .children(self.sc_picker_layer())

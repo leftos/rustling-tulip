@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- A Plan tab shows your repos' Linear issues by to do, doing, blocked and done, with the live sessions on them and the backlog on demand.
+
 ### Fixed
 
 - Copying from a terminal pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.

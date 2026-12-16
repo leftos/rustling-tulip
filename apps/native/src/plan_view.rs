@@ -1,18 +1,20 @@
-//! The Plan tab's body: the header with the repo pills, the Active only
-//! switch and the sync line, then the four columns of cards or the state
-//! that stands in their place. The board's model is [`crate::plan`], its
+//! The Plan tab's body: the header with the repo pills, the chip for repos
+//! with no team, the Active only switch, the Backlog chip and the sync line,
+//! then the columns of cards or the state that stands in their place. The board's model is [`crate::plan`], its
 //! words are in [`text`]; this module only renders them and forwards the
 //! clicks.
 
+pub(crate) mod backlog;
 mod card;
+pub(crate) mod teams;
 mod text;
 
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Stateful, StyledText, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString,
+    Stateful, StyledText, div, prelude::*, px,
 };
 use protocol::{PlanIssue, PlanProblem};
 
@@ -20,7 +22,9 @@ use crate::buttons::{ButtonSize, Layer, outlined_button};
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::truncating;
 use crate::fonts::{ui_px, ui_text_size, ui_weight, ui_weight_shift};
-use crate::plan::{GroupKey, PlanColumns, PlanFilter, PlanPill, TODO_GROUP_SHOWN, TodoGroup};
+use crate::plan::{
+    GroupKey, PlanBacklogView, PlanColumns, PlanFilter, PlanPill, TODO_GROUP_SHOWN, TodoGroup,
+};
 use crate::target::HostKey;
 use crate::ui_theme::{UiTheme, theme};
 use crate::{RootView, UI_TEXT_SIZE, description_tooltip};
@@ -31,8 +35,10 @@ const COLUMN_MIN_WIDTH: f32 = 200.0;
 /// The gap between two columns and the board's side padding, in px.
 const COLUMN_GAP: f32 = 10.0;
 const BOARD_PAD: f32 = 14.0;
-/// The board's least width, its four columns at their least.
+/// The board's least width, its four columns at their least, and what an
+/// open Backlog column adds.
 const BOARD_MIN_WIDTH: f32 = 4.0 * COLUMN_MIN_WIDTH + 3.0 * COLUMN_GAP + 2.0 * BOARD_PAD;
+const BACKLOG_MIN_WIDTH: f32 = COLUMN_MIN_WIDTH + COLUMN_GAP;
 /// The sync line's greatest width, in px; a longer one ends in `…`.
 const SYNC_MAX_WIDTH: f32 = 420.0;
 /// A repo dot's size, in px.
@@ -53,6 +59,8 @@ struct Scene<'a> {
     t: UiTheme,
     now: DateTime<Utc>,
     columns: PlanColumns<'a>,
+    /// The shown teams' backlogs.
+    backlog: PlanBacklogView<'a>,
     /// This PC's repos by id.
     repos: HashMap<&'a str, RepoLook>,
     /// The repo that stands for each team key.
@@ -76,7 +84,10 @@ struct Column {
     title: &'static str,
     empty: &'static str,
     rule: u32,
-    count: usize,
+    /// The count in the heading, once it is known.
+    count: Option<usize>,
+    /// What the heading says beside the count.
+    note: Option<String>,
     cards: Vec<AnyElement>,
 }
 
@@ -92,15 +103,19 @@ impl RootView {
             t,
             now: Utc::now(),
             columns: store.columns(filter, &live, &self.plan_ui.expanded),
+            backlog: store.backlog(filter, &live),
             repos: self.plan_repo_looks(),
-            teams: store.team_repos(filter),
+            teams: store.team_repos(filter, &live),
         };
-        let body = text::body(
-            self.plan_served(),
-            store.status(),
-            all.counts.total(),
-            scene.columns.counts.total(),
-        );
+        let all_total = all.counts.total();
+        // An open Backlog column has cards of its own to show.
+        let shown = if self.plan_backlog_open() {
+            all_total
+        } else {
+            scene.columns.counts.total()
+        };
+        let body = text::body(self.plan_served(), store.status(), all_total, shown);
+        let on_board = matches!(body, Body::NoMatch | Body::Columns);
         let body = match body {
             Body::Unsupported => line("plan-unsupported", text::UNSUPPORTED_TEXT.to_owned(), &t),
             Body::Loading => line("plan-loading", text::LOADING_TEXT.to_owned(), &t),
@@ -119,7 +134,7 @@ impl RootView {
             .text_size(ui_px(cx, UI_TEXT_SIZE))
             .text_color(gpui::rgb(t.text))
             .driver_id(|| "plan-view".to_owned())
-            .child(self.plan_header(&scene, !all.pills.is_empty(), cx))
+            .child(self.plan_header(&scene, !all.pills.is_empty(), on_board, cx))
             .child(body)
             .into_any_element()
     }
@@ -140,9 +155,16 @@ impl RootView {
     }
 
     /// The header row, which wraps on a narrow tab: the title and, with
-    /// `pills`, All and the repos; the Active only switch and the sync line
-    /// at the right.
-    fn plan_header(&self, scene: &Scene<'_>, pills: bool, cx: &mut Context<Self>) -> Div {
+    /// `pills`, All and the repos, then the chip for repos with no team; at
+    /// the right the Active only switch, the Backlog chip over a board
+    /// (`on_board`) and the sync line.
+    fn plan_header(
+        &self,
+        scene: &Scene<'_>,
+        pills: bool,
+        on_board: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let t = &scene.t;
         let picked = scene.columns.pills.iter().any(|pill| pill.selected);
         let all = pills.then(|| all_pill(!picked, t, cx));
@@ -152,6 +174,8 @@ impl RootView {
             .iter()
             .map(|pill| repo_pill(pill, scene, cx))
             .collect();
+        let no_team = teams::no_team_chip(scene, cx);
+        let backlog = on_board.then(|| self.backlog_chip(scene, cx));
         let sync = text::sync_line(&self.plan_ui.store.status(), scene.now)
             .filter(|_| self.plan_served())
             .map(|sync| sync_view(sync, t, cx));
@@ -178,6 +202,7 @@ impl RootView {
             )
             .children(all)
             .children(repos)
+            .children(no_team)
             .child(
                 div()
                     .flex()
@@ -186,6 +211,7 @@ impl RootView {
                     .min_w(px(0.0))
                     .ml_auto()
                     .child(self.active_only_switch(t, cx))
+                    .children(backlog)
                     .children(sync),
             )
     }
@@ -229,11 +255,17 @@ impl RootView {
             }))
     }
 
-    /// The four columns, which scroll sideways under their least width.
+    /// The Backlog column while it is open and the four columns, which scroll
+    /// sideways under their least width.
     fn board_view(&self, scene: &Scene<'_>, cx: &mut Context<Self>) -> AnyElement {
-        let columns: Vec<Div> = self
-            .board_columns(scene, cx)
+        let backlog = self.backlog_column(scene, cx);
+        let min_width = match &backlog {
+            Some(_) => BOARD_MIN_WIDTH + BACKLOG_MIN_WIDTH,
+            None => BOARD_MIN_WIDTH,
+        };
+        let columns: Vec<Div> = backlog
             .into_iter()
+            .chain(self.board_columns(scene, cx))
             .map(|column| column_view(column, &scene.t, cx))
             .collect();
         div()
@@ -250,7 +282,7 @@ impl RootView {
                     .flex()
                     .w_full()
                     .h_full()
-                    .min_w(px(BOARD_MIN_WIDTH))
+                    .min_w(px(min_width))
                     .gap(px(COLUMN_GAP))
                     .px(px(BOARD_PAD))
                     .pt(px(COLUMN_GAP))
@@ -272,7 +304,8 @@ impl RootView {
                 title: "To do",
                 empty: "Nothing to do",
                 rule: t.faint,
-                count: board.counts.todo,
+                count: Some(board.counts.todo),
+                note: None,
                 cards: todo,
             },
             Column {
@@ -280,7 +313,8 @@ impl RootView {
                 title: "Doing",
                 empty: "Nothing in progress",
                 rule: t.working,
-                count: board.counts.doing,
+                count: Some(board.counts.doing),
+                note: None,
                 cards: self.plain_cards(&board.doing, scene, cx),
             },
             Column {
@@ -288,7 +322,8 @@ impl RootView {
                 title: "Blocked",
                 empty: "Nothing blocked",
                 rule: t.danger,
-                count: board.counts.blocked,
+                count: Some(board.counts.blocked),
+                note: None,
                 cards: self.plain_cards(&board.blocked, scene, cx),
             },
             Column {
@@ -296,7 +331,8 @@ impl RootView {
                 title: "Done · 7 d",
                 empty: "Nothing finished in 7 days",
                 rule: t.lilac,
-                count: board.counts.done,
+                count: Some(board.counts.done),
+                note: None,
                 cards: self.plain_cards(&board.done, scene, cx),
             },
         ]
@@ -393,6 +429,7 @@ fn all_pill(selected: bool, t: &UiTheme, cx: &mut Context<RootView>) -> Stateful
 
 fn repo_pill(pill: &PlanPill<'_>, scene: &Scene<'_>, cx: &mut Context<RootView>) -> Stateful<Div> {
     let id = pill.repo_id.to_owned();
+    let menu_id = id.clone();
     let look = scene.repos.get(pill.repo_id);
     let name = look.map_or_else(|| id.clone(), |look| look.name.clone());
     pill_frame(format!("plan-pill-{id}"), pill.selected, &scene.t, cx)
@@ -402,6 +439,13 @@ fn repo_pill(pill: &PlanPill<'_>, scene: &Scene<'_>, cx: &mut Context<RootView>)
             let filter = text::picked(this.sidebar.plan_filter(), &id);
             this.set_plan_filter(filter, cx);
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.open_plan_pill_menu(&menu_id, event.position, window, cx);
+                cx.stop_propagation();
+            }),
+        )
 }
 
 /// The sync line, whole in its tooltip when it is cut.
@@ -471,8 +515,8 @@ fn state_button(selector: &str, t: &UiTheme, cx: &mut Context<RootView>) -> Stat
     outlined_button(offset, shift, selector, size, true, Layer::Base, t)
 }
 
-/// One column: its rule, title and count, then its cards in a scroll of
-/// their own.
+/// One column: its rule, title, count and note, then its cards in a scroll
+/// of their own.
 fn column_view(column: Column, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
     let name = column.name;
     let empty = column.cards.is_empty().then(|| {
@@ -497,12 +541,20 @@ fn column_view(column: Column, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
                 .font_weight(ui_weight(cx, FontWeight::SEMIBOLD))
                 .child(column.title),
         )
-        .child(
+        .children(column.count.map(|count| {
             div()
                 .text_size(ui_px(cx, 12.0))
                 .text_color(gpui::rgb(t.subtle))
-                .child(column.count.to_string()),
-        );
+                .child(count.to_string())
+        }))
+        .children(column.note.map(|note| {
+            let tag = format!("plan-note-{name}={note}");
+            div()
+                .text_size(ui_px(cx, 12.0))
+                .text_color(gpui::rgb(t.danger))
+                .driver_id(move || tag)
+                .child(note)
+        }));
     div()
         .flex()
         .flex_col()

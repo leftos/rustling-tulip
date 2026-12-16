@@ -34,6 +34,6 @@ The Linear board inside rustling-tulip (RT-56): every issue of the host's repos 
 - [x] **PT.4c Backlog and detail.** `crates/daemon/src/plan_hub/asks.rs` and `crates/daemon/src/plan_board/detail.rs`: the owner task answers `GetPlanBacklog` (a team's Backlog, a copy kept five minutes) and `GetPlanIssue` (one issue's detail, never cached) to the asker alone, and the daemon lists `plan_board`.
 - [x] **PT.5 Tab plumbing.** The daemon's tab kind and every client site a new kind touches. `TabContent::Plan`, `OpenPlanTab` and `PlanTabOpened`, the daemon's singleton open (`holds_another_singleton`), the client's `plan_tab.rs` open flow over `TabOpens`, the saved `plan` filters, and a body of one loading line.
 - [x] **PT.6 Client model.** `apps/native/src/plan.rs`: the store, filters, grouping, the backlog list, and the lane summary RT-2284 reads. A repo is active with a live session, a Doing issue or an issue a session works on; a picked repo shows even when inactive.
-- [ ] **PT.7 Board view.** The rail icon, header, columns, cards, empty and error states.
+- [x] **PT.7 Board view.** The rail icon, header, columns, cards, empty and error states, with the Backlog column and the No team menu; the client side is `plan_view.rs` and `plan_view/`.
 - [ ] **PT.8 Detail and actions.** The docked detail, Go to session, Open in Linear, Start.
 - [ ] **PT.9 Docs and live proof.**

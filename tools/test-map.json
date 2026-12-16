@@ -674,7 +674,9 @@
         "apps/native/src/plan.rs",
         "apps/native/src/plan_tab.rs",
         "apps/native/src/plan_view.rs",
+        "apps/native/src/plan_view/backlog.rs",
         "apps/native/src/plan_view/card.rs",
+        "apps/native/src/plan_view/teams.rs",
         "apps/native/src/plan_view/text.rs",
         "apps/native/assets/icons/plan.svg",
         "apps/native/tests/ui/ui_plan.rs"

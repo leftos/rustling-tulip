@@ -5,7 +5,6 @@
 use chrono::{DateTime, Utc};
 use protocol::{PlanProblem, PlanWait};
 
-use crate::dashboard_rows::format_age;
 use crate::plan::{PlanFilter, PlanStatus};
 
 /// What the tab says while no board has arrived.
@@ -83,17 +82,35 @@ pub(super) fn offers_settings(problem: &PlanProblem) -> bool {
     )
 }
 
-/// How long ago `at` was at `now`: "just now" under a minute and for a time
-/// ahead of the clock, whole days from a day on.
-pub(super) fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+/// The whole minutes, hours or days `at` lies before `now`, the greatest
+/// unit that fits; `None` under a minute and for a time ahead of the clock.
+fn age(at: DateTime<Utc>, now: DateTime<Utc>) -> Option<String> {
     let passed = now - at;
     if passed.num_minutes() < 1 {
-        return "just now".to_owned();
+        None
+    } else if passed.num_hours() < 1 {
+        Some(format!("{}m", passed.num_minutes()))
+    } else if passed.num_days() < 1 {
+        Some(format!("{}h", passed.num_hours()))
+    } else {
+        Some(format!("{}d", passed.num_days()))
     }
-    match passed.num_days() {
-        0 => format!("{} ago", format_age(at, now)),
-        days => format!("{days}d ago"),
-    }
+}
+
+/// How long ago `at` was at `now`: "just now" under a minute.
+pub(super) fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    age(at, now).map_or_else(|| "just now".to_owned(), |age| format!("{age} ago"))
+}
+
+/// How old a kept copy read at `at` is at `now`.
+pub(super) fn old(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let age = age(at, now);
+    format!("{} old", age.as_deref().unwrap_or("under 1m"))
+}
+
+/// The Backlog chip's words, with the count once it is known.
+pub(super) fn backlog_label(count: Option<usize>) -> String {
+    count.map_or_else(|| "Backlog".to_owned(), |count| format!("Backlog {count}"))
 }
 
 /// The header's line on the last read: its text, and whether that read is a
@@ -275,13 +292,27 @@ mod tests {
             (-30, "just now"),
             (59, "just now"),
             (60, "1m ago"),
-            (3_900, "1h05m ago"),
-            (86_399, "23h59m ago"),
+            (3_600, "1h ago"),
+            (3_900, "1h ago"),
+            (86_399, "23h ago"),
             (86_400, "1d ago"),
             (300_000, "3d ago"),
         ] {
             assert_eq!(ago(now() - TimeDelta::seconds(seconds), now()), text);
         }
+    }
+
+    #[test]
+    fn a_kept_copy_says_how_old_it_is() {
+        for (seconds, text) in [(20, "under 1m old"), (1_500, "25m old"), (8_000, "2h old")] {
+            assert_eq!(old(now() - TimeDelta::seconds(seconds), now()), text);
+        }
+    }
+
+    #[test]
+    fn the_backlog_chip_counts_only_when_the_count_is_known() {
+        assert_eq!(backlog_label(None), "Backlog");
+        assert_eq!(backlog_label(Some(0)), "Backlog 0");
     }
 
     #[test]
