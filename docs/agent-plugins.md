@@ -20,7 +20,7 @@ Every agent-specific decision lives in that agent's crate. The app (daemon, prot
 
 Inside the seam (the plugin owns it): the CLI's binary name and override variable; its argv for interactive and headless runs; its environment routing (DeepSeek) and the variables it needs passed through; its hook files, hook arguments and hook vocabulary; its screen prompt rules; how its conversation id is chosen or found, its transcripts and resume flags; its recovery choices and shell-typed resume command; its command catalog (the built-in, user and project commands and skills a session host offers); its headless stream parser; its option schema and chips; its startup ready signal and prompt file-reference syntax; its tracer-log import; its fake CLI for tests.
 
-Outside the seam (app code, agent-neutral): the plain shell; the PTY, `rt-tracer.exe`, the tracer ABI and reattach; scrollback; tabs and layouts; worktrees, workspaces and git. The hook side the app keeps is the `/hook/{session_id}` route, the hook ordering stamp, the early-event buffer and `apply_status` (`crates/daemon/src/hook_status.rs`, `pty_state.rs`), plus the idle demotions and the byte-volume and title heuristics.
+Outside the seam (app code, agent-neutral): the plain shell; the PTY, `rt-tracer.exe`, the tracer ABI and reattach; scrollback; tabs and layouts; worktrees, workspaces and git. The hook side the app keeps is the `/hook/{session_id}` route, the hook ordering stamp, the early-event buffer and `apply_status` (`crates/daemon/src/hook_status.rs`, `crates/daemon/src/pty_state/status.rs`), plus the idle demotions and the byte-volume and title heuristics.
 
 Also app code: env-row sealing and `${env:}` / `${secret:}` resolution; the base environment keep-list (`crates/daemon/src/child_env.rs`); npm-shim resolution (`resolve_agent_program`, `server/spawn/shell.rs`); the deprecated `dangerously_skip_permissions` wire flag, folded into the descriptor's `bypass` choice (`crates/daemon/src/trusted_fold.rs`); every process the app runs for a plugin (a pre-create, a discovery poll) with its timeout and kill; history storage, pruning and the recover dialog's layout; the schema validation function.
 
@@ -249,7 +249,7 @@ Where it mounts:
 
 ## Status rules
 
-`pty_state.rs` keeps the hysteresis, the confirmation windows, the plain-shell classifier and the hook-driven demotions; what a screen shows is read by rules the session's plugin hands over. The rule table is data and the evaluator is the daemon's, because `regex` and the terminal grid (`Screen`) are daemon dependencies, never a plugin's.
+`pty_state.rs` and `pty_state/` keep the hysteresis, the confirmation windows, the plain-shell classifier and the hook-driven demotions; what a screen shows is read by rules the session's plugin hands over. The rule table is data and the evaluator is the daemon's, because `regex` and the terminal grid (`Screen`) are daemon dependencies, never a plugin's.
 
 `ScreenRules { rules: Vec<ScreenRule> }` is defined in `crates/agents/api/src/screen_rules.rs` and derives `Serialize` and `Deserialize`. A `ScreenRule` is `{ name, priority, region, matcher, not, verdict }`:
 
