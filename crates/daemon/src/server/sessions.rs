@@ -611,7 +611,7 @@ fn gather_copies(hub: &Hub, session_id: &str) -> Option<CopiesToStop> {
             record.hook_plugin_agent()?,
             hub.pending_hooks.plugin_for(&record)?,
             extra_env,
-            crate::history::primary_cwd(&record),
+            crate::history::agent_folder(&record),
         )
     };
     let (program, leading_args) = match agent_program(hub, plugin, &agent) {

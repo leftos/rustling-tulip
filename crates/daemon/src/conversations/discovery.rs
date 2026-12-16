@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_api::{AgentPlugin, FoundConversation, ResolvedRows};
+use agent_api::{AgentPlugin, FoundConversation, ResolvedRows, RunningConversation, is_plain_id};
 use chrono::{DateTime, Utc};
 use protocol::{HistoryEntry, SessionStatus};
 use tokio::time::Instant;
@@ -55,6 +55,10 @@ pub(crate) struct Waiter {
     /// Which waiter this is among every waiter made: a poller serves only
     /// the waiter of the generation it started for.
     generation: u64,
+    /// A promoted shell's waiter: its pass first looks for the agent process
+    /// running under the shell, and a claim records the folder the agent was
+    /// found in as the session's [`crate::session::SessionRecord::agent_folder`].
+    in_shell: bool,
 }
 
 /// The generation the next [`Waiter`] takes.
@@ -73,7 +77,15 @@ impl Waiter {
             launched_at: baseline.launched_at,
             plugin: baseline.plugin,
             rows: baseline.rows,
+            in_shell: false,
         }
+    }
+
+    /// This waiter as a promoted shell's (see [`Self::in_shell`]).
+    #[must_use]
+    pub(crate) fn in_shell(mut self) -> Self {
+        self.in_shell = true;
+        self
     }
 
     /// The conversations the plugin held for the folder before launch.
@@ -214,10 +226,23 @@ pub(crate) fn recent_history_ids(entries: &[HistoryEntry], now: DateTime<Utc>) -
 /// poller stopped) is dropped, unless `even_if_deregistered` (the final
 /// look's claim for its own session). A record that gained an id meanwhile
 /// (from a hook) keeps it. Answers whether `id` was written.
+#[cfg(test)]
 pub(crate) fn claim(
     registry: &SessionRegistry,
     session_id: &str,
     id: &str,
+    even_if_deregistered: bool,
+) -> bool {
+    claim_in(registry, session_id, id, None, even_if_deregistered)
+}
+
+/// [`claim`], also recording `folder`, when given, as the folder the
+/// session's agent runs in.
+fn claim_in(
+    registry: &SessionRegistry,
+    session_id: &str,
+    id: &str,
+    folder: Option<&str>,
     even_if_deregistered: bool,
 ) -> bool {
     let waiting = registry.discovery().deregister(session_id).is_some();
@@ -231,6 +256,7 @@ pub(crate) fn claim(
             return false;
         }
         rec.conversation_id = Some(id.to_owned());
+        rec.agent_folder = folder.map(str::to_owned);
         claimed = true;
         true
     });
@@ -270,6 +296,12 @@ pub(crate) fn pass(
     now: DateTime<Utc>,
     by: PassBy,
 ) {
+    if waiter.in_shell && shell_process_pass(registry, waiter, by) {
+        return;
+    }
+    if waiter.folder.as_os_str().is_empty() {
+        return;
+    }
     let found = super::candidates(
         waiter.plugin,
         &waiter.folder,
@@ -298,7 +330,11 @@ pub(crate) fn pass(
         match outcome {
             Outcome::Claim { session_id, id } => {
                 let own = final_look && session_id == waiter.session_id;
-                claim(registry, &session_id, &id, own);
+                let in_shell = waiters
+                    .iter()
+                    .any(|w| w.session_id == session_id && w.in_shell);
+                let folder = in_shell.then(|| waiter.folder.to_string_lossy().into_owned());
+                claim_in(registry, &session_id, &id, folder.as_deref(), own);
             }
             Outcome::Contest(id) => {
                 info!(agent = %waiter.agent, id_len = id.len(), "discovery: conversation contested; nobody claims it");
@@ -308,6 +344,63 @@ pub(crate) fn pass(
             }
         }
     }
+}
+
+/// The process id the shell of `session_id` runs under: its PTY child, or
+/// the tracer a reattached session reports in its place. Both are ancestors
+/// of an agent typed into the shell.
+fn shell_root_pid(registry: &SessionRegistry, session_id: &str) -> Option<u32> {
+    let rec = registry.get(session_id)?;
+    let rec = lock(&rec);
+    rec.pty.as_ref()?.pid()
+}
+
+/// Look for the agent process running under `waiter`'s shell among the ones
+/// its plugin lists as running, and claim its conversation with its folder.
+/// The process tree settles who owns it, so it needs no arbitration; an id
+/// another record holds is still left alone. Answers whether it claimed.
+fn shell_process_pass(registry: &SessionRegistry, waiter: &Waiter, by: PassBy) -> bool {
+    let Some(root) = shell_root_pid(registry, &waiter.session_id) else {
+        return false;
+    };
+    let running = waiter.plugin.running_conversations(&waiter.rows);
+    if running.is_empty() {
+        return false;
+    }
+    let held: HashSet<String> = registry
+        .snapshots()
+        .into_iter()
+        .filter_map(|snap| snap.conversation_id)
+        .collect();
+    let links = super::ancestry::process_links();
+    let Some(found) = pick_running(root, running, &held, &links) else {
+        return false;
+    };
+    let folder = found.folder.to_string_lossy();
+    info!(
+        session_id = %waiter.session_id,
+        agent = %waiter.agent,
+        pid = found.pid,
+        "discovery: found the agent process running under the shell"
+    );
+    let own = by == PassBy::FinalLook;
+    claim_in(registry, &waiter.session_id, &found.id, Some(&folder), own)
+}
+
+/// The one of `running` whose process runs under `root` in `links`, among
+/// those with a plain id no record in `held` holds (see
+/// [`super::ancestry::under_root`]).
+fn pick_running(
+    root: u32,
+    running: Vec<RunningConversation>,
+    held: &HashSet<String>,
+    links: &HashMap<u32, super::ancestry::Link>,
+) -> Option<RunningConversation> {
+    let open: Vec<RunningConversation> = running
+        .into_iter()
+        .filter(|conversation| is_plain_id(&conversation.id) && !held.contains(&conversation.id))
+        .collect();
+    super::ancestry::under_root(root, &open, links).cloned()
 }
 
 /// The last lookup for `session_id` as its session ends: while its record
@@ -419,9 +512,11 @@ pub(crate) fn promotion_baseline(
 /// [`promotion_baseline`] in the shell's folder (its `current_cwd` when
 /// known, else the folder it started in) that excludes `previous`, the last
 /// run's conversation, replacing any earlier waiter, and a poller of its own
-/// (see [`watch`]). Nothing is
-/// looked for when the record holds a conversation id, names no folder, its
-/// agent is unregistered, or the registry has no config dirs.
+/// (see [`watch`]). Its passes first look for the agent's own process
+/// under the shell, which finds it whatever folder it runs in, and only a
+/// shell that names a folder is searched by folder too. Nothing is looked
+/// for when the record holds a conversation id, its agent is unregistered,
+/// or the registry has no config dirs.
 pub(crate) fn watch_promoted_shell(
     registry: &Arc<SessionRegistry>,
     session_id: &str,
@@ -448,10 +543,8 @@ pub(crate) fn watch_promoted_shell(
             .unwrap_or_default();
         (rec.agent.clone(), folder, extra_env)
     };
-    let Some(folder) = folder else {
-        warn!(%session_id, "discovery: the promoted shell names no folder; its conversation is not looked for");
-        return;
-    };
+    // With no folder only the agent's process can be looked for.
+    let folder = folder.unwrap_or_default();
     let Some(plugin) = agent_registry::plugin(&agent) else {
         warn!(%session_id, "discovery: no agent plugin `{}` is registered; the promoted shell's conversation is not looked for", agent.0);
         return;
@@ -459,6 +552,10 @@ pub(crate) fn watch_promoted_shell(
     let Some(dirs) = registry.dirs().cloned() else {
         return;
     };
+    if tokio::runtime::Handle::try_current().is_err() {
+        warn!(%session_id, "discovery: no async runtime to poll on; the promoted shell's conversation is not looked for");
+        return;
+    }
     let baseline = promotion_baseline(
         plugin,
         super::lookup_rows(&extra_env),
@@ -466,7 +563,11 @@ pub(crate) fn watch_promoted_shell(
         shown_at,
         previous,
     );
-    watch(registry, dirs, Waiter::new(session_id.to_owned(), baseline));
+    watch(
+        registry,
+        dirs,
+        Waiter::new(session_id.to_owned(), baseline).in_shell(),
+    );
 }
 
 /// [`register`] `waiter` in place of any earlier waiter of its session, and
@@ -1039,6 +1140,7 @@ mod tests {
                 previous,
             ),
         )
+        .in_shell()
     }
 
     #[test]
@@ -1050,10 +1152,16 @@ mod tests {
             rec.program_name = Some("pwsh".to_owned());
             rec.agent_shown_in_plain_shell();
             rec.conversation_id = Some("c-first".to_owned());
+            rec.agent_folder = Some(r"D:\first-run".to_owned());
             rec.end_agent_in_shell();
         });
         let mut shown = ShownAgent::Ignored;
         registry.update("s1", |rec| shown = rec.agent_shown_in_plain_shell());
+        assert_eq!(
+            agent_folder_of(&registry, "s1"),
+            None,
+            "a new run forgets the last run's folder with its conversation"
+        );
         let previous = if let ShownAgent::Restarted { previous } = &shown {
             previous.clone()
         } else {
@@ -1132,6 +1240,115 @@ mod tests {
             Some("c-new"),
             "a transcript started inside the slack before the screen showed the agent is new"
         );
+        assert_eq!(
+            agent_folder_of(&registry, "s1").as_deref(),
+            Some(folder),
+            "a shell's claim records the folder its agent's transcript was found in"
+        );
+    }
+
+    fn agent_folder_of(registry: &SessionRegistry, session_id: &str) -> Option<String> {
+        let rec = registry.get(session_id).expect("the record");
+        lock(&rec).agent_folder.clone()
+    }
+
+    #[test]
+    fn a_spawned_sessions_claim_records_no_agent_folder() {
+        let (registry, dirs) = registry_with("discovery-spawn-no-folder", &["s1"]);
+        let agent = leaked_agent();
+        let folder = r"D:\spawn-no-folder";
+        let launched_at = launch();
+        agent.set_found(folder, vec![found("c-spawned", Utc::now())]);
+        let s1 = waiter(agent, "s1", folder, &[], launched_at);
+        registry.discovery().register(s1.clone());
+
+        pass(&registry, &dirs, &s1, Utc::now(), PassBy::Poller);
+
+        assert_eq!(
+            conversation_of(&registry, "s1").as_deref(),
+            Some("c-spawned")
+        );
+        assert_eq!(
+            agent_folder_of(&registry, "s1"),
+            None,
+            "its start folder is its agent's"
+        );
+    }
+
+    #[test]
+    fn a_shell_with_no_folder_and_no_process_claims_nothing() {
+        let (registry, dirs) = registry_with("discovery-no-folder", &["s1"]);
+        let agent = leaked_agent();
+        agent.set_found("", vec![found("c-anywhere", Utc::now())]);
+        let s1 = promotion_waiter(agent, "s1", "", Utc::now());
+        registry.discovery().register(s1.clone());
+
+        pass(&registry, &dirs, &s1, Utc::now(), PassBy::Poller);
+
+        assert_eq!(
+            conversation_of(&registry, "s1"),
+            None,
+            "no folder is searched"
+        );
+    }
+
+    #[test]
+    fn the_running_agent_under_the_shell_is_picked_unless_another_record_holds_it() {
+        use super::pick_running;
+        use crate::conversations::ancestry::Link;
+        use agent_api::RunningConversation;
+        use std::collections::HashMap;
+        let running = |pid: u32, id: &str, folder: &str| RunningConversation {
+            pid,
+            id: id.to_owned(),
+            folder: PathBuf::from(folder),
+        };
+        // shell 11 -> claude 13 in D:\depot; claude 30 under another shell 20.
+        let links: HashMap<u32, Link> = [
+            (
+                11,
+                Link {
+                    parent: Some(10),
+                    started: 100,
+                },
+            ),
+            (
+                13,
+                Link {
+                    parent: Some(11),
+                    started: 101,
+                },
+            ),
+            (
+                20,
+                Link {
+                    parent: Some(10),
+                    started: 100,
+                },
+            ),
+            (
+                30,
+                Link {
+                    parent: Some(20),
+                    started: 101,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let list = vec![
+            running(30, "theirs", r"D:\other"),
+            running(13, "mine", r"D:\depot"),
+            running(13, "../bad", r"D:\depot"),
+        ];
+        let none = HashSet::new();
+        let picked = pick_running(11, list.clone(), &none, &links).expect("the shell's agent");
+        assert_eq!(
+            (picked.id.as_str(), picked.folder),
+            ("mine", PathBuf::from(r"D:\depot"))
+        );
+        let held: HashSet<String> = ["mine".to_owned()].into_iter().collect();
+        assert_eq!(pick_running(11, list, &held, &links), None);
     }
 
     #[test]

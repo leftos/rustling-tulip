@@ -120,6 +120,7 @@ pub(super) fn test_record(id: &str) -> SessionRecord {
         spawn_origin: None,
         conversation_id: None,
         background_copies: Vec::new(),
+        agent_folder: None,
         pending_input: None,
         last_hook_time: None,
         main_hook_time: None,

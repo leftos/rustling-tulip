@@ -311,7 +311,7 @@ fn live_sessions(sessions: &SessionRegistry, snapshots: &[SessionSnapshot]) -> V
             if !is_live(&record) {
                 return None;
             }
-            let folder = crate::history::primary_cwd(&record)?;
+            let folder = crate::history::agent_folder(&record)?;
             Some(Live {
                 owner: Owner::Session(snapshot.id.clone()),
                 agent: record.agent.clone(),
@@ -423,7 +423,7 @@ fn read_from(record: &SessionRecord, key: &ReaderKey) -> bool {
     is_live(record)
         && record.conversation_id.as_deref() == Some(key.conversation_id.as_str())
         && record.started_at == key.process_started_at
-        && crate::history::primary_cwd(record)
+        && crate::history::agent_folder(record)
             .is_some_and(|folder| Path::new(&folder) == key.folder.as_path())
 }
 

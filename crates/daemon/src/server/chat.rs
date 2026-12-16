@@ -562,7 +562,7 @@ fn tool_result_source(hub: &Hub, session_id: &str) -> Option<(&'static dyn Agent
         (
             record.agent.clone(),
             record.conversation_id.clone()?,
-            crate::history::primary_cwd(&record)?,
+            crate::history::agent_folder(&record)?,
             record
                 .spawn_config
                 .as_ref()

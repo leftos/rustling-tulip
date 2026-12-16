@@ -318,6 +318,13 @@ pub struct SessionRecord {
     /// outlive the session's process, so the daemon stops them with it.
     /// Mirrored into the sidecar; neither the wire nor the history has it.
     pub background_copies: Vec<String>,
+    /// The folder the agent runs in, when discovery found it somewhere other
+    /// than the session's start folder or the session has none: an agent
+    /// typed into a shell, found by its process. Readers of the agent's
+    /// transcripts take it before [`crate::history::primary_cwd`]
+    /// ([`crate::history::agent_folder`]). Cleared with the conversation id
+    /// when the shell's agent starts again; mirrored to the sidecar.
+    pub agent_folder: Option<String>,
     /// The session's subagents, in tree order, as its snapshot lists them;
     /// rebuilt from the agent's own files by the list service. Runtime-only:
     /// the sidecar and the history entry carry none, so a daemon restart
@@ -669,6 +676,7 @@ impl SessionRecord {
         if self.agent_in_shell {
             let ended = self.shell_label.is_some() && self.program_name == self.shell_label;
             let previous = if ended {
+                self.agent_folder = None;
                 self.conversation_id.take()
             } else {
                 None
@@ -1404,6 +1412,7 @@ impl SessionRegistry {
             appearance: guard.appearance.clone(),
             conversation_id: guard.conversation_id.clone(),
             background_copies: guard.background_copies.clone(),
+            agent_folder: guard.agent_folder.clone(),
             busy_excluded: guard.busy_excluded,
             program_name: guard.program_name.clone(),
             agent_in_shell: guard.agent_in_shell,
@@ -2296,6 +2305,7 @@ impl SessionRegistry {
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
             background_copies: meta.background_copies.clone(),
+            agent_folder: meta.agent_folder.clone(),
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,
@@ -2398,6 +2408,7 @@ impl SessionRegistry {
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
             background_copies: meta.background_copies.clone(),
+            agent_folder: meta.agent_folder.clone(),
             pending_input,
             last_hook_time: None,
             main_hook_time: None,
@@ -2477,6 +2488,7 @@ impl SessionRegistry {
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
             background_copies: meta.background_copies.clone(),
+            agent_folder: meta.agent_folder.clone(),
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,
@@ -2585,6 +2597,7 @@ mod tests {
             spawn_origin: None,
             conversation_id: None,
             background_copies: Vec::new(),
+            agent_folder: None,
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,

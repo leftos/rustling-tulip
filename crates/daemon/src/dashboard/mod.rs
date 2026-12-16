@@ -836,7 +836,7 @@ fn listed_sessions(
         .filter_map(|snapshot| {
             let record = sessions.get(&snapshot.id)?;
             let record = lock(&record);
-            let folder = crate::history::primary_cwd(&record);
+            let folder = crate::history::agent_folder(&record);
             let key =
                 record
                     .conversation_id

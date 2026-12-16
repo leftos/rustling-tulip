@@ -1244,7 +1244,7 @@ impl Found {
         Some(Self {
             agent: record.agent.clone(),
             conversation_id: record.conversation_id.clone(),
-            folder: crate::history::primary_cwd(&record),
+            folder: crate::history::agent_folder(&record),
             // A session spawned with no config set no environment rows.
             extra_env: record
                 .spawn_config

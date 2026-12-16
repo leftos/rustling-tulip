@@ -91,6 +91,16 @@ pub(crate) fn primary_cwd(rec: &SessionRecord) -> Option<String> {
     start_folder(&rec.members, rec.spawn_config.as_ref())
 }
 
+/// The folder the session's agent runs in, which its transcripts are filed
+/// under: the [`SessionRecord::agent_folder`] discovery found, else
+/// [`primary_cwd`].
+pub(crate) fn agent_folder(rec: &SessionRecord) -> Option<String> {
+    rec.agent_folder
+        .clone()
+        .filter(|folder| !folder.trim().is_empty())
+        .or_else(|| primary_cwd(rec))
+}
+
 /// The folder a session with `members` and `config` started in.
 pub(crate) fn start_folder(
     members: &[SessionMember],
@@ -2013,6 +2023,7 @@ pub(crate) mod test_support {
             spawn_origin: None,
             conversation_id: None,
             background_copies: Vec::new(),
+            agent_folder: None,
             pending_input: None,
             last_hook_time: None,
             main_hook_time: None,
@@ -2109,6 +2120,24 @@ mod tests {
     use super::test_support::{record, scratch_dirs, write_meta_for};
     use super::*;
     use crate::session::SessionRegistry;
+
+    #[test]
+    fn agent_folder_takes_the_found_folder_before_the_start_folder() {
+        let mut rec = record("s1", SessionMode::PlainShell);
+        assert_eq!(
+            agent_folder(&rec),
+            None,
+            "a shell spawned with no folder names none"
+        );
+        rec.agent_folder = Some(r"D:\depot\vcsports".to_owned());
+        assert_eq!(agent_folder(&rec).as_deref(), Some(r"D:\depot\vcsports"));
+        rec.agent_folder = Some("  ".to_owned());
+        assert_eq!(
+            agent_folder(&rec),
+            primary_cwd(&rec),
+            "a blank folder counts as none"
+        );
+    }
 
     fn entry(id: &str, end: SessionEnd, ended_at: DateTime<Utc>) -> HistoryEntry {
         entry_from_record(&record(id, SessionMode::Interactive), end, ended_at)

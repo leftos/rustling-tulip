@@ -431,6 +431,18 @@ pub struct FoundConversation {
     pub title: Option<String>,
 }
 
+/// One agent process the agent's own records say is running, with the
+/// conversation it holds and the folder it runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningConversation {
+    /// The agent process's id.
+    pub pid: u32,
+    /// The conversation id, as the CLI resumes it.
+    pub id: String,
+    /// The folder the agent runs in, which its transcripts are filed under.
+    pub folder: PathBuf,
+}
+
 /// Whether `id` is a plain conversation id: non-empty ASCII letters, digits,
 /// `-` and `_` only, so it can become a file-name stem or a CLI argument
 /// without naming a path.
@@ -876,6 +888,15 @@ pub trait Agent: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The agent processes the agent's own records list as running, under
+    /// the home `rows` give it: each one's process id, conversation and
+    /// folder. The daemon matches them to a shell by process ancestry, which
+    /// finds an agent typed into a shell whose folder the daemon never saw.
+    /// An agent that keeps no such records lists none.
+    fn running_conversations(&self, _rows: &ResolvedRows) -> Vec<RunningConversation> {
+        Vec::new()
+    }
+
     /// The file the agent keeps conversation `conversation_id` in, for a
     /// session that ran in `folder` with resolved rows `rows`; `None` for an
     /// agent with no transcript to mirror, which then offers no chat.
@@ -1312,6 +1333,9 @@ pub trait AgentPlugin: Send + Sync {
     /// See [`Agent::find_conversations`].
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation>;
 
+    /// See [`Agent::running_conversations`].
+    fn running_conversations(&self, rows: &ResolvedRows) -> Vec<RunningConversation>;
+
     /// See [`Agent::transcript_path`].
     fn transcript_path(
         &self,
@@ -1618,6 +1642,10 @@ impl<A: Agent> AgentPlugin for A {
 
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation> {
         Agent::find_conversations(self, query)
+    }
+
+    fn running_conversations(&self, rows: &ResolvedRows) -> Vec<RunningConversation> {
+        Agent::running_conversations(self, rows)
     }
 
     fn transcript_path(
@@ -2197,6 +2225,12 @@ mod tests {
             rows: &rows,
         };
         assert_eq!(plugin.find_conversations(&query), []);
+    }
+
+    #[test]
+    fn running_conversations_defaults_to_none() {
+        let plugin: &dyn AgentPlugin = &Bare;
+        assert_eq!(plugin.running_conversations(&ResolvedRows::default()), []);
     }
 
     #[test]

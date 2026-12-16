@@ -225,7 +225,7 @@ impl SubagentTails {
             (
                 record.agent.clone(),
                 record.conversation_id.clone()?,
-                crate::history::primary_cwd(&record)?,
+                crate::history::agent_folder(&record)?,
                 record
                     .spawn_config
                     .as_ref()

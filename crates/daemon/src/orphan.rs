@@ -195,6 +195,12 @@ pub struct OrphanMeta {
     /// before this field existed.
     #[serde(default)]
     pub background_copies: Vec<String>,
+    /// The folder the agent runs in when it is not the session's start
+    /// folder: an agent typed into a shell after a `cd`, which files its
+    /// transcripts under the folder it was started in. `None` when the
+    /// start folder is the agent's, and for sidecars written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_folder: Option<String>,
     /// True when the user asked that this session not count as busy, so a
     /// reattached session keeps it. False for sidecars written before this
     /// field existed.
@@ -719,6 +725,7 @@ pub fn meta_from_record(
         tracer_exe_path,
         conversation_id,
         background_copies: Vec::new(),
+        agent_folder: None,
         // Mirrored from the record, like the status.
         busy_excluded: false,
         agent_in_shell: false,
@@ -751,6 +758,7 @@ pub struct RecordMirror {
     pub appearance: AppearanceOverrides,
     pub conversation_id: Option<String>,
     pub background_copies: Vec<String>,
+    pub agent_folder: Option<String>,
     pub busy_excluded: bool,
     pub program_name: Option<String>,
     pub agent_in_shell: bool,
@@ -778,6 +786,7 @@ impl RecordMirror {
             && meta.accent_color.is_none()
             && meta.conversation_id == self.conversation_id
             && meta.background_copies == self.background_copies
+            && meta.agent_folder == self.agent_folder
             && meta.busy_excluded == self.busy_excluded
             && meta.program_name == self.program_name
             && meta.agent_in_shell == self.agent_in_shell
@@ -804,6 +813,7 @@ impl RecordMirror {
         meta.appearance = self.appearance.clone();
         meta.conversation_id.clone_from(&self.conversation_id);
         meta.background_copies.clone_from(&self.background_copies);
+        meta.agent_folder.clone_from(&self.agent_folder);
         meta.busy_excluded = self.busy_excluded;
         meta.program_name.clone_from(&self.program_name);
         meta.agent_in_shell = self.agent_in_shell;
@@ -1122,6 +1132,7 @@ mod tests {
             tracer_exe_path: Some(r"C:\cache\rt-tracer-aaaaaaaaaaaaaaaa.exe".to_string()),
             conversation_id: None,
             background_copies: Vec::new(),
+            agent_folder: None,
             busy_excluded: false,
             agent_in_shell: false,
             shell_label: None,
@@ -1226,6 +1237,29 @@ mod tests {
     }
 
     #[test]
+    fn agent_folder_round_trips_and_is_left_out_when_unset() {
+        let dirs = scratch_dirs("agent-folder");
+        let mut meta = s1_meta(Some("c1"));
+        let bytes = serde_json::to_string(&meta).expect("encode meta");
+        assert!(
+            !bytes.contains("agent_folder"),
+            "an unset folder is not written: {bytes}"
+        );
+        meta.agent_folder = Some(r"D:\depot\vcsports".to_owned());
+        write_meta(&dirs, &meta).expect("write meta");
+        let loaded = load_meta(&dirs, "s1").expect("load meta");
+        assert_eq!(loaded.agent_folder.as_deref(), Some(r"D:\depot\vcsports"));
+
+        let mut mirror = mirror_for(Some("c1"));
+        mirror.agent_folder = Some(r"D:\elsewhere".to_owned());
+        let mut target = s1_meta(Some("c1"));
+        assert!(!mirror.matches(&target), "a changed folder is a change");
+        mirror.apply(&mut target);
+        assert_eq!(target.agent_folder.as_deref(), Some(r"D:\elsewhere"));
+        assert!(mirror.matches(&target));
+    }
+
+    #[test]
     fn conversation_id_round_trips_and_defaults_on_old_meta() {
         let dirs = scratch_dirs("claude-session-id");
         let meta = meta_from_record(
@@ -1271,6 +1305,10 @@ mod tests {
         }"#;
         let old_meta = load_meta_from_bytes(old).expect("parse old meta");
         assert_eq!(old_meta.conversation_id, None);
+        assert_eq!(
+            old_meta.agent_folder, None,
+            "an old sidecar names no agent folder"
+        );
         let _ = std::fs::remove_dir_all(&dirs.config);
     }
 
@@ -1467,6 +1505,7 @@ mod tests {
             appearance: AppearanceOverrides::default(),
             conversation_id: conversation_id.map(str::to_owned),
             background_copies: Vec::new(),
+            agent_folder: None,
             busy_excluded: false,
             program_name: Some("rt-tracer".to_owned()),
             agent_in_shell: false,

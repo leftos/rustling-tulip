@@ -21,6 +21,7 @@ mod pricing;
 mod providers;
 mod records;
 mod rules;
+mod running;
 mod scripts;
 mod subagents;
 mod summarize;
@@ -36,9 +37,10 @@ use agent_api::{
     ActivityReader, ActivitySource, Agent, AgentError, AnswerRecipe, AnswerRefusal, CatalogContext,
     CatalogEntry, ConversationPlan, ConversationQuery, DraftReading, EnvPlan, FoundConversation,
     HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun, KeyLookup, LiveLine, ReadySignal,
-    RecoveredRun, Refusal, ResolvedRows, ScreenRules, ScreenWork, SpawnCheck, SpawnContext,
-    SummarizerRequest, SummarizerSpec, TracerRun, TranscriptLineFacts, UserHooksState,
-    VersionProbe, ViewGoal, ViewReading, ViewStep, hook_vocabulary, workspace_prelude,
+    RecoveredRun, Refusal, ResolvedRows, RunningConversation, ScreenRules, ScreenWork, SpawnCheck,
+    SpawnContext, SummarizerRequest, SummarizerSpec, TracerRun, TranscriptLineFacts,
+    UserHooksState, VersionProbe, ViewGoal, ViewReading, ViewStep, hook_vocabulary,
+    workspace_prelude,
 };
 use directories::UserDirs;
 use options::{ClaudeProvider, Effort, PermissionMode};
@@ -466,6 +468,10 @@ impl Agent for ClaudePlugin {
 
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation> {
         transcripts::find_conversations(query)
+    }
+
+    fn running_conversations(&self, rows: &ResolvedRows) -> Vec<RunningConversation> {
+        running::running_conversations(rows)
     }
 
     fn transcript_path(

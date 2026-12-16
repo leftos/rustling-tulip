@@ -3,6 +3,7 @@
 //! plugin answers must be a plain id, since it later becomes a CLI argument
 //! and a path.
 
+pub(crate) mod ancestry;
 pub(crate) mod contested;
 pub(crate) mod discovery;
 #[cfg(windows)]
