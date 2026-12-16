@@ -928,6 +928,7 @@ impl RootView {
         self.settle_header_tips(cx);
         self.forget_undrawn_hovers(cx);
         self.sync_dashboard_watch();
+        self.sync_plan_watch(cx);
     }
 
     /// Each pane the last frame drew that is not drawn now forgets its
@@ -2139,7 +2140,7 @@ impl RootView {
                 TabContent::Grid { grid } => self.tab_grid(&tab.id, grid, self.layouts.main(), cx),
                 TabContent::Dashboard => self.dashboard_tab_element(cx),
                 TabContent::Costs => self.costs_tab_element(cx),
-                TabContent::Plan => crate::plan_tab::plan_tab_element(cx),
+                TabContent::Plan => self.plan_board_element(cx),
                 TabContent::Unknown => muted_note(
                     crate::fonts::ui_text_size(cx),
                     "This tab needs a newer app.",

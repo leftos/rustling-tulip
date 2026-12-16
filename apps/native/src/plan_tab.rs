@@ -1,22 +1,39 @@
 //! The Plan tab on the root view: its open or focus, the `OpenPlanTab`
-//! requests out and the tab one of them waits to activate, and the tab's
-//! body.
+//! requests out and the tab one of them waits to activate, the watch on This
+//! PC's board and the board it keeps, and the tab's saved filter. Its body
+//! is drawn by [`crate::plan_view`].
 
-use gpui::{AnyElement, Context, Window, prelude::*};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use gpui::{Context, Task, Window};
 use protocol::{ClientMessage, DaemonMessage, TabContent};
 
 use crate::RootView;
-use crate::driver_id::DriverId as _;
-use crate::grid_view::muted_note;
+use crate::connection::Connection;
 use crate::notices::ToastKind;
+use crate::plan::{GroupKey, PlanFilter, PlanStatus, PlanStore};
+use crate::repo_remove::is_live;
 use crate::target::HostKey;
-use crate::ui_theme::theme;
 
 /// The toast an `OpenPlanTab` the daemon refused raises.
 const OPEN_FAILED_TITLE: &str = "Couldn't open Plan";
+/// How often the tab repaints while it shows, so its ages count up.
+const REPAINT_INTERVAL: Duration = Duration::from_secs(60);
 
-/// What the tab says while no board has arrived.
-const LOADING_TEXT: &str = "Loading the plan…";
+/// The Plan tab's own state, in memory only.
+#[derive(Default)]
+pub(crate) struct PlanUi {
+    /// The last board This PC's daemon sent.
+    pub(crate) store: PlanStore,
+    /// Whether `WatchPlan { on: true }` was the last one sent on This PC's
+    /// connection.
+    watching: bool,
+    /// The To do groups that show every card.
+    pub(crate) expanded: BTreeSet<GroupKey>,
+    /// Repaints the tab every minute while it shows.
+    timer: Option<Task<()>>,
+}
 
 impl RootView {
     /// The listed Plan tab's id, if there is one this client has not asked
@@ -37,6 +54,12 @@ impl RootView {
             .active_id()
             .and_then(|id| self.tabs.tab(id))
             .is_some_and(|tab| matches!(tab.content, TabContent::Plan))
+    }
+
+    /// Whether This PC's daemon has sent a board, or the reason it has none.
+    #[must_use]
+    pub fn plan_board_known(&self) -> bool {
+        self.plan_ui.store.status() != PlanStatus::Loading
     }
 
     /// Shows the listed Plan tab, or asks This PC's daemon for one when none
@@ -105,19 +128,104 @@ impl RootView {
         }
     }
 
-    /// For This PC, forgets the open requests, as the connection leaves that
-    /// daemon.
+    /// For This PC, forgets the open requests, the board and the watch, as
+    /// the connection leaves that daemon; sends nothing.
     pub(crate) fn reset_plan_for_target(&mut self, host: &HostKey) {
         if *host == HostKey::Local {
             self.plan_opens.reset();
+            self.plan_ui.store.clear();
+            self.plan_ui.watching = false;
         }
     }
-}
 
-/// The Plan tab's body.
-pub(crate) fn plan_tab_element(cx: &mut Context<RootView>) -> AnyElement {
-    let t = theme(cx);
-    muted_note(crate::fonts::ui_text_size(cx), LOADING_TEXT, &t)
-        .driver_id(|| "plan-loading".to_owned())
-        .into_any_element()
+    /// Whether This PC's connection is open and lists the Plan board.
+    pub(crate) fn plan_supported(&self) -> bool {
+        self.conn_of(&HostKey::Local)
+            .is_some_and(|conn| conn.supports(protocol::FEATURE_PLAN_BOARD))
+    }
+
+    /// Whether This PC's daemon serves the board as far as this client
+    /// knows: only an open connection says that it does not.
+    pub(crate) fn plan_served(&self) -> bool {
+        let open = self
+            .conn_of(&HostKey::Local)
+            .is_some_and(Connection::is_open);
+        !open || self.plan_supported()
+    }
+
+    /// Sends `WatchPlan` when whether the board is wanted (the Plan tab is
+    /// active and This PC serves it) differs from the last one sent, and
+    /// keeps the tab's ages repainting while it is active.
+    pub(crate) fn sync_plan_watch(&mut self, cx: &mut Context<Self>) {
+        let on = self.plan_active() && self.plan_supported();
+        if on != self.plan_ui.watching {
+            self.plan_ui.watching = on;
+            self.send_to(&HostKey::Local, ClientMessage::WatchPlan { on });
+        }
+        if !self.plan_active() {
+            self.plan_ui.timer = None;
+        } else if self.plan_ui.timer.is_none() {
+            self.arm_plan_repaint(cx);
+        }
+    }
+
+    fn arm_plan_repaint(&mut self, cx: &mut Context<Self>) {
+        self.plan_ui.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REPAINT_INTERVAL).await;
+            // Fails only when the view is gone, and the tab with it.
+            this.update(cx, Self::repaint_plan).ok();
+        }));
+    }
+
+    /// The timer fired: repaint the ages and go again while the tab is
+    /// still the active one.
+    fn repaint_plan(&mut self, cx: &mut Context<Self>) {
+        if !self.plan_active() {
+            self.plan_ui.timer = None;
+            return;
+        }
+        cx.notify();
+        self.arm_plan_repaint(cx);
+    }
+
+    /// Keeps the board This PC sent; another host's is ignored.
+    pub(crate) fn on_plan_message(
+        &mut self,
+        host: &HostKey,
+        msg: &DaemonMessage,
+        cx: &mut Context<Self>,
+    ) {
+        if *host == HostKey::Local
+            && let DaemonMessage::PlanBoard { board } = msg
+        {
+            self.plan_ui.store.set_board(board.clone());
+            cx.notify();
+        }
+    }
+
+    /// The repos This PC's live sessions work in, by id.
+    pub(crate) fn plan_live_repos(&self) -> BTreeSet<String> {
+        self.sidebar
+            .local_sessions()
+            .iter()
+            .filter(|session| is_live(session))
+            .flat_map(|session| &session.members)
+            .map(|member| member.repo_id.clone())
+            .collect()
+    }
+
+    /// Shows the board through `filter`, saving it when it changed.
+    pub(crate) fn set_plan_filter(&mut self, filter: PlanFilter, cx: &mut Context<Self>) {
+        if self.sidebar.set_plan_filter(filter) {
+            self.save_ui();
+        }
+        cx.notify();
+    }
+
+    /// Shows every card of To do group `key`, or its first few again.
+    pub(crate) fn toggle_plan_group(&mut self, key: &GroupKey) {
+        if !self.plan_ui.expanded.remove(key) {
+            self.plan_ui.expanded.insert(key.clone());
+        }
+    }
 }

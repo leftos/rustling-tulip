@@ -2698,6 +2698,20 @@ impl SidebarModel {
         true
     }
 
+    /// The Plan tab's repo pick and Active only switch.
+    pub fn plan_filter(&self) -> &PlanFilter {
+        &self.ui.plan
+    }
+
+    /// Records the Plan tab's filter; returns whether it changed.
+    pub fn set_plan_filter(&mut self, filter: PlanFilter) -> bool {
+        if self.ui.plan == filter {
+            return false;
+        }
+        self.ui.plan = filter;
+        true
+    }
+
     /// How the sessions panel groups its sessions.
     pub fn sidebar_view(&self) -> SidebarView {
         self.ui.sidebar_view
@@ -3636,6 +3650,28 @@ impl SidebarModel {
             frame_width: self.app_frame_width(),
         };
         Some(appearance::resolve_container(overrides, app).accent.value)
+    }
+
+    /// The accent of `host`'s repo `repo_id`, which the repo's own header
+    /// draws ([`Self::container_accent`]) and a repo that only a workspace
+    /// holds takes by the same rule: its own, else the app's. `None` for a
+    /// plain folder and a repo the host does not list.
+    pub(crate) fn repo_accent(&self, host: &HostKey, repo_id: &str) -> Option<u32> {
+        let repo = self.repos_of(host).iter().find(|repo| repo.id == repo_id)?;
+        self.container_accent(&Container {
+            key: container_key(ContainerKind::Repo, repo_id),
+            id: repo_id.to_owned(),
+            kind: ContainerKind::Repo,
+            plain: !repo.is_git,
+            name: repo.name.clone(),
+            summary: None,
+            hover: None,
+            path: None,
+            leaves: Vec::new(),
+            attention: false,
+            collapsed: false,
+            host: host.clone(),
+        })
     }
 
     /// `session`'s appearance through the containers of the host that lists
@@ -5865,6 +5901,47 @@ pub(crate) mod tests {
             Some(app),
             "a repo with no accent of its own takes the app's"
         );
+    }
+
+    #[test]
+    fn a_repo_with_a_header_has_that_headers_accent() {
+        let model = tinted_model();
+        let local = crate::target::HostKey::Local;
+        let containers = model.containers();
+        let header = containers
+            .iter()
+            .find(|c| c.kind == ContainerKind::Repo && c.id == "r2")
+            .expect("r2 has a container of its own");
+        let accent = model.repo_accent(&local, "r2");
+        assert!(accent.is_some());
+        assert_eq!(accent, model.container_accent(header));
+        assert_eq!(model.repo_accent(&local, "gone"), None);
+    }
+
+    #[test]
+    fn a_repo_only_a_workspace_holds_has_its_own_accent() {
+        let model = tinted_model();
+        assert!(
+            !model
+                .containers()
+                .iter()
+                .any(|c| c.kind == ContainerKind::Repo && c.id == "r1"),
+            "w1 holds r1"
+        );
+        let local = crate::target::HostKey::Local;
+        assert_eq!(model.repo_accent(&local, "r1"), Some(0x0038_bdf8));
+    }
+
+    #[test]
+    fn the_plan_filter_reports_only_a_change() {
+        let mut model = SidebarModel::default();
+        let filter = PlanFilter {
+            repo: Some("r1".to_owned()),
+            active_only: true,
+        };
+        assert!(model.set_plan_filter(filter.clone()));
+        assert!(!model.set_plan_filter(filter.clone()));
+        assert_eq!(model.plan_filter(), &filter);
     }
 
     #[test]

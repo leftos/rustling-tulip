@@ -108,6 +108,9 @@
 //! Linear card raised as a bottom sheet over a scrim, filled with its
 //! state, priority, title, project, release, assignee and updated time,
 //! over Open in Linear.
+//! `plan` shows the Plan tab over a fresh board of three repos, with every
+//! kind of card; `plan-empty` that tab on a host with no Linear key, and
+//! `plan-error` the board kept after a failed read.
 //! `phone-linear-title` shows the `phone-session` page with its working
 //! session titled [`PHONE_TITLE_LINE`]: the header's title leading with
 //! the `RT-12` chip behind a dot, the rest of the title after it,
@@ -234,6 +237,10 @@ const DASHBOARD_REPO_NARROW_WINDOW_SIZE: (u16, u16) = (1000, 1120);
 const COSTS_WINDOW_SIZE: (u16, u16) = (1400, 1320);
 /// The `costs` shot's Costs tab.
 const COSTS_TAB: &str = "tab-costs";
+/// The Plan shots' window.
+const PLAN_WINDOW_SIZE: (u16, u16) = (1600, 900);
+/// The Plan shots' Plan tab.
+const PLAN_TAB: &str = "tab-plan";
 /// The `summary` shot's window: tall enough for the split's top pane to
 /// hold the pinned card, all three lines with one open, the strip and the
 /// composer.
@@ -463,6 +470,9 @@ enum View {
     Accounts,
     Gates,
     Costs,
+    Plan,
+    PlanEmpty,
+    PlanError,
     OpenShell,
     SafeStart,
     PanesAccent,
@@ -512,7 +522,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 90] = [
+    const ALL: [Self; 93] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -556,6 +566,9 @@ impl View {
         Self::Accounts,
         Self::Gates,
         Self::Costs,
+        Self::Plan,
+        Self::PlanEmpty,
+        Self::PlanError,
         Self::Toast,
         Self::OpenShell,
         Self::SafeStart,
@@ -604,6 +617,11 @@ impl View {
         Self::PhoneLandscapeTerminal,
         Self::PhonePairing,
     ];
+
+    /// Whether the view draws the Plan tab.
+    fn shows_plan(self) -> bool {
+        matches!(self, Self::Plan | Self::PlanEmpty | Self::PlanError)
+    }
 
     /// Whether the view is the phone app's, drawn over `PhoneRoot`.
     fn is_phone(self) -> bool {
@@ -745,6 +763,9 @@ impl View {
             Self::Accounts => "accounts",
             Self::Gates => "gates",
             Self::Costs => "costs",
+            Self::Plan => "plan",
+            Self::PlanEmpty => "plan-empty",
+            Self::PlanError => "plan-error",
             Self::OpenShell => "open-shell",
             Self::SafeStart => "safe-start",
             Self::PanesAccent => "panes-accent",
@@ -838,6 +859,7 @@ impl View {
         match self {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
             Self::Costs => COSTS_WINDOW_SIZE,
+            Self::Plan | Self::PlanEmpty | Self::PlanError => PLAN_WINDOW_SIZE,
             Self::Toast => TOAST_WINDOW_SIZE,
             Self::DashboardCompact | Self::DashboardRepo => DASHBOARD_COMPACT_WINDOW_SIZE,
             Self::DashboardRepoNarrow => DASHBOARD_REPO_NARROW_WINDOW_SIZE,
@@ -959,6 +981,10 @@ impl View {
             Self::Gates => root.shown_activity() == Activity::Gates,
             // The Costs tab over the fake daemon's report.
             Self::Costs => root.costs_active() && root.costs_report_known(),
+            // The Plan tab over the fake daemon's board.
+            Self::Plan | Self::PlanEmpty | Self::PlanError => {
+                root.plan_active() && root.plan_board_known()
+            }
             Self::OpenShell => root.shell_dialog_open(),
             Self::SafeStart => root.start_prompt_open(),
             // The tulip tab's session pane beside the pane following a
@@ -1231,6 +1257,9 @@ impl Shot {
             | View::Accounts
             | View::Gates
             | View::Costs
+            | View::Plan
+            | View::PlanEmpty
+            | View::PlanError
             | View::OpenShell
             | View::SafeStart
             | View::PanesAccent
@@ -3015,6 +3044,11 @@ fn local_features(view: View) -> Vec<String> {
     if view == View::Costs {
         features.push(protocol::FEATURE_COSTS.to_owned());
     }
+    // Only the Plan shots list the board, so the other views' rail keeps no
+    // Plan button.
+    if view.shows_plan() {
+        features.push(protocol::FEATURE_PLAN_BOARD.to_owned());
+    }
     // Only the dispatch and subagents shots list runs, so the other views
     // list none and no run leaf appears under their repos.
     if matches!(view, View::Dispatch | View::DispatchLog | View::Subagents) {
@@ -3130,6 +3164,7 @@ fn drive(
         View::Accounts => open_accounts(window, cx),
         View::Gates => show_gates(window, cx),
         View::Costs => open_costs(window, cx),
+        View::Plan | View::PlanEmpty | View::PlanError => open_plan(window, cx),
         View::Perf => open_perf_menu(window, cx),
         View::HostRebind => drive_host_rebind(step, window, cx),
         View::OpenShell => open_shell(window, cx),
@@ -3741,7 +3776,7 @@ impl Fixture {
     /// fixed message is parsed here, so a change to the wire shape fails
     /// before the window opens rather than mid-shot.
     fn build(view: View, now: DateTime<Utc>) -> Result<Self> {
-        let repos = parse_message(json!({
+        let mut repos = json!({
             "type": "repos",
             "repos": [
                 { "id": TULIP, "name": TULIP, "path": TULIP_PATH, "default_branch": "main" },
@@ -3749,8 +3784,13 @@ impl Fixture {
                 { "id": DECK_SERVER, "name": DECK_SERVER, "path": DECK_SERVER_PATH, "default_branch": "main" },
                 { "id": DECK_CLIENT, "name": DECK_CLIENT, "path": DECK_CLIENT_PATH, "default_branch": "main" },
             ],
-        }))
-        .context("the fixture's repos")?;
+        });
+        if view.shows_plan() {
+            for (at, colour) in ["#88c0d0", "#d0a0e0", "#ebcb8b"].into_iter().enumerate() {
+                repos["repos"][at]["appearance"] = json!({ "accent_color": colour });
+            }
+        }
+        let repos = parse_message(repos).context("the fixture's repos")?;
         let workspaces = parse_message(json!({
             "type": "workspaces",
             "workspaces": [
@@ -5111,6 +5151,8 @@ impl FakeDaemon {
             ClientMessage::OpenViewerTab { id, path } => return viewer_opened(id, path),
             ClientMessage::OpenDashboardTab { id } => return dashboard_opened(id),
             ClientMessage::OpenCostsTab { id } => return costs_opened(id),
+            ClientMessage::OpenPlanTab { id } => return plan_opened(id),
+            ClientMessage::WatchPlan { on: true } => shot_plan(self.view, self.now)?,
             ClientMessage::WatchDashboard { on: true } => return self.watch_replies(),
             ClientMessage::GetSessionDetail {
                 session_id,
@@ -5718,6 +5760,148 @@ fn costs_opened(id: &str) -> Result<Vec<DaemonMessage>> {
             tab_id: COSTS_TAB.to_owned(),
         },
     ])
+}
+
+/// Opens the Plan tab, as the rail's Plan button does.
+fn open_plan(window: &mut Window, cx: &mut App) -> Result<()> {
+    let root = window
+        .root::<RootView>()
+        .flatten()
+        .context("the window has no root view")?;
+    root.update(cx, |root, cx| root.open_or_focus_plan(window, cx));
+    Ok(())
+}
+
+/// The daemon's answer to a Plan shot's `OpenPlanTab` `id`: the new tab,
+/// then the open's reply naming it.
+fn plan_opened(id: &str) -> Result<Vec<DaemonMessage>> {
+    let tab = serde_json::from_value(json!({
+        "id": PLAN_TAB,
+        "name": "Plan",
+        "content": { "kind": "plan" },
+        "created_at": "2026-01-01T00:00:00Z",
+    }))
+    .context("the Plan tab fixture")?;
+    Ok(vec![
+        DaemonMessage::TabUpdated { tab },
+        DaemonMessage::PlanTabOpened {
+            id: id.to_owned(),
+            tab_id: PLAN_TAB.to_owned(),
+        },
+    ])
+}
+
+/// The board `view` draws at `now`: no key on the host, the last good copy
+/// after a failed read, or a fresh one.
+fn shot_plan(view: View, now: DateTime<Utc>) -> Result<DaemonMessage> {
+    let mut board = if view == View::PlanEmpty {
+        json!({ "problem": "no_key" })
+    } else {
+        json!({
+            "fetched_at": now - chrono::Duration::seconds(70),
+            "repos": [
+                { "repo_id": TULIP, "team_key": "RT", "source": "saved" },
+                { "repo_id": YAAT, "team_key": "YA", "source": "inferred" },
+                { "repo_id": DECK_SERVER, "team_key": "FD", "source": "inferred" },
+            ],
+            "projects": [{ "id": "plan", "name": "Plan tab", "url": "" }],
+            "issues": shot_plan_issues(now),
+        })
+    };
+    if view == View::PlanError {
+        board["fetched_at"] = json!(now - chrono::Duration::minutes(14));
+        board["stale"] = json!(true);
+        board["error"] = json!(
+            "Linear answered HTTP 503: the service is temporarily unavailable, try again later"
+        );
+    }
+    parse_message(json!({ "type": "plan_board", "board": board })).context("the Plan board")
+}
+
+/// One issue of the Plan shots: `id` in `column`, its team the identifier's,
+/// with `extra`'s fields over the common ones.
+fn shot_plan_issue(id: &str, column: &str, priority: usize, title: &str, extra: Value) -> Value {
+    let label = ["No priority", "Urgent", "High", "Medium", "Low"][priority];
+    let mut issue = json!({
+        "identifier": id,
+        "title": title,
+        "url": format!("https://linear.app/acme/issue/{id}"),
+        "team_key": id.split('-').next(),
+        "column": column,
+        "priority": priority,
+        "priority_label": label,
+    });
+    if let (Some(fields), Value::Object(extra)) = (issue.as_object_mut(), extra) {
+        fields.extend(extra);
+    }
+    issue
+}
+
+/// The Plan shots' To do issues: two groups, the first over seven cards with
+/// a sub-issue.
+fn shot_plan_todo() -> Vec<Value> {
+    let in_plan = || json!({ "project_id": "plan" });
+    let sub_issue = json!({ "project_id": "plan", "parent": "RT-141" });
+    let none = || json!({});
+    let todo = |id, priority, title, extra| shot_plan_issue(id, "todo", priority, title, extra);
+    vec![
+        todo("RT-140", 1, "Keep the board when a read fails", in_plan()),
+        todo("RT-141", 2, "Dock the issue detail on the right", in_plan()),
+        todo(
+            "RT-142",
+            3,
+            "Render the description's checklists and links in the detail pane",
+            sub_issue,
+        ),
+        todo("RT-143", 2, "Start a session from a card", in_plan()),
+        todo("RT-144", 3, "Pick a repo's team from the header", in_plan()),
+        todo("RT-145", 4, "Backlog column", in_plan()),
+        todo("RT-146", 0, "Filter by label", in_plan()),
+        todo("RT-147", 4, "Remember expanded groups", in_plan()),
+        todo("RT-148", 4, "Keyboard walk over the cards", in_plan()),
+        todo("FD-21", 3, "Negotiate protocol v24", none()),
+        todo("FD-22", 0, "Drop the v22 shims", none()),
+    ]
+}
+
+/// The Plan shots' issues: To do's, then two in Doing (one with a working
+/// and an asking session), three Blocked (by issues, with a note, with
+/// neither) and four Done.
+fn shot_plan_issues(now: DateTime<Utc>) -> Vec<Value> {
+    let done = |id, priority, title, hours: i64| {
+        let at = now - chrono::Duration::hours(hours);
+        shot_plan_issue(id, "done", priority, title, json!({ "completed_at": at }))
+    };
+    let doing = |id, title, state, sessions: &[&str]| {
+        let state = json!({ "name": state, "kind": "started", "color": "#f2c94c" });
+        let extra = json!({ "state": state, "session_ids": sessions });
+        shot_plan_issue(id, "doing", 2, title, extra)
+    };
+    let blockers = json!({ "waits_on": { "blockers": [
+        { "identifier": "RT-131", "title": "Board read" },
+        { "identifier": "RT-134", "title": "Backlog and detail" },
+    ] } });
+    let note = json!({ "waits_on": {
+        "note": "the owner picks between the two drawer layouts before this can be drawn",
+    } });
+    let mut issues = shot_plan_todo();
+    issues.extend([
+        doing(
+            "RT-139",
+            "Polish the petal footer and bring the recover dialog's keys in line with it",
+            "In Progress",
+            &["s-petal", "s-recover"],
+        ),
+        doing("YA-57", "Parse METAR remarks", "In Review", &[]),
+        shot_plan_issue("RT-135", "blocked", 2, "Draw the Plan board", blockers),
+        shot_plan_issue("RT-128", "blocked", 3, "Dashboard drawer layout", note),
+        shot_plan_issue("YA-60", "blocked", 0, "Import the sector file", json!({})),
+        done("RT-131", 2, "Read the board from Linear", 2),
+        done("RT-127", 3, "Infer a repo's team from its commits", 9),
+        done("YA-55", 4, "Tidy the approach gate", 30),
+        done("FD-19", 0, "Log the negotiated version", 80),
+    ]);
+    issues
 }
 
 /// The `costs` shot's share on the local day `back` days before today:

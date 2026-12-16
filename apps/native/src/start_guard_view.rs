@@ -39,6 +39,7 @@ pub(crate) fn drop_restored_views(ui: &mut UiState) {
     ui.popouts.clear();
     ui.session_views = defaults.session_views;
     ui.dashboard.view = defaults.dashboard.view;
+    ui.plan = defaults.plan;
 }
 
 /// `quit`, first forgetting the failed starts in `dir` and clearing the run's

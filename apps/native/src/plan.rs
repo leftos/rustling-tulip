@@ -3,7 +3,7 @@
 //! list and each repo lane's summary. Plain Rust with unit tests so every
 //! rule here is testable without GPUI.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use protocol::{PlanBoard, PlanColumn, PlanIssue, PlanProblem, PlanRepo};
@@ -117,6 +117,14 @@ pub struct PlanCounts {
     pub blocked: usize,
     /// The Done issues.
     pub done: usize,
+}
+
+impl PlanCounts {
+    /// The issues in all four columns.
+    #[must_use]
+    pub fn total(self) -> usize {
+        self.todo + self.doing + self.blocked + self.done
+    }
 }
 
 /// Everything the Plan board draws, after the filter.
@@ -274,6 +282,25 @@ impl PlanStore {
             done,
             counts,
         }
+    }
+
+    /// The repo that stands for each team key, by its id: the picked repo for
+    /// its own team, else the board's first repo on that team.
+    #[must_use]
+    pub fn team_repos<'a>(&'a self, filter: &PlanFilter) -> HashMap<&'a str, &'a str> {
+        let mut named = HashMap::new();
+        for repo in self.board.iter().flat_map(|board| &board.repos) {
+            let Some(team) = repo.team_key.as_deref() else {
+                continue;
+            };
+            let id = repo.repo_id.as_str();
+            if filter.repo.as_deref() == Some(id) {
+                named.insert(team, id);
+            } else {
+                named.entry(team).or_insert(id);
+            }
+        }
+        named
     }
 
     /// The distinct team keys the filter lets through, in the board's repo order.
@@ -685,6 +712,31 @@ mod tests {
         let other = columns_of(&store, &filter(Some("b"), false));
         assert_eq!(todo_ids(&other), [("RT-1", false)]);
         assert!(other.pills[1].selected);
+    }
+    #[test]
+    fn a_shared_team_is_named_by_its_first_repo_unless_another_is_picked() {
+        let rs = repos(&[("a", Some("RT")), ("b", Some("RT")), ("c", None)]);
+        let store = store_of(rs, vec![]);
+        let named = |picked| store.team_repos(&filter(picked, false));
+        assert_eq!(named(None), HashMap::from([("RT", "a")]));
+        assert_eq!(named(Some("a")), HashMap::from([("RT", "a")]));
+        assert_eq!(named(Some("b")), HashMap::from([("RT", "b")]));
+        assert_eq!(named(Some("c")), HashMap::from([("RT", "a")]));
+        assert!(
+            PlanStore::default()
+                .team_repos(&filter(None, false))
+                .is_empty()
+        );
+    }
+    #[test]
+    fn the_counts_total_every_column() {
+        let counts = PlanCounts {
+            todo: 1,
+            doing: 2,
+            blocked: 4,
+            done: 8,
+        };
+        assert_eq!(counts.total(), 15);
     }
     #[test]
     fn active_only_keeps_teams_active_through_doing_a_session_or_a_live_repo() {

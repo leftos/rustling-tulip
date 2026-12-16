@@ -144,6 +144,7 @@ mod perf_pills_view;
 pub mod phone;
 pub mod plan;
 mod plan_tab;
+mod plan_view;
 mod popout_view;
 mod popouts;
 mod presence;
@@ -1733,6 +1734,8 @@ pub struct RootView {
     costs_opens: tab_opens::TabOpens,
     /// The Plan tab opens out, and the tab one waits to activate.
     plan_opens: tab_opens::TabOpens,
+    /// The Plan board, the watch on it and the tab's repaint timer.
+    plan_ui: plan_tab::PlanUi,
     /// The files being fetched from a remote host.
     fetches: file_fetch::FetchRegistry,
     /// The pasted images sent to a remote host, waiting for their path.
@@ -2251,6 +2254,7 @@ impl RootView {
             costs_ui: costs_view::CostsUi::default(),
             costs_opens: tab_opens::TabOpens::new("costs-open"),
             plan_opens: tab_opens::TabOpens::new("plan-open"),
+            plan_ui: plan_tab::PlanUi::default(),
             fetches: file_fetch::FetchRegistry::new(&format!(
                 "{:x}",
                 uuid::Uuid::new_v4().as_u64_pair().0
@@ -4992,7 +4996,7 @@ impl RootView {
     /// terminal tab focused is remembered before a diff tab takes over. A
     /// diff, viewer, follow or Dashboard tab an open waited for is activated, a diff
     /// or viewer tab that becomes active takes the keyboard, and the
-    /// Dashboard is watched while it is the active tab.
+    /// Dashboard and the Plan board are watched while theirs is the active tab.
     fn after_tabs_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_focused_session();
         self.record_active_focus();
@@ -5026,6 +5030,7 @@ impl RootView {
             self.reload_active_viewer(cx);
         }
         self.sync_dashboard_watch();
+        self.sync_plan_watch(cx);
         self.sync_dashboard_repaint(cx);
         self.arm_costs(cx);
         if self.sidebar.set_active_tab(self.tabs.active_id()) {
@@ -5537,6 +5542,7 @@ impl RootView {
             self.launch_last.clear();
             self.forget_gate_state();
             self.forget_host_update(cx);
+            self.reset_plan_for_target(host);
         }
         // The handshake, the fetches streaming over the connection and the
         // remote access status are the old target's daemon's.
@@ -6291,6 +6297,7 @@ impl RootView {
         self.on_accounts_message(host, &msg, cx);
         self.on_gates_message(host, &msg, cx);
         self.on_costs_message(host, &msg, cx);
+        self.on_plan_message(host, &msg, cx);
         self.on_perf_message(host, &msg, cx);
         self.on_host_update_message(host, &msg, cx);
         self.on_client_update_message(host, &msg, cx);

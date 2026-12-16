@@ -24,6 +24,8 @@ pub(crate) const NEEDS_YOU_ICON: &str = "icons/needs-you.svg";
 pub(crate) const SETTINGS_ICON: &str = "icons/settings.svg";
 /// The rail's Dashboard button and a Dashboard tab's pill.
 pub(crate) const DASHBOARD_ICON: &str = "icons/dashboard.svg";
+/// The rail's Plan button.
+pub(crate) const PLAN_ICON: &str = "icons/plan.svg";
 /// A tab pill's close icon.
 pub(crate) const TAB_CLOSE_ICON: &str = "icons/tab-close.svg";
 /// The tab bar's new-tab icon.
@@ -143,7 +145,7 @@ fn agent_icon_bytes(path: &str) -> Option<Cow<'static, [u8]>> {
 }
 
 /// Every bundled asset, by the path the views ask for it under.
-const ASSETS: [(&str, &[u8]); 44] = [
+const ASSETS: [(&str, &[u8]); 45] = [
     (
         SESSIONS_ICON,
         include_bytes!("../assets/icons/sessions.svg"),
@@ -167,6 +169,7 @@ const ASSETS: [(&str, &[u8]); 44] = [
         DASHBOARD_ICON,
         include_bytes!("../assets/icons/dashboard.svg"),
     ),
+    (PLAN_ICON, include_bytes!("../assets/icons/plan.svg")),
     (
         TAB_CLOSE_ICON,
         include_bytes!("../assets/icons/tab-close.svg"),

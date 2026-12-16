@@ -673,9 +673,13 @@
       "paths": [
         "apps/native/src/plan.rs",
         "apps/native/src/plan_tab.rs",
+        "apps/native/src/plan_view.rs",
+        "apps/native/src/plan_view/card.rs",
+        "apps/native/src/plan_view/text.rs",
+        "apps/native/assets/icons/plan.svg",
         "apps/native/tests/ui/ui_plan.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^plan::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_plan::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^(plan|plan_view)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_plan::/))"
     },
     {
       "paths": [

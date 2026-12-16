@@ -3,7 +3,8 @@
 //! pick the panel beside it and fold it, the badges counting the sessions
 //! that finished a turn unseen, the sessions waiting on the user, the
 //! uncommitted changes and the busy gate slots,
-//! the Dashboard button, which opens or shows the Dashboard tab, and at the
+//! the Dashboard button, which opens or shows the Dashboard tab, the Plan
+//! button under it while This PC's daemon serves the board, and at the
 //! bottom the Recover sessions button with its badge and the Settings
 //! button.
 
@@ -15,8 +16,8 @@ use gpui::{
 };
 
 use crate::assets::{
-    DASHBOARD_ICON, GATES_ICON, NEEDS_YOU_ICON, RECOVER_ICON, SESSIONS_ICON, SETTINGS_ICON,
-    SOURCE_CONTROL_ICON,
+    DASHBOARD_ICON, GATES_ICON, NEEDS_YOU_ICON, PLAN_ICON, RECOVER_ICON, SESSIONS_ICON,
+    SETTINGS_ICON, SOURCE_CONTROL_ICON,
 };
 use crate::gates;
 use crate::sidebar::{Activity, SidebarModel};
@@ -238,6 +239,7 @@ impl RootView {
             .border_color(gpui::rgb(t.border))
             .children(items.into_iter().map(|item| self.rail_item(item, cx)))
             .child(self.rail_dashboard_button(cx))
+            .children(self.rail_plan_button(cx))
             .child(Self::rail_spacer(cx))
             .child(self.rail_recover_button(cx))
             .child(self.rail_settings_button(cx))
@@ -296,6 +298,23 @@ impl RootView {
                 this.open_or_focus_dashboard(window, cx);
             }));
         self.with_rail_tip(button, selector, dashboard_tip(count), cx)
+    }
+
+    /// The Plan button, under the Dashboard's while This PC's daemon lists
+    /// the board: it opens the Plan tab or shows the listed one, lit while
+    /// that tab is the active one.
+    fn rail_plan_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !self.plan_supported() {
+            return None;
+        }
+        let t = theme(cx);
+        let selector = "activity-plan";
+        let button = rail_button(selector, PLAN_ICON, self.plan_active(), &t).on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_or_focus_plan(window, cx);
+            }),
+        );
+        Some(self.with_rail_tip(button, selector, "Plan", cx))
     }
 
     /// The Recover sessions button, above Settings, with its badge counting
