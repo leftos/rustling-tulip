@@ -84,9 +84,15 @@ pub fn simplify_path(path: &Path) -> PathBuf {
 /// Separator unification is Windows-only on purpose: a backslash is a legal
 /// character in a POSIX filename, so collapsing it there would conflate
 /// genuinely different paths.
+///
+/// On Windows a path reached through an 8.3 short name (`EASLAN~1`) is
+/// expanded to its long form first ([`daemon_client::long_path::long_path`]),
+/// so it keys the same as the long spelling git and `canonicalize` report.
 #[must_use]
 pub fn normalize_path_key(p: &str) -> String {
-    let trimmed = p.trim_end_matches(['/', '\\']);
+    let long = daemon_client::long_path::long_path(std::path::Path::new(p));
+    let long = long.to_string_lossy();
+    let trimmed = long.trim_end_matches(['/', '\\']);
     if cfg!(windows) {
         trimmed.to_lowercase().replace('\\', "/")
     } else {

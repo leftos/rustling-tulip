@@ -1194,10 +1194,11 @@ fn resolved_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// `path` as stored: Windows compares the spelling it was given.
+/// `path` as stored, its 8.3 short names expanded: Windows compares the
+/// spelling it was given otherwise.
 #[cfg(windows)]
 fn resolved_path(path: &Path) -> PathBuf {
-    path.to_path_buf()
+    daemon_client::long_path::long_path(path).into_owned()
 }
 
 /// The folder the `.git` gitfile inside `worktree` names, as written: the whole file, trimmed, must start with

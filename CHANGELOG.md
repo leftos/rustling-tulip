@@ -19,6 +19,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - On Windows, stopping a session ends everything it started at once, so its worktree can be removed right away.
 - A chat message sent right after another is typed instead of refused, and `rustling-tulipd send` fails with the reason when a message was not typed.
 - The click that brings the window forward no longer presses a chat card or Dashboard answer under it.
+- A repo or worktree reached through a Windows 8.3 short path (such as `C:\Users\EASLAN~1\...`, as `TEMP` often reads) now matches its long spelling: it no longer lists twice in a session's folders, its costs go to the right repo, and a spawn reuses the worktree already holding its branch.
 - An agent started by hand in a shell session is followed in the folder it really runs in, so its subagents, chat and Dashboard rows appear even when the shell never reported its `cd` or was opened with no folder.
 - Copying from a terminal pane narrower than a panel a session drew leaves out the panel's borders and padding, as it does when the panel fits.
 - The Dashboard's two-hour track shows every gate run of its window as soon as it opens, not only the machine's latest few.

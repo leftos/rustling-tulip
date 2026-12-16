@@ -474,11 +474,11 @@ fn resolved_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// `path` as stored: Windows paths are already compared in their stored
-/// spelling, so nothing is resolved there.
+/// `path` as stored, its 8.3 short names expanded (`EASLAN~1` to its long
+/// name): Windows paths are otherwise compared in their stored spelling.
 #[cfg(windows)]
 fn resolved_path(path: &Path) -> PathBuf {
-    path.to_path_buf()
+    daemon_client::long_path::long_path(path).into_owned()
 }
 
 /// Whether `path` lies below `root`, compared component by component; a
