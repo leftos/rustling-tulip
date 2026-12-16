@@ -106,6 +106,7 @@
     {
       "paths": [
         "crates/daemon/src/screen/dialogs.rs",
+        "crates/daemon/src/screen/dialogs/**",
         "crates/daemon/src/screen/fixture_screen.rs"
       ],
       "filter": "package(daemon) & test(/^screen::/)"
