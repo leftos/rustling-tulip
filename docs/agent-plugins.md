@@ -237,7 +237,7 @@ Claude's descriptor holds `permission_mode` (Choice: CLI default, default, accep
 
 A plain-Rust model `apps/native/src/agent_options.rs` holds one agent's descriptor and an `OptionValues`: defaults, the `when` rules, validation for the Text and Model kinds, and conversion to and from the wire map.
 
-Its view `apps/native/src/agent_options_view.rs` draws a field list for a placement: Toggle as a switch, Choice as a segmented row or a dropdown by `style`, Text and Model as a text field (Model with its suggestion chips), and an Unknown kind as a disabled row reading "Update the client to change this". Keyboard stops follow the field order through the existing `spawn_form.rs` `move_focus` and `settings_view.rs` `SettingsControl` rings.
+Its view `apps/native/src/agent_options_view.rs` draws a field list for a placement: Toggle as a switch, Choice as a segmented row or a dropdown by `style`, Text and Model as a text field (Model with its suggestion chips), and an Unknown kind as a disabled row reading "Update the client to change this". Keyboard stops follow the field order through the existing `spawn_form/options.rs` `move_focus` and `settings_view.rs` `SettingsControl` rings.
 
 Where it mounts:
 

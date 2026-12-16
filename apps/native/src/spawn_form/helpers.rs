@@ -1,5 +1,5 @@
-//! The dialog's free functions: the target it first opens on, the controls of
-//! an agent option, branch labels, and sizes and ages as text.
+//! Free functions for the target the dialog first opens on, the controls of an
+//! agent option, branch labels, and sizes and ages as text.
 
 use protocol::{SessionMode, SessionSnapshot, SpawnConfig};
 
