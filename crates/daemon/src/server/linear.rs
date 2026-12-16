@@ -12,7 +12,9 @@
 //! status and every issue) is mirrored under a plain lock, written while the
 //! async lock is held and broadcast under the mirror's lock, so a
 //! connection's initial state, read under that lock, never lands after a
-//! newer broadcast. The Test's request runs with neither lock held.
+//! newer broadcast. The Test's request runs with neither lock held. Other
+//! readers of Linear follow the hub's [`LinearFeed`] and borrow its key as a
+//! [`LinearLoan`] for requests made without the hub's lock.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -244,6 +246,9 @@ struct Service {
     rejections: Rejections,
     /// The display text of the last failed request, until the next success.
     last_error: Option<String>,
+    /// Raised each time the key in use changes, so a borrowed key's outcome is
+    /// settled only against the key it was lent at.
+    generation: u64,
 }
 
 impl Service {
@@ -259,6 +264,7 @@ impl Service {
             chosen,
             rejections: Rejections::default(),
             last_error: None,
+            generation: 0,
         }
     }
 
@@ -285,10 +291,12 @@ impl Service {
     }
 
     /// Use `key`, chosen with `state`. A different key forgets what the old
-    /// one was refused or answered without, so it is asked again.
+    /// one was refused or answered without, so it is asked again, and raises
+    /// the generation.
     fn use_key(&mut self, (key, state): (Option<Secret>, LinearKeyState)) {
         if self.client.key().map(Secret::expose) != key.as_ref().map(Secret::expose) {
             self.forget_tries();
+            self.generation += 1;
         }
         self.client.set_key(key);
         self.chosen = state;
@@ -402,11 +410,87 @@ impl Service {
     }
 }
 
+/// What another reader of Linear needs to know of the hub, kept current.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinearFeed {
+    /// Raised each time the key in use changes.
+    pub(crate) generation: u64,
+    /// Whether the daemon is off Linear.
+    pub(crate) offline: bool,
+    pub(crate) enabled: bool,
+    /// The key's state as clients are told it, so a refused key shows.
+    pub(crate) key: LinearKeyState,
+    /// The team keys from the client's context, whatever the switch says.
+    pub(crate) team_keys: Vec<String>,
+    /// Whether the team list was ever fetched with the key in use.
+    pub(crate) teams_read: bool,
+}
+
+/// A key and the transport to use it with, for requests made without the hub's
+/// lock.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "this host serves no Plan board, the one borrower of the key"
+    )
+)]
+pub(crate) struct LinearLoan {
+    pub(crate) key: Secret,
+    pub(crate) transport: Arc<dyn LinearTransport>,
+    generation: u64,
+}
+
+impl LinearLoan {
+    /// The generation the loan was made at.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "this host serves no Plan board, the one borrower of the key"
+        )
+    )]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// Why the hub lends no key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoanRefusal {
+    /// The daemon is off Linear.
+    Offline,
+    /// The switch is off.
+    Off,
+    /// No key is in use.
+    NoKey,
+    /// Linear refused the key in use.
+    KeyRejected,
+}
+
+/// The feed `service` publishes for `offline`.
+fn feed_of(service: &Service, offline: bool) -> LinearFeed {
+    let context = service.client.context();
+    LinearFeed {
+        generation: service.generation,
+        offline,
+        enabled: service.enabled,
+        key: service.key_state(),
+        team_keys: context
+            .map(|context| context.team_keys.clone())
+            .unwrap_or_default(),
+        teams_read: context.is_some(),
+    }
+}
+
 /// The daemon's one Linear client, its cache and what the clients were last
 /// sent. The Dashboard reuses it.
 pub(crate) struct LinearHub {
     service: AsyncMutex<Service>,
     published: Mutex<Published>,
+    /// The feed other readers follow, written under the service lock by
+    /// [`Self::publish`].
+    feed: watch::Sender<LinearFeed>,
     clock: Clock,
     /// Where the hub chooses its key after a key change, and where the
     /// 5-minute tick looks for one while none is in use.
@@ -428,14 +512,28 @@ impl LinearHub {
             releases: HashMap::new(),
             release_ids: HashMap::new(),
         };
+        let (feed, _receiver) = watch::channel(feed_of(&service, offline));
         Arc::new(Self {
             service: AsyncMutex::new(service),
             published: Mutex::new(published),
+            feed,
             clock,
             key_source,
             offline,
             dashboard: Mutex::new(BTreeSet::new()),
         })
+    }
+
+    /// A receiver of the hub's feed, starting at its current value.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "this host serves no Plan board, the one borrower of the key"
+        )
+    )]
+    pub(crate) fn feed(&self) -> watch::Receiver<LinearFeed> {
+        self.feed.subscribe()
     }
 
     /// The daemon's hub: the key saved in the secret store, else the one
@@ -624,9 +722,17 @@ impl LinearHub {
     }
 
     /// Broadcast the context and the status, each when it differs from the
-    /// one last sent; whether the context did. Called with the service lock
-    /// held.
+    /// one last sent, and update the feed, whether or not either changed;
+    /// whether the context did. Called with the service lock held.
     fn publish(&self, service: &Service, events: &broadcast::Sender<StateEvent>) -> bool {
+        let next = feed_of(service, self.offline);
+        let _ = self.feed.send_if_modified(move |current| {
+            let changed = *current != next;
+            if changed {
+                current.clone_from(&next);
+            }
+            changed
+        });
         let context = WireContext::of(service);
         let status = WireStatus::of(service);
         let mut published = crate::sync::lock(&self.published);
@@ -640,6 +746,78 @@ impl LinearHub {
             published.status = status;
         }
         context_changed
+    }
+
+    /// Lend the key and its transport for a request made without the hub's
+    /// lock.
+    ///
+    /// # Errors
+    ///
+    /// The reason the hub lends no key, checked in [`LoanRefusal`]'s order.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "this host serves no Plan board, the one borrower of the key"
+        )
+    )]
+    pub(crate) async fn lend(&self) -> Result<LinearLoan, LoanRefusal> {
+        let service = self.service.lock().await;
+        if self.offline {
+            return Err(LoanRefusal::Offline);
+        }
+        if !service.enabled {
+            return Err(LoanRefusal::Off);
+        }
+        let Some(key) = service.client.key() else {
+            return Err(LoanRefusal::NoKey);
+        };
+        if service.key_rejected() {
+            return Err(LoanRefusal::KeyRejected);
+        }
+        Ok(LinearLoan {
+            key: copy(key),
+            transport: service.client.transport(),
+            generation: service.generation,
+        })
+    }
+
+    /// Record how a request that used `loan` ended and publish it, only while
+    /// the key in use is still the one the loan was made at; whether it did.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "this host serves no Plan board, the one borrower of the key"
+        )
+    )]
+    pub(crate) async fn settle_loan(
+        &self,
+        loan: &LinearLoan,
+        failure: Option<&Failure>,
+        events: &broadcast::Sender<StateEvent>,
+    ) -> bool {
+        let mut service = self.service.lock().await;
+        if service.generation != loan.generation {
+            return false;
+        }
+        service.record(failure);
+        self.publish(&service, events);
+        true
+    }
+
+    /// Fetch the team keys when they are due (never fetched with the key in
+    /// use, or more than four minutes old), then broadcast what changed.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "this host serves no Plan board, the one borrower of the key"
+        )
+    )]
+    pub(crate) async fn read_teams(&self, events: &broadcast::Sender<StateEvent>) {
+        let mut service = self.service.lock().await;
+        self.refresh_context(&mut service, events, false).await;
     }
 
     /// Fetch the team keys when they are due, or at once when `force`,
@@ -1732,6 +1910,11 @@ mod tests {
         crate::sync::lock(&hub.linear.published).context.clone()
     }
 
+    /// The hub's feed as it stands now.
+    fn current_feed(hub: &Hub) -> LinearFeed {
+        hub.linear.feed().borrow().clone()
+    }
+
     /// Answer `message` from a local connection and wait for the reply.
     async fn reply_to(hub: &Hub, message: ClientMessage) -> DaemonMessage {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel();
@@ -2265,5 +2448,235 @@ mod tests {
                 crate::linear::resolve_key(value, || Some(Secret::new("lin_api_owner".to_owned())));
             assert!(key.is_some(), "{value:?} leaves the key as found");
         }
+    }
+
+    #[tokio::test]
+    async fn a_changed_key_before_any_team_list_raises_the_generation_without_a_context_broadcast()
+    {
+        let (mut hub, _scratch) = test_hub("linear-feed-first-key");
+        let fake = Fake::default();
+        hub.linear = LinearHub::with_client(keyed(&fake));
+        let mut feed = hub.linear.feed();
+        assert_eq!(feed.borrow_and_update().generation, 0);
+        let mut events = hub.state_events.subscribe();
+        {
+            let mut service = hub.linear.service.lock().await;
+            service.use_key((
+                Some(Secret::new(NEW_KEY.to_owned())),
+                LinearKeyState::Stored,
+            ));
+            hub.linear.publish(&service, &hub.state_events);
+        }
+        assert!(feed.has_changed().expect("the feed is open"));
+        let current = feed.borrow_and_update().clone();
+        assert_eq!(current.generation, 1);
+        assert_eq!(current.key, LinearKeyState::Stored);
+        assert!(!current.teams_read);
+        assert_eq!(current.team_keys, Vec::<String>::new());
+        assert!(
+            events.try_recv().is_err(),
+            "an unchanged context is not broadcast"
+        );
+    }
+
+    #[tokio::test]
+    async fn choosing_the_same_key_again_does_not_change_the_feed() {
+        let (hub, _scratch, _fake) = keyed_hub("linear-feed-same-key").await;
+        let mut feed = hub.linear.feed();
+        let before = feed.borrow_and_update().clone();
+        {
+            let mut service = hub.linear.service.lock().await;
+            service.use_key((
+                Some(Secret::new(crate::linear::test_support::KEY.to_owned())),
+                LinearKeyState::Stored,
+            ));
+            hub.linear.publish(&service, &hub.state_events);
+        }
+        assert!(!feed.has_changed().expect("the feed is open"));
+        assert_eq!(feed.borrow_and_update().clone(), before);
+    }
+
+    #[tokio::test]
+    async fn deleting_the_key_raises_the_generation_and_reads_missing() {
+        let (hub, _scratch, _fake) = keyed_hub("linear-feed-delete-key").await;
+        let mut feed = hub.linear.feed();
+        let before = feed.borrow_and_update().clone();
+        {
+            let mut service = hub.linear.service.lock().await;
+            service.use_key((None, LinearKeyState::Missing));
+            hub.linear.publish(&service, &hub.state_events);
+        }
+        let current = feed.borrow_and_update().clone();
+        assert_eq!(current.generation, before.generation + 1);
+        assert_eq!(current.key, LinearKeyState::Missing);
+        assert!(!current.teams_read);
+        assert_eq!(current.team_keys, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn turning_the_switch_off_keeps_the_team_keys_and_refuses_a_loan_off() {
+        let (hub, _scratch, _fake) = keyed_hub("linear-feed-off").await;
+        let mut feed = hub.linear.feed();
+        let before = feed.borrow_and_update().clone();
+        switch(&hub, false).await;
+        let current = feed.borrow_and_update().clone();
+        assert!(!current.enabled);
+        assert_eq!(current.team_keys, ids(&["RT"]));
+        assert!(current.teams_read);
+        assert_eq!(current.key, LinearKeyState::Stored);
+        assert_eq!(current.generation, before.generation);
+        assert_eq!(hub.linear.lend().await.err(), Some(LoanRefusal::Off));
+    }
+
+    #[tokio::test]
+    async fn an_offline_hub_refuses_a_loan_offline_even_while_off() {
+        let (mut hub, _scratch) = test_hub("linear-feed-offline");
+        let fake = Fake::default();
+        let service = Service::new(keyed(&fake), LinearKeyState::Stored, true);
+        hub.linear = LinearHub::new(service, Clock::tokio(), no_key, true);
+        assert!(current_feed(&hub).offline);
+        assert_eq!(hub.linear.lend().await.err(), Some(LoanRefusal::Offline));
+        switch(&hub, false).await;
+        let current = current_feed(&hub);
+        assert!(current.offline);
+        assert!(!current.enabled);
+        assert_eq!(hub.linear.lend().await.err(), Some(LoanRefusal::Offline));
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_that_is_not_a_refusal_does_not_change_the_feed() {
+        let (hub, _scratch, fake) = keyed_hub("linear-feed-failed-fetch").await;
+        let mut feed = hub.linear.feed();
+        let before = feed.borrow_and_update().clone();
+        fake.push(Err(LinearError::Status(500)));
+        hub.linear.request(&ids(&["RT-1"]), &hub.state_events).await;
+        assert!(!feed.has_changed().expect("the feed is open"));
+        assert_eq!(feed.borrow_and_update().clone(), before);
+        assert_eq!(
+            published_status(&hub).last_error.as_deref(),
+            Some("Linear answered HTTP 500")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_reads_rejected_and_refuses_a_loan() {
+        let (hub, _scratch, fake) = keyed_hub("linear-feed-rejected").await;
+        fake.push(Err(LinearError::Rejected));
+        hub.linear.request(&ids(&["RT-1"]), &hub.state_events).await;
+        assert_eq!(current_feed(&hub).key, LinearKeyState::Rejected);
+        assert_eq!(
+            hub.linear.lend().await.err(),
+            Some(LoanRefusal::KeyRejected)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successful_test_after_a_refusal_restores_the_key_state_at_the_same_generation() {
+        let (hub, _scratch, fake) = keyed_hub("linear-feed-test-recovers").await;
+        fake.push(Err(LinearError::Rejected));
+        hub.linear.request(&ids(&["RT-1"]), &hub.state_events).await;
+        let refused = current_feed(&hub);
+        assert_eq!(refused.key, LinearKeyState::Rejected);
+        fake.push(Ok(context_reply(&["RT"], "acme")));
+        hub.linear
+            .test(&hub.state_events)
+            .await
+            .expect("the Test passes");
+        let current = current_feed(&hub);
+        assert_eq!(current.key, LinearKeyState::Stored);
+        assert_eq!(current.generation, refused.generation);
+    }
+
+    #[tokio::test]
+    async fn settling_a_loan_with_a_refusal_records_it() {
+        let (hub, _scratch, _fake) = keyed_hub("linear-feed-settle-refusal").await;
+        let loan = hub.linear.lend().await.expect("the key is lent");
+        let failure = Failure::of(&LinearError::Rejected);
+        assert!(
+            hub.linear
+                .settle_loan(&loan, Some(&failure), &hub.state_events)
+                .await
+        );
+        assert_eq!(current_feed(&hub).key, LinearKeyState::Rejected);
+        let status = published_status(&hub);
+        assert_eq!(status.key, LinearKeyState::Rejected);
+        assert_eq!(
+            status.last_error.as_deref(),
+            Some("Linear refused the API key")
+        );
+    }
+
+    #[tokio::test]
+    async fn settling_a_loan_after_a_key_change_changes_nothing() {
+        let (hub, _scratch, _fake) = keyed_hub("linear-feed-settle-stale").await;
+        let loan = hub.linear.lend().await.expect("the key is lent");
+        {
+            let mut service = hub.linear.service.lock().await;
+            service.use_key((
+                Some(Secret::new(NEW_KEY.to_owned())),
+                LinearKeyState::Stored,
+            ));
+            hub.linear.publish(&service, &hub.state_events);
+        }
+        let before = current_feed(&hub);
+        let failure = Failure::of(&LinearError::Rejected);
+        assert!(
+            !hub.linear
+                .settle_loan(&loan, Some(&failure), &hub.state_events)
+                .await
+        );
+        assert_eq!(current_feed(&hub), before);
+        let status = published_status(&hub);
+        assert_eq!(
+            status.key,
+            LinearKeyState::Stored,
+            "the new key is not marked refused"
+        );
+        assert_eq!(status.last_error, None, "last_error is unchanged");
+        let service = hub.linear.service.lock().await;
+        assert!(!service.key_rejected());
+        assert_eq!(service.last_error, None);
+    }
+
+    #[tokio::test]
+    async fn a_loan_held_while_a_hub_request_runs_blocks_neither() {
+        let (hub, _scratch, fake) = keyed_hub("linear-feed-loan-parallel").await;
+        let loan = hub.linear.lend().await.expect("the key is lent");
+        assert_eq!(loan.key.expose(), crate::linear::test_support::KEY);
+        fake.push(Ok(context_reply(&["RT"], "acme")));
+        let reply = loan
+            .transport
+            .post(
+                &loan.key,
+                json!({ "query": "query Context loan", "variables": {} }),
+            )
+            .await;
+        assert!(reply.is_ok(), "the loan's key and transport reach Linear");
+        fake.push(Ok(batch_reply(&ids(&["RT-1"]))));
+        let answer = tokio::time::timeout(
+            HANG_GUARD,
+            hub.linear.request(&ids(&["RT-1"]), &hub.state_events),
+        )
+        .await
+        .expect("hung: a hub request waits on a loan held");
+        assert!(answer.is_none(), "a fetch is answered by the broadcast");
+        assert_eq!(asked(&fake), [ids(&["RT-1"])]);
+        assert!(hub.linear.settle_loan(&loan, None, &hub.state_events).await);
+        assert_eq!(loan.generation(), 0);
+    }
+
+    #[tokio::test]
+    async fn reading_the_teams_fetches_an_absent_list_once_and_none_when_fresh() {
+        let (mut hub, _scratch) = test_hub("linear-feed-read-teams");
+        let fake = Fake::with(vec![Ok(context_reply(&["RT"], "acme"))]);
+        hub.linear = LinearHub::with_client(keyed(&fake));
+        assert!(!current_feed(&hub).teams_read);
+        hub.linear.read_teams(&hub.state_events).await;
+        let current = current_feed(&hub);
+        assert!(current.teams_read);
+        assert_eq!(current.team_keys, ids(&["RT"]));
+        assert_eq!(fake.requests().len(), 1);
+        hub.linear.read_teams(&hub.state_events).await;
+        assert_eq!(fake.requests().len(), 1, "a fresh list is not asked again");
     }
 }
