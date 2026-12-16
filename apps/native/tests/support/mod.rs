@@ -44,6 +44,7 @@ use rustling_tulip_native::{
 };
 use serde_json::{Value, json};
 
+pub mod linear_server;
 pub mod live;
 pub mod profile_server;
 pub mod update_feed;

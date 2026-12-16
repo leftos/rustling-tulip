@@ -52,8 +52,8 @@
       native-e2e Build the daemon (with the `e2e-loopback-peers` feature)
                  and tracer, then run the native client's end-to-end specs
                  (`e2e_live`, `e2e_recover`, `e2e_remote`, `e2e_ssh`,
-                 `e2e_multi_host`, `e2e_update`, `e2e_dispatch`, under
-                 nextest `--run-ignored only`, test-release profile) against
+                 `e2e_multi_host`, `e2e_update`, `e2e_dispatch`, `e2e_plan`,
+                 under nextest `--run-ignored only`, test-release profile) against
                  a real daemon isolated under `.tmp\native-e2e\`. The agents'
                  fake CLIs (crates\agents\claude\fake), fake-tailscale and
                  fake-ssh still need `node` on PATH; pnpm is not used here.
@@ -172,7 +172,8 @@ param(
     [switch]$Validate,
 
     # `native-e2e`: the spec files to run (e2e_live, e2e_recover, e2e_remote,
-    # e2e_ssh, e2e_multi_host, e2e_update, e2e_dispatch; comma-separated).
+    # e2e_ssh, e2e_multi_host, e2e_update, e2e_dispatch, e2e_plan;
+    # comma-separated).
     # Default: all of them.
     [string[]]$Test,
 
@@ -1274,7 +1275,7 @@ function Invoke-NativeE2e {
 function Get-E2eTestFile {
     [OutputType([string[]])]
     param()
-    $valid = @('e2e_live', 'e2e_recover', 'e2e_remote', 'e2e_ssh', 'e2e_multi_host', 'e2e_update', 'e2e_dispatch')
+    $valid = @('e2e_live', 'e2e_recover', 'e2e_remote', 'e2e_ssh', 'e2e_multi_host', 'e2e_update', 'e2e_dispatch', 'e2e_plan')
     if (-not $Test) { return $valid }
     $names = @($Test | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $unknown = @($names | Where-Object { $_ -notin $valid })
@@ -1396,11 +1397,11 @@ Commands:
   native-e2e [-Test <file>[,<file>]] [-Filter <filterset>]
              Build daemon (with e2e-loopback-peers) + tracer, then run
              the native client's end-to-end specs (e2e_live, e2e_recover,
-             e2e_remote, e2e_ssh, e2e_multi_host, e2e_update, e2e_dispatch)
-             against an isolated
+             e2e_remote, e2e_ssh, e2e_multi_host, e2e_update, e2e_dispatch,
+             e2e_plan) against an isolated
              daemon (needs `node`), as one gate call that may run in a builder's
              console session. Test-release only: refuses -Release.
-             -Test: only these spec files (default all seven; an unknown
+             -Test: only these spec files (default all eight; an unknown
              name fails before anything builds). -Filter: a nextest
              filterset, passed as `-E`.
   native-smoke

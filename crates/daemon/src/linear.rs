@@ -20,7 +20,15 @@ use tracing::{debug, warn};
 use crate::user_env::{self, Secret};
 
 /// Linear's GraphQL endpoint.
-const ENDPOINT: &str = "https://api.linear.app/graphql";
+pub(crate) const ENDPOINT: &str = "https://api.linear.app/graphql";
+/// The variable that points an `e2e-loopback-peers` build at a local Linear
+/// server: a loopback origin with no path.
+#[cfg(any(feature = "e2e-loopback-peers", test))]
+const BASE_URL_VARIABLE: &str = "RUSTLING_TULIP_LINEAR_BASE_URL";
+/// The path of the GraphQL endpoint under the origin [`BASE_URL_VARIABLE`]
+/// names.
+#[cfg(any(feature = "e2e-loopback-peers", test))]
+const GRAPHQL_PATH: &str = "/graphql";
 /// The variable the API key is read from.
 const KEY_VARIABLE: &str = "LINEAR_API_KEY";
 /// The variable that takes the daemon off Linear: exactly `1` resolves no
@@ -214,23 +222,31 @@ pub(crate) trait LinearTransport: Send + Sync {
     ) -> BoxFuture<'a, Result<LinearReply, LinearError>>;
 }
 
-/// The transport that posts to Linear over HTTPS.
+/// The transport that posts to one endpoint: Linear's over HTTPS, or the
+/// local server an `e2e-loopback-peers` build is pointed at.
 pub(crate) struct ReqwestTransport {
     http: reqwest::Client,
+    endpoint: String,
 }
 
 impl ReqwestTransport {
-    /// A transport whose requests time out after 10 s.
+    /// A transport posting to `endpoint`, whose requests time out after 10 s.
+    /// Any endpoint but [`ENDPOINT`] gets no proxy and no redirect, so the
+    /// key reaches that address alone.
     ///
     /// # Errors
     ///
     /// The TLS setup failed, for one when the system's root certificates
     /// cannot be loaded.
-    pub(crate) fn new() -> Result<Self, reqwest::Error> {
-        let http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .build()?;
-        Ok(Self { http })
+    pub(crate) fn new(endpoint: String) -> Result<Self, reqwest::Error> {
+        let mut http = reqwest::Client::builder().timeout(REQUEST_TIMEOUT);
+        if endpoint != ENDPOINT {
+            http = http.no_proxy().redirect(reqwest::redirect::Policy::none());
+        }
+        Ok(Self {
+            http: http.build()?,
+            endpoint,
+        })
     }
 }
 
@@ -243,7 +259,7 @@ impl LinearTransport for ReqwestTransport {
         Box::pin(async move {
             let response = self
                 .http
-                .post(ENDPOINT)
+                .post(&self.endpoint)
                 .header(AUTHORIZATION, header_value(key)?)
                 .json(&body)
                 .send()
@@ -562,6 +578,40 @@ pub(crate) fn is_offline(offline: Option<&str>) -> bool {
     offline == Some("1")
 }
 
+/// The endpoint every Linear request of this process goes to, or `None` when
+/// the daemon is off Linear (see [`endpoint_for`]). A value that is not
+/// Unicode is read with its bad parts replaced, so it never passes as unset.
+pub(crate) fn configured_endpoint() -> Option<String> {
+    endpoint_for(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
+}
+
+/// The endpoint the variables `read` returns name: `None`, off Linear, while
+/// `RUSTLING_TULIP_LINEAR_OFFLINE` is exactly `1`; else [`ENDPOINT`]. An
+/// `e2e-loopback-peers` build alone asks for `RUSTLING_TULIP_LINEAR_BASE_URL`
+/// too, see `overridden_endpoint`.
+fn endpoint_for(read: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if is_offline(read(OFFLINE_VARIABLE).as_deref()) {
+        return None;
+    }
+    #[cfg(feature = "e2e-loopback-peers")]
+    let endpoint = overridden_endpoint(read(BASE_URL_VARIABLE).as_deref());
+    #[cfg(not(feature = "e2e-loopback-peers"))]
+    let endpoint = Some(ENDPOINT.to_owned());
+    endpoint
+}
+
+/// The endpoint `value`, what `RUSTLING_TULIP_LINEAR_BASE_URL` holds, gives:
+/// [`ENDPOINT`] while it is unset or empty, its `/graphql` when it is a
+/// loopback origin, and `None`, off Linear, for anything else, so a mistyped
+/// value sends the key nowhere.
+#[cfg(any(feature = "e2e-loopback-peers", test))]
+fn overridden_endpoint(value: Option<&str>) -> Option<String> {
+    let Some(origin) = value.filter(|value| !value.is_empty()) else {
+        return Some(ENDPOINT.to_owned());
+    };
+    crate::server::linear::is_loopback_origin(origin).then(|| format!("{origin}{GRAPHQL_PATH}"))
+}
+
 /// The API key: none while `offline` (the value of
 /// `RUSTLING_TULIP_LINEAR_OFFLINE`) is exactly `1`, without calling
 /// `resolve`; else what `resolve` finds.
@@ -575,10 +625,11 @@ pub(crate) fn resolve_key(
     resolve()
 }
 
-/// The key `LINEAR_API_KEY` holds (see [`user_env::resolve`]), unless
-/// `RUSTLING_TULIP_LINEAR_OFFLINE` is exactly `1`, when no environment is
-/// read at all.
+/// The key `LINEAR_API_KEY` holds (see [`user_env::resolve`]), unless the
+/// daemon is off Linear ([`configured_endpoint`] is `None`), when the key's
+/// variable is not read at all.
 pub(crate) fn configured_key() -> Option<Secret> {
+    configured_endpoint()?;
     resolve_key(std::env::var(OFFLINE_VARIABLE).ok().as_deref(), || {
         user_env::resolve(KEY_VARIABLE).map(|(key, _origin)| key)
     })
@@ -1392,6 +1443,90 @@ mod tests {
             .as_object()
             .expect("the request carries variables")
             .clone()
+    }
+
+    /// A reader of the process environment holding these two variables.
+    fn holding(offline: Option<&str>, base_url: Option<&str>) -> impl Fn(&str) -> Option<String> {
+        move |name| match name {
+            OFFLINE_VARIABLE => offline.map(str::to_owned),
+            BASE_URL_VARIABLE => base_url.map(str::to_owned),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn offline_has_no_endpoint_whatever_the_base_url() {
+        for base_url in [None, Some("http://127.0.0.1:5000"), Some("https://x.test")] {
+            assert_eq!(endpoint_for(holding(Some("1"), base_url)), None);
+        }
+    }
+
+    #[test]
+    fn no_base_url_leaves_the_real_endpoint() {
+        for offline in [None, Some("0"), Some("")] {
+            for base_url in [None, Some("")] {
+                assert_eq!(
+                    endpoint_for(holding(offline, base_url)).as_deref(),
+                    Some(ENDPOINT)
+                );
+            }
+        }
+    }
+
+    #[cfg(not(feature = "e2e-loopback-peers"))]
+    #[test]
+    fn a_build_without_loopback_peers_never_reads_the_base_url() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let endpoint = endpoint_for(|name| {
+            asked.borrow_mut().push(name.to_owned());
+            (name == BASE_URL_VARIABLE).then(|| "http://127.0.0.1:5000".to_owned())
+        });
+        assert_eq!(endpoint.as_deref(), Some(ENDPOINT));
+        assert_eq!(asked.into_inner(), [OFFLINE_VARIABLE]);
+    }
+
+    #[cfg(feature = "e2e-loopback-peers")]
+    #[test]
+    fn a_build_with_loopback_peers_applies_the_base_url() {
+        assert_eq!(
+            endpoint_for(holding(Some("0"), Some("http://127.0.0.1:5000"))).as_deref(),
+            Some("http://127.0.0.1:5000/graphql")
+        );
+        assert_eq!(
+            endpoint_for(holding(None, Some("https://example.test"))),
+            None,
+            "a wrong value takes the daemon off Linear"
+        );
+    }
+
+    #[test]
+    fn a_loopback_base_url_gives_its_graphql_path() {
+        for origin in [
+            "http://127.0.0.1:5000",
+            "https://[::1]:8443",
+            "http://localhost",
+        ] {
+            assert_eq!(
+                overridden_endpoint(Some(origin)),
+                Some(format!("{origin}/graphql"))
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_base_url_gives_no_endpoint() {
+        for value in [
+            "https://example.test",
+            "http://10.0.0.1:9",
+            "http://127.0.0.1:5000/graphql",
+            "http://127.0.0.1:5000/",
+            "http://127.0.0.1@example.test",
+            "127.0.0.1:5000",
+            "ftp://127.0.0.1",
+            " ",
+        ] {
+            assert_eq!(overridden_endpoint(Some(value)), None, "{value:?}");
+        }
     }
 
     fn cached(identifier: &str, fetched_at: DateTime<Utc>) -> LinearIssue {

@@ -94,20 +94,26 @@ pub fn agent_home_var(program_env_var: &str) -> Option<&'static str> {
 /// The variables an isolated daemon must not inherit from its parent: the
 /// host-update sandbox's switch and countdown, which only a spec's own
 /// `daemon_only_env` hands a daemon (the removal runs before the spawn
-/// environment is set), and for a `Default` spec the shell variables, so its
-/// shell really comes from the daemon's own setting.
+/// environment is set); the Linear API key and base URL, so the owner's key
+/// never reaches it and only a spec's own `extra_env` points it at a Linear;
+/// and for a `Default` spec the shell variables, so its shell really comes
+/// from the daemon's own setting.
 #[must_use]
 pub fn removed_envs(spec: &DaemonSpec) -> &'static [&'static str] {
     match spec.shell {
         TestShell::Cmd => &[
             "RUSTLING_TULIP_E2E_HOST_UPDATE",
             "RUSTLING_TULIP_E2E_HOST_UPDATE_COUNTDOWN_SECS",
+            "LINEAR_API_KEY",
+            "RUSTLING_TULIP_LINEAR_BASE_URL",
         ],
         TestShell::Default => &[
             "RUSTLING_TULIP_SHELL",
             "RUSTLING_TULIP_SHELL_INTEGRATION",
             "RUSTLING_TULIP_E2E_HOST_UPDATE",
             "RUSTLING_TULIP_E2E_HOST_UPDATE_COUNTDOWN_SECS",
+            "LINEAR_API_KEY",
+            "RUSTLING_TULIP_LINEAR_BASE_URL",
         ],
     }
 }
@@ -601,6 +607,8 @@ mod tests {
                 "RUSTLING_TULIP_SHELL_INTEGRATION",
                 "RUSTLING_TULIP_E2E_HOST_UPDATE",
                 "RUSTLING_TULIP_E2E_HOST_UPDATE_COUNTDOWN_SECS",
+                "LINEAR_API_KEY",
+                "RUSTLING_TULIP_LINEAR_BASE_URL",
             ]
         );
         let cmd = spec(scratch("removed-cmd"));
@@ -609,6 +617,8 @@ mod tests {
             vec![
                 "RUSTLING_TULIP_E2E_HOST_UPDATE",
                 "RUSTLING_TULIP_E2E_HOST_UPDATE_COUNTDOWN_SECS",
+                "LINEAR_API_KEY",
+                "RUSTLING_TULIP_LINEAR_BASE_URL",
             ],
             "a Cmd spec keeps the inherited shell variables"
         );

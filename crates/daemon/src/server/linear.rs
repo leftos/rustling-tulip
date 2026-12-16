@@ -44,6 +44,10 @@ use crate::state::AppState;
 use crate::summarizer::keys::Rejections;
 use crate::user_env::Secret;
 
+/// The check the account service's base URL passes too.
+#[cfg(any(feature = "e2e-loopback-peers", test))]
+pub(crate) use super::accounts::is_loopback_origin;
+
 /// The Test's answer when the daemon has no key to test.
 const NO_KEY_ERROR: &str = "No Linear API key is set.";
 /// The Test's answer on a daemon taken off Linear.
@@ -106,6 +110,26 @@ impl LinearTransport for NoTransport {
         _body: Value,
     ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
         Box::pin(async { Err(LinearError::Shape("no HTTP client".to_owned())) })
+    }
+}
+
+/// Say at start which endpoint the daemon's Linear requests go to, unless it
+/// is Linear's own. A wrong base URL is named without its value.
+fn log_endpoint(endpoint: Option<&str>) {
+    let offline = std::env::var(crate::linear::OFFLINE_VARIABLE).ok();
+    match endpoint {
+        Some(crate::linear::ENDPOINT) => {}
+        Some(endpoint) => warn!(
+            endpoint,
+            "built with e2e-loopback-peers: Linear requests go to RUSTLING_TULIP_LINEAR_BASE_URL; never ship this build"
+        ),
+        None if crate::linear::is_offline(offline.as_deref()) => info!(
+            "linear offline: RUSTLING_TULIP_LINEAR_OFFLINE is 1, so this daemon reads no \
+             Linear key and never calls Linear"
+        ),
+        None => warn!(
+            "RUSTLING_TULIP_LINEAR_BASE_URL is not a loopback http(s) origin; Linear stays offline"
+        ),
     }
 }
 
@@ -481,7 +505,8 @@ pub(crate) struct LinearHub {
     /// Where the hub chooses its key after a key change, and where the
     /// 5-minute tick looks for one while none is in use.
     key_source: KeySource,
-    /// Whether `RUSTLING_TULIP_LINEAR_OFFLINE` took the daemon off Linear.
+    /// Whether the daemon is off Linear: `RUSTLING_TULIP_LINEAR_OFFLINE` is
+    /// `1`, or an `e2e-loopback-peers` build was given a wrong base URL.
     offline: bool,
     /// The identifiers the Dashboard's live sessions name, which the title
     /// scan and the 5-minute refresh ask for besides the sessions' titles
@@ -517,23 +542,31 @@ impl LinearHub {
 
     /// The daemon's hub: the key saved in the secret store, else the one
     /// `LINEAR_API_KEY` holds, posting over HTTPS, with the switch at
-    /// `enabled`; with `RUSTLING_TULIP_LINEAR_OFFLINE` exactly `1`, no key is
-    /// ever read. Reads the store at once.
+    /// `enabled`; off Linear ([`crate::linear::configured_endpoint`]), no key
+    /// is ever read. Reads the store at once.
     pub(crate) fn live(enabled: bool) -> Arc<Self> {
-        let offline = std::env::var(crate::linear::OFFLINE_VARIABLE).ok();
-        let offline = crate::linear::is_offline(offline.as_deref());
-        if offline {
-            info!(
-                "linear offline: RUSTLING_TULIP_LINEAR_OFFLINE is 1, so this daemon reads no \
-                 Linear key and never calls Linear"
-            );
-        }
-        match ReqwestTransport::new() {
+        let endpoint = crate::linear::configured_endpoint();
+        log_endpoint(endpoint.as_deref());
+        Self::live_at(endpoint, enabled)
+    }
+
+    /// [`Self::live`] posting to `endpoint`; with none the hub is offline for
+    /// its whole life: its key source reads neither the store nor the
+    /// environment, at start, on a tick or after a key change.
+    fn live_at(endpoint: Option<String>, enabled: bool) -> Arc<Self> {
+        let offline = endpoint.is_none();
+        let key_source: KeySource = if offline {
+            no_key
+        } else {
+            crate::linear_key::current
+        };
+        // The empty URL of an offline hub is one no request can be sent to.
+        match ReqwestTransport::new(endpoint.unwrap_or_default()) {
             Ok(transport) => {
-                let (key, state) = crate::linear_key::current();
+                let (key, state) = key_source();
                 let client = LinearClient::new(key, Box::new(transport));
                 let service = Service::new(client, state, enabled);
-                Self::new(service, Clock::System, crate::linear_key::current, offline)
+                Self::new(service, Clock::System, key_source, offline)
             }
             Err(err) => {
                 error!(
@@ -2518,6 +2551,22 @@ mod tests {
         assert_eq!(current.key, LinearKeyState::Stored);
         assert_eq!(current.generation, before.generation);
         assert_eq!(hub.linear.lend().await.err(), Some(LoanRefusal::Off));
+    }
+
+    #[tokio::test]
+    async fn a_hub_with_no_endpoint_is_offline_and_looks_for_no_key() {
+        let (mut hub, _scratch) = test_hub("linear-no-endpoint");
+        hub.linear = LinearHub::live_at(None, true);
+        assert!(current_feed(&hub).offline);
+        assert_eq!(hub.linear.lend().await.err(), Some(LoanRefusal::Offline));
+        assert_eq!(
+            hub.linear.test(&hub.state_events).await.err().as_deref(),
+            Some(OFFLINE_ERROR)
+        );
+        let same_source = std::ptr::fn_addr_eq(hub.linear.key_source, no_key as KeySource);
+        assert!(same_source, "a later tick or key change reads no key");
+        Wiring::of(&hub).tick().await;
+        assert_eq!(current_feed(&hub).key, LinearKeyState::Missing);
     }
 
     #[tokio::test]
