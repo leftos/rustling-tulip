@@ -113,7 +113,10 @@
 //! kind of card; `plan-empty` that tab on a host with no Linear key, and
 //! `plan-error` the board kept after a failed read. `plan-backlog` is the
 //! `plan` board with the Backlog column open over a fresh team and a stale
-//! one, and a fourth repo with no team.
+//! one, and a fourth repo with no team. `plan-detail` is the `plan` board
+//! with blocked RT-135's detail docked on the right, every section filled and
+//! a live session on it; `plan-detail-narrow` the same in a 900 px window,
+//! where the detail takes the whole tab.
 //! `phone-linear-title` shows the `phone-session` page with its working
 //! session titled [`PHONE_TITLE_LINE`]: the header's title leading with
 //! the `RT-12` chip behind a dot, the rest of the title after it,
@@ -242,6 +245,11 @@ const COSTS_WINDOW_SIZE: (u16, u16) = (1400, 1320);
 const COSTS_TAB: &str = "tab-costs";
 /// The Plan shots' window.
 const PLAN_WINDOW_SIZE: (u16, u16) = (1600, 900);
+/// The Plan detail shots' windows: tall enough for every section.
+const PLAN_DETAIL_WINDOW_SIZE: (u16, u16) = (1600, 1300);
+const PLAN_NARROW_WINDOW_SIZE: (u16, u16) = (900, 1300);
+/// The issue the Plan detail shots open.
+const PLAN_DETAIL_ISSUE: &str = "RT-135";
 /// The Plan shots' Plan tab.
 const PLAN_TAB: &str = "tab-plan";
 /// The `summary` shot's window: tall enough for the split's top pane to
@@ -477,6 +485,8 @@ enum View {
     PlanEmpty,
     PlanError,
     PlanBacklog,
+    PlanDetail,
+    PlanDetailNarrow,
     OpenShell,
     SafeStart,
     PanesAccent,
@@ -526,7 +536,7 @@ enum View {
 }
 
 impl View {
-    const ALL: [Self; 94] = [
+    const ALL: [Self; 96] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -574,6 +584,8 @@ impl View {
         Self::PlanEmpty,
         Self::PlanError,
         Self::PlanBacklog,
+        Self::PlanDetail,
+        Self::PlanDetailNarrow,
         Self::Toast,
         Self::OpenShell,
         Self::SafeStart,
@@ -628,7 +640,12 @@ impl View {
         matches!(
             self,
             Self::Plan | Self::PlanEmpty | Self::PlanError | Self::PlanBacklog
-        )
+        ) || self.shows_plan_detail()
+    }
+
+    /// Whether the view draws an issue's detail on the Plan tab.
+    fn shows_plan_detail(self) -> bool {
+        matches!(self, Self::PlanDetail | Self::PlanDetailNarrow)
     }
 
     /// Whether the view is the phone app's, drawn over `PhoneRoot`.
@@ -775,6 +792,8 @@ impl View {
             Self::PlanEmpty => "plan-empty",
             Self::PlanError => "plan-error",
             Self::PlanBacklog => "plan-backlog",
+            Self::PlanDetail => "plan-detail",
+            Self::PlanDetailNarrow => "plan-detail-narrow",
             Self::OpenShell => "open-shell",
             Self::SafeStart => "safe-start",
             Self::PanesAccent => "panes-accent",
@@ -869,6 +888,8 @@ impl View {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
             Self::Costs => COSTS_WINDOW_SIZE,
             Self::Plan | Self::PlanEmpty | Self::PlanError | Self::PlanBacklog => PLAN_WINDOW_SIZE,
+            Self::PlanDetail => PLAN_DETAIL_WINDOW_SIZE,
+            Self::PlanDetailNarrow => PLAN_NARROW_WINDOW_SIZE,
             Self::Toast => TOAST_WINDOW_SIZE,
             Self::DashboardCompact | Self::DashboardRepo => DASHBOARD_COMPACT_WINDOW_SIZE,
             Self::DashboardRepoNarrow => DASHBOARD_REPO_NARROW_WINDOW_SIZE,
@@ -995,6 +1016,9 @@ impl View {
                 root.plan_active() && root.plan_board_known()
             }
             Self::PlanBacklog => root.plan_active() && root.plan_backlog_known(),
+            Self::PlanDetail | Self::PlanDetailNarrow => {
+                root.plan_active() && root.plan_detail_known()
+            }
             Self::OpenShell => root.shell_dialog_open(),
             Self::SafeStart => root.start_prompt_open(),
             // The tulip tab's session pane beside the pane following a
@@ -1273,6 +1297,8 @@ impl Shot {
             | View::PlanEmpty
             | View::PlanError
             | View::PlanBacklog
+            | View::PlanDetail
+            | View::PlanDetailNarrow
             | View::OpenShell
             | View::SafeStart
             | View::PanesAccent
@@ -2372,8 +2398,8 @@ fn scrollback_screen(view: View, session_id: &str) -> String {
     }
 }
 
-/// The `phone-linear` shot host's Linear context: a key, workspace `acme`
-/// and the team `RT`.
+/// The Linear context of the `phone-linear` and Plan detail shots' host: a
+/// key, workspace `acme` and the team `RT`.
 fn phone_linear_context() -> DaemonMessage {
     DaemonMessage::LinearContext {
         team_keys: vec!["RT".to_owned()],
@@ -3179,6 +3205,7 @@ fn drive(
         View::Costs => open_costs(window, cx),
         View::Plan | View::PlanEmpty | View::PlanError => open_plan(window, cx),
         View::PlanBacklog => open_plan_backlog(window, cx),
+        View::PlanDetail | View::PlanDetailNarrow => open_plan_detail(window, cx),
         View::Perf => open_perf_menu(window, cx),
         View::HostRebind => drive_host_rebind(step, window, cx),
         View::OpenShell => open_shell(window, cx),
@@ -5168,6 +5195,7 @@ impl FakeDaemon {
             ClientMessage::OpenPlanTab { id } => return plan_opened(id),
             ClientMessage::WatchPlan { on: true } => shot_plan(self.view, self.now)?,
             ClientMessage::GetPlanBacklog { .. } => shot_backlog(msg, self.now)?,
+            ClientMessage::GetPlanIssue { .. } => return shot_plan_detail(msg, self.now),
             ClientMessage::WatchDashboard { on: true } => return self.watch_replies(),
             ClientMessage::GetSessionDetail {
                 session_id,
@@ -5799,6 +5827,77 @@ fn open_plan_backlog(window: &mut Window, cx: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Opens the Plan tab with [`PLAN_DETAIL_ISSUE`]'s detail, as a press on the
+/// rail's Plan button and on the issue's card do.
+fn open_plan_detail(window: &mut Window, cx: &mut App) -> Result<()> {
+    open_plan(window, cx)?;
+    let root = window
+        .root::<RootView>()
+        .flatten()
+        .context("the window has no root view")?;
+    root.update(cx, |root, cx| {
+        root.toggle_plan_detail(PLAN_DETAIL_ISSUE, window, cx);
+    });
+    Ok(())
+}
+
+/// The Plan detail shots' answer to the `GetPlanIssue` `msg`: the Linear
+/// context that links the description's identifiers, then the blocked issue
+/// with a description, three comments and three sub-issues.
+fn shot_plan_detail(msg: &ClientMessage, now: DateTime<Utc>) -> Result<Vec<DaemonMessage>> {
+    const DESCRIPTION: &str = "The Plan tab draws the board the daemon already serves, so \
+        nobody leaves the app to see what is next.\n\n\
+        ## What it shows\n\n\
+        - [x] The repo pills and **Active only**\n\
+        - [x] Four columns, To do in project groups\n\
+        - [ ] The live session on each card, as RT-139 marks it\n\n\
+        ```rust\nlet columns = store.columns(filter, &live, &expanded);\n```\n\n\
+        Cards open this pane; see RT-141 for its layout.\n";
+    let ClientMessage::GetPlanIssue { request_id, .. } = msg else {
+        bail!("not an issue request");
+    };
+    let mut issue = shot_plan_issues(now)
+        .into_iter()
+        .find(|issue| issue["identifier"] == PLAN_DETAIL_ISSUE)
+        .context("the detail's issue")?;
+    issue["project_id"] = json!("plan");
+    issue["parent"] = json!("RT-56");
+    issue["labels"] = json!(["native", "plan"]);
+    issue["releases"] = json!(["vNext"]);
+    issue["assignee"] = json!("Sam");
+    issue["waits_on"]["note"] = json!("the read and the backlog land first");
+    issue["waits_on"]["noted_at"] = json!(now - chrono::Duration::hours(5));
+    let comment = |author: Option<&str>, hours: i64, body: &str| {
+        json!({
+            "author": author,
+            "body": body,
+            "created_at": now - chrono::Duration::hours(hours),
+        })
+    };
+    let child = |id: &str, title: &str, column: &str| json!({ "identifier": id, "title": title, "column": column });
+    let detail = parse_message(json!({
+        "type": "plan_issue_detail",
+        "request_id": request_id,
+        "detail": {
+            "issue": issue,
+            "description": DESCRIPTION,
+            "comments": [
+                comment(None, 75, "Mapped the board's wire types onto the columns."),
+                comment(Some("Robin"), 30, "Keep the cards to two lines, with `…` past that."),
+                comment(Some("Sam"), 5, "Waiting: the read and the backlog land first, see RT-134."),
+            ],
+            "children": [
+                child("RT-136", "Wire types for the board's columns and cards", "done"),
+                child("RT-137", "Parse the waiting note into a card's reason", "doing"),
+                child("RT-138", "Link Doing cards to their live session", "todo"),
+            ],
+            "fetched_at": now,
+        },
+    }))
+    .context("the Plan issue detail")?;
+    Ok(vec![phone_linear_context(), detail])
+}
+
 /// The `plan-backlog` shot's answer to the `GetPlanBacklog` `msg`: four
 /// fresh issues of RT, two of YA from a copy 25 minutes old, none else.
 fn shot_backlog(msg: &ClientMessage, now: DateTime<Utc>) -> Result<DaemonMessage> {
@@ -5879,6 +5978,17 @@ fn shot_plan(view: View, now: DateTime<Utc>) -> Result<DaemonMessage> {
         && let Some(repos) = board["repos"].as_array_mut()
     {
         repos.push(json!({ "repo_id": DECK_CLIENT, "source": "none" }));
+    }
+    if view.shows_plan_detail()
+        && let Some(issues) = board["issues"].as_array_mut()
+    {
+        for issue in issues {
+            if issue["identifier"] == PLAN_DETAIL_ISSUE {
+                issue["session_ids"] = json!(["s-petal"]);
+                issue["state"] =
+                    json!({ "name": "Blocked", "kind": "started", "color": "#eb5757" });
+            }
+        }
     }
     if view == View::PlanError {
         board["fetched_at"] = json!(now - chrono::Duration::minutes(14));

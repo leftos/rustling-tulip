@@ -1,11 +1,13 @@
 //! The Plan tab's body: the header with the repo pills, the chip for repos
 //! with no team, the Active only switch, the Backlog chip and the sync line,
-//! then the columns of cards or the state that stands in their place. The board's model is [`crate::plan`], its
-//! words are in [`text`]; this module only renders them and forwards the
-//! clicks.
+//! then the columns of cards or the state that stands in their place, and the
+//! selected issue's detail docked beside them ([`detail`]). The board's model
+//! is [`crate::plan`], its words are in [`text`]; this module only renders
+//! them and forwards the clicks.
 
 pub(crate) mod backlog;
 mod card;
+pub(crate) mod detail;
 pub(crate) mod teams;
 mod text;
 
@@ -124,9 +126,17 @@ impl RootView {
             Body::NoMatch => no_match_view(&t, cx),
             Body::Columns => self.board_view(&scene, cx),
         };
-        div()
+        let board = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .h_full()
+            .min_w(px(0.0))
+            .child(self.plan_header(&scene, !all.pills.is_empty(), on_board, cx))
+            .child(body);
+        div()
+            .relative()
+            .flex()
             .flex_1()
             .size_full()
             .min_w(px(0.0))
@@ -134,8 +144,8 @@ impl RootView {
             .text_size(ui_px(cx, UI_TEXT_SIZE))
             .text_color(gpui::rgb(t.text))
             .driver_id(|| "plan-view".to_owned())
-            .child(self.plan_header(&scene, !all.pills.is_empty(), on_board, cx))
-            .child(body)
+            .child(detail::room_probe(cx))
+            .children(self.plan_body(board, &scene, cx))
             .into_any_element()
     }
 
@@ -502,7 +512,11 @@ fn no_match_view(t: &UiTheme, cx: &mut Context<RootView>) -> AnyElement {
     let button = state_button("plan-clear-filter", t, cx)
         .child("Show all repos")
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.set_plan_filter(PlanFilter::default(), cx);
+            let filter = PlanFilter {
+                detail_width: this.sidebar.plan_filter().detail_width,
+                ..PlanFilter::default()
+            };
+            this.set_plan_filter(filter, cx);
         }));
     state_frame("plan-no-match", text::NO_MATCH_TEXT.to_owned(), t)
         .child(button)

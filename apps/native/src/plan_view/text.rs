@@ -202,7 +202,7 @@ pub(super) fn picked(filter: &PlanFilter, repo: &str) -> PlanFilter {
     let again = filter.repo.as_deref() == Some(repo);
     PlanFilter {
         repo: (!again).then(|| repo.to_owned()),
-        active_only: filter.active_only,
+        ..filter.clone()
     }
 }
 
@@ -381,8 +381,8 @@ mod tests {
     #[test]
     fn a_second_pick_of_a_pill_goes_back_to_all() {
         let all = PlanFilter {
-            repo: None,
             active_only: true,
+            ..PlanFilter::default()
         };
         let a = picked(&all, "a");
         assert_eq!((a.repo.as_deref(), a.active_only), (Some("a"), true));

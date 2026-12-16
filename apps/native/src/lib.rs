@@ -143,6 +143,7 @@ pub mod perf_pills;
 mod perf_pills_view;
 pub mod phone;
 pub mod plan;
+mod plan_detail;
 mod plan_tab;
 mod plan_view;
 mod popout_view;
@@ -1096,6 +1097,8 @@ enum Drag {
     /// The split between a section's commit list and its detail pane, by
     /// section key id.
     HistoryList(String),
+    /// The Plan tab's docked issue detail.
+    PlanDetail,
 }
 
 impl Drag {
@@ -1104,7 +1107,7 @@ impl Drag {
     fn window(&self, main: WindowId) -> WindowId {
         match self {
             Self::Divider { window, .. } => *window,
-            Self::Sidebar | Self::ScSplit | Self::HistoryList(_) => main,
+            Self::Sidebar | Self::ScSplit | Self::HistoryList(_) | Self::PlanDetail => main,
         }
     }
 }
@@ -5062,7 +5065,7 @@ impl RootView {
         cx.stop_propagation();
     }
 
-    /// Follows a drag: the sidebar width, or a split's ratio (kept locally
+    /// Follows a drag: the sidebar or issue detail width, or a split's ratio (kept locally
     /// until the release sends it).
     fn on_drag_move(
         &mut self,
@@ -5111,6 +5114,7 @@ impl RootView {
                 let key_id = key_id.clone();
                 self.drag_history_list(&key_id, at.1);
             }
+            Some(Drag::PlanDetail) => self.drag_plan_detail(at.0),
             None => {}
         }
         cx.notify();
@@ -5237,11 +5241,13 @@ impl RootView {
         }
     }
 
-    /// Ends a drag: the sidebar width is saved; a moved divider's ratio goes
+    /// Ends a drag: a dragged width is saved; a moved divider's ratio goes
     /// to the daemon.
     fn finish_drag(&mut self) {
         match self.drag.take() {
-            Some(Drag::Sidebar | Drag::ScSplit | Drag::HistoryList(_)) => self.save_ui(),
+            Some(Drag::Sidebar | Drag::ScSplit | Drag::HistoryList(_) | Drag::PlanDetail) => {
+                self.save_ui();
+            }
             Some(Drag::Divider {
                 tab_id,
                 split_path,
@@ -7368,9 +7374,9 @@ impl RootView {
     }
 
     /// Esc once the window's own handlers passed on it: an armed one-click
-    /// Stop takes it first, then a menu or another shortcut, then the chat
-    /// of the active tab's focused pane while that pane shows one and holds
-    /// the keyboard.
+    /// Stop takes it first, then a menu or another shortcut, then the Plan
+    /// tab's issue detail, then the chat of the active tab's focused pane
+    /// while that pane shows one and holds the keyboard.
     fn on_escape_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         if self.disarm_escape_arms() {
             cx.notify();
@@ -7379,6 +7385,10 @@ impl RootView {
         if self.on_shortcut(ks, window, cx) {
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if self.on_plan_detail_escape(ks, window, cx) {
+            cx.stop_propagation();
             return;
         }
         if unmodified(ks)

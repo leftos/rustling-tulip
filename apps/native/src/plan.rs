@@ -40,9 +40,10 @@ pub enum PlanStatus {
     },
 }
 
-/// Which board issues a view keeps: an optional repo pick and the Active only switch.
+/// How the Plan tab shows its board: an optional repo pick, the Active only switch and
+/// the issue detail's width.
 /// Saved as `plan` in the layout file; a value that does not read falls back on its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlanFilter {
     /// The picked repo's id; `None` shows All.
@@ -51,6 +52,9 @@ pub struct PlanFilter {
     /// Keep only issues of teams belonging to an active repo, unless a repo is picked.
     #[serde(deserialize_with = "active_only_or_off")]
     pub active_only: bool,
+    /// The issue detail's dragged width, in px; `None` is the default one.
+    #[serde(deserialize_with = "width_or_default")]
+    pub detail_width: Option<f32>,
 }
 
 /// Reads `plan.repo`: a value that is not text loads as none.
@@ -63,6 +67,13 @@ fn repo_or_all<'de, D: serde::Deserializer<'de>>(
 /// Reads `plan.active_only`: a value that is not a bool loads as off.
 fn active_only_or_off<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     read_choice(deserializer, "plan.active_only", "off")
+}
+
+/// Reads `plan.detail_width`: a value that is not a number loads as none.
+fn width_or_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    read_choice(deserializer, "plan.detail_width", "the default")
 }
 
 /// A To-do group's identity: its team key and its project id, when it has one.
@@ -265,6 +276,20 @@ impl PlanStore {
             Some(fetched_at) => PlanStatus::Fresh { fetched_at },
             None => PlanStatus::Loading,
         }
+    }
+
+    /// Whether the host read a board and gives no reason to have none.
+    #[must_use]
+    pub fn was_read(&self) -> bool {
+        self.board
+            .as_ref()
+            .is_some_and(|board| board.problem.is_none() && board.fetched_at.is_some())
+    }
+
+    /// The name of project `id`, when the board lists it.
+    #[must_use]
+    pub fn project_name(&self, id: &str) -> Option<&str> {
+        project_name(self.board.as_ref()?, Some(id))
     }
 
     /// Finds an issue on the board, else in any team's backlog.
@@ -640,6 +665,7 @@ mod tests {
         PlanFilter {
             repo: repo.map(str::to_owned),
             active_only,
+            ..PlanFilter::default()
         }
     }
     fn live(ids: &[&str]) -> BTreeSet<String> {
@@ -685,6 +711,27 @@ mod tests {
     }
     fn columns_of<'a>(store: &'a PlanStore, filter: &PlanFilter) -> PlanColumns<'a> {
         store.columns(filter, &live(&[]), &BTreeSet::new())
+    }
+    #[test]
+    fn a_detail_width_that_is_missing_or_no_number_loads_as_the_default() {
+        let load = |width: Option<serde_json::Value>| -> PlanFilter {
+            let mut saved = serde_json::json!({ "repo": "r1", "active_only": true });
+            if let Some(width) = width {
+                saved["detail_width"] = width;
+            }
+            serde_json::from_value(saved).expect("a filter")
+        };
+        assert_eq!(load(None), filter(Some("r1"), true));
+        for bad in [
+            serde_json::json!("wide"),
+            serde_json::json!([440]),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(load(Some(bad.clone())), filter(Some("r1"), true), "{bad}");
+        }
+        let kept = load(Some(serde_json::json!(512.5)));
+        assert_eq!(kept.detail_width, Some(512.5));
     }
     #[test]
     fn status_is_loading_before_a_board_and_for_an_empty_default_board() {

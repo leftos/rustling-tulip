@@ -1,21 +1,23 @@
 //! Plan specs: the Plan tab's open and focus, a refused open's toast, the
 //! rail icon, the watch on This PC's board and whose board is kept, and what
-//! the tab draws: its filters, groups, session lines, sync line and the
-//! states in place of the columns.
+//! the tab draws: its filters, groups, session lines, sync line, the states in
+//! place of the columns, and the docked issue detail with its request, width,
+//! links and keys.
 
 use std::time::Duration;
 
 use crate::support;
 
 use chrono::{TimeDelta, Utc};
-use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 use protocol::{ClientMessage, DaemonMessage, PlanBoard, TabEntry};
 use rustling_tulip_native::start_guard::StartMode;
 use rustling_tulip_native::target::HostKey;
 use rustling_tulip_native::{PopoutKey, RootView, ToastKind};
 use serde_json::{Value, json};
 use support::{
-    Fixture, Harness, TestDir, repo, saved_remote, saved_remote_over, saved_ui, seed_ui, session,
+    Fixture, Harness, Opened, TestDir, pane, repo, saved_remote, saved_remote_over, saved_ui,
+    seed_ui, session, tab,
 };
 
 fn plan_tab(id: &str) -> TabEntry {
@@ -1029,4 +1031,406 @@ fn the_workspace_creator_does_not_open_under_the_team_menu(cx: &mut TestAppConte
     h.keys("escape");
     open(&mut h);
     assert_eq!(dialogs_open(&mut h), [false, false, true], "without it");
+}
+
+/// The identifier and the id of every issue request sent since the last
+/// read, in order.
+fn detail_asks(h: &mut Harness<'_>) -> Vec<(String, String)> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::GetPlanIssue {
+                identifier,
+                request_id,
+            } => Some((identifier, request_id.expect("a request id"))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The id of the one issue request sent since the last read, for
+/// `identifier`.
+fn one_ask(h: &mut Harness<'_>, identifier: &str) -> String {
+    let asks = detail_asks(h);
+    assert_eq!(asks.len(), 1, "one GetPlanIssue: {asks:?}");
+    assert_eq!(asks[0].0, identifier);
+    asks[0].1.clone()
+}
+
+/// [`issue`] with a title, a Linear address and `updated_at` that many minutes
+/// after a fixed time.
+fn dated(id: &str, column: &str, minutes: i64) -> Value {
+    let start: chrono::DateTime<Utc> = "2026-11-18T09:30:00Z".parse().expect("a time");
+    let mut issue = issue(id, "RT", column);
+    issue["title"] = json!(format!("Title of {id}"));
+    issue["url"] = json!(format!("https://linear.app/acme/issue/{id}"));
+    issue["updated_at"] = json!(start + TimeDelta::minutes(minutes));
+    issue
+}
+
+/// RT-1 to do and RT-2 in Doing, RT-1 changed at `minutes`.
+fn dated_board(minutes: i64) -> PlanBoard {
+    board(&[dated("RT-1", "todo", minutes), dated("RT-2", "doing", 0)])
+}
+
+/// Answers issue request `id` with `issue` and `extra`'s fields over an empty
+/// detail.
+fn answer_detail(h: &mut Harness<'_>, id: &str, issue: &Value, extra: &Value) {
+    let mut detail = json!({ "issue": issue, "description": "", "fetched_at": Utc::now() });
+    for (name, value) in extra.as_object().expect("fields") {
+        detail[name.as_str()] = value.clone();
+    }
+    let msg = json!({ "type": "plan_issue_detail", "request_id": id, "detail": detail });
+    h.send(serde_json::from_value(msg).expect("a detail answer"));
+}
+
+/// The Plan tab over [`dated_board`] with RT-1's card clicked, and the id of
+/// its request.
+fn detail_open<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> (Harness<'a>, String) {
+    let mut h = on_plan(cx, dir);
+    h.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured: true,
+    });
+    send_board(&mut h, dated_board(0));
+    h.click_on("plan-card-RT-1");
+    let id = one_ask(&mut h, "RT-1");
+    (h, id)
+}
+
+fn no_toasts(h: &mut Harness<'_>) -> bool {
+    h.root(|root, _| root.toasts().is_empty())
+}
+
+fn pane_focused(h: &mut Harness<'_>, pane_id: &str) -> bool {
+    let root = h.root.clone();
+    h.cx.run_until_parked();
+    h.cx.update(|window, cx| root.read(cx).pane_terminal_focused(pane_id, window, cx))
+}
+
+fn active_tab(h: &mut Harness<'_>) -> Option<String> {
+    h.root(|root, _| root.active_tab_id().map(str::to_owned))
+}
+
+#[gpui::test]
+fn a_clicked_card_asks_once_and_a_repaint_or_the_same_board_does_not(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    assert!(drawn(&mut h, "plan-detail"));
+    assert!(drawn(&mut h, "plan-detail-loading"));
+    assert!(drawn(&mut h, "plan-detail-title=Title of RT-1"));
+    h.advance(Duration::from_secs(120));
+    send_board(&mut h, dated_board(0));
+    assert!(detail_asks(&mut h).is_empty(), "one is in flight");
+    let description = json!({ "description": "Some words" });
+    answer_detail(&mut h, &id, &dated("RT-1", "todo", 0), &description);
+    assert!(drawn(&mut h, "plan-detail-description"));
+    assert!(!drawn(&mut h, "plan-detail-loading"));
+    h.advance(Duration::from_secs(120));
+    send_board(&mut h, dated_board(0));
+    assert!(detail_asks(&mut h).is_empty(), "nothing changed");
+}
+
+#[gpui::test]
+fn an_answer_to_an_earlier_selection_is_ignored(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, first) = detail_open(cx, &dir);
+    h.click_on("plan-card-RT-2");
+    let second = one_ask(&mut h, "RT-2");
+    let words = json!({ "description": "Some words" });
+    answer_detail(&mut h, &first, &dated("RT-1", "todo", 0), &words);
+    assert!(drawn(&mut h, "plan-detail-title=Title of RT-2"));
+    assert!(drawn(&mut h, "plan-detail-loading"));
+    refuse(&mut h, &first, "timed out");
+    assert!(!drawn(&mut h, "plan-detail-error=timed out"));
+    assert!(no_toasts(&mut h), "a dropped request raises nothing");
+    answer_detail(&mut h, &second, &dated("RT-2", "doing", 0), &words);
+    assert!(drawn(&mut h, "plan-detail-description"));
+}
+
+#[gpui::test]
+fn a_refused_request_shows_its_message_and_keeps_the_held_detail(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    refuse(&mut h, &id, "no such issue");
+    assert!(drawn(&mut h, "plan-detail-error=no such issue"));
+    assert!(!drawn(&mut h, "plan-detail-loading"));
+    assert!(no_toasts(&mut h));
+
+    send_board(&mut h, dated_board(1));
+    let id = one_ask(&mut h, "RT-1");
+    let words = json!({ "description": "Some words" });
+    answer_detail(&mut h, &id, &dated("RT-1", "todo", 1), &words);
+    assert!(!drawn(&mut h, "plan-detail-error=no such issue"));
+    send_board(&mut h, dated_board(2));
+    let id = one_ask(&mut h, "RT-1");
+    refuse(&mut h, &id, "timed out");
+    assert!(drawn(&mut h, "plan-detail-error=timed out"));
+    assert!(drawn(&mut h, "plan-detail-description"), "still held");
+    assert!(no_toasts(&mut h));
+    send_board(&mut h, dated_board(2));
+    assert!(detail_asks(&mut h).is_empty(), "not again for that change");
+}
+
+#[gpui::test]
+fn a_board_with_a_later_change_asks_again_and_keeps_what_is_shown(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    let words = json!({ "description": "Some words" });
+    answer_detail(&mut h, &id, &dated("RT-1", "todo", 5), &words);
+    send_board(&mut h, dated_board(4));
+    assert!(detail_asks(&mut h).is_empty(), "the held detail is newer");
+    send_board(&mut h, dated_board(6));
+    let id = one_ask(&mut h, "RT-1");
+    assert!(drawn(&mut h, "plan-detail-description"));
+    assert!(!drawn(&mut h, "plan-detail-loading"));
+    send_board(&mut h, dated_board(7));
+    assert!(detail_asks(&mut h).is_empty(), "one at a time");
+    answer_detail(&mut h, &id, &dated("RT-1", "todo", 6), &words);
+    one_ask(&mut h, "RT-1");
+    send_board(&mut h, board(&[dated("RT-2", "doing", 0)]));
+    assert!(drawn(&mut h, "plan-detail-title=Title of RT-1"), "it stays");
+}
+
+#[gpui::test]
+fn a_disconnect_drops_the_request_and_the_next_board_asks_again(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, old) = detail_open(cx, &dir);
+    h.lose_connection();
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    h.load(&fixture());
+    assert!(detail_asks(&mut h).is_empty(), "no board yet");
+    send_board(&mut h, dated_board(0));
+    let id = one_ask(&mut h, "RT-1");
+    let words = json!({ "description": "Some words" });
+    answer_detail(&mut h, &old, &dated("RT-1", "todo", 0), &words);
+    assert!(drawn(&mut h, "plan-detail-loading"), "the old id is gone");
+    answer_detail(&mut h, &id, &dated("RT-1", "todo", 0), &words);
+    assert!(drawn(&mut h, "plan-detail-description"));
+}
+
+#[gpui::test]
+fn the_selected_cards_second_click_and_the_close_button_close_the_pane(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = detail_open(cx, &dir);
+    h.click_on("plan-card-RT-1");
+    assert!(!drawn(&mut h, "plan-detail"));
+    assert!(detail_asks(&mut h).is_empty(), "closing asks nothing");
+    h.click_on("plan-card-RT-1");
+    one_ask(&mut h, "RT-1");
+    h.click_on("plan-detail-close");
+    assert!(!drawn(&mut h, "plan-detail"));
+}
+
+#[gpui::test]
+fn escape_closes_an_open_menu_first_and_then_the_pane(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = on_plan(cx, &dir);
+    send_board(&mut h, yaat_without_team());
+    h.click_on("plan-card-RT-1");
+    h.click_on("plan-no-team");
+    assert!(menu_open(&mut h));
+    h.keys("escape");
+    assert!(!menu_open(&mut h));
+    assert!(drawn(&mut h, "plan-detail"), "the menu took that press");
+    h.keys("escape");
+    assert!(!drawn(&mut h, "plan-detail"));
+    h.click_on("plan-card-RT-1");
+    assert!(drawn(&mut h, "plan-detail"));
+    h.keys("escape");
+    assert!(!drawn(&mut h, "plan-detail"), "straight after a card click");
+}
+
+#[gpui::test]
+fn the_panes_width_drags_clamps_and_survives_a_reload(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = detail_open(cx, &dir);
+    let width = |h: &mut Harness<'_>| h.bounds("plan-detail").size.width / px(1.0);
+    let near = |width: f32, wanted: f32| (width - wanted).abs() <= 3.0;
+    let tab_width = h.bounds("plan-view").size.width / px(1.0);
+    assert!(near(width(&mut h), 440.0), "{}", width(&mut h));
+    let from = h.center("plan-detail-divider");
+    h.drag(
+        from,
+        point(from.x + px(300.0), from.y),
+        [Modifiers::none(); 2],
+    );
+    assert!(near(width(&mut h), 320.0), "{}", width(&mut h));
+    let from = h.center("plan-detail-divider");
+    h.drag(from, point(px(400.0), from.y), [Modifiers::none(); 2]);
+    assert!(near(width(&mut h), tab_width / 2.0), "{}", width(&mut h));
+    let from = h.center("plan-detail-divider");
+    let to = h.bounds("plan-view").right() - px(500.0);
+    h.drag(from, point(to, from.y), [Modifiers::none(); 2]);
+    assert!(near(width(&mut h), 500.0), "{}", width(&mut h));
+    let saved = saved_ui(&dir)["plan"]["detail_width"].as_f64();
+    assert!(saved.is_some_and(|saved| (saved - 500.0).abs() <= 3.0));
+    h.click_on("plan-pill-tulip");
+    assert!(near(width(&mut h), 500.0), "a filter change keeps it");
+    drop(h);
+
+    let (mut h, _) = detail_open(cx, &dir);
+    assert!(near(width(&mut h), 500.0), "{}", width(&mut h));
+}
+
+#[gpui::test]
+fn a_narrow_tab_gives_the_pane_all_its_room_and_a_way_back(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = detail_open(cx, &dir);
+    assert!(!drawn(&mut h, "plan-detail-back"));
+    h.cx.simulate_resize(size(px(1100.0), px(900.0)));
+    assert!(drawn(&mut h, "plan-detail-back"));
+    assert!(!drawn(&mut h, "plan-board"));
+    assert!(!drawn(&mut h, "plan-detail-divider"));
+    assert_eq!(h.bounds("plan-detail"), h.bounds("plan-view"));
+    h.click_on("plan-detail-back");
+    assert!(!drawn(&mut h, "plan-detail"));
+    assert!(drawn(&mut h, "plan-board"));
+}
+
+#[gpui::test]
+fn open_in_linear_opens_the_issues_address(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    answer_detail(&mut h, &id, &dated("RT-1", "todo", 0), &json!({}));
+    h.click_on("plan-detail-open-linear");
+    let web = "https://linear.app/acme/issue/RT-1".to_owned();
+    assert_eq!(h.opened(), [Opened::Url(web.clone())]);
+    h.register_linear_scheme();
+    h.click_on("plan-detail-open-linear");
+    let app = "linear://linear.app/acme/issue/RT-1".to_owned();
+    assert_eq!(h.opened(), [Opened::Url(web), Opened::LinearApp(app)]);
+}
+
+/// The Plan tab over RT-2 with sessions `s1`, in tab `t1`, and `s2`, in no
+/// tab, its pane open.
+fn with_sessions<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
+    let mut fixture = fixture();
+    let placeless = session("s2").user_label("Fix the lexer").status("working");
+    fixture.sessions.push(placeless.build());
+    let mut h = Harness::with(cx, dir, &fixture);
+    h.cx.simulate_resize(size(px(2000.0), px(1400.0)));
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    h.click_on("tab-p1");
+    let mut doing = dated("RT-2", "doing", 0);
+    doing["session_ids"] = json!(["ghost", "s1", "s2"]);
+    send_board(&mut h, board(&[doing]));
+    h.click_on("plan-card-RT-2");
+    h.sent();
+    h
+}
+
+#[gpui::test]
+fn go_to_session_focuses_the_tab_that_shows_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = with_sessions(cx, &dir);
+    assert!(!drawn(&mut h, "plan-detail-session-ghost"));
+    h.click_on("plan-detail-session-s1");
+    assert_eq!(active_tab(&mut h).as_deref(), Some("t1"));
+    assert!(pane_focused(&mut h, "p1"));
+}
+
+#[gpui::test]
+fn go_to_a_session_in_no_tab_opens_a_grid_tab_with_the_keyboard(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = with_sessions(cx, &dir);
+    h.click_on("plan-detail-session-s2");
+    let sent = h.sent();
+    let layout: Vec<_> = sent
+        .iter()
+        .filter(|msg| !matches!(msg, ClientMessage::WatchPlan { .. }))
+        .collect();
+    assert!(
+        layout.iter().any(|msg| matches!(
+            msg,
+            ClientMessage::CreateTab { initial_session_id: Some(id), .. } if id == "s2"
+        )),
+        "a new tab: {layout:?}"
+    );
+    h.send(DaemonMessage::TabUpdated {
+        tab: tab("t2", &pane("p2", Some("s2"))),
+    });
+    assert_eq!(active_tab(&mut h).as_deref(), Some("t2"));
+    assert!(pane_focused(&mut h, "p2"));
+    h.click_on("tab-p1");
+    assert!(plan_active(&mut h), "the Plan tab is still there");
+    assert!(drawn(&mut h, "plan-detail"));
+}
+
+#[gpui::test]
+fn a_row_or_an_issue_link_selects_the_issue_it_names(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    let mut issue = dated("RT-1", "blocked", 0);
+    issue["parent"] = json!("RT-8");
+    issue["waits_on"] = json!({ "blockers": [{ "identifier": "RT-2", "title": "Board read" }] });
+    let extra = json!({
+        "description": "RT-9 comes first\n\nhttps://linear.app/acme/issue/RT-7/a-slug",
+        "children": [
+            { "identifier": "RT-3", "title": "Wire types", "column": "done" },
+            { "identifier": "RT-4", "title": "The view", "column": "todo" },
+        ],
+    });
+    answer_detail(&mut h, &id, &issue, &extra);
+    assert!(drawn(&mut h, "plan-detail-sub-issues=1 of 2 done"));
+    let on_line = |h: &mut Harness<'_>, block: usize| {
+        let line = h.bounds(&format!("viewer-md-block-plan-detail-description-{block}"));
+        let at = point(line.left() + px(8.0), line.top() + px(8.0));
+        h.click(at, Modifiers::none());
+    };
+    on_line(&mut h, 1);
+    let web = "https://linear.app/acme/issue/RT-7/a-slug".to_owned();
+    assert_eq!(h.opened(), [Opened::Url(web)], "an address opens in Linear");
+    assert!(detail_asks(&mut h).is_empty(), "nothing is selected");
+
+    on_line(&mut h, 0);
+    one_ask(&mut h, "RT-9");
+    assert!(drawn(&mut h, "plan-detail-loading"));
+    h.click_on("plan-card-RT-1");
+    let id = one_ask(&mut h, "RT-1");
+    answer_detail(&mut h, &id, &issue, &extra);
+    h.click_on("plan-detail-blocker-RT-2");
+    one_ask(&mut h, "RT-2");
+    assert!(drawn(&mut h, "plan-detail-title=Title of RT-2"));
+    for link in ["plan-detail-child-RT-4", "plan-detail-parent-RT-8"] {
+        h.click_on("plan-card-RT-1");
+        let id = one_ask(&mut h, "RT-1");
+        answer_detail(&mut h, &id, &issue, &extra);
+        h.click_on(link);
+        one_ask(&mut h, &link[link.len() - 4..]);
+    }
+}
+
+#[gpui::test]
+fn the_eleventh_comment_waits_behind_read_all_in_linear(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    let comments = |count: i64| -> Vec<Value> {
+        (0..count)
+            .map(|at| {
+                let written = Utc::now() - TimeDelta::hours(count - at);
+                json!({ "body": format!("Comment {at}"), "created_at": written })
+            })
+            .collect()
+    };
+    let issue = dated("RT-1", "todo", 0);
+    answer_detail(&mut h, &id, &issue, &json!({ "comments": comments(10) }));
+    assert!(drawn(&mut h, "plan-detail-comments=10"));
+    assert!(!drawn(&mut h, "plan-detail-read-all"));
+
+    send_board(&mut h, dated_board(1));
+    let id = one_ask(&mut h, "RT-1");
+    let issue = dated("RT-1", "todo", 1);
+    answer_detail(&mut h, &id, &issue, &json!({ "comments": comments(11) }));
+    assert!(drawn(&mut h, "plan-detail-comments=11"));
+    assert!(
+        drawn(&mut h, "plan-detail-comment-0=Unknown · 1h ago"),
+        "newest first"
+    );
+    assert!(drawn(&mut h, "plan-detail-comment-9=Unknown · 10h ago"));
+    assert!(!drawn(&mut h, "plan-detail-comment-10=Unknown · 11h ago"));
+    h.click_on("plan-detail-read-all");
+    let web = "https://linear.app/acme/issue/RT-1".to_owned();
+    assert_eq!(h.opened(), [Opened::Url(web)]);
 }

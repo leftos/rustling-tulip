@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -198,6 +199,10 @@ pub(crate) enum LinkRoute {
     /// (the viewer for a file, the browser for a folder), and an issue link,
     /// raised as its card.
     Phone,
+    /// A Linear issue's text in the Plan tab: an issue link, shown in the
+    /// tab's detail pane, and a web link, a `linear.app` one opened in the
+    /// Linear app where it is installed; any other link is plain text.
+    Plan,
 }
 
 impl LinkRoute {
@@ -217,6 +222,7 @@ impl LinkRoute {
                     | LinkTarget::File { .. }
                     | LinkTarget::Issue { .. }
             ),
+            Self::Plan => matches!(target, LinkTarget::Url(_) | LinkTarget::Issue { .. }),
         }
     }
 }
@@ -248,6 +254,7 @@ impl LinkClick {
                     tracing::debug!("a stretchtext link outside a chat answer");
                 }
             }
+            (LinkRoute::Plan, target) => follow_plan_link(root, target, window, cx),
             (LinkRoute::ViewerTab, target) => {
                 let prefer_viewer = prefers_viewer(window.modifiers());
                 root.follow_md_link(&self.tab_id, target, prefer_viewer, window, cx);
@@ -351,6 +358,23 @@ impl LinkClick {
     }
 }
 
+/// Follows a link in an issue's text: an issue link selects the issue in the
+/// Plan tab's pane, and a web link opens on This PC.
+fn follow_plan_link(
+    root: &mut RootView,
+    target: LinkTarget,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) {
+    match target {
+        LinkTarget::Issue { identifier, .. } => root.select_plan_issue(&identifier, window, cx),
+        LinkTarget::Url(url) => {
+            root.open_issue_link(&url, &crate::target::HostKey::Local, window, cx);
+        }
+        _ => tracing::debug!("an issue's text follows only web and issue links"),
+    }
+}
+
 /// The window's `RootView`: the window root on the desktop, or the one the phone's `PhoneRoot` holds.
 fn window_root_view(window: &Window, cx: &App) -> Option<Entity<RootView>> {
     window.root::<RootView>().flatten().or_else(|| {
@@ -414,6 +438,28 @@ impl Row {
             }
             RowKind::TableRow { cells, .. } => cells.iter().map(Vec::as_slice).collect(),
             RowKind::CodeLine { .. } | RowKind::Rule | RowKind::Html(_) => Vec::new(),
+        }
+    }
+
+    /// Makes each issue link drawn as a whole web address, not as a bare
+    /// identifier, a web link to that address.
+    fn addresses_as_web_links(&mut self) {
+        let cells = match &mut self.kind {
+            RowKind::Heading { spans, .. } | RowKind::Text(spans) | RowKind::Item { spans, .. } => {
+                slice::from_mut(spans)
+            }
+            RowKind::TableRow { cells, .. } => cells.as_mut_slice(),
+            RowKind::CodeLine { .. } | RowKind::Rule | RowKind::Html(_) => return,
+        };
+        for span in cells.iter_mut().flatten() {
+            if let Some(LinkTarget::Issue {
+                identifier,
+                web_url,
+            }) = &span.link
+                && span.text != *identifier
+            {
+                span.link = Some(LinkTarget::Url(web_url.clone()));
+            }
         }
     }
 
@@ -511,6 +557,17 @@ pub(crate) fn prepare_text(source: &str) -> MdDoc {
         md_blocks::parse(source, Path::new(""), md_blocks::SoftBreaks::Space),
         &AtomicBool::new(false),
     )
+}
+
+/// A Linear issue's description or comment `source`, parsed into rows as
+/// [`prepare_text`] parses it, its bare issue identifiers made issue links
+/// against `issues` and an issue's written web address a web link.
+pub(crate) fn prepare_issue_text(source: &str, issues: &IssueContext) -> MdDoc {
+    let mut document = md_blocks::parse(source, Path::new(""), md_blocks::SoftBreaks::Space);
+    md_blocks::link_issues(&mut document, issues);
+    let mut doc = flatten(document, &AtomicBool::new(false));
+    doc.rows.iter_mut().for_each(Row::addresses_as_web_links);
+    doc
 }
 
 /// `document`'s blocks as rows.
@@ -1728,6 +1785,28 @@ mod tests {
         );
         assert!(!LinkRoute::WebOnly.follows(&issue));
         assert!(LinkRoute::ViewerTab.follows(&issue));
+    }
+
+    #[test]
+    fn an_issues_text_links_identifiers_to_issues_and_addresses_to_the_web() {
+        let context = IssueContext::new(&["RT".to_owned()], Some("ws"), true);
+        let address = "https://linear.app/ws/issue/RT-7/a-slug";
+        let source =
+            format!("- see RT-12\n- {address}\n- [seven]({address}) [file](a.md) [top](#top)\n");
+        let doc = prepare_issue_text(&source, &context);
+        let links: Vec<LinkTarget> = doc
+            .rows
+            .iter()
+            .flat_map(Row::span_lists)
+            .flat_map(|spans| link_ranges(spans, LinkRoute::Plan))
+            .map(|(_, target)| target)
+            .collect();
+        let web = LinkTarget::Url(address.to_owned());
+        let issue = LinkTarget::Issue {
+            identifier: "RT-12".to_owned(),
+            web_url: "https://linear.app/ws/issue/RT-12".to_owned(),
+        };
+        assert_eq!(links, [issue, web.clone(), web], "no file link, no anchor");
     }
 
     #[test]

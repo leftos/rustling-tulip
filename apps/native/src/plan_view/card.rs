@@ -2,7 +2,8 @@
 //! column adds.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, SharedString, Stateful, StyledText, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Stateful, StyledText, div,
+    prelude::*, px,
 };
 use protocol::{PlanColumn, PlanIssue};
 
@@ -15,7 +16,7 @@ use crate::driver_id::DriverId as _;
 use crate::ellipsis::truncating;
 use crate::fonts::{DEFAULT_FAMILY, ui_px, ui_weight};
 use crate::sidebar::display_label;
-use crate::status_glyph::{GlyphSize, glyph_view};
+use crate::status_glyph::{Glyph, GlyphSize, glyph_view};
 use crate::target::HostKey;
 use crate::ui_theme::UiTheme;
 use crate::{RootView, tooltip};
@@ -29,8 +30,16 @@ const BAR_WIDTH: f32 = 3.0;
 const BAR_HEIGHT: f32 = 4.0;
 const BAR_RISE: f32 = 2.5;
 
+/// How a session on an issue is named and marked.
+pub(super) struct SessionLook {
+    pub(super) glyph: Glyph,
+    pub(super) label: String,
+    pub(super) word: String,
+}
+
 impl RootView {
-    /// `issue`'s card, set in from its parent's when `nested`.
+    /// `issue`'s card, set in from its parent's when `nested`, its border lit
+    /// while the detail shows it; a click shows the detail or closes it.
     pub(super) fn plan_card(
         &self,
         issue: &PlanIssue,
@@ -41,6 +50,13 @@ impl RootView {
         let t = scene.t;
         let selector = format!("plan-card-{}", issue.identifier);
         let done = issue.column == PlanColumn::Done;
+        let selected = self.plan_ui.detail.selected() == Some(issue.identifier.as_str());
+        let (edge, hover_edge) = if selected {
+            (t.accent, t.accent)
+        } else {
+            (t.line, t.line_strong)
+        };
+        let identifier = issue.identifier.clone();
         div()
             .id(SharedString::from(selector.clone()))
             .driver_id(move || selector)
@@ -52,14 +68,18 @@ impl RootView {
             .py(px(7.0))
             .rounded(px(6.0))
             .border_1()
-            .border_color(gpui::rgb(t.line))
+            .border_color(gpui::rgb(edge))
             .bg(gpui::rgb(t.surface))
-            .hover(move |style| style.border_color(gpui::rgb(t.line_strong)))
+            .cursor_pointer()
+            .hover(move |style| style.border_color(gpui::rgb(hover_edge)))
             .when(nested, |card| card.ml(px(NEST_INDENT)))
             .when(done, |card| card.text_color(gpui::rgb(t.subtle)))
             .child(first_line(issue, scene, cx))
             .child(two_lines(issue.title.clone()))
             .children(self.card_extra(issue, scene, cx))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.toggle_plan_detail(&identifier, window, cx);
+            }))
     }
 
     /// The lines `issue`'s column adds under its title.
@@ -122,15 +142,9 @@ impl RootView {
         lines
     }
 
-    /// Session `id`'s line on `identifier`'s card: its sidebar glyph, its
-    /// label and its status word.
-    fn session_line(
-        &self,
-        identifier: &str,
-        id: &str,
-        t: &UiTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// This PC's session `id`: its sidebar glyph, its label and its status
+    /// word; `None` when it is not listed.
+    pub(super) fn session_look(&self, id: &str, t: &UiTheme) -> Option<SessionLook> {
         let session = self.sidebar.session_on(&HostKey::Local, id)?;
         let label = display_label(session, self.sidebar.label_agents(&HostKey::Local));
         let row = DashboardRow {
@@ -140,7 +154,23 @@ impl RootView {
             busy_excluded: session.busy_excluded,
         };
         let word = state_word(&self.dashboard_row_input(&row)?);
-        let glyph = self.row_glyph(id, t);
+        Some(SessionLook {
+            glyph: self.row_glyph(id, t),
+            label,
+            word,
+        })
+    }
+
+    /// Session `id`'s line on `identifier`'s card: its sidebar glyph, its
+    /// label and its status word.
+    fn session_line(
+        &self,
+        identifier: &str,
+        id: &str,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let SessionLook { glyph, label, word } = self.session_look(id, t)?;
         let name = format!("plan-session-{identifier}-{id}");
         let tag = format!("{name}={label} · {word}");
         let glyph_id = format!("{name}-glyph");
@@ -212,15 +242,27 @@ fn priority_view(
 ) -> Option<Stateful<Div>> {
     let mark = text::priority_mark(issue.priority)?;
     let selector = format!("plan-priority-{}", issue.identifier);
-    let frame = div()
-        .id(SharedString::from(selector.clone()))
-        .driver_id(move || selector)
-        .flex()
-        .flex_none()
-        .when(!issue.priority_label.is_empty(), |mark| {
-            mark.tooltip(tooltip(issue.priority_label.clone()))
-        });
-    Some(match mark {
+    Some(
+        div()
+            .id(SharedString::from(selector.clone()))
+            .driver_id(move || selector)
+            .flex()
+            .flex_none()
+            .when(!issue.priority_label.is_empty(), |mark| {
+                mark.tooltip(tooltip(issue.priority_label.clone()))
+            })
+            .child(priority_mark_view(mark, t, cx)),
+    )
+}
+
+/// Priority `mark`: a bold `!`, or three bars.
+pub(super) fn priority_mark_view(
+    mark: PriorityMark,
+    t: &UiTheme,
+    cx: &mut Context<RootView>,
+) -> Div {
+    let frame = div().flex().flex_none();
+    match mark {
         PriorityMark::Urgent => frame
             .font_weight(ui_weight(cx, FontWeight::BOLD))
             .text_color(gpui::rgb(t.danger))
@@ -238,7 +280,7 @@ fn priority_view(
                         .bg(gpui::rgb(if at < lit { on } else { off }))
                 }))
         }
-    })
+    }
 }
 
 /// Why `identifier` waits: its blockers in the danger colour, or its note.

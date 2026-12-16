@@ -5938,6 +5938,7 @@ pub(crate) mod tests {
         let filter = PlanFilter {
             repo: Some("r1".to_owned()),
             active_only: true,
+            detail_width: None,
         };
         assert!(model.set_plan_filter(filter.clone()));
         assert!(!model.set_plan_filter(filter.clone()));
@@ -10919,6 +10920,7 @@ pub(crate) mod tests {
             plan: PlanFilter {
                 repo: Some("r1".to_owned()),
                 active_only: true,
+                detail_width: Some(512.0),
             },
             ..UiState::default()
         };

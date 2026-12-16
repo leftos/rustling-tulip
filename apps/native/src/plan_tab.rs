@@ -2,7 +2,7 @@
 //! requests out and the tab one of them waits to activate, the watch on This
 //! PC's board and the board it keeps, and the tab's saved filter. Its body
 //! is drawn by [`crate::plan_view`], whose modules also hold the Backlog
-//! column's requests and the header's team menus.
+//! column's requests, the issue detail's and the header's team menus.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -14,9 +14,12 @@ use crate::RootView;
 use crate::connection::Connection;
 use crate::notices::ToastKind;
 use crate::plan::{BacklogAnswer, GroupKey, PlanFilter, PlanStatus, PlanStore};
+use crate::plan_detail::PlanDetailUi;
 use crate::plan_view::backlog::BacklogUi;
+use crate::plan_view::detail::PlanRoom;
 use crate::plan_view::teams::TeamsUi;
 use crate::repo_remove::is_live;
+use crate::scrollbar::Scrollbar;
 use crate::sidebar::DashboardView;
 use crate::target::HostKey;
 
@@ -41,6 +44,12 @@ pub(crate) struct PlanUi {
     pub(crate) backlog: BacklogUi,
     /// The header's team menus and the saves under way.
     pub(crate) teams: TeamsUi,
+    /// The issue the docked pane shows, its request and its detail.
+    pub(crate) detail: PlanDetailUi,
+    /// The pane's scroll, at the top for each new selection.
+    pub(crate) detail_scroll: Scrollbar,
+    /// Where the tab's body was last drawn.
+    pub(crate) room: Option<PlanRoom>,
 }
 
 impl PlanUi {
@@ -50,6 +59,7 @@ impl PlanUi {
         self.watching = false;
         self.backlog.forget();
         self.teams.forget();
+        self.detail.forget();
     }
 }
 
@@ -105,13 +115,14 @@ impl RootView {
         let filter = PlanFilter {
             repo: Some(repo_id.to_owned()),
             active_only: false,
+            ..self.sidebar.plan_filter().clone()
         };
         self.set_plan_filter(filter, cx);
         self.open_or_focus_plan(window, cx);
     }
 
-    /// Folds a Plan tab open's answer in, and the refusal of a backlog
-    /// request or a team save; returns whether nothing else is owed it.
+    /// Folds a Plan tab open's answer in, and the refusal of a backlog or
+    /// detail request or a team save; returns whether nothing else is owed it.
     pub(crate) fn on_plan_tab_message(
         &mut self,
         host: &HostKey,
@@ -158,11 +169,12 @@ impl RootView {
         }
     }
 
-    /// Ends the backlog request or team save sent under `id`, refused with
+    /// Ends the backlog or detail request or team save sent under `id`, refused with
     /// `message`; returns whether there was one.
     fn plan_request_refused(&mut self, id: &str, message: &str, cx: &mut Context<Self>) -> bool {
-        let refused =
-            self.plan_backlog_refused(id, message) || self.plan_team_refused(id, message, cx);
+        let refused = self.plan_backlog_refused(id, message)
+            || self.plan_ui.detail.refused(id, message)
+            || self.plan_team_refused(id, message, cx);
         if refused {
             tracing::warn!("the daemon refused a Plan request: {message}");
             cx.notify();
@@ -235,6 +247,7 @@ impl RootView {
             self.arm_plan_repaint(cx);
         }
         self.sync_plan_backlog();
+        self.sync_plan_detail();
     }
 
     fn arm_plan_repaint(&mut self, cx: &mut Context<Self>) {
@@ -258,7 +271,7 @@ impl RootView {
         self.arm_plan_repaint(cx);
     }
 
-    /// Keeps the board and the backlog answers This PC sent; another host's
+    /// Keeps the board and the backlog and detail answers This PC sent; another host's
     /// are ignored.
     pub(crate) fn on_plan_message(
         &mut self,
@@ -276,6 +289,7 @@ impl RootView {
                     .teams
                     .settle(&self.plan_ui.store.without_team());
                 self.sync_plan_backlog();
+                self.sync_plan_detail();
                 cx.notify();
             }
             DaemonMessage::PlanBacklog {
@@ -292,6 +306,13 @@ impl RootView {
                     received: (self.now)(),
                 };
                 self.on_plan_backlog(id, answer);
+                cx.notify();
+            }
+            DaemonMessage::PlanIssueDetail {
+                request_id: Some(id),
+                detail,
+            } => {
+                self.on_plan_detail(id, detail);
                 cx.notify();
             }
             _ => {}
