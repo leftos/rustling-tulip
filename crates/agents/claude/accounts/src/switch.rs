@@ -1451,6 +1451,7 @@ impl Switch<'_, '_> {
                 self.failed_live_write("the global config", &error, &mut written.temps.config);
             })?;
         written.config = Some(config);
+        self.context.store.run_switch_live_written_hook();
         self.context.store.set_active(held.lock, self.number).map_err(|error| {
             tracing::warn!(account = self.number, %error, "accounts.json could not be written; the live files are rolled back");
         })?;

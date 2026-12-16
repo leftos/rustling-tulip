@@ -773,7 +773,8 @@ pub fn default_canary() -> bool {
     crate::seal::canary().is_ok()
 }
 
-/// A hook the tests run once at a point the engine or a switch reaches ([`Store::on_freshen`], [`Store::on_switch_locks`]).
+/// A hook the tests run once at a point the engine or a switch reaches ([`Store::on_freshen`], [`Store::on_switch_locks`],
+/// [`Store::on_switch_live_written`]).
 type TestHook = Box<dyn FnOnce() + Send>;
 
 /// Takes the hook in `slot`, if any, and runs it.
@@ -793,6 +794,7 @@ pub struct Store {
     lock_wait: Duration,
     freshen_hook: Mutex<Option<TestHook>>,
     switch_locks_hook: Mutex<Option<TestHook>>,
+    live_written_hook: Mutex<Option<TestHook>>,
 }
 
 impl fmt::Debug for Store {
@@ -837,6 +839,7 @@ impl Store {
             lock_wait: crate::locks::ACCOUNT_LOCK_TIMEOUT,
             freshen_hook: Mutex::new(None),
             switch_locks_hook: Mutex::new(None),
+            live_written_hook: Mutex::new(None),
         })
     }
 
@@ -894,6 +897,23 @@ impl Store {
     /// Takes the hook [`Store::on_switch_locks`] set, if any, and runs it.
     pub(crate) fn run_switch_locks_hook(&self) {
         run_hook(&self.switch_locks_hook);
+    }
+
+    /// Runs `hook` once, in the next [`crate::switch::switch`] whose live writes (the credential file, then
+    /// `~/.claude.json`) have both landed and returned, before it writes `accounts.json`'s active account: the tests' way
+    /// to act on the live files the switch wrote before a failing sequence write rolls them back, with no race against
+    /// the write's retries or its rename's handle. A later call replaces a hook not yet run.
+    #[doc(hidden)]
+    pub fn on_switch_live_written(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .live_written_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    /// Takes the hook [`Store::on_switch_live_written`] set, if any, and runs it.
+    pub(crate) fn run_switch_live_written_hook(&self) {
+        run_hook(&self.live_written_hook);
     }
 
     /// The account store's root.

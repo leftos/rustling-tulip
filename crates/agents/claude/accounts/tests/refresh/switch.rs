@@ -2481,22 +2481,62 @@ fn lock_order_is_consume_account_credentials_config() {
     );
 }
 
-/// The tests whose assertions race a write's sub-second retry window: a loaded machine can exhaust the retries before
-/// the racing thread acts, so they run apart in the gate's critical slot (`cargo nextest run -P timing`). Each one races
-/// a write that a Windows handle without delete sharing makes fail, so they run on Windows alone.
+/// The tests whose switch fails at its sequence write, held open sharing only reads so the write fails once its retries
+/// run out, after both live files were written: what another writer does to a live file in that window is done in the
+/// switch's own hook at that point ([`claude_accounts::Store::on_switch_live_written`]), after the write returned, so
+/// neither the retry window nor the forward rename's handle can be raced. The held handles make them Windows-only.
 #[cfg(windows)]
-mod timing {
-    use std::fs;
+mod rollback_failed {
+    use std::fs::{self, File};
     use std::path::Path;
-    use std::thread;
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc;
 
     use claude_accounts::{LoginState, SwitchErrorKind};
 
-    use super::{
-        FAKE_TOKENS, TWO, fresh, global, live, readable_only, rig, stranger_rig, switch_to,
-    };
-    use crate::windows_files::{pin_first_temp, temp_files};
+    use super::{TWO, fresh, live, readable_only, rig, stranger_rig, switch_to};
+    use crate::support::Rig;
+
+    /// Sets `act` to run on `path` once `rig`'s next switch has written both live files, before its sequence write,
+    /// checking first that `path` holds `marker`, the switch's forward write. What `act` returns comes back through
+    /// the receiver; nothing does when the switch never got that far.
+    fn once_live_written<T: Send + 'static>(
+        rig: &Rig,
+        path: &Path,
+        marker: &str,
+        act: impl FnOnce(&Path) -> T + Send + 'static,
+    ) -> mpsc::Receiver<T> {
+        let (sender, receiver) = mpsc::channel();
+        let (path, marker) = (path.to_path_buf(), marker.to_owned());
+        rig.store.on_switch_live_written(move || {
+            assert!(
+                fs::read_to_string(&path).is_ok_and(|text| text.contains(&marker)),
+                "the forward write to {} landed",
+                path.display()
+            );
+            sender
+                .send(act(&path))
+                .expect("the test still waits for the hook's result");
+        });
+        receiver
+    }
+
+    /// Pins `path` once `rig`'s next switch has written `marker` there, so the rollback cannot replace it: the handle.
+    fn pin_once_written(rig: &Rig, path: &Path, marker: &str) -> mpsc::Receiver<File> {
+        once_live_written(rig, path, marker, readable_only)
+    }
+
+    /// Writes `other` over `path` once `rig`'s next switch has written `marker` there, as another writer would while
+    /// the switch's sequence write is still retrying.
+    fn rewrite_once_written(
+        rig: &Rig,
+        path: &Path,
+        marker: &str,
+        other: Vec<u8>,
+    ) -> mpsc::Receiver<()> {
+        once_live_written(rig, path, marker, move |path| {
+            fs::write(path, other).expect("the file can be rewritten");
+        })
+    }
 
     #[test]
     fn a_failed_config_restore_leaves_the_credentials_on_the_target() {
@@ -2509,26 +2549,12 @@ mod timing {
         );
         let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
         let config_path = rig.claude.global_config().to_path_buf();
+        let pinned = pin_once_written(&rig, &config_path, TWO);
 
-        let (error, held_config) = thread::scope(|scope| {
-            // Once the forward config write lands, and while the sequence write is still retrying, pin the new config
-            // so the rollback cannot replace it.
-            let pinner = scope.spawn(|| {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                loop {
-                    if fs::read_to_string(&config_path).is_ok_and(|text| text.contains(TWO)) {
-                        return readable_only(&config_path);
-                    }
-                    assert!(
-                        Instant::now() < deadline,
-                        "the forward config write never landed"
-                    );
-                    thread::sleep(Duration::from_millis(1));
-                }
-            });
-            let error = switch_to(&rig, 2).expect_err("the sequence write fails");
-            (error, pinner.join().expect("the pinner finishes"))
-        });
+        let error = switch_to(&rig, 2).expect_err("the sequence write fails");
+        let held_config = pinned
+            .try_recv()
+            .expect("the new config was pinned before the sequence write");
         drop(held_config);
         drop(held_sequence);
 
@@ -2548,6 +2574,208 @@ mod timing {
                 .contains(TWO)
         );
     }
+
+    #[test]
+    fn a_failed_credential_restore_reports_a_mixed_login() {
+        let own = fresh("fake-access-a", "fake-refresh-a");
+        let rig = rig(
+            "switch_credential_restore_fails",
+            &own,
+            &own,
+            &fresh("fake-access-two", "fake-refresh-two"),
+        );
+        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
+        let pinned = pin_once_written(&rig, &rig.claude.credentials_file(), "fake-access-two");
+
+        let error = switch_to(&rig, 2).expect_err("the sequence write fails");
+        let held_live = pinned
+            .try_recv()
+            .expect("the new credential file was pinned before the sequence write");
+        drop(held_live);
+        drop(held_sequence);
+
+        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
+        assert_eq!(
+            error.login_state(),
+            Some(LoginState::Mixed),
+            "the config is back, the credentials are the target's"
+        );
+        assert!(
+            live(&rig).contains("fake-access-two"),
+            "the credentials stay on the target"
+        );
+        let config = fs::read_to_string(rig.claude.global_config()).expect("the config reads");
+        assert!(!config.contains(TWO), "the config is account 1's again");
+    }
+
+    #[test]
+    fn a_created_config_rewritten_before_rollback_is_left_in_place() {
+        let rig = rig(
+            "rollback_keeps_rewritten_config",
+            &fresh("fake-access-x", "fake-refresh-x"),
+            &fresh("fake-access-a", "fake-refresh-a"),
+            &fresh("fake-access-two", "fake-refresh-two"),
+        );
+        let config_path = rig.claude.global_config().to_path_buf();
+        fs::remove_file(&config_path).expect("the global config can be removed");
+        let rewritten: &[u8] = br#"{"numStartups": 99}"#;
+        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
+        let rewrote = rewrite_once_written(&rig, &config_path, TWO, rewritten.to_vec());
+
+        let error = switch_to(&rig, 2).expect_err("the sequence write fails");
+        drop(held_sequence);
+        rewrote
+            .try_recv()
+            .expect("the config was rewritten before the sequence write");
+
+        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
+        assert_eq!(
+            error.login_state(),
+            Some(LoginState::Target),
+            "the config was not put back, so the credentials stay on the target"
+        );
+        assert_eq!(
+            fs::read(&config_path).expect("the config is still there"),
+            rewritten,
+            "a config rewritten since the switch created it is left byte for byte"
+        );
+        assert!(
+            live(&rig).contains("fake-access-two"),
+            "the credentials stay on the target"
+        );
+    }
+
+    #[test]
+    fn a_created_credentials_file_rewritten_before_rollback_is_left_in_place() {
+        let rig = stranger_rig(
+            "rollback_keeps_rewritten_credentials",
+            &fresh("fake-access-x", "fake-refresh-x"),
+            &fresh("fake-access-two", "fake-refresh-two"),
+        );
+        let live_path = rig.claude.credentials_file();
+        fs::remove_file(&live_path).expect("the live credential can be removed");
+        let rewritten = fresh("fake-access-y", "fake-refresh-y");
+        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
+        let rewrote = rewrite_once_written(
+            &rig,
+            &live_path,
+            "fake-access-two",
+            rewritten.clone().into_bytes(),
+        );
+
+        let error = switch_to(&rig, 2).expect_err("the sequence write fails");
+        drop(held_sequence);
+        rewrote
+            .try_recv()
+            .expect("the credential file was rewritten before the sequence write");
+
+        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
+        assert_eq!(
+            error.login_state(),
+            Some(LoginState::Mixed),
+            "the config is back, the credential file is not"
+        );
+        assert_eq!(
+            live(&rig),
+            rewritten,
+            "a credential file rewritten since the switch created it is left byte for byte"
+        );
+        let config = fs::read_to_string(rig.claude.global_config()).expect("the config reads");
+        assert!(!config.contains(TWO), "the config is the stranger's again");
+    }
+
+    #[test]
+    fn a_restored_config_rewritten_before_rollback_is_left_in_place() {
+        let own = fresh("fake-access-a", "fake-refresh-a");
+        let rig = rig(
+            "rollback_keeps_rewritten_restored_config",
+            &own,
+            &own,
+            &fresh("fake-access-two", "fake-refresh-two"),
+        );
+        let config_path = rig.claude.global_config().to_path_buf();
+        let rewritten: &[u8] = br#"{"numStartups": 99}"#;
+        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
+        let rewrote = rewrite_once_written(&rig, &config_path, TWO, rewritten.to_vec());
+
+        let error = switch_to(&rig, 2).expect_err("the sequence write fails");
+        drop(held_sequence);
+        rewrote
+            .try_recv()
+            .expect("the config was rewritten before the sequence write");
+
+        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
+        assert_eq!(
+            error.login_state(),
+            Some(LoginState::Target),
+            "the config was not put back, so the credentials stay on the target"
+        );
+        assert_eq!(
+            fs::read(&config_path).expect("the config is still there"),
+            rewritten,
+            "a config rewritten since the switch wrote it is not restored over"
+        );
+        assert!(
+            live(&rig).contains("fake-access-two"),
+            "the credentials stay on the target"
+        );
+    }
+
+    #[test]
+    fn a_restored_credential_file_rewritten_before_rollback_is_left_in_place() {
+        let own = fresh("fake-access-a", "fake-refresh-a");
+        let rig = rig(
+            "rollback_keeps_rewritten_restored_credentials",
+            &own,
+            &own,
+            &fresh("fake-access-two", "fake-refresh-two"),
+        );
+        let live_path = rig.claude.credentials_file();
+        let rewritten = fresh("fake-access-y", "fake-refresh-y");
+        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
+        let rewrote = rewrite_once_written(
+            &rig,
+            &live_path,
+            "fake-access-two",
+            rewritten.clone().into_bytes(),
+        );
+
+        let error = switch_to(&rig, 2).expect_err("the sequence write fails");
+        drop(held_sequence);
+        rewrote
+            .try_recv()
+            .expect("the credential file was rewritten before the sequence write");
+
+        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
+        assert_eq!(
+            error.login_state(),
+            Some(LoginState::Mixed),
+            "the config is back, the credential file is not"
+        );
+        assert_eq!(
+            live(&rig),
+            rewritten,
+            "a credential file rewritten since the switch wrote it is not restored over"
+        );
+        let config = fs::read_to_string(rig.claude.global_config()).expect("the config reads");
+        assert!(!config.contains(TWO), "the config is account 1's again");
+    }
+}
+
+/// The tests whose assertions race a write's sub-second retry window: a loaded machine can exhaust the retries before
+/// the racing thread acts. Each one races a write that a Windows handle without delete sharing makes fail, so they run
+/// on Windows alone.
+#[cfg(windows)]
+mod timing {
+    use std::fs;
+    use std::path::Path;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use claude_accounts::{LoginState, SwitchErrorKind};
+
+    use super::{FAKE_TOKENS, fresh, global, live, readable_only, rig, stranger_rig, switch_to};
+    use crate::windows_files::{pin_first_temp, temp_files};
 
     /// The forward credential write is held off, retrying, until a thread that sees its temp file has made a
     /// `~/.claude.json` the snapshot did not find: the direct activation leaves that file alone and rolls back.
@@ -2792,210 +3020,6 @@ mod timing {
             config_before,
             "the global config is unchanged"
         );
-    }
-
-    /// Spins until `path` holds `marker`, a switch's forward write, for at most 5 s, then writes `other` over it, as
-    /// another writer would while the switch's sequence write is still retrying.
-    fn rewrite_once_written(path: &Path, marker: &str, other: &[u8]) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !fs::read_to_string(path).is_ok_and(|text| text.contains(marker)) {
-            assert!(Instant::now() < deadline, "the forward write never landed");
-            thread::sleep(Duration::from_millis(1));
-        }
-        fs::write(path, other).expect("the file can be rewritten");
-    }
-
-    #[test]
-    fn a_created_config_rewritten_before_rollback_is_left_in_place() {
-        let rig = rig(
-            "rollback_keeps_rewritten_config",
-            &fresh("fake-access-x", "fake-refresh-x"),
-            &fresh("fake-access-a", "fake-refresh-a"),
-            &fresh("fake-access-two", "fake-refresh-two"),
-        );
-        let config_path = rig.claude.global_config().to_path_buf();
-        fs::remove_file(&config_path).expect("the global config can be removed");
-        let rewritten: &[u8] = br#"{"numStartups": 99}"#;
-        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
-
-        let error = thread::scope(|scope| {
-            scope.spawn(|| rewrite_once_written(&config_path, TWO, rewritten));
-            switch_to(&rig, 2).expect_err("the sequence write fails")
-        });
-        drop(held_sequence);
-
-        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
-        assert_eq!(
-            error.login_state(),
-            Some(LoginState::Target),
-            "the config was not put back, so the credentials stay on the target"
-        );
-        assert_eq!(
-            fs::read(&config_path).expect("the config is still there"),
-            rewritten,
-            "a config rewritten since the switch created it is left byte for byte"
-        );
-        assert!(
-            live(&rig).contains("fake-access-two"),
-            "the credentials stay on the target"
-        );
-    }
-
-    #[test]
-    fn a_created_credentials_file_rewritten_before_rollback_is_left_in_place() {
-        let rig = stranger_rig(
-            "rollback_keeps_rewritten_credentials",
-            &fresh("fake-access-x", "fake-refresh-x"),
-            &fresh("fake-access-two", "fake-refresh-two"),
-        );
-        let live_path = rig.claude.credentials_file();
-        fs::remove_file(&live_path).expect("the live credential can be removed");
-        let rewritten = fresh("fake-access-y", "fake-refresh-y");
-        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
-
-        let error = thread::scope(|scope| {
-            scope.spawn(|| {
-                rewrite_once_written(&live_path, "fake-access-two", rewritten.as_bytes());
-            });
-            switch_to(&rig, 2).expect_err("the sequence write fails")
-        });
-        drop(held_sequence);
-
-        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
-        assert_eq!(
-            error.login_state(),
-            Some(LoginState::Mixed),
-            "the config is back, the credential file is not"
-        );
-        assert_eq!(
-            live(&rig),
-            rewritten,
-            "a credential file rewritten since the switch created it is left byte for byte"
-        );
-        let config = fs::read_to_string(rig.claude.global_config()).expect("the config reads");
-        assert!(!config.contains(TWO), "the config is the stranger's again");
-    }
-
-    #[test]
-    fn a_restored_config_rewritten_before_rollback_is_left_in_place() {
-        let own = fresh("fake-access-a", "fake-refresh-a");
-        let rig = rig(
-            "rollback_keeps_rewritten_restored_config",
-            &own,
-            &own,
-            &fresh("fake-access-two", "fake-refresh-two"),
-        );
-        let config_path = rig.claude.global_config().to_path_buf();
-        let rewritten: &[u8] = br#"{"numStartups": 99}"#;
-        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
-
-        let error = thread::scope(|scope| {
-            scope.spawn(|| rewrite_once_written(&config_path, TWO, rewritten));
-            switch_to(&rig, 2).expect_err("the sequence write fails")
-        });
-        drop(held_sequence);
-
-        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
-        assert_eq!(
-            error.login_state(),
-            Some(LoginState::Target),
-            "the config was not put back, so the credentials stay on the target"
-        );
-        assert_eq!(
-            fs::read(&config_path).expect("the config is still there"),
-            rewritten,
-            "a config rewritten since the switch wrote it is not restored over"
-        );
-        assert!(
-            live(&rig).contains("fake-access-two"),
-            "the credentials stay on the target"
-        );
-    }
-
-    #[test]
-    fn a_restored_credential_file_rewritten_before_rollback_is_left_in_place() {
-        let own = fresh("fake-access-a", "fake-refresh-a");
-        let rig = rig(
-            "rollback_keeps_rewritten_restored_credentials",
-            &own,
-            &own,
-            &fresh("fake-access-two", "fake-refresh-two"),
-        );
-        let live_path = rig.claude.credentials_file();
-        let rewritten = fresh("fake-access-y", "fake-refresh-y");
-        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
-
-        let error = thread::scope(|scope| {
-            scope.spawn(|| {
-                rewrite_once_written(&live_path, "fake-access-two", rewritten.as_bytes());
-            });
-            switch_to(&rig, 2).expect_err("the sequence write fails")
-        });
-        drop(held_sequence);
-
-        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
-        assert_eq!(
-            error.login_state(),
-            Some(LoginState::Mixed),
-            "the config is back, the credential file is not"
-        );
-        assert_eq!(
-            live(&rig),
-            rewritten,
-            "a credential file rewritten since the switch wrote it is not restored over"
-        );
-        let config = fs::read_to_string(rig.claude.global_config()).expect("the config reads");
-        assert!(!config.contains(TWO), "the config is account 1's again");
-    }
-
-    #[test]
-    fn a_failed_credential_restore_reports_a_mixed_login() {
-        let own = fresh("fake-access-a", "fake-refresh-a");
-        let rig = rig(
-            "switch_credential_restore_fails",
-            &own,
-            &own,
-            &fresh("fake-access-two", "fake-refresh-two"),
-        );
-        let held_sequence = readable_only(&rig.scratch.backup().join("accounts.json"));
-        let live_path = rig.claude.credentials_file();
-
-        let (error, held_live) = thread::scope(|scope| {
-            // Once the forward credential write lands, pin the new credential file so the rollback cannot replace it;
-            // the sequence write, still held, fails after its retries.
-            let pinner = scope.spawn(|| {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                loop {
-                    if fs::read_to_string(&live_path)
-                        .is_ok_and(|text| text.contains("fake-access-two"))
-                    {
-                        return readable_only(&live_path);
-                    }
-                    assert!(
-                        Instant::now() < deadline,
-                        "the forward credential write never landed"
-                    );
-                    thread::sleep(Duration::from_millis(1));
-                }
-            });
-            let error = switch_to(&rig, 2).expect_err("the sequence write fails");
-            (error, pinner.join().expect("the pinner finishes"))
-        });
-        drop(held_live);
-        drop(held_sequence);
-
-        assert_eq!(error.kind(), SwitchErrorKind::RollbackFailed);
-        assert_eq!(
-            error.login_state(),
-            Some(LoginState::Mixed),
-            "the config is back, the credentials are the target's"
-        );
-        assert!(
-            live(&rig).contains("fake-access-two"),
-            "the credentials stay on the target"
-        );
-        let config = fs::read_to_string(rig.claude.global_config()).expect("the config reads");
-        assert!(!config.contains(TWO), "the config is account 1's again");
     }
 
     #[test]
