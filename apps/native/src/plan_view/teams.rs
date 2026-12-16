@@ -25,6 +25,8 @@ const TEAM_MENU_WIDTH: f32 = 300.0;
 const NO_KEYS: &str = "This host has not read its Linear teams yet.";
 /// The toast a forget the daemon refused raises.
 const FORGET_FAILED_TITLE: &str = "Couldn't forget the repo's Linear team";
+/// The toast a save refused while its menu is closed raises.
+const SAVE_FAILED_TITLE: &str = "Couldn't save the repo's Linear team";
 
 /// Which of the header's menus is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +74,12 @@ impl TeamsUi {
     pub(crate) fn settle(&mut self, without_team: &[&str]) {
         self.saves
             .retain(|repo, _| without_team.contains(&repo.as_str()));
+    }
+
+    /// Whether the menu that lists the repos with no team is open.
+    fn lists_repos(&self) -> bool {
+        let menu = self.menu.as_ref();
+        menu.is_some_and(|menu| menu.kind == MenuKind::Teams)
     }
 
     /// Marks the save sent under `id` refused; returns whether there is one.
@@ -187,23 +195,26 @@ impl RootView {
     }
 
     /// Ends the team save or forget sent under `id`, refused with
-    /// `message`; returns whether there was one.
+    /// `message`, which the save's row shows while its menu is open and a
+    /// toast otherwise; returns whether there was one.
     pub(crate) fn plan_team_refused(
         &mut self,
         id: &str,
         message: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plan_ui.teams.forgets.remove(id) {
-            self.push_toast(
-                ToastKind::Error,
-                FORGET_FAILED_TITLE,
-                Some(message.to_owned()),
-                cx,
-            );
+        let teams = &mut self.plan_ui.teams;
+        let title = if teams.forgets.remove(id) {
+            FORGET_FAILED_TITLE
+        } else if !teams.save_refused(id, message) {
+            return false;
+        } else if teams.lists_repos() {
             return true;
-        }
-        self.plan_ui.teams.save_refused(id, message)
+        } else {
+            SAVE_FAILED_TITLE
+        };
+        self.push_toast(ToastKind::Error, title, Some(message.to_owned()), cx);
+        true
     }
 
     /// Opens `repo_id`'s pill menu at `at`, when its team is a saved one.

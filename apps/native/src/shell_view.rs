@@ -133,7 +133,7 @@ impl RootView {
 
     /// "Shell…": opens the dialog, unless the connection is down or another
     /// dialog, menu or modal notice is up. No repo is needed.
-    pub(crate) fn open_shell_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_shell_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let blocked = self.shell_dialog.is_some()
             || self.fetch_dialog.is_some()
             || self.exit.is_some()
@@ -145,6 +145,7 @@ impl RootView {
             || self.sidebar_more_open()
             || self.shell_menu.is_some()
             || self.sc_picker_open
+            || self.plan_menu_open()
             || self.changes.file_menu.is_some()
             || self.changes.discard.is_some()
             || self.stash.drop.is_some()

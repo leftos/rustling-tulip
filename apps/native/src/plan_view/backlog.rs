@@ -75,7 +75,7 @@ impl BacklogUi {
     fn lines(&self, shown: &[&str], view: &PlanBacklogView<'_>) -> BacklogLines {
         let held = !view.issues.is_empty();
         let waits = |team: &&str| !self.errors.contains_key(*team);
-        let loading = !held && view.unanswered.iter().any(waits);
+        let loading = view.unanswered.iter().any(waits);
         let messages: BTreeSet<&str> = shown
             .iter()
             .filter_map(|team| self.errors.get(*team))
@@ -224,7 +224,7 @@ impl RootView {
             cards.push(loading_view(&scene.t));
         }
         cards.extend(lines.error.map(|words| error_view(words, &scene.t, cx)));
-        let known = !issues.is_empty() || lines.empty;
+        let known = !lines.loading && (!issues.is_empty() || lines.empty);
         Some(Column {
             name: "backlog",
             title: "Backlog",

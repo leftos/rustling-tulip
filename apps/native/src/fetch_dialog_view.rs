@@ -104,6 +104,7 @@ impl RootView {
             || self.sidebar_more_open()
             || self.shell_menu.is_some()
             || self.sc_picker_open
+            || self.plan_menu_open()
             || self.changes.file_menu.is_some()
             || self.changes.discard.is_some()
             || self.stash.drop.is_some()

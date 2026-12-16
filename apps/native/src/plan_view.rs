@@ -542,9 +542,11 @@ fn column_view(column: Column, t: &UiTheme, cx: &mut Context<RootView>) -> Div {
                 .child(column.title),
         )
         .children(column.count.map(|count| {
+            let tag = format!("plan-count-{name}={count}");
             div()
                 .text_size(ui_px(cx, 12.0))
                 .text_color(gpui::rgb(t.subtle))
+                .driver_id(move || tag)
                 .child(count.to_string())
         }))
         .children(column.note.map(|note| {

@@ -8,10 +8,11 @@ use std::time::Duration;
 use crate::support;
 
 use chrono::{TimeDelta, Utc};
-use gpui::{TestAppContext, px, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size};
 use protocol::{ClientMessage, DaemonMessage, PlanBoard, TabEntry};
 use rustling_tulip_native::start_guard::StartMode;
-use rustling_tulip_native::{RootView, ToastKind};
+use rustling_tulip_native::target::HostKey;
+use rustling_tulip_native::{PopoutKey, RootView, ToastKind};
 use serde_json::{Value, json};
 use support::{
     Fixture, Harness, TestDir, repo, saved_remote, saved_remote_over, saved_ui, seed_ui, session,
@@ -582,7 +583,6 @@ fn opening_the_backlog_asks_once_per_shown_team(cx: &mut TestAppContext) {
     assert!(backlog_asks(&mut h).is_empty(), "both still pending");
 
     answer(&mut h, &asks[0], &["RT-50", "RT-51"], None);
-    assert!(!drawn(&mut h, "plan-backlog-loading"));
     answer(&mut h, &asks[1], &["OT-50"], Some(25));
     let held = ["RT-50", "RT-51", "OT-50"];
     assert_eq!(cards(&mut h, &held), held);
@@ -846,4 +846,135 @@ fn escape_or_a_click_outside_closes_the_team_menu(cx: &mut TestAppContext) {
     assert!(menu_open(&mut h));
     h.click_on("plan-column-done");
     assert!(!menu_open(&mut h), "a click outside");
+}
+
+#[gpui::test]
+fn a_partly_answered_backlog_says_more_is_loading(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, asks) = backlog_open(cx, &dir);
+    answer(&mut h, &asks[0], &["RT-50", "RT-51"], None);
+    assert_eq!(cards(&mut h, &["RT-50", "RT-51"]), ["RT-50", "RT-51"]);
+    assert!(drawn(&mut h, "plan-backlog-loading"), "OT is pending");
+    assert!(h.bounds("plan-backlog-loading").top() > h.bounds("plan-card-RT-51").bottom());
+    assert!(!drawn(&mut h, "plan-count-backlog=2"), "no partial count");
+    answer(&mut h, &asks[1], &[], None);
+    assert!(!drawn(&mut h, "plan-backlog-loading"));
+    assert!(drawn(&mut h, "plan-count-backlog=2"));
+
+    for _ in 0..5 {
+        h.advance(Duration::from_secs(60));
+    }
+    assert_eq!(teams(&backlog_asks(&mut h)), ["RT", "OT"], "a refresh");
+    assert!(!drawn(&mut h, "plan-backlog-loading"), "both are held");
+    assert!(drawn(&mut h, "plan-count-backlog=2"));
+}
+
+#[gpui::test]
+fn a_team_save_refused_with_the_menu_closed_raises_a_toast(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = team_menu(cx, &dir);
+    h.click_on("plan-team-yaat-OT");
+    let saves = team_saves(&mut h);
+    h.keys("escape");
+    refuse(&mut h, &saves[0].2, "disk full");
+    let toasts: Vec<(ToastKind, String, Option<String>)> = h.root(|root, _| {
+        root.toasts()
+            .iter()
+            .map(|toast| (toast.kind, toast.title.clone(), toast.detail.clone()))
+            .collect()
+    });
+    assert_eq!(
+        toasts,
+        [(
+            ToastKind::Error,
+            "Couldn't save the repo's Linear team".to_owned(),
+            Some("disk full".to_owned())
+        )]
+    );
+    h.click_on("plan-no-team");
+    assert!(drawn(&mut h, "plan-team-yaat-OT"), "it can be picked again");
+    assert!(!drawn(&mut h, "plan-team-saving-yaat"));
+}
+
+/// Which of the spawn, Shell… and workspace dialogs are open.
+fn dialogs_open(h: &mut Harness<'_>) -> [bool; 3] {
+    h.root(|root, _| {
+        [
+            root.spawn_dialog_open(),
+            root.shell_dialog_open(),
+            root.workspace_creator_open(),
+        ]
+    })
+}
+
+/// The No team menu open in the main window beside popped-out tab `t1`,
+/// whose session exited.
+fn team_menu_beside_a_popout<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TestDir,
+) -> (Harness<'a>, VisualTestContext) {
+    let mut fixture = fixture();
+    fixture.sessions = vec![session("s1").in_repo("tulip").exited(3).build()];
+    let mut h = Harness::with(cx, dir, &fixture);
+    h.cx.simulate_resize(size(px(2000.0), px(1400.0)));
+    h.reconnect_with_features(&[protocol::FEATURE_PLAN_BOARD]);
+    h.root_update(|root, window, cx| {
+        let key = PopoutKey::Tab {
+            tab_id: "t1".to_owned(),
+        };
+        root.open_popout(key, window, cx)
+    });
+    h.click_on("tab-p1");
+    send_board(&mut h, yaat_without_team());
+    h.click_on("plan-no-team");
+    assert!(menu_open(&mut h));
+    let popout = h.popout_window();
+    (h, popout)
+}
+
+/// Presses the pop-out's button that starts a new session.
+fn press_new_session(h: &mut Harness<'_>, popout: &mut VisualTestContext) {
+    popout.run_until_parked();
+    let button = popout
+        .debug_bounds("exited-new-session-p1")
+        .expect("the pop-out offers a new session");
+    popout.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+    h.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_popouts_new_session_opens_no_dialog_under_the_team_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, mut popout) = team_menu_beside_a_popout(cx, &dir);
+    press_new_session(&mut h, &mut popout);
+    assert_eq!(dialogs_open(&mut h), [false; 3]);
+    assert!(menu_open(&mut h), "the menu stays");
+    h.keys("escape");
+    press_new_session(&mut h, &mut popout);
+    assert_eq!(dialogs_open(&mut h), [true, false, false], "without it");
+}
+
+#[gpui::test]
+fn the_shell_dialog_does_not_open_under_the_team_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = team_menu(cx, &dir);
+    h.root_update(RootView::open_shell_dialog);
+    assert_eq!(dialogs_open(&mut h), [false; 3]);
+    h.keys("escape");
+    h.root_update(RootView::open_shell_dialog);
+    assert_eq!(dialogs_open(&mut h), [false, true, false], "without it");
+}
+
+#[gpui::test]
+fn the_workspace_creator_does_not_open_under_the_team_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = team_menu(cx, &dir);
+    let open = |h: &mut Harness<'_>| {
+        h.root_update(|root, window, cx| root.open_workspace_creator(HostKey::Local, window, cx));
+    };
+    open(&mut h);
+    assert_eq!(dialogs_open(&mut h), [false; 3]);
+    h.keys("escape");
+    open(&mut h);
+    assert_eq!(dialogs_open(&mut h), [false, false, true], "without it");
 }

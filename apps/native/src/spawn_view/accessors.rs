@@ -319,6 +319,7 @@ impl RootView {
             || self.open_in_main(Overlay::ShellMenu)
             || self.open_in_main(Overlay::LinkMenu)
             || self.sc_picker_open
+            || self.plan_menu_open()
             || self.changes.file_menu.is_some()
             || self.changes.discard.is_some()
             || self.stash.drop.is_some()

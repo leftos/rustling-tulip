@@ -1551,13 +1551,15 @@ A Doing card lists the live sessions the client knows for it, a Blocked card its
 
 An answer folds in only when its request id is pending; an `Error` echoing a pending id ends that request and shows "The backlog could not be read: {message}" with Retry (`plan-backlog-retry`), and that team is not asked again until the column is reopened or Retry is pressed. Closing keeps the answers and clears the errors; the store alone holds answers.
 
+While any shown team has no answer and no refusal, "Loading the backlog…" stands under the cards already there and the column's head shows no count, so a partial list never reads as whole. Refreshing an answer already held shows neither.
+
 A team is named by one repo for the card's repo dot: the picked repo, else the first shown pill on that team, else the board's first repo on it.
 
 **No team menu.** The "{n} with no team" chip opens a menu in the header menus' popup style with one row per repo that has no team and a picker over the team keys This PC's `LinearContext` already holds ("This host has not read its Linear teams yet." when none).
 
-Picking sends `SetRepoLinearTeam`; the row reads "Saving…" until the next `PlanBoard` lists the repo with a team, and an `Error` echoing the request puts its message in the row. A repo whose team was saved (`PlanTeamSource::Saved`) has a right-click menu on its pill with "Forget this repo's Linear team", which sends the key as `None`.
+Picking sends `SetRepoLinearTeam`; the row reads "Saving…" until the next `PlanBoard` lists the repo with a team, and an `Error` echoing the request puts its message in the row, or in a "Couldn't save the repo's Linear team" toast once the menu is closed. A repo whose team was saved (`PlanTeamSource::Saved`) has a right-click menu on its pill with "Forget this repo's Linear team", which sends the key as `None`.
 
-Escape and a click outside close the menu, and it is among the menus the Escape and modal checks list.
+Escape and a click outside close the menu. While it is open the spawn, Shell…, Fetch file… and workspace dialogs do not open, from a popped-out tab either.
 
 Driver selectors: `plan-view`, `plan-header`, `plan-board`, `plan-loading`, `plan-problem`, `plan-failed`, `plan-pill-all`, `plan-pill-{repo id}`, `plan-active-only`, `plan-backlog`, `plan-no-team`, `plan-sync`, `plan-card-{identifier}`, `plan-more-{team}-{project}`.
 

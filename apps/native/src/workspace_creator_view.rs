@@ -47,7 +47,7 @@ impl RootView {
     /// "Add workspace…": opens the creator on `host`, unless This PC's
     /// connection is down, `host` is an offline remote host, or another
     /// dialog, menu or prompt is up.
-    pub(crate) fn open_workspace_creator(
+    pub fn open_workspace_creator(
         &mut self,
         host: HostKey,
         window: &mut Window,
@@ -64,6 +64,7 @@ impl RootView {
             || self.sidebar_more_open()
             || self.shell_menu.is_some()
             || self.sc_picker_open
+            || self.plan_menu_open()
             || self.changes.file_menu.is_some()
             || self.changes.discard.is_some()
             || self.stash.drop.is_some()
