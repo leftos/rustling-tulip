@@ -1134,7 +1134,8 @@
     },
     {
       "paths": [
-        "apps/native/src/spawn_form.rs"
+        "apps/native/src/spawn_form.rs",
+        "apps/native/src/spawn_form/**"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^spawn_form::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_agent_options|ui_container_menu|ui_keys|ui_launch_last|ui_pane_spawn|ui_session_actions|ui_spawn|ui_spawn_combobox|ui_spawn_dialog)::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_host_routing::/))"
     },
