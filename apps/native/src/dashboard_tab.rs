@@ -23,7 +23,6 @@ use crate::dashboard_rows::{
     ContextLabel, DrawerCells, DrawerDetail, DrawerLinearState, context_label, diff_target,
     drawer_cells, drawer_linear, drawer_linear_state,
 };
-use crate::diff_tab::PENDING_ACTIVATE_TTL;
 use crate::linear_card::Card;
 use crate::notices::ToastKind;
 use crate::source_control::ScKey;
@@ -36,68 +35,6 @@ const ANSWER_REFUSED_TITLE: &str = "Couldn't answer the prompt";
 /// How many Dashboard answers are remembered, so a late refusal of one is
 /// known as ours; an accepted answer gets no reply, so the oldest go.
 const ANSWERS_CAP: usize = 16;
-
-/// The `OpenDashboardTab`s out, and the tab one of them waits to activate.
-#[derive(Debug, Default)]
-pub(crate) struct DashboardOpens {
-    next_open: u64,
-    /// The `OpenDashboardTab` ids the daemon has not answered.
-    sent: HashSet<String>,
-    /// A tab the daemon named before its `TabUpdated` arrived, and when.
-    pending: Option<(String, Instant)>,
-}
-
-impl DashboardOpens {
-    /// A fresh `OpenDashboardTab` id, recorded as sent.
-    fn open_id(&mut self) -> String {
-        self.next_open += 1;
-        let id = format!("dashboard-open-{}", self.next_open);
-        self.sent.insert(id.clone());
-        id
-    }
-
-    /// `DashboardTabOpened`: the tab to activate now, when this client asked
-    /// for it and the tab list already holds it (`known`). A tab the list
-    /// does not hold yet waits for its `TabUpdated`; another client's open
-    /// is ignored.
-    fn opened(&mut self, id: &str, tab_id: &str, known: bool, now: Instant) -> Option<String> {
-        if !self.sent.remove(id) {
-            return None;
-        }
-        if known {
-            self.pending = None;
-            return Some(tab_id.to_owned());
-        }
-        self.pending = Some((tab_id.to_owned(), now));
-        None
-    }
-
-    /// The waiting tab, once `known` says the tab list holds it; one that
-    /// waited [`PENDING_ACTIVATE_TTL`] is dropped instead.
-    fn take_ready(&mut self, known: impl Fn(&str) -> bool, now: Instant) -> Option<String> {
-        let (tab_id, at) = self.pending.as_ref()?;
-        if now.saturating_duration_since(*at) >= PENDING_ACTIVATE_TTL {
-            self.pending = None;
-            return None;
-        }
-        if !known(tab_id) {
-            return None;
-        }
-        self.pending.take().map(|(tab_id, _)| tab_id)
-    }
-
-    /// Whether `id` is an `OpenDashboardTab` of this client, which is
-    /// forgotten.
-    fn failed(&mut self, id: &str) -> bool {
-        self.sent.remove(id)
-    }
-
-    /// A new connection: no answer to an old request will come.
-    fn reset(&mut self) {
-        self.sent.clear();
-        self.pending = None;
-    }
-}
 
 /// The `AnswerPrompt`s the Dashboard's ask blocks sent and the daemon has
 /// not refused, by the host each went to, the newest [`ANSWERS_CAP`] of
@@ -901,7 +838,7 @@ impl RootView {
     /// as the connection leaves that daemon; sends nothing.
     pub(crate) fn reset_dashboard_for_target(&mut self, host: &HostKey) {
         if *host == HostKey::Local {
-            self.dashboard_opens = DashboardOpens::default();
+            self.dashboard_opens.reset();
         }
         self.dashboard_answers.reset(host);
         self.dashboard_drawers.reset(host);

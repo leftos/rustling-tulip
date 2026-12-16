@@ -531,6 +531,7 @@ pub fn clone_tabs_fresh_ids(tabs: &[TabEntry]) -> Vec<TabEntry> {
                 | TabContent::Follow { .. }
                 | TabContent::Dashboard
                 | TabContent::Costs
+                | TabContent::Plan
                 | TabContent::Unknown) => other.clone(),
             };
             TabEntry {

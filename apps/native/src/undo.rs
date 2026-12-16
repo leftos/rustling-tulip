@@ -186,9 +186,10 @@ pub fn restore_messages(
 
 /// Takes out of `entry` every closed viewer tab whose file a tab among
 /// `live_tab_ids` already shows, since putting it back would show the same
-/// file twice, and every closed Dashboard tab while a Dashboard tab is live,
-/// since a client has one. Returns the ids of the open tabs that stand in for a closed
-/// tab that was the tab shown, which show instead.
+/// file twice, and every closed Dashboard, Costs or Plan tab while a tab of
+/// its kind is live, since a client has one. Returns the ids of the open
+/// tabs that stand in for a closed tab that was the tab shown, which show
+/// instead.
 pub fn take_open_viewers(
     entry: &mut UndoEntry,
     tabs: &[TabEntry],
@@ -211,8 +212,8 @@ pub fn take_open_viewers(
 
 /// The live tab that stands in for `tab`, a tab that is gone: for a viewer
 /// tab, a viewer tab of the same file; for a follow tab of a known source, a
-/// follow tab of the same source on the same host; for a Dashboard tab, the Dashboard
-/// tab, of which a client has one.
+/// follow tab of the same source on the same host; for a Dashboard,
+/// Costs or Plan tab, the tab of its kind, of which a client has one.
 fn open_twin_of<'a>(
     tab: &TabEntry,
     tabs: &'a [TabEntry],
@@ -233,9 +234,9 @@ fn open_twin_of<'a>(
             _,
         ) => false,
         (follow @ TabContent::Follow { .. }, open @ TabContent::Follow { .. }) => open == follow,
-        (TabContent::Dashboard, TabContent::Dashboard) | (TabContent::Costs, TabContent::Costs) => {
-            true
-        }
+        (TabContent::Dashboard, TabContent::Dashboard)
+        | (TabContent::Costs, TabContent::Costs)
+        | (TabContent::Plan, TabContent::Plan) => true,
         _ => false,
     };
     tabs.iter()
@@ -442,6 +443,33 @@ mod tests {
             .iter()
             .map(|entry| entry.message.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_closed_plan_tab_is_not_restored_beside_a_listed_one() {
+        let plan = |id: &str| TabEntry {
+            content: TabContent::Plan,
+            ..tab_of(id, None)
+        };
+        let mut shelf = UndoShelf::default();
+        let id = shelf.push(
+            closed_tab_message("Plan"),
+            vec![TabSnapshot {
+                tab: plan("closed"),
+                index: 0,
+                restore_active: true,
+                focus_pane: None,
+            }],
+            Instant::now(),
+        );
+        let mut entry = shelf.take(id).expect("the entry just pushed");
+
+        assert_eq!(
+            take_open_viewers(&mut entry, &[plan("open")], &ids(&["open"])),
+            ["open"],
+            "the listed Plan tab shows in its place"
+        );
+        assert!(entry.snapshots.is_empty(), "nothing is restored");
     }
 
     #[test]

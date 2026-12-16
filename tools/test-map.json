@@ -671,9 +671,17 @@
     },
     {
       "paths": [
-        "apps/native/src/plan.rs"
+        "apps/native/src/plan.rs",
+        "apps/native/src/plan_tab.rs",
+        "apps/native/tests/ui/ui_plan.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^plan::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^plan::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_plan::/))"
+    },
+    {
+      "paths": [
+        "apps/native/src/tab_opens.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native::ui) & test(/^(ui_costs|ui_dashboard|ui_follow_tab|ui_plan|ui_tabs)::/))"
     },
     {
       "paths": [

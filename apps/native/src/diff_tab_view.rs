@@ -692,6 +692,7 @@ impl RootView {
                 | TabContent::Follow { .. }
                 | TabContent::Dashboard
                 | TabContent::Costs
+                | TabContent::Plan
                 | TabContent::Unknown => None,
             })
             .collect();

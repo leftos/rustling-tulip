@@ -2840,6 +2840,9 @@ pub enum TabContent {
     /// The Costs report: the subscription share by day, repository and
     /// session, with no fields of its own.
     Costs,
+    /// The Plan board: the Linear issues of the host's repos, with no fields
+    /// of its own.
+    Plan,
     /// Forward-compat fallback: a tab kind the current build does not know.
     /// Its fields are dropped, so it re-serializes as `{"kind":"unknown"}`.
     #[serde(other)]
@@ -2886,6 +2889,7 @@ impl TabEntry {
             | TabContent::Follow { .. }
             | TabContent::Dashboard
             | TabContent::Costs
+            | TabContent::Plan
             | TabContent::Unknown => None,
         }
     }
@@ -2899,6 +2903,7 @@ impl TabEntry {
             | TabContent::Follow { .. }
             | TabContent::Dashboard
             | TabContent::Costs
+            | TabContent::Plan
             | TabContent::Unknown => None,
         }
     }
@@ -5765,6 +5770,15 @@ pub enum ClientMessage {
         /// `request_id`.
         id: String,
     },
+    /// Open (or focus, if one already exists) the Plan tab. The daemon
+    /// replies with [`DaemonMessage::PlanTabOpened`]. Sent only to a daemon
+    /// that lists [`FEATURE_PLAN_BOARD`].
+    OpenPlanTab {
+        /// Client-assigned request id, echoed back on
+        /// [`DaemonMessage::PlanTabOpened`] and on a refusal's
+        /// `request_id`.
+        id: String,
+    },
     /// Change the summarizer's settings. Success is the
     /// [`DaemonMessage::SummarizerStatus`] broadcast; a refusal is an `Error`
     /// carrying the `request_id`.
@@ -7919,6 +7933,12 @@ pub enum DaemonMessage {
     /// Response to [`ClientMessage::OpenCostsTab`]. Carries the tab id (new
     /// or pre-existing) so the requesting client can activate it.
     CostsTabOpened {
+        id: String,
+        tab_id: String,
+    },
+    /// Response to [`ClientMessage::OpenPlanTab`]. Carries the tab id (new
+    /// or pre-existing) so the requesting client can activate it.
+    PlanTabOpened {
         id: String,
         tab_id: String,
     },
@@ -12997,6 +13017,50 @@ mod tests {
         };
         assert_eq!(id, "open-1");
         assert_eq!(tab_id, "tab-c");
+    }
+
+    #[test]
+    fn plan_tab_content_round_trips() {
+        let tab = TabEntry {
+            id: "tab-p".to_string(),
+            name: "Plan".to_string(),
+            content: TabContent::Plan,
+            created_at: dashboard_time(0),
+            picked_layout: None,
+        };
+        let json = serde_json::to_string(&tab).expect("serialize");
+        assert!(json.contains(r#""content":{"kind":"plan"}"#), "{json}");
+        let mut back: TabEntry = serde_json::from_str(&json).expect("round-trips");
+        assert_eq!(back, tab);
+        assert!(back.grid().is_none(), "a plan tab has no grid");
+        assert!(back.grid_mut().is_none(), "a plan tab has no grid");
+    }
+
+    #[test]
+    fn open_plan_tab_round_trips() {
+        let open = ClientMessage::OpenPlanTab {
+            id: "open-1".to_string(),
+        };
+        let json = serde_json::to_string(&open).expect("serialize");
+        assert!(json.contains(r#""type":"open_plan_tab""#), "{json}");
+        let back: ClientMessage = serde_json::from_str(&json).expect("round-trips");
+        let ClientMessage::OpenPlanTab { id } = back else {
+            panic!("decoded as another message: {json}");
+        };
+        assert_eq!(id, "open-1");
+
+        let opened = DaemonMessage::PlanTabOpened {
+            id: "open-1".to_string(),
+            tab_id: "tab-p".to_string(),
+        };
+        let json = serde_json::to_string(&opened).expect("serialize");
+        assert!(json.contains(r#""type":"plan_tab_opened""#), "{json}");
+        let back: DaemonMessage = serde_json::from_str(&json).expect("round-trips");
+        let DaemonMessage::PlanTabOpened { id, tab_id } = back else {
+            panic!("decoded as another message: {json}");
+        };
+        assert_eq!(id, "open-1");
+        assert_eq!(tab_id, "tab-p");
     }
 
     #[test]

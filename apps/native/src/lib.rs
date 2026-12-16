@@ -143,6 +143,7 @@ pub mod perf_pills;
 mod perf_pills_view;
 pub mod phone;
 pub mod plan;
+mod plan_tab;
 mod popout_view;
 mod popouts;
 mod presence;
@@ -207,6 +208,7 @@ mod tab_close;
 mod tab_close_view;
 mod tab_menu;
 mod tab_name;
+mod tab_opens;
 mod tabs;
 pub mod target;
 mod taskbar_badge;
@@ -1610,13 +1612,13 @@ pub struct RootView {
     /// The viewer opens out, and the tab one waits to activate.
     viewer_opens: viewer_tab::ViewerOpens,
     /// The follow tab opens out, and the tab one waits to activate.
-    follow_opens: follow_tab_view::FollowOpens,
+    follow_opens: tab_opens::TabOpens,
     /// Each follow tab's scroll, by tab id, while the tab is in the layout.
     follow_scrolls: HashMap<String, gpui::ScrollHandle>,
     /// The keyboard of the viewer tab shown.
     viewer_focus: FocusHandle,
     /// The Dashboard opens out, and the tab one waits to activate.
-    dashboard_opens: dashboard_tab::DashboardOpens,
+    dashboard_opens: tab_opens::TabOpens,
     /// The `AnswerPrompt`s the Dashboard's ask blocks sent.
     dashboard_answers: dashboard_tab::DashboardAnswers,
     /// The drawers open under By status rows.
@@ -1728,7 +1730,9 @@ pub struct RootView {
     /// Costs tab's switches.
     costs_ui: costs_view::CostsUi,
     /// The Costs tab opens out, and the tab one waits to activate.
-    costs_opens: costs_tab::CostsOpens,
+    costs_opens: tab_opens::TabOpens,
+    /// The Plan tab opens out, and the tab one waits to activate.
+    plan_opens: tab_opens::TabOpens,
     /// The files being fetched from a remote host.
     fetches: file_fetch::FetchRegistry,
     /// The pasted images sent to a remote host, waiting for their path.
@@ -2189,10 +2193,10 @@ impl RootView {
             viewer_headers: HashMap::new(),
             viewer_menu: None,
             viewer_opens: viewer_tab::ViewerOpens::default(),
-            follow_opens: follow_tab_view::FollowOpens::default(),
+            follow_opens: tab_opens::TabOpens::new("follow-open"),
             follow_scrolls: HashMap::new(),
             viewer_focus: cx.focus_handle(),
-            dashboard_opens: dashboard_tab::DashboardOpens::default(),
+            dashboard_opens: tab_opens::TabOpens::new("dashboard-open"),
             dashboard_answers: dashboard_tab::DashboardAnswers::default(),
             dashboard_drawers: dashboard_tab::DashboardDrawers::default(),
             dashboard_watch: HashSet::new(),
@@ -2245,7 +2249,8 @@ impl RootView {
             needs_you_repaints: 0,
             gates_ui: gates_view::GatesUi::default(),
             costs_ui: costs_view::CostsUi::default(),
-            costs_opens: costs_tab::CostsOpens::default(),
+            costs_opens: tab_opens::TabOpens::new("costs-open"),
+            plan_opens: tab_opens::TabOpens::new("plan-open"),
             fetches: file_fetch::FetchRegistry::new(&format!(
                 "{:x}",
                 uuid::Uuid::new_v4().as_u64_pair().0
@@ -2417,6 +2422,7 @@ impl RootView {
                         | TabContent::Follow { .. }
                         | TabContent::Dashboard
                         | TabContent::Costs
+                        | TabContent::Plan
                 )
             }),
         };
@@ -4996,6 +5002,7 @@ impl RootView {
         self.activate_pending_follow_tab();
         self.activate_pending_dashboard_tab();
         self.activate_pending_costs_tab();
+        self.activate_pending_plan_tab();
         self.reconcile_panes(window, cx);
         self.reconcile_diff_tabs(cx);
         self.prune_tab_font_sizes();
@@ -5593,9 +5600,22 @@ impl RootView {
             || self.on_viewer_message(host, msg, window, cx)
             || self.on_follow_message(host, msg, window, cx)
             || self.on_dashboard_message(host, msg, window, cx)
-            || self.on_costs_tab_message(host, msg, window, cx)
+            || self.on_board_tab_message(host, msg, window, cx)
             || self.on_sc_panel_message(host, msg, window, cx)
             || self.on_upload_message(host, msg, cx)
+    }
+
+    /// Folds a Costs or Plan tab open's answer in; returns whether nothing
+    /// else is owed it.
+    fn on_board_tab_message(
+        &mut self,
+        host: &HostKey,
+        msg: &DaemonMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.on_costs_tab_message(host, msg, window, cx)
+            || self.on_plan_tab_message(host, msg, window, cx)
     }
 
     /// Folds the message into the sidebar, and forgets the remembered
@@ -6940,6 +6960,7 @@ impl RootView {
         self.lists_since_welcome.remove(host);
         self.reset_dashboard_for_target(host);
         self.reset_costs_for_target(host);
+        self.reset_plan_for_target(host);
         self.forget_sc_host(host);
         self.session_history.forget(host);
         self.phone_layouts.forget(host);

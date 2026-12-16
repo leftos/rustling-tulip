@@ -30,7 +30,7 @@ The Linear board inside rustling-tulip (RT-56): every issue of the host's repos 
 - [x] **PT.2 A repo's Linear team.** The saved key (`linear_teams` in `state.json`, set or forgotten by `SetRepoLinearTeam`, which sends no reply on success), and the inference (`crates/daemon/src/plan_teams.rs`, `PlanTeams::resolve`). A tie between teams is no team, and an inference is cached ten minutes per repo. Nothing calls `resolve` until PT.4.
 - [x] **PT.3 Board read.** `crates/daemon/src/plan_board.rs`: the paged query, mapping, order, blocked reasons, Done and Backlog, and the wait after a rate limit. An issue in both the open and the done read is listed once, the later `updated_at` winning; a blocker closed as a duplicate is not listed.
 - [ ] **PT.4 Board service.** The hub, the watch, the session join, the issue detail read.
-- [ ] **PT.5 Tab plumbing.** The daemon's tab kind and every client site a new kind touches.
+- [x] **PT.5 Tab plumbing.** The daemon's tab kind and every client site a new kind touches. `TabContent::Plan`, `OpenPlanTab` and `PlanTabOpened`, the daemon's singleton open (`holds_another_singleton`), the client's `plan_tab.rs` open flow over `TabOpens`, the saved `plan` filters, and a body of one loading line.
 - [x] **PT.6 Client model.** `apps/native/src/plan.rs`: the store, filters, grouping, the backlog list, and the lane summary RT-2284 reads. A repo is active with a live session, a Doing issue or an issue a session works on; a picked repo shows even when inactive.
 - [ ] **PT.7 Board view.** The rail icon, header, columns, cards, empty and error states.
 - [ ] **PT.8 Detail and actions.** The docked detail, Go to session, Open in Linear, Start.

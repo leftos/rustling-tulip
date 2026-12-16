@@ -21,6 +21,7 @@ use crate::fonts::{self, FontSettings};
 use crate::launch_last;
 use crate::phone::key_grid::{self, GridKey};
 use crate::phone::quick_replies::{self, ReplyGroup, ReplySet};
+use crate::plan::PlanFilter;
 use crate::popouts::{PopoutKey, SavedPopout};
 use crate::runtime_icon::{RuntimeIcon, runtime_icon};
 use crate::source_control::{Part, ScKey, ScUiState};
@@ -722,6 +723,10 @@ pub struct UiState {
     /// The Dashboard tab's choices.
     #[serde(deserialize_with = "dashboard_or_default")]
     pub dashboard: DashboardSettings,
+    /// The Plan tab's repo pick and Active only switch; a file without it, as
+    /// every release before it wrote, loads as all repos with the switch off.
+    #[serde(deserialize_with = "plan_or_default")]
+    pub plan: PlanFilter,
     /// The client version the last launch with an active updater ran as;
     /// `None` until such a launch wrote it. A launch that finds an older one
     /// says what changed. A launch whose updater is inactive (a dev build)
@@ -1454,6 +1459,17 @@ fn dashboard_or_default<'de, D: serde::Deserializer<'de>>(
     read_choice(deserializer, "dashboard", "the default")
 }
 
+/// Reads `plan` so that a value that is not its object loads as the default
+/// and never fails the rest of the file. The object is read first, since a
+/// list would otherwise read as the fields in order.
+fn plan_or_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PlanFilter, D::Error> {
+    let fields: serde_json::Map<String, serde_json::Value> =
+        read_choice(deserializer, "plan", "the default")?;
+    PlanFilter::deserialize(serde_json::Value::Object(fields)).map_err(serde::de::Error::custom)
+}
+
 /// Reads `dashboard.view` so that any value that is not a known choice loads
 /// as By repo and never fails the rest of the file.
 fn dashboard_view_or_default<'de, D: serde::Deserializer<'de>>(
@@ -1526,7 +1542,11 @@ fn grace_or_default<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
 /// Reads a setting that is one of a fixed set of words, warning with `key`
 /// when its value is not a known choice and naming the default `fallback` it
 /// loads instead.
-fn read_choice<'de, D, T>(deserializer: D, key: &str, fallback: &str) -> Result<T, D::Error>
+pub(crate) fn read_choice<'de, D, T>(
+    deserializer: D,
+    key: &str,
+    fallback: &str,
+) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
@@ -1723,6 +1743,7 @@ impl Default for UiState {
             chat_mode: ChatMode::default(),
             chat_max_width: DEFAULT_CHAT_MAX_WIDTH,
             dashboard: DashboardSettings::default(),
+            plan: PlanFilter::default(),
             last_installed_version: None,
             perf_tracked: None,
         }
@@ -7955,6 +7976,7 @@ pub(crate) mod tests {
             dashboard: DashboardSettings {
                 view: DashboardView::ByStatus,
             },
+            plan: PlanFilter::default(),
             session_views: SessionViews {
                 hosts: BTreeMap::from([(
                     "local".to_owned(),
@@ -10756,6 +10778,75 @@ pub(crate) mod tests {
         let saved: serde_json::Value = serde_json::from_str(&text).expect("the file is JSON");
         assert_eq!(saved["dashboard"]["view"], json!("repo"));
         assert_eq!(load_ui_state(&dir.0).dashboard.view, DashboardView::ByRepo);
+    }
+
+    /// The `plan` a v0.5.1-alpha file loads with once it holds `plan`; the
+    /// rest of the file must still load.
+    fn loaded_plan(dir: &TestDir, plan: &serde_json::Value) -> PlanFilter {
+        let mut file = v0_5_1_alpha_ui_file();
+        file["plan"] = plan.clone();
+        let ui = load_released(dir, &file);
+        assert_eq!(ui.sidebar_view, SidebarView::Tabs, "{plan}");
+        ui.plan
+    }
+
+    #[test]
+    fn a_v0_5_1_alpha_file_without_a_plan_loads_all_repos() {
+        let dir = TestDir::new("plan-v0-5-1-alpha");
+        let file = v0_5_1_alpha_ui_file();
+        assert!(file.get("plan").is_none(), "no release wrote it");
+        let ui = load_released(&dir, &file);
+        assert_eq!(ui.plan.repo, None);
+        assert!(!ui.plan.active_only);
+    }
+
+    #[test]
+    fn a_plan_that_is_not_an_object_loads_as_the_default() {
+        let dir = TestDir::new("plan-not-an-object");
+        for plan in [
+            json!(3),
+            json!("r1"),
+            json!(["r1", true]),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(loaded_plan(&dir, &plan), PlanFilter::default(), "{plan}");
+        }
+    }
+
+    #[test]
+    fn a_plan_repo_that_is_not_text_loads_as_none_and_keeps_active_only() {
+        let dir = TestDir::new("plan-bad-repo");
+        for repo in [json!(7), json!(["r1"]), serde_json::Value::Null] {
+            let plan = json!({ "repo": repo, "active_only": true });
+            let loaded = loaded_plan(&dir, &plan);
+            assert_eq!(loaded.repo, None, "{plan}");
+            assert!(loaded.active_only, "{plan}");
+        }
+    }
+
+    #[test]
+    fn a_plan_active_only_that_is_not_a_bool_loads_off_and_keeps_the_repo() {
+        let dir = TestDir::new("plan-bad-active-only");
+        for active_only in [json!("yes"), json!(1), serde_json::Value::Null] {
+            let plan = json!({ "repo": "r1", "active_only": active_only });
+            let loaded = loaded_plan(&dir, &plan);
+            assert_eq!(loaded.repo.as_deref(), Some("r1"), "{plan}");
+            assert!(!loaded.active_only, "{plan}");
+        }
+    }
+
+    #[test]
+    fn a_plan_filter_round_trips() {
+        let dir = TestDir::new("plan-round-trip");
+        let state = UiState {
+            plan: PlanFilter {
+                repo: Some("r1".to_owned()),
+                active_only: true,
+            },
+            ..UiState::default()
+        };
+        save_ui_state(&dir.0, &state).expect("save");
+        assert_eq!(load_ui_state(&dir.0).plan, state.plan);
     }
 
     #[test]

@@ -347,6 +347,7 @@ impl RootView {
         }
         self.costs_ui.forget(host);
         self.costs_opens.reset();
+        self.plan_opens.reset();
         self.costs_ui.timer = None;
         self.costs_ui.abandon_round();
         self.arm_costs(cx);

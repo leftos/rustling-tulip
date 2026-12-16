@@ -182,6 +182,7 @@ pub(crate) fn head_lines(tab: &TabEntry, tabs: &[TabEntry], popouts: &Popouts) -
             | TabContent::Follow { .. }
             | TabContent::Dashboard
             | TabContent::Costs
+            | TabContent::Plan
     ) {
         lines.push(MenuLine::row(
             "tab-menu-rename",
@@ -200,7 +201,9 @@ fn pop_out_lines(tab: &TabEntry, tabs: &[TabEntry], popouts: &Popouts) -> Vec<Me
     let refusal = match &tab.content {
         TabContent::Viewer { .. } => VIEWER_POP_OUT_TIP,
         TabContent::Follow { .. } => FOLLOW_POP_OUT_TIP,
-        TabContent::Dashboard | TabContent::Costs | TabContent::Unknown => OTHER_POP_OUT_TIP,
+        TabContent::Dashboard | TabContent::Costs | TabContent::Plan | TabContent::Unknown => {
+            OTHER_POP_OUT_TIP
+        }
         TabContent::Grid { .. } | TabContent::Diff { .. } => {
             let key = PopoutKey::Tab {
                 tab_id: tab.id.clone(),
@@ -249,6 +252,7 @@ pub(crate) fn merge_lines(
         TabContent::Follow { .. } => Some("Follow tabs can't be merged"),
         TabContent::Dashboard => Some("Dashboard tabs can't be merged"),
         TabContent::Costs => Some("Costs tabs can't be merged"),
+        TabContent::Plan => Some("Plan tabs can't be merged"),
         TabContent::Unknown => Some("This tab can't be merged"),
         TabContent::Grid { .. } => None,
     });
@@ -282,6 +286,7 @@ pub(crate) fn merge_lines(
 mod tests {
     use super::*;
     use crate::popouts::{PopoutKey, Popouts};
+    use crate::tabs::PillClick;
     use crate::tabs::tests::{diff_tab, pane, split, tab};
     use protocol::SplitDirection;
 
@@ -355,6 +360,35 @@ mod tests {
         );
         assert_eq!(row_of(&lines, "tab-menu-popout"), Some(("Pop out", None)));
         assert_eq!(labels(&lines), ["Viewer tabs can't be popped out"]);
+    }
+
+    #[test]
+    fn a_plan_tab_has_no_rename_and_no_pop_out() {
+        let mut plan = grid_tab();
+        plan.content = TabContent::Plan;
+        let lines = head_lines(&plan, std::slice::from_ref(&plan), &Popouts::default());
+
+        assert_eq!(selectors(&lines), ["tab-menu-popout"]);
+        assert_eq!(row_of(&lines, "tab-menu-popout"), Some(("Pop out", None)));
+        assert_eq!(labels(&lines), [OTHER_POP_OUT_TIP]);
+    }
+
+    #[test]
+    fn a_selected_plan_tab_refuses_the_merge() {
+        let mut plan = tab("t2", &pane("p3", None));
+        plan.content = TabContent::Plan;
+        let tabs = [grid_tab(), plan];
+        let mut selection = TabSelection::default();
+        for id in ["t1", "t2"] {
+            selection.click(&["t1", "t2"], None, id, PillClick::Toggle);
+        }
+        let lines = merge_lines(&tabs, &selection, "t1");
+
+        assert!(
+            labels(&lines).contains(&"Plan tabs can't be merged"),
+            "{lines:?}"
+        );
+        assert_eq!(action(&lines, "tab-menu-merge-horizontal"), None);
     }
 
     #[test]

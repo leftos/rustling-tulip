@@ -1130,6 +1130,7 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
         | ClientMessage::OpenFollowTab { .. }
         | ClientMessage::OpenDashboardTab { .. }
         | ClientMessage::OpenCostsTab { .. }
+        | ClientMessage::OpenPlanTab { .. }
         | ClientMessage::ListTabs
         | ClientMessage::CreateTab { .. }
         | ClientMessage::CloseTab { .. }

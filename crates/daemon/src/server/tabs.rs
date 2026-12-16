@@ -136,6 +136,24 @@ pub(super) fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow
                 });
             }
         },
+        ClientMessage::OpenPlanTab { id } => match open_plan_tab(hub, client_id) {
+            Ok(outcome) => {
+                if let Some(new_tab) = outcome.created {
+                    hub.emit_tab(client_id, TabEvent::Updated(new_tab));
+                }
+                let _ = out_tx.send(DaemonMessage::PlanTabOpened {
+                    id,
+                    tab_id: outcome.tab_id,
+                });
+            }
+            Err(err) => {
+                let _ = out_tx.send(DaemonMessage::Error {
+                    message: format!("open plan tab failed: {err:#}"),
+                    request_id: Some(id),
+                    code: Some(protocol::error_codes::OPEN_FAILED.to_owned()),
+                });
+            }
+        },
         ClientMessage::ListTabs => {
             let tabs = hub.state.client_layout(client_id);
             let _ = out_tx.send(DaemonMessage::Tabs { tabs });
@@ -186,7 +204,7 @@ pub(super) fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow
         }
         ClientMessage::RestoreTab { tab, index } => {
             let restored = hub.state.try_mutate_client_layout(client_id, |tabs| {
-                if holds_another_dashboard(tabs, &tab) || holds_another_costs(tabs, &tab) {
+                if holds_another_singleton(tabs, &tab) {
                     return Ok(None);
                 }
                 let restored = crate::tabs::restore_tab(tabs, tab, index)?;
@@ -200,7 +218,7 @@ pub(super) fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow
         }
         ClientMessage::RestoreTabSnapshot { tab } => {
             let restored = hub.state.try_mutate_client_layout(client_id, |tabs| {
-                if holds_another_dashboard(tabs, &tab) || holds_another_costs(tabs, &tab) {
+                if holds_another_singleton(tabs, &tab) {
                     return Ok(None);
                 }
                 crate::tabs::restore_tab_snapshot(tabs, tab).map(Some)
@@ -765,30 +783,27 @@ fn is_unknown_kind(content: &TabContent) -> bool {
     )
 }
 
-/// Whether restoring `tab` would give the layout `tabs` a second Dashboard:
-/// `tab` is a Dashboard and another one is listed. Such a restore is
-/// skipped, leaving the listed Dashboard, which an undo on the client
-/// focuses in its place; logged, since a restore has no reply.
-fn holds_another_dashboard(tabs: &[TabEntry], tab: &TabEntry) -> bool {
-    let another = matches!(tab.content, TabContent::Dashboard)
-        && tabs
-            .iter()
-            .any(|t| t.id != tab.id && matches!(t.content, TabContent::Dashboard));
+/// Whether restoring `tab` would give the layout `tabs` a second tab of a
+/// kind a client has one of: `tab` is a Dashboard, Costs or Plan tab and
+/// another of its kind is listed. Such a restore is skipped, leaving the
+/// listed tab, which an undo on the client focuses in its place; logged,
+/// since a restore has no reply.
+fn holds_another_singleton(tabs: &[TabEntry], tab: &TabEntry) -> bool {
+    let kind = match tab.content {
+        TabContent::Dashboard => "Dashboard",
+        TabContent::Costs => "Costs",
+        TabContent::Plan => "Plan",
+        TabContent::Grid { .. }
+        | TabContent::Diff { .. }
+        | TabContent::Viewer { .. }
+        | TabContent::Follow { .. }
+        | TabContent::Unknown => return false,
+    };
+    let another = tabs
+        .iter()
+        .any(|t| t.id != tab.id && t.content == tab.content);
     if another {
-        info!(tab_id = %tab.id, "not restoring a second Dashboard tab; the listed one stays");
-    }
-    another
-}
-
-/// The Costs tab's twin of [`holds_another_dashboard`]: a client has at most
-/// one Costs tab, so a restore of a second one is dropped and logged.
-fn holds_another_costs(tabs: &[TabEntry], tab: &TabEntry) -> bool {
-    let another = matches!(tab.content, TabContent::Costs)
-        && tabs
-            .iter()
-            .any(|t| t.id != tab.id && matches!(t.content, TabContent::Costs));
-    if another {
-        info!(tab_id = %tab.id, "not restoring a second Costs tab; the listed one stays");
+        info!(tab_id = %tab.id, "not restoring a second {kind} tab; the listed one stays");
     }
     another
 }
@@ -803,6 +818,12 @@ fn open_dashboard_tab(hub: &Hub, client_id: &str) -> anyhow::Result<OpenTabOutco
 /// Returns the tab id either way so the client can activate it.
 fn open_costs_tab(hub: &Hub, client_id: &str) -> anyhow::Result<OpenTabOutcome> {
     open_singleton_tab(hub, client_id, &TabContent::Costs, "Costs")
+}
+
+/// Find or create the client's one Plan tab, pushed last when created.
+/// Returns the tab id either way so the client can activate it.
+fn open_plan_tab(hub: &Hub, client_id: &str) -> anyhow::Result<OpenTabOutcome> {
+    open_singleton_tab(hub, client_id, &TabContent::Plan, "Plan")
 }
 
 /// Find the client's one tab of a field-less kind (`content`), or push a new
@@ -1810,6 +1831,84 @@ mod tests {
             );
             let layout = hub.state.client_layout("c1");
             assert_eq!(layout.len(), 1, "one Costs tab per client: {layout:?}");
+            assert_eq!(layout[0].id, open_tab_id, "the open one stays");
+        }
+    }
+
+    fn open_plan(id: &str) -> ClientMessage {
+        ClientMessage::OpenPlanTab { id: id.to_string() }
+    }
+
+    #[tokio::test]
+    async fn open_plan_tab_creates_one_and_then_focuses_it() {
+        let (hub, _scratch) = test_hub("open-plan-twice");
+        dispatch_one(&hub, open_dashboard("d1")).await;
+        let mut events = hub.tab_events.subscribe();
+
+        let (id, tab_id) = match dispatch_one(&hub, open_plan("c1")).await {
+            DaemonMessage::PlanTabOpened { id, tab_id } => (id, tab_id),
+            other => unreachable!("the first open answers with its tab id: {other:?}"),
+        };
+        assert_eq!(id, "c1");
+        assert_eq!(
+            take_tab_events(&mut events).len(),
+            1,
+            "the created tab is broadcast once"
+        );
+
+        let (id, focused) = match dispatch_one(&hub, open_plan("c2")).await {
+            DaemonMessage::PlanTabOpened { id, tab_id } => (id, tab_id),
+            other => unreachable!("the second open answers with its tab id: {other:?}"),
+        };
+        assert_eq!(id, "c2");
+        assert_eq!(focused, tab_id, "a second open focuses the existing tab");
+        assert!(
+            take_tab_events(&mut events).is_empty(),
+            "focusing broadcasts nothing"
+        );
+
+        let layout = hub.state.client_layout("c1");
+        assert_eq!(
+            layout.len(),
+            2,
+            "the Dashboard and one Plan tab: {layout:?}"
+        );
+        assert_eq!(layout[1].id, tab_id, "the Plan tab is pushed last");
+        assert_eq!(layout[1].content, TabContent::Plan);
+        assert_eq!(layout[1].name, "Plan");
+    }
+
+    #[tokio::test]
+    async fn restoring_a_second_plan_tab_is_refused() {
+        let (hub, _scratch) = test_hub("restore-plan");
+        let open_tab_id = match dispatch_one(&hub, open_plan("c1")).await {
+            DaemonMessage::PlanTabOpened { tab_id, .. } => tab_id,
+            other => unreachable!("the open answers with its tab id: {other:?}"),
+        };
+        let closed = TabEntry {
+            id: "closed-plan".to_owned(),
+            name: "Plan".to_owned(),
+            content: TabContent::Plan,
+            created_at: Utc::now(),
+            picked_layout: None,
+        };
+        let mut events = hub.tab_events.subscribe();
+
+        for msg in [
+            ClientMessage::RestoreTab {
+                tab: closed.clone(),
+                index: 0,
+            },
+            ClientMessage::RestoreTabSnapshot { tab: closed },
+        ] {
+            let replies = dispatch_all(&hub, msg).await;
+            assert!(replies.is_empty(), "nothing to answer: {replies:?}");
+            assert!(
+                take_tab_events(&mut events).is_empty(),
+                "no second Plan tab is broadcast"
+            );
+            let layout = hub.state.client_layout("c1");
+            assert_eq!(layout.len(), 1, "one Plan tab per client: {layout:?}");
             assert_eq!(layout[0].id, open_tab_id, "the open one stays");
         }
     }

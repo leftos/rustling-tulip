@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use protocol::{PlanBoard, PlanColumn, PlanIssue, PlanProblem, PlanRepo};
+use serde::{Deserialize, Serialize};
+
+use crate::sidebar::read_choice;
 
 /// How many cards a To-do group shows before it is expanded.
 pub const TODO_GROUP_SHOWN: usize = 7;
@@ -35,12 +38,28 @@ pub enum PlanStatus {
 }
 
 /// Which board issues a view keeps: an optional repo pick and the Active only switch.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Saved as `plan` in the layout file; a value that does not read falls back on its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlanFilter {
     /// The picked repo's id; `None` shows All.
+    #[serde(deserialize_with = "repo_or_all")]
     pub repo: Option<String>,
     /// Keep only issues of teams belonging to an active repo, unless a repo is picked.
+    #[serde(deserialize_with = "active_only_or_off")]
     pub active_only: bool,
+}
+
+/// Reads `plan.repo`: a value that is not text loads as none.
+fn repo_or_all<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    read_choice(deserializer, "plan.repo", "all repos")
+}
+
+/// Reads `plan.active_only`: a value that is not a bool loads as off.
+fn active_only_or_off<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    read_choice(deserializer, "plan.active_only", "off")
 }
 
 /// A To-do group's identity: its team key and its project id, when it has one.

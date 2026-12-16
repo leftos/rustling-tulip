@@ -1113,6 +1113,7 @@ impl RootView {
                     | TabContent::Follow { .. }
                     | TabContent::Dashboard
                     | TabContent::Costs
+                    | TabContent::Plan
             )
         });
         if kind == PillClick::Plain && event.click_count() >= 2 && renames {
@@ -1458,6 +1459,7 @@ pub(crate) fn pill_label(tab: &TabEntry, name: &str) -> String {
         }
         | TabContent::Dashboard
         | TabContent::Costs
+        | TabContent::Plan
         | TabContent::Unknown => name.to_owned(),
     }
 }
