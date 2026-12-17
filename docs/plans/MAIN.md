@@ -151,6 +151,7 @@
 - [ ] RT-2251 Re-read docs/tracer-abi.md against the tracer client changes
 - [ ] RT-2255 Split testflight.ps1 Read-SigningSet under the complexity limit
 - [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end
+- [ ] RT-2443 Let an rt-driver launch reach Linear for a release smoke run
 
 ## Elevated daemon and security
 
@@ -298,7 +299,7 @@
 - [ ] RT-1317 Split the terminal's mouse-down handler into one method per press kind
 - [ ] RT-1370 Claim a session's size when it is popped out or its tab is restored by undo
 - [ ] RT-1371 Drop a bound pane's pending size claim once another client claims first
-- [ ] RT-1404 Focus the main window's root when its focused pane is popped out · release vNext+1
+- [ ] RT-1404 Focus the main window's root when its focused pane is popped out · release vNext
 - [ ] RT-1426 Drop shell-integration dots on a remote pane's cls
 - [ ] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
@@ -342,7 +343,7 @@
 - [ ] RT-841 Refresh an open spawn dialog on a host's Agents and AgentSettings, and its host label
 - [ ] RT-846 Show one notice for a rehost the daemon keeps refusing
 - [ ] RT-849 Close a pop-out that loses a rehost claim instead of leaving it on a dead host
-- [ ] RT-865 Keep remote hosts usable while This PC's connecting overlay is up · release vNext+1
+- [ ] RT-865 Keep remote hosts usable while This PC's connecting overlay is up · release vNext
 - [ ] RT-879 Open a remote session's browser requests on the client's machine
 - [ ] RT-882 Route leaf selection state, the font-step base and launch-last waits by host
 - [ ] RT-1073 Say why a tailnet host refused the connection in Connections instead of flickering back to disconnected
@@ -495,11 +496,7 @@
 - [ ] RT-1969 Show no Linear card on Ctrl for an identifier that moved from under the pointer
 - [ ] RT-1965 Fix the Linear hover card's offline, re-ask and dropped-host states
 - [ ] RT-1950 Harden the daemon Linear client's error, team and URL matching
-- [ ] RT-28 Dashboard: every session's agent and subagent tree, recent work, Linear context and summaries · release vNext
-  - [ ] RT-739 Promote the Dashboard design and delete docs/plans/dashboard.md · release vNext
 - [ ] RT-92 Show context %, cost and prompt-cache expiry on each session
-- [ ] RT-464 Absorb all of ops-tower's functionality so ops-tower can be retired · release vNext
-  - [ ] RT-480 Retire ops-tower once its views ship in rustling-tulip · release vNext
 - [ ] RT-721 Show whether LINEAR_API_KEY is found on the Dashboard settings tab
 - [ ] RT-742 Keep an ended session's activity track for its two hours
 - [ ] RT-743 Name a workspace session's track lane from its workspace, not its label
@@ -665,7 +662,7 @@
 - [ ] RT-604 Bring the native client's oversized functions within the parameter and length limits
 - [ ] RT-1194 Try the daemon's screen on libghostty-vt behind a feature and measure it
 - [ ] RT-1487 Drop a hidden held Dashboard key deletion when Apply runs for other changes
-- [ ] RT-1488 Keep a key typed for one Dashboard provider from saving under another · release vNext+1
+- [ ] RT-1488 Keep a key typed for one Dashboard provider from saving under another · release vNext
 - [ ] RT-1489 Keep Settings › Accounts alias drafts when Settings shows another host and back
 - [ ] RT-1490 Treat no saved theme as the default when Settings compares the Appearance look
 - [ ] RT-1491 Keep Settings' saved look when open_settings runs again while Settings is open
@@ -794,6 +791,12 @@
 - [ ] RT-2333 Prune the Dashboard's folder commits cache to the folders a pass lists
 - [ ] RT-2334 Keep a session's commit issues when its worktree folder is missing
 - [ ] RT-2358 Remove the dead This PC branches of the costs and dashboard target resets
+- [ ] RT-2437 Polish found by the v0.23.0-alpha smoke run
+  - [ ] RT-2438 Give each repo its own colour in the Plan pills, card dots and Dashboard lane swatches
+  - [ ] RT-2439 Scroll the Plan detail's Start and Answer form into view when it opens
+  - [ ] RT-2440 Tell apart two session tabs started on the same repo
+  - [ ] RT-2441 Draw the phone composer's system Paste label at the size of its neighbours
+- [ ] RT-2442 Fix the macOS dead-code warning for SessionsHandler's waiting under e2e-loopback-peers
 
 ## Design files
 
@@ -803,7 +806,6 @@
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
 - [costs.md](costs.md) — RT-2348, RT-2350
-- [dashboard.md](dashboard.md) — RT-28, RT-423, RT-721, RT-739, RT-779, RT-1509, RT-1574
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
