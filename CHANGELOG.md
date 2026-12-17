@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- When a host update another device asked for fails without restarting the host, that device shows why at once instead of waiting and saying the host hasn't come back.
 - A host update another device asks for reports its failure to that device even when the installer stops before it begins.
 - Two updates can no longer run at once from different Windows sessions on the same machine, such as a remote login's.
 - A session where Claude exits in a shell now reads as the shell again right away, whatever the shell's prompt looks like, with no brief Working flash.

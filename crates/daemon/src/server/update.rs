@@ -28,7 +28,11 @@
 //! is taken, held and dropped on that one thread, and the verified file
 //! stays open until the launch has started. The answer is
 //! `RemoteUpdateStarted` once the launch runs, else an `Error`; exactly one
-//! per request.
+//! per request. After a launch the daemon watches for how the update ended
+//! while the requester's connection stays open: every second for at most ten
+//! minutes, and ending at once when the daemon stops, it sends the result to
+//! the requester and releases the update guard; a result the connection
+//! closed before is delivered at the requester's next `Welcome`.
 //!
 //! The go-ahead: with no local connection attached (the SSH bridge is not
 //! counted as one), at once.
@@ -71,6 +75,12 @@ const APP_QUIT_WAIT: Duration = Duration::from_secs(30);
 
 /// How often the launch looks for the app while it waits.
 const APP_POLL: Duration = Duration::from_millis(500);
+
+/// How often the watch after a launch looks for how the update ended.
+const RESULT_POLL: Duration = Duration::from_secs(1);
+
+/// How long the watch after a launch looks for how the update ended.
+const RESULT_WATCH: Duration = Duration::from_mins(10);
 
 /// The longest device name shown as who asked.
 const REQUESTER_CHARS: usize = 64;
@@ -225,7 +235,8 @@ pub(crate) struct HostUpdate {
     seams: Seams,
     /// True while an update runs in this daemon; checked and set in one lock
     /// hold, never held across an `.await`. It stays set once the installer
-    /// has started, which is about to stop this daemon.
+    /// has started, which is about to stop this daemon, until the watch
+    /// sends the requester a failed result.
     in_flight: std::sync::Mutex<bool>,
     /// True from the update's start until it answers anything but started:
     /// the idle-exit watcher's hold-off for it.
@@ -912,6 +923,7 @@ fn start(update: Arc<HostUpdate>, plan: Plan, requester: Requester, notices: Not
         return;
     }
     tokio::spawn(async move {
+        let mut shutdown = notices.shutdown.clone();
         let mut counted = None;
         if let Ok(version) = ready_rx.await {
             let (decision, update_id) = decide(
@@ -928,8 +940,9 @@ fn start(update: Arc<HostUpdate>, plan: Plan, requester: Requester, notices: Not
         }
         drop(decision_tx);
         let outcome = answer_rx.await;
+        let launched = matches!(outcome, Ok(Ok(_)));
         if let Some(update_id) = &counted {
-            update.end_launching(update_id, matches!(outcome, Ok(Ok(_))));
+            update.end_launching(update_id, launched);
         }
         let request_id = requester.request_id;
         let reply = match outcome {
@@ -948,7 +961,67 @@ fn start(update: Arc<HostUpdate>, plan: Plan, requester: Requester, notices: Not
             }
         };
         send(&requester.out_tx, reply);
+        if launched {
+            let client_id = requester.client_id;
+            let out_tx = requester.out_tx.downgrade();
+            tokio::spawn(async move {
+                watch_result(&update, &client_id, &out_tx, &mut shutdown).await;
+            });
+        }
     });
+}
+
+/// Watches for how a launched update ended while its requester's connection
+/// stays open: every [`RESULT_POLL`], for at most [`RESULT_WATCH`] and ending
+/// at once when the daemon stops, it sends the host result for `client_id` on
+/// `out_tx` and releases the update guard. A requester whose connection
+/// closed first ends the watch and leaves the files for its next `Welcome`.
+async fn watch_result(
+    update: &HostUpdate,
+    client_id: &str,
+    out_tx: &mpsc::WeakUnboundedSender<DaemonMessage>,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    let deadline = Instant::now() + RESULT_WATCH;
+    while Instant::now() < deadline && watch_step(shutdown, deadline).await {
+        if deliver_result(update, client_id, out_tx) {
+            return;
+        }
+    }
+}
+
+/// Waits one watch step, no longer than to `deadline`; false when the daemon
+/// is stopping and the watch should end.
+async fn watch_step(shutdown: &mut watch::Receiver<bool>, deadline: Instant) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|stopping| *stopping) => false,
+        () = tokio::time::sleep(RESULT_POLL.min(left)) => true,
+    }
+}
+
+/// One look for how the launch ended: sends the result for `client_id` on the
+/// open `out_tx` and releases the update guard; true when the watch should
+/// end, also when the requester's connection closed, which leaves the files
+/// for its next `Welcome`.
+fn deliver_result(
+    update: &HostUpdate,
+    client_id: &str,
+    out_tx: &mpsc::WeakUnboundedSender<DaemonMessage>,
+) -> bool {
+    let Some(out_tx) = out_tx.upgrade() else {
+        return true;
+    };
+    if out_tx.is_closed() {
+        return true;
+    }
+    let Some(result) = update.host_result_for(client_id) else {
+        return false;
+    };
+    send(&out_tx, result);
+    update.finish();
+    true
 }
 
 /// The go-ahead for the verified `version`: at once with no local
@@ -2140,6 +2213,85 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_result_reaches_the_open_requester_without_a_reconnect() {
+        let rig = passing("update-watch-result", SETUP);
+        let (_out_tx, mut replies) = send_request_open(&rig.hub).await;
+        let reply = answer(&mut replies).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "{reply:?}"
+        );
+        let updates = rig.root.join("update-root");
+        let record = updates.join(HOST_REQUEST_FILE);
+        let result = updates.join(HOST_RESULT_FILE);
+        std::fs::write(&result, failed_host_result_body())
+            .unwrap_or_else(|err| panic!("host result: {err}"));
+
+        let got = tokio::time::timeout(HANG_GUARD, replies.recv())
+            .await
+            .unwrap_or_else(|_| panic!("hung: no update result on the open connection"))
+            .unwrap_or_else(|| panic!("the connection closed with no result"));
+
+        assert!(
+            matches!(
+                &got,
+                DaemonMessage::HostUpdateResult { from, to, ok: false, message }
+                    if from.as_deref() == Some(protocol::BUILD_VERSION)
+                        && to == "0.99.0"
+                        && message == "The installer exited with code 4."
+            ),
+            "{got:?}"
+        );
+        assert!(!record.exists(), "the request record is deleted once sent");
+        assert!(!result.exists(), "the host result is deleted once sent");
+        assert!(!guard_set(&rig.hub), "the update guard is released");
+        assert!(!held_off(&rig.hub), "idle exit is no longer held off");
+
+        let mut again = send_request(&rig.hub).await;
+        let reply = answer(&mut again).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "the next update is not answered busy: {reply:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_requester_leaves_the_result_for_welcome() {
+        let rig = passing("update-watch-closed", SETUP);
+        let (_out_tx, mut replies) = send_request_open(&rig.hub).await;
+        let reply = answer(&mut replies).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "{reply:?}"
+        );
+        drop(replies);
+        let updates = rig.root.join("update-root");
+        let record = updates.join(HOST_REQUEST_FILE);
+        let result = updates.join(HOST_RESULT_FILE);
+        std::fs::write(&result, failed_host_result_body())
+            .unwrap_or_else(|err| panic!("host result: {err}"));
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+
+        assert!(
+            record.exists(),
+            "the request stays for the requester's Welcome"
+        );
+        assert!(
+            result.exists(),
+            "the result stays for the requester's Welcome"
+        );
+        let delivered = rig.hub.host_update.host_result_for("c1");
+        assert!(
+            matches!(
+                &delivered,
+                Some(DaemonMessage::HostUpdateResult { ok: false, .. })
+            ),
+            "{delivered:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_launch_removes_the_request() {
         let rig = passing(
@@ -2311,6 +2463,31 @@ mod tests {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         dispatch_on(hub, request(), 1, &out_tx).await;
         out_rx
+    }
+
+    /// Like [`send_request`], also returning the sender, which a test keeps
+    /// while its requester connection stays open.
+    async fn send_request_open(
+        hub: &Hub,
+    ) -> (
+        mpsc::UnboundedSender<DaemonMessage>,
+        mpsc::UnboundedReceiver<DaemonMessage>,
+    ) {
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        dispatch_on(hub, request(), 1, &out_tx).await;
+        (out_tx, out_rx)
+    }
+
+    /// The failed host result for an update launched from this build to
+    /// `0.99.0`.
+    fn failed_host_result_body() -> String {
+        serde_json::json!({
+            "from": protocol::BUILD_VERSION,
+            "to": "0.99.0",
+            "ok": false,
+            "message": "The installer exited with code 4.",
+        })
+        .to_string()
     }
 
     /// The requester's one answer, with no timer.

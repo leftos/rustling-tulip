@@ -464,24 +464,25 @@ impl RemoteUpdates {
     }
 
     /// `host` sent how its last update ended: a failure says why under
-    /// the toast of a host back on its old release or back unanswered, and
-    /// either ends that update. A result with no such update pending is
-    /// ignored.
+    /// the toast of a host back on its old release, back unanswered or still
+    /// started on a connection that never dropped, and either ends that
+    /// update. A result with no such update pending is ignored.
     pub fn on_result(&mut self, host: &HostKey, ok: bool, message: &str) -> Option<ToastSpec> {
-        let build_version = match &self.pending.get(host)?.phase {
+        let pending = self.pending.get(host)?;
+        let build_version = match &pending.phase {
             Phase::BackOld { build_version, .. } | Phase::BackUnanswered { build_version } => {
-                build_version.clone()
+                Some(build_version.clone())
             }
-            _ => return None,
+            Phase::Started { .. } | Phase::Dropped { .. } => pending.asked_on.clone(),
+            Phase::Asking | Phase::AskingDropped => return None,
         };
         let pending = self.pending.remove(host)?;
         (!ok).then(|| {
-            toast(
-                host,
-                ToastKind::Error,
-                old_title(&pending.name, &build_version),
-                Some(message.to_owned()),
-            )
+            let title = build_version.map_or_else(
+                || format!("{} didn't update", pending.name),
+                |version| old_title(&pending.name, &version),
+            );
+            toast(host, ToastKind::Error, title, Some(message.to_owned()))
         })
     }
 
@@ -834,6 +835,27 @@ mod tests {
             Some("The installer exited with code 3.")
         );
         assert!(!updates.is_pending(&host()));
+    }
+
+    #[test]
+    fn a_result_while_started_ends_the_wait() {
+        let now = Instant::now();
+        let mut updates = asked_with(now, Some("0.11.0"));
+        updates
+            .on_started(&host(), ID, "0.12.0", now)
+            .expect("the answer is ours");
+        let spec = updates
+            .on_result(&host(), false, "The installer exited with code 4.")
+            .expect("the result explains the failed update");
+        assert_eq!(spec.title, "box didn't update; it is still on 0.11.0");
+        assert_eq!(
+            spec.detail.as_deref(),
+            Some("The installer exited with code 4.")
+        );
+        assert_eq!(spec.kind, ToastKind::Error);
+        assert!(spec.sticky);
+        assert!(!updates.any_pending());
+        assert_eq!(updates.expire(now + RETURN_BOUND), []);
     }
 
     #[test]
