@@ -3869,7 +3869,7 @@ impl RootView {
             | SettingsControl::ToastAnchor(_) => {}
             SettingsControl::DashboardEnabled => self.toggle_summaries(),
             SettingsControl::DashboardProvider { index, .. } => {
-                self.choose_summarizer_provider(index);
+                self.choose_summarizer_provider(index, cx);
             }
             SettingsControl::DashboardKeySource(choice) => self.choose_key_source(choice),
             SettingsControl::DashboardKeyClear => self.clear_summarizer_key(cx),
@@ -8382,7 +8382,9 @@ impl RootView {
         self.pend_dashboard(HostPending::Summaries(!on), &HostPending::Summaries(saved));
     }
 
-    fn choose_summarizer_provider(&mut self, index: usize) {
+    /// The provider at `index`, pending until Apply. A key typed for the
+    /// provider shown before is dropped once another one shows.
+    fn choose_summarizer_provider(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(status) = self.shown_summarizer() else {
             return;
         };
@@ -8390,7 +8392,11 @@ impl RootView {
             return;
         };
         let saved = HostPending::SummaryProvider(status.settings.provider.clone());
+        let before = self.shown_provider_of(&self.settings_host);
         self.pend_dashboard(HostPending::SummaryProvider(provider), &saved);
+        if self.shown_provider_of(&self.settings_host) != before {
+            self.clear_key_draft(cx);
+        }
     }
 
     /// The key source, pending until Apply; Environment variable sends

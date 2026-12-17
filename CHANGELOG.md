@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- A Dashboard key typed in Settings is no longer saved under another provider after switching providers before Apply.
+
 ## v0.23.1-alpha
 
 ### Fixed

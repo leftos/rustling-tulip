@@ -5285,6 +5285,53 @@ fn a_held_deletion_shows_only_on_its_providers_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_key_typed_for_another_provider_is_never_saved_under_the_first(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = dashboard_tab(cx, &dir, two_keyed_providers());
+    h.click_on("settings-dashboard-key-clear");
+    h.click_on("settings-dashboard-provider-p2");
+    h.click_on("settings-dashboard-key-field");
+    type_text(&mut h, "sk-typed");
+    h.click_on("settings-dashboard-provider-p1");
+    assert_eq!(
+        key_action(&mut h),
+        "Undo delete",
+        "the first provider's deletion shows again"
+    );
+    assert_eq!(
+        key_draft(&mut h),
+        Some(String::new()),
+        "the key typed for the other provider is gone"
+    );
+    h.click_on("settings-apply");
+    assert_eq!(
+        key_sets(&h.sent()),
+        [("p1".to_owned(), None)],
+        "Apply deletes p1's key and saves no typed key"
+    );
+}
+
+#[gpui::test]
+fn switching_providers_empties_the_key_field(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = dashboard_tab(cx, &dir, two_keyed_providers());
+    h.click_on("settings-dashboard-key-field");
+    type_text(&mut h, "sk-typed");
+    h.click_on("settings-dashboard-provider-p2");
+    assert_eq!(
+        key_draft(&mut h),
+        Some(String::new()),
+        "the key typed for p1 does not show for p2"
+    );
+    h.click_on("settings-dashboard-provider-p1");
+    h.click_on("settings-apply");
+    assert!(
+        key_sets(&h.sent()).is_empty(),
+        "no key typed before the switch is saved"
+    );
+}
+
+#[gpui::test]
 fn a_deletion_hidden_by_the_env_key_source_is_not_sent(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = dashboard_tab(cx, &dir, dashboard_status("keyed"));
