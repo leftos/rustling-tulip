@@ -18,7 +18,6 @@
 - [ ] RT-2232 Recapture cui screen fixtures for every surface since 2.1.307
 - [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
 - [ ] RT-2320 Split hook_status apply_report under the complexity limit
-- [ ] RT-2433 Find out why Claude's exit sends the daemon no SessionEnd
 
 ## Updates and installer
 
@@ -48,13 +47,9 @@
 - [ ] RT-1431 Clear a host update in flight when apply-update cannot stop the daemon
 - [ ] RT-1456 Stop apply-update logging a failed .staging removal on every update
 - [ ] RT-1599 Show one toast when a manual update check meets the end of a remote-update countdown
-- [ ] RT-2286 Retire a stray old-build daemon after a successful update with no client relaunched
-- [ ] RT-2287 Tell a remote update requester the outcome when apply-update never stopped the daemon
-- [ ] RT-2288 Refuse to start a daemon from the native client while an update runs from .staging
-- [ ] RT-2289 Make the update mutex exclude updaters in other Windows sessions
-- [ ] RT-2292 Accept an older daemon in apply-update's handshake wait, and word its give-up line by what follows
-- [ ] RT-2299 Record a host update's result when its installer aborts before apply-update
-- [ ] RT-2417 Start a host update at once when only a command-line verb is attached
+- [ ] RT-2447 Mark rustling-tulipd pair's connection as a command-line verb
+- [ ] RT-2450 Answer a host update's requester when apply-update loses the update lock
+- [ ] RT-2451 Deliver a host update's result on the requester's live connection, not a dead one
 
 ## Session lifecycle and daemon CLI
 
@@ -82,8 +77,7 @@
 - [ ] RT-1457 Check rustling-tulipd's output and exit code when a script runs it on Windows
 - [ ] RT-1462 Keep session labels across auto-resume at daemon start
 - [ ] RT-1463 Report a send that never reached the agent from rustling-tulipd send
-- [ ] RT-2432 Resume and chat open the conversation right after a session is backgrounded
-- [ ] RT-2435 Make sure killing a session never stops a task another session's agents view started
+- [ ] RT-2445 Measure whether stopping a background copy leaves its tasks' child processes running
 
 ## Build, test and driver tooling
 
@@ -299,7 +293,6 @@
 - [ ] RT-1317 Split the terminal's mouse-down handler into one method per press kind
 - [ ] RT-1370 Claim a session's size when it is popped out or its tab is restored by undo
 - [ ] RT-1371 Drop a bound pane's pending size claim once another client claims first
-- [ ] RT-1404 Focus the main window's root when its focused pane is popped out · release vNext
 - [ ] RT-1426 Drop shell-integration dots on a remote pane's cls
 - [ ] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
@@ -343,7 +336,6 @@
 - [ ] RT-841 Refresh an open spawn dialog on a host's Agents and AgentSettings, and its host label
 - [ ] RT-846 Show one notice for a rehost the daemon keeps refusing
 - [ ] RT-849 Close a pop-out that loses a rehost claim instead of leaving it on a dead host
-- [ ] RT-865 Keep remote hosts usable while This PC's connecting overlay is up · release vNext
 - [ ] RT-879 Open a remote session's browser requests on the client's machine
 - [ ] RT-882 Route leaf selection state, the font-step base and launch-last waits by host
 - [ ] RT-1073 Say why a tailnet host refused the connection in Connections instead of flickering back to disconnected
@@ -655,6 +647,7 @@
 - [ ] RT-2264 Document the phone share inbox folder in on-disk.md
 - [ ] RT-2274 Define the gpui re-pin's desktop pass in docs/testing.md
 - [ ] RT-2385 Re-read docs/README.md against the changes to its named files since 2026-12-02
+- [ ] RT-2446 Correct the spike notes on async SessionEnd hooks
 
 ## Backlog
 
@@ -662,7 +655,6 @@
 - [ ] RT-604 Bring the native client's oversized functions within the parameter and length limits
 - [ ] RT-1194 Try the daemon's screen on libghostty-vt behind a feature and measure it
 - [ ] RT-1487 Drop a hidden held Dashboard key deletion when Apply runs for other changes
-- [ ] RT-1488 Keep a key typed for one Dashboard provider from saving under another · release vNext
 - [ ] RT-1489 Keep Settings › Accounts alias drafts when Settings shows another host and back
 - [ ] RT-1490 Treat no saved theme as the default when Settings compares the Appearance look
 - [ ] RT-1491 Keep Settings' saved look when open_settings runs again while Settings is open
@@ -797,6 +789,9 @@
   - [ ] RT-2440 Tell apart two session tabs started on the same repo
   - [ ] RT-2441 Draw the phone composer's system Paste label at the size of its neighbours
 - [ ] RT-2442 Fix the macOS dead-code warning for SessionsHandler's waiting under e2e-loopback-peers
+- [ ] RT-2444 Look for a stray old-build daemon after an update that starts none
+- [ ] RT-2448 Refuse an elevated client's start before it retires a daemon during an update
+- [ ] RT-2449 Keep the chat on a fork copy's transcript once it has switched to it
 
 ## Design files
 
@@ -826,3 +821,4 @@
 - [remote-update.md](remote-update.md) — RT-1353, RT-1355, Updates and installer
 - [screen-status.md](screen-status.md) — RT-289
 - [ssh-remote.md](ssh-remote.md) — RT-536, RT-792, Remote hosts and connections
+- [update-window.md](update-window.md) — RT-2444, RT-2448
