@@ -560,7 +560,7 @@ fn the_terminal_page_draws_the_terminal_and_the_key_bar(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn no_paste_label_is_drawn_under_the_paste_control(cx: &mut TestAppContext) {
+fn the_bar_paste_key_keeps_its_label_under_the_paste_control(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = on_terminal(cx, &dir);
     let paste = h.bounds("phone-bar-paste");
@@ -575,8 +575,8 @@ fn no_paste_label_is_drawn_under_the_paste_control(cx: &mut TestAppContext) {
     });
 
     assert!(
-        !drawn(&mut h, "phone-bar-paste-label"),
-        "the control draws the Paste key's label"
+        drawn(&mut h, "phone-bar-paste-label"),
+        "the Paste key keeps its label under the control"
     );
     assert_eq!(
         h.bounds("phone-bar-paste"),

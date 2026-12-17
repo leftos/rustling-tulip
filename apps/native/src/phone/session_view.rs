@@ -103,9 +103,10 @@ pub(super) const fn control_pastes() -> bool {
     false
 }
 
-/// A Paste label, tagged `{button_id}-label` unless `covered`: while the
-/// system paste control draws the label over the button or key, the GPUI
-/// label is laid out invisible and carries no driver id.
+/// A Paste label, tagged `{button_id}-label` unless `covered`: only the
+/// composer's Paste button is covered, since the system paste control draws
+/// its label only where it fits; a covered label is laid out invisible and
+/// carries no driver id.
 pub(super) fn paste_label(button_id: &str, label: SharedString, covered: bool) -> Div {
     if covered {
         div().invisible().child(label)
@@ -1631,7 +1632,7 @@ impl PhoneRoot {
                 button.child(paste_label(
                     &format!("phone-key-{index}"),
                     key.label.clone().into(),
-                    self.control_pastes,
+                    false,
                 ))
             } else {
                 button.child(key.label.clone())

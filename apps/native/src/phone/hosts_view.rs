@@ -614,8 +614,8 @@ pub(super) fn field_box_plain(
 /// `{selector}-paste`: its tap gives the field the keyboard and pastes the
 /// clipboard's text at its caret, as the field's own paste does. On iOS 16
 /// and later the system's paste control over it takes the tap instead
-/// ([`PasteSpot::Field`]), so the GPUI tap only focuses, and draws its own
-/// label, so this one only keeps the button's size.
+/// ([`PasteSpot::Field`]), so the GPUI tap only focuses; at this width the
+/// control draws no label, so the button draws its own.
 fn field_paste(
     selector: &'static str,
     input: &Entity<TextInput>,
@@ -626,13 +626,7 @@ fn field_paste(
         .flex_none()
         .min_h(px(TOUCH_TARGET))
         .justify_center()
-        .child(
-            div()
-                .when(super::session_view::control_pastes(), |label| {
-                    label.invisible()
-                })
-                .child(FIELD_PASTE_LABEL),
-        )
+        .child(FIELD_PASTE_LABEL)
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             input.read(cx).focus_handle(cx).focus(window, cx);
             if !this.control_pastes {

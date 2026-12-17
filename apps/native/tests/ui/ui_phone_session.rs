@@ -2564,7 +2564,7 @@ fn the_dock_paste_reads_no_clipboard_where_the_paste_control_pastes(cx: &mut Tes
 }
 
 #[gpui::test]
-fn no_paste_label_is_drawn_under_the_paste_control(cx: &mut TestAppContext) {
+fn only_the_composer_paste_hides_its_label_under_the_paste_control(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     h.click_on("phone-composer-keys");
@@ -2599,8 +2599,8 @@ fn no_paste_label_is_drawn_under_the_paste_control(cx: &mut TestAppContext) {
         "the Paste button keeps its bounds without its label"
     );
     assert!(
-        !drawn(&mut h, "phone-key-7-label"),
-        "the control draws the dock Paste key's label"
+        drawn(&mut h, "phone-key-7-label"),
+        "the dock Paste key keeps its label under the control"
     );
     assert_eq!(
         h.bounds("phone-key-7"),

@@ -790,7 +790,7 @@ impl PhoneRoot {
             drawn.child(paste_label(
                 &keys.key_id(key),
                 key.label.clone().into(),
-                self.control_pastes,
+                false,
             ))
         } else {
             drawn.child(key.label.clone())
