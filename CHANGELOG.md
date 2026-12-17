@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- After popping out a window's focused pane, closing a menu with Esc leaves the main window's shortcuts working without a click.
 - A Dashboard key typed in Settings is no longer saved under another provider after switching providers before Apply.
 
 ## v0.23.1-alpha

@@ -1753,6 +1753,19 @@ impl RootView {
         })
     }
 
+    /// Whether `pane_id`'s terminal can take `window`'s keyboard: its slot
+    /// exists, the pane is not open in a pop-out, and `window` is not the
+    /// main one while the pane's tab is popped out.
+    fn pane_takes_focus_in(&self, pane_id: &str, window: &Window) -> bool {
+        let Some(slot) = self.panes.get(pane_id) else {
+            return false;
+        };
+        if self.is_pane_popped(pane_id) {
+            return false;
+        }
+        !(self.is_tab_popped(&slot.tab_id) && self.is_main_window(window))
+    }
+
     /// Gives `window`'s keyboard to `pane_id`'s terminal, unless the pane
     /// is open in a pop-out, or `window` is the main one and the pane's tab
     /// is popped out: its terminal draws in the pop-out, so the main window
@@ -1764,9 +1777,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(slot) = self.panes.get(pane_id)
-            && !self.is_pane_popped(pane_id)
-            && !(self.is_tab_popped(&slot.tab_id) && self.is_main_window(window))
+        if self.pane_takes_focus_in(pane_id, window)
+            && let Some(slot) = self.panes.get(pane_id)
         {
             if self.pane_view(pane_id).hides_terminal() {
                 self.root_focus.focus(window, cx);
@@ -1777,8 +1789,9 @@ impl RootView {
     }
 
     /// Gives the keyboard to the active tab: its focused pane, or a diff or
-    /// viewer tab's body. A popped focused pane takes nothing; a popped tab's
-    /// card holds no focus, so the main window keeps the keyboard to itself.
+    /// viewer tab's body. A popped or not-yet-drawn focused pane leaves the
+    /// window's own focus with the keyboard; a popped tab's card holds no
+    /// focus, so the main window keeps the keyboard to itself.
     /// With no tab or no pane to take it, the window's own focus does, so the
     /// app's shortcuts keep working.
     pub(crate) fn focus_active_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1794,8 +1807,10 @@ impl RootView {
             return;
         }
         match self.tabs.focused_pane(tab_id) {
-            Some(pane_id) => self.focus_pane_view(&pane_id, window, cx),
-            None => self.root_focus.focus(window, cx),
+            Some(pane_id) if self.pane_takes_focus_in(&pane_id, window) => {
+                self.focus_pane_view(&pane_id, window, cx);
+            }
+            Some(_) | None => self.root_focus.focus(window, cx),
         }
     }
 

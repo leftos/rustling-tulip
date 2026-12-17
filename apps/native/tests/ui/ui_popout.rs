@@ -563,6 +563,23 @@ fn main_window_never_focuses_a_popped_pane(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn main_window_keeps_its_shortcuts_after_its_focused_pane_pops_out(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &three_tabs());
+    pop_out(&mut h, "t1", "p1");
+    let _ = h.popout_window();
+
+    h.click_on("sidebar-more");
+    h.keys("escape");
+
+    h.keys("ctrl-shift-p");
+    assert!(
+        h.root(|root, _| root.quick_jump_open()),
+        "the main window's shortcuts still work"
+    );
+}
+
 /// Drives `pane`'s text input in the pop-out window.
 fn popout_input<R>(
     h: &Harness<'_>,
