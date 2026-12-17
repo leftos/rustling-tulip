@@ -490,7 +490,7 @@ fn join_rows(rows: &[PanelRow], common: usize, width: usize) -> Vec<String> {
     for row in rows {
         let text = dedent(&row.cells, common);
         match lines.last_mut() {
-            Some(line) if prev.is_some_and(|prev| continues(prev, row, width)) => {
+            Some(line) if prev.is_some_and(|prev| continues(prev, row, width, common)) => {
                 line.push(' ');
                 line.push_str(text.trim_start());
             }
@@ -516,28 +516,34 @@ fn dedent(cells: &[Cell], common: usize) -> String {
 }
 
 /// Whether `next` is the soft wrap of `prev`: neither is fixed, `next` has
-/// text, starts no list item and keeps `prev`'s indent, and its first word
-/// would not have fit in the `width` columns of `prev`'s row.
-fn continues(prev: &PanelRow, next: &PanelRow, width: usize) -> bool {
-    let body: Vec<Cell> = next
-        .cells
-        .iter()
-        .skip_while(|&&(c, _)| c == ' ' || c == '\t')
-        .copied()
-        .collect();
-    let word: Vec<Cell> = body
-        .iter()
-        .take_while(|&&(c, _)| c != ' ')
-        .copied()
-        .collect();
-    let marker: String = word.iter().map(|&(c, _)| c).collect();
+/// text, starts no list item, and keeps `prev`'s indent or hangs under the
+/// text of the list item `prev` starts, and its first word would not have
+/// fit in `prev`'s row. Rows at the panel's `common` indent end within
+/// `width` columns; a row indented deeper ends that much sooner, as a TUI
+/// that wraps a list item's text before indenting it leaves it.
+fn continues(prev: &PanelRow, next: &PanelRow, width: usize, common: usize) -> bool {
+    let (word, word_columns) = first_word(&next.cells);
+    let (lead, lead_columns) = first_word(&prev.cells);
+    let hangs = starts_list(&lead) && next.indent == prev.indent + lead_columns + 1;
+    let edge = width.saturating_sub(prev.indent.saturating_sub(common));
     !prev.fixed
         && !next.fixed
         && !prev.cells.is_empty()
-        && !body.is_empty()
-        && !starts_list(&marker)
-        && prev.indent == next.indent
-        && prev.end + 1 + columns(&word) > width
+        && word_columns > 0
+        && !starts_list(&word)
+        && (prev.indent == next.indent || hangs)
+        && prev.end + 1 + word_columns > edge
+}
+
+/// The first word of `cells` after their leading blanks, and its columns.
+fn first_word(cells: &[Cell]) -> (String, usize) {
+    let word: Vec<Cell> = cells
+        .iter()
+        .skip_while(|&&(c, _)| c == ' ' || c == '\t')
+        .take_while(|&&(c, _)| c != ' ')
+        .copied()
+        .collect();
+    (word.iter().map(|&(c, _)| c).collect(), columns(&word))
 }
 
 /// Whether a row's first word marks a list item: a bullet, or a number
@@ -850,6 +856,48 @@ mod tests {
         assert_eq!(
             strip_box(&input).as_deref(),
             Some("alpha beta gamma delta epsilon zeta\n\n- one two three fourth\n- five")
+        );
+    }
+
+    #[test]
+    fn a_list_item_is_rejoined_with_its_hanging_lines() {
+        let w = 30;
+        let input = rows(&[
+            top("", w),
+            side("  First paragraph runs to the", w),
+            side("  edge.", w),
+            side("", w),
+            side("  • Item one has text that w", w),
+            side("    raps under its text, wh", w),
+            side("    ich ends sooner here.", w),
+            side("  • Two", w),
+            side("    • Nested item", w),
+            bottom(w),
+        ]);
+        assert_eq!(
+            strip_box(&input).as_deref(),
+            Some(
+                "First paragraph runs to the edge.\n\n\
+                 • Item one has text that w raps under its text, wh ich ends sooner here.\n\
+                 • Two\n  • Nested item"
+            )
+        );
+    }
+
+    #[test]
+    fn a_short_list_item_keeps_the_indented_line_under_it() {
+        let w = 30;
+        let input = rows(&[
+            top("", w),
+            side("  Wide paragraph text reaches", w),
+            side("", w),
+            side("  • Short item", w),
+            side("    indented note", w),
+            bottom(w),
+        ]);
+        assert_eq!(
+            strip_box(&input).as_deref(),
+            Some("Wide paragraph text reaches\n\n• Short item\n  indented note")
         );
     }
 

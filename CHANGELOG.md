@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - Copying from a panel exactly as wide as its pane, as Claude draws its replies, leaves out the panel's borders and padding again.
+- Copying a list item from a panel joins its wrapped lines into one, as it does a paragraph's.
 
 ## v0.23.0-alpha
 
