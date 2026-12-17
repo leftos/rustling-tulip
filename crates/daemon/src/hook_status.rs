@@ -14,7 +14,8 @@
 use crate::live_lines::LiveLines;
 use crate::server::Hub;
 use crate::session::{
-    PendingInsert, PromptOwner, PromptRaise, SessionRecord, TurnAlert, TurnEnd, push_recent_action,
+    FORK_ORIGIN_DEPTH, ForkOrigin, PendingInsert, PromptOwner, PromptRaise, SessionRecord,
+    TurnAlert, TurnEnd, push_recent_action,
 };
 use agent_api::{AgentPlugin, HookReport, LiveLine, PendingUpdate};
 use chrono::{DateTime, Local};
@@ -1266,7 +1267,8 @@ pub(crate) fn apply_details(
     event_time: u128,
 ) -> Option<(String, String)> {
     if let Some(id) = report.conversation_id.as_deref() {
-        update_conversation_id(record, id);
+        let fork_copy = report.background_copy.as_deref() == Some(id);
+        update_conversation_id(record, id, fork_copy);
     }
     keep_background_copy(record, report);
     // A subagent's turn end is not the main agent's.
@@ -1305,11 +1307,22 @@ pub(crate) fn apply_details(
 /// A report naming a conversation moves the record to its id. A resumed one
 /// reports the id it already had, so the write is a no-op; a value that is
 /// not a plain id is refused, since it later becomes the agent's resume argument
-/// and a transcript path.
-fn update_conversation_id(record: &mut SessionRecord, id: &str) {
-    if agent_api::is_plain_id(id) && record.conversation_id.as_deref() != Some(id) {
-        record.conversation_id = Some(id.to_owned());
+/// and a transcript path. A background fork copy's start (`fork_copy`) that
+/// moves a known id keeps the conversations it left in the record's fork
+/// origin, at most [`FORK_ORIGIN_DEPTH`]; any other move clears the origin.
+fn update_conversation_id(record: &mut SessionRecord, id: &str, fork_copy: bool) {
+    if !agent_api::is_plain_id(id) || record.conversation_id.as_deref() == Some(id) {
+        return;
     }
+    record.fork_origin = (fork_copy && record.conversation_id.is_some()).then(|| {
+        let mut earlier = record.conversation_candidates();
+        earlier.truncate(FORK_ORIGIN_DEPTH);
+        ForkOrigin {
+            copy: id.to_owned(),
+            earlier,
+        }
+    });
+    record.conversation_id = Some(id.to_owned());
 }
 
 /// A report naming a background copy adds its id to the record's list, once; a

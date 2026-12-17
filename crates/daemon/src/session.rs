@@ -189,6 +189,45 @@ fn settle_turn_end(record: &mut SessionRecord, id: &str) -> Option<SessionEvent>
     held.alert.map(|alert| alert.event(id))
 }
 
+/// Most conversations a fork origin keeps behind its copy.
+pub(crate) const FORK_ORIGIN_DEPTH: usize = 4;
+
+/// The conversations a background fork copy left: `copy` is the id the fork
+/// moved the record to, `earlier` the ids it forked from, newest first. They
+/// count only while the record's conversation id is still `copy`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ForkOrigin {
+    pub copy: String,
+    pub earlier: Vec<String>,
+}
+
+/// The conversations a session in `conversation_id` can be continued in, in
+/// order: the id itself, then `origin`'s earlier ids while the origin is keyed
+/// to that id. Empty without an id.
+pub(crate) fn candidate_conversations(
+    conversation_id: Option<&str>,
+    origin: Option<&ForkOrigin>,
+) -> Vec<String> {
+    let Some(id) = conversation_id else {
+        return Vec::new();
+    };
+    let mut candidates = vec![id.to_owned()];
+    if let Some(origin) = origin.filter(|origin| origin.copy == id) {
+        candidates.extend(origin.earlier.iter().cloned());
+    }
+    candidates
+}
+
+impl SessionRecord {
+    /// The conversations this session can be continued in, as
+    /// [`candidate_conversations`] lists them for its conversation id and
+    /// fork origin.
+    #[must_use]
+    pub fn conversation_candidates(&self) -> Vec<String> {
+        candidate_conversations(self.conversation_id.as_deref(), self.fork_origin.as_ref())
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent runtime flags on one record; a state machine would not describe them"
@@ -318,6 +357,12 @@ pub struct SessionRecord {
     /// outlive the session's process, so the daemon stops them with it.
     /// Mirrored into the sidecar; neither the wire nor the history has it.
     pub background_copies: Vec<String>,
+    /// The conversations the background fork copy in `conversation_id` left,
+    /// set by the copy's own `SessionStart` and read only while its `copy` is
+    /// still `conversation_id` ([`Self::conversation_candidates`]). Mirrored
+    /// into the sidecar; the wire does not have it, and the history carries
+    /// its ids as fallback conversations.
+    pub fork_origin: Option<ForkOrigin>,
     /// The folder the agent runs in, when discovery found it somewhere other
     /// than the session's start folder or the session has none: an agent
     /// typed into a shell, found by its process. Readers of the agent's
@@ -1412,6 +1457,7 @@ impl SessionRegistry {
             appearance: guard.appearance.clone(),
             conversation_id: guard.conversation_id.clone(),
             background_copies: guard.background_copies.clone(),
+            fork_origin: guard.fork_origin.clone(),
             agent_folder: guard.agent_folder.clone(),
             busy_excluded: guard.busy_excluded,
             program_name: guard.program_name.clone(),
@@ -2305,6 +2351,7 @@ impl SessionRegistry {
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
             background_copies: meta.background_copies.clone(),
+            fork_origin: meta.fork_origin.clone(),
             agent_folder: meta.agent_folder.clone(),
             pending_input: None,
             last_hook_time: None,
@@ -2408,6 +2455,7 @@ impl SessionRegistry {
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
             background_copies: meta.background_copies.clone(),
+            fork_origin: meta.fork_origin.clone(),
             agent_folder: meta.agent_folder.clone(),
             pending_input,
             last_hook_time: None,
@@ -2488,6 +2536,7 @@ impl SessionRegistry {
             spawn_origin: None,
             conversation_id: meta.conversation_id.clone(),
             background_copies: meta.background_copies.clone(),
+            fork_origin: meta.fork_origin.clone(),
             agent_folder: meta.agent_folder.clone(),
             pending_input: None,
             last_hook_time: None,
@@ -2558,6 +2607,30 @@ mod tests {
         }
     }
 
+    /// The candidates are the raw id, then the conversations a fork copy left
+    /// while the fork origin is keyed to that id; none without a raw id.
+    #[test]
+    fn conversation_candidates_follow_the_fork_origin_while_it_is_keyed() {
+        let mut rec = record("s1");
+        rec.fork_origin = Some(ForkOrigin {
+            copy: "copy".to_owned(),
+            earlier: vec!["orig".to_owned()],
+        });
+        assert_eq!(
+            rec.conversation_candidates(),
+            Vec::<String>::new(),
+            "no raw id: no candidates"
+        );
+        rec.conversation_id = Some("copy".to_owned());
+        assert_eq!(rec.conversation_candidates(), ["copy", "orig"]);
+        rec.conversation_id = Some("cleared".to_owned());
+        assert_eq!(
+            rec.conversation_candidates(),
+            ["cleared"],
+            "an origin keyed to another id is off"
+        );
+    }
+
     /// A headless record with an empty history.
     fn record(id: &str) -> SessionRecord {
         SessionRecord {
@@ -2597,6 +2670,7 @@ mod tests {
             spawn_origin: None,
             conversation_id: None,
             background_copies: Vec::new(),
+            fork_origin: None,
             agent_folder: None,
             pending_input: None,
             last_hook_time: None,

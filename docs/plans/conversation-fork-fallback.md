@@ -39,5 +39,5 @@ O is the original, C1 and C2 copies; "exists" means the transcript file exists w
 
 ## Parts
 
-- [ ] Part 1: the record field, writer, sidecar, candidates helper, Restart and Resume, history and Recover.
+- [x] Part 1: the record field, writer, sidecar, candidates helper, Restart and Resume, history and Recover.
 - [ ] Part 2: the chat mirror and tool results.

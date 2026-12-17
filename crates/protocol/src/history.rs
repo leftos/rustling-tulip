@@ -104,6 +104,11 @@ pub struct HistoryEntry {
     /// The agent's conversation the session ran, when known.
     #[serde(default)]
     pub conversation_id: Option<String>,
+    /// The conversations a background fork copy in `conversation_id` left,
+    /// newest first, offered for recovery when `conversation_id` has no
+    /// transcript yet. Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_conversations: Vec<String>,
     pub source: HistorySource,
     #[serde(default)]
     pub recovered_at: Option<DateTime<Utc>>,
@@ -197,4 +202,45 @@ pub struct RecoverItemResult {
     pub session_id: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "tests assert preconditions with expect; failure messages aid debugging"
+)]
+mod tests {
+    use super::*;
+
+    /// An entry written before the fallback list existed loads with none, and
+    /// an empty list is left out of what is written.
+    #[test]
+    fn a_history_entry_without_fallback_conversations_loads_an_empty_list() {
+        let older = serde_json::json!({
+            "session_id": "s1",
+            "label": "s1",
+            "kind": SessionKind::Standalone,
+            "mode": SessionMode::Interactive,
+            "agent": null,
+            "members": [],
+            "ended_at": "2026-01-01T00:00:00Z",
+            "end": { "type": "tracer_lost" },
+            "conversation_id": "copy",
+            "source": "record",
+        });
+        let entry: HistoryEntry = serde_json::from_value(older).expect("an older entry loads");
+        assert_eq!(entry.conversation_id.as_deref(), Some("copy"));
+        assert_eq!(entry.fallback_conversations, Vec::<String>::new());
+        let written = serde_json::to_value(&entry).expect("serialize");
+        assert!(
+            written.get("fallback_conversations").is_none(),
+            "an empty list is left out"
+        );
+        let mut forked = entry;
+        forked.fallback_conversations = vec!["orig".to_owned()];
+        let back: HistoryEntry =
+            serde_json::from_value(serde_json::to_value(&forked).expect("serialize"))
+                .expect("deserialize");
+        assert_eq!(back, forked);
+    }
 }

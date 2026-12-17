@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- Restart and Resume right after a Claude session is backgrounded continue its conversation instead of opening an empty Claude.
 - While This PC is still connecting, a connected remote host stays usable: a banner at the top replaces the full-window cover.
 - A host update another device asks for starts at once when only a command-line verb such as `watch` is connected, instead of counting down.
 - After popping out a window's focused pane, closing a menu with Esc leaves the main window's shortcuts working without a click.

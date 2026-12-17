@@ -191,6 +191,7 @@ mod tests {
     use crate::server::test_support::{
         hook_request, idle_record, snapshot_of, test_hub, test_hub_with_attention,
     };
+    use crate::session::ForkOrigin;
     use protocol::{AttentionReason, SessionMode, SessionStatus};
     use std::sync::{Arc, Mutex};
     use tower::ServiceExt as _;
@@ -1725,6 +1726,75 @@ mod tests {
             Some(BY_HAND),
             "a Claude started by hand in the shell is"
         );
+    }
+
+    /// A fork copy's `SessionStart` moves the record to the copy and keeps the
+    /// conversation it forked from, keyed to the copy. A spare's or a same-id
+    /// start leaves it, a second fork chains it, and a Claude started by hand
+    /// clears it.
+    #[tokio::test]
+    async fn a_fork_start_records_the_conversation_it_forked_from() {
+        const ORIGINAL: &str = "0c1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e";
+        const COPY2: &str = "5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e";
+        const BY_HAND: &str = "f2064264-26a3-4cf4-9d3c-0d6b0a1f7f10";
+        let (hub, scratch) = test_hub("hook-fork-origin");
+        let home = scratch.path().join("claude-home");
+        let mut rec = idle_record("s1");
+        rec.conversation_id = Some(ORIGINAL.to_owned());
+        hub.sessions.insert(rec);
+        let origin = |copy: &str, earlier: &[&str]| {
+            Some(ForkOrigin {
+                copy: copy.to_owned(),
+                earlier: earlier.iter().map(|id| (*id).to_owned()).collect(),
+            })
+        };
+
+        send_injected(&hub, "100", &background_start(&home, "fork", COPY)).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some(COPY));
+        assert_eq!(fork_origin_of(&hub, "s1"), origin(COPY, &[ORIGINAL]));
+        send_injected(&hub, "200", &background_start(&home, "startup", SPARE)).await;
+        assert_eq!(
+            fork_origin_of(&hub, "s1"),
+            origin(COPY, &[ORIGINAL]),
+            "a spare's start changes nothing"
+        );
+        send_injected(&hub, "300", &background_start(&home, "resume", COPY)).await;
+        assert_eq!(
+            fork_origin_of(&hub, "s1"),
+            origin(COPY, &[ORIGINAL]),
+            "a same-id start keeps it"
+        );
+        send_injected(&hub, "400", &background_start(&home, "fork", COPY2)).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some(COPY2));
+        assert_eq!(
+            fork_origin_of(&hub, "s1"),
+            origin(COPY2, &[COPY, ORIGINAL]),
+            "a second fork chains the first"
+        );
+        let transcript = home
+            .join("projects")
+            .join("proj")
+            .join(format!("{BY_HAND}.jsonl"));
+        let by_hand = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+            "session_id": BY_HAND,
+            "transcript_path": transcript,
+        })
+        .to_string();
+        send_injected(&hub, "500", &by_hand).await;
+        assert_eq!(conversation_id_of(&hub, "s1").as_deref(), Some(BY_HAND));
+        assert_eq!(
+            fork_origin_of(&hub, "s1"),
+            None,
+            "a Claude started by hand clears it"
+        );
+    }
+
+    /// The fork origin `id`'s record holds.
+    fn fork_origin_of(hub: &Hub, id: &str) -> Option<ForkOrigin> {
+        let rec = hub.sessions.get(id).expect("session is in the registry");
+        crate::sync::lock(&rec).fork_origin.clone()
     }
 
     const COPY: &str = "8a76770f-d515-450c-ae35-3e5087925cb6";

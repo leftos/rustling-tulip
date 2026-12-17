@@ -974,6 +974,20 @@ pub(super) fn recovery_conversation_exists(
     conversations::exists(plugin, Path::new(folder), id, rows)
 }
 
+/// The first of `candidates` whose conversation `agent` still holds for
+/// `folder`, looked up with the session's `rows`. It reads the disk, so
+/// callers run it off the record lock.
+pub(super) fn first_existing_conversation(
+    agent: &AgentId,
+    folder: &str,
+    candidates: Vec<String>,
+    rows: &ResolvedRows,
+) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|id| recovery_conversation_exists(agent, folder, id, rows))
+}
+
 /// After a successful recovery spawn of `history_id` as `new_id`: mark the
 /// history entry recovered and, when that session still sits in the
 /// Abandoned group, hand its panes to `new_id` in every client layout, give

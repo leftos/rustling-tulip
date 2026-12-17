@@ -12,6 +12,7 @@
 
 use crate::env_secrets::{self, SealOutcome};
 use crate::paths::Dirs;
+use crate::session::ForkOrigin;
 use anyhow::{Context as _, anyhow};
 use chrono::{DateTime, Utc};
 use protocol::{
@@ -195,6 +196,12 @@ pub struct OrphanMeta {
     /// before this field existed.
     #[serde(default)]
     pub background_copies: Vec<String>,
+    /// The conversations the background fork copy in `conversation_id` left
+    /// (see [`crate::session::SessionRecord::fork_origin`]), so a reattached
+    /// or recovered session still falls back to them. `None` for sidecars
+    /// written before this field existed.
+    #[serde(default)]
+    pub fork_origin: Option<ForkOrigin>,
     /// The folder the agent runs in when it is not the session's start
     /// folder: an agent typed into a shell after a `cd`, which files its
     /// transcripts under the folder it was started in. `None` when the
@@ -725,6 +732,7 @@ pub fn meta_from_record(
         tracer_exe_path,
         conversation_id,
         background_copies: Vec::new(),
+        fork_origin: None,
         agent_folder: None,
         // Mirrored from the record, like the status.
         busy_excluded: false,
@@ -758,6 +766,7 @@ pub struct RecordMirror {
     pub appearance: AppearanceOverrides,
     pub conversation_id: Option<String>,
     pub background_copies: Vec<String>,
+    pub fork_origin: Option<ForkOrigin>,
     pub agent_folder: Option<String>,
     pub busy_excluded: bool,
     pub program_name: Option<String>,
@@ -786,6 +795,7 @@ impl RecordMirror {
             && meta.accent_color.is_none()
             && meta.conversation_id == self.conversation_id
             && meta.background_copies == self.background_copies
+            && meta.fork_origin == self.fork_origin
             && meta.agent_folder == self.agent_folder
             && meta.busy_excluded == self.busy_excluded
             && meta.program_name == self.program_name
@@ -813,6 +823,7 @@ impl RecordMirror {
         meta.appearance = self.appearance.clone();
         meta.conversation_id.clone_from(&self.conversation_id);
         meta.background_copies.clone_from(&self.background_copies);
+        meta.fork_origin.clone_from(&self.fork_origin);
         meta.agent_folder.clone_from(&self.agent_folder);
         meta.busy_excluded = self.busy_excluded;
         meta.program_name.clone_from(&self.program_name);
@@ -1132,6 +1143,7 @@ mod tests {
             tracer_exe_path: Some(r"C:\cache\rt-tracer-aaaaaaaaaaaaaaaa.exe".to_string()),
             conversation_id: None,
             background_copies: Vec::new(),
+            fork_origin: None,
             agent_folder: None,
             busy_excluded: false,
             agent_in_shell: false,
@@ -1505,6 +1517,7 @@ mod tests {
             appearance: AppearanceOverrides::default(),
             conversation_id: conversation_id.map(str::to_owned),
             background_copies: Vec::new(),
+            fork_origin: None,
             agent_folder: None,
             busy_excluded: false,
             program_name: Some("rt-tracer".to_owned()),
@@ -1601,6 +1614,37 @@ mod tests {
         let loaded = load_meta(&dirs, "s1").expect("load meta");
         assert_eq!(loaded.background_copies, ["copy-1", "copy-2"]);
         let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    /// The fork origin reaches the sidecar and loads back.
+    #[test]
+    fn record_mirror_carries_the_fork_origin() {
+        let dirs = scratch_dirs("mirror-fork-origin");
+        write_meta(&dirs, &s1_meta(Some("copy"))).expect("write meta");
+        let origin = ForkOrigin {
+            copy: "copy".to_owned(),
+            earlier: vec!["orig".to_owned()],
+        };
+        let mut mirror = mirror_for(Some("copy"));
+        mirror.fork_origin = Some(origin.clone());
+        sync_record_fields(&dirs, "s1", &mirror).expect("sync the origin");
+        let loaded = load_meta(&dirs, "s1").expect("load meta");
+        assert_eq!(loaded.fork_origin, Some(origin));
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
+    fn a_sidecar_without_a_fork_origin_loads_none() {
+        let mut older = serde_json::to_value(s1_meta(Some("copy"))).expect("serialize");
+        let fields = older.as_object_mut().expect("a sidecar is an object");
+        assert!(
+            fields.remove("fork_origin").is_some(),
+            "a current sidecar has the field"
+        );
+        let bytes = serde_json::to_vec(&older).expect("serialize");
+        let meta = load_meta_from_bytes(&bytes).expect("parse a sidecar without the origin");
+        assert_eq!(meta.conversation_id.as_deref(), Some("copy"));
+        assert_eq!(meta.fork_origin, None);
     }
 
     #[test]

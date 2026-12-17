@@ -142,6 +142,7 @@ pub fn entry_from_record(
         ended_at,
         end,
         conversation_id: rec.conversation_id.clone(),
+        fallback_conversations: rec.conversation_candidates().into_iter().skip(1).collect(),
         source: HistorySource::Record,
         recovered_at: None,
         end_time_known: true,
@@ -178,6 +179,13 @@ pub fn entry_from_meta(
         ended_at,
         end,
         conversation_id: meta.conversation_id.clone(),
+        fallback_conversations: crate::session::candidate_conversations(
+            meta.conversation_id.as_deref(),
+            meta.fork_origin.as_ref(),
+        )
+        .into_iter()
+        .skip(1)
+        .collect(),
         source: HistorySource::Record,
         recovered_at: None,
         end_time_known: !matches!(end, SessionEnd::TracerLost),
@@ -783,6 +791,7 @@ fn entry_from_tracer_log(
         recovered_at: None,
         end_time_known: end.known,
         import_rev: SHELL_IMPORT_REV,
+        fallback_conversations: Vec::new(),
         // A tracer log does not record the flag; an imported session counts.
         busy_excluded: false,
         options: None,
@@ -816,6 +825,7 @@ fn entry_from_tracer_log(
             current_cwd: None,
             program_name: Some(imported.program_name),
             import_rev: plugin.import_rev(),
+            fallback_conversations: Vec::new(),
             options: Some(imported.options),
             ..shell
         });
@@ -852,6 +862,7 @@ fn entry_from_agent_note(
         current_cwd: None,
         program_name: Some(plugin.descriptor().tag.clone()),
         import_rev: plugin.import_rev(),
+        fallback_conversations: Vec::new(),
         options: Some(options),
         conversation_id: note.conversation_id.clone(),
         ..shell
@@ -1001,8 +1012,9 @@ fn history_item(
 }
 
 /// The entry's own conversation when it knows one and its transcript is
-/// still there; otherwise the transcripts written in `folder` while the
-/// session ran, up to `now` when its end time is unknown.
+/// still there, else the first of its fallback conversations whose transcript
+/// is; with no known conversation, the transcripts written in `folder` while
+/// the session ran, up to `now` when its end time is unknown.
 fn conversation_candidates(
     entry: &HistoryEntry,
     rows: &ResolvedRows,
@@ -1020,7 +1032,9 @@ fn conversation_candidates(
     };
     let folder = Path::new(folder);
     let found = if let Some(id) = &entry.conversation_id {
-        conversations::known(plugin, folder, id, rows)
+        std::iter::once(id)
+            .chain(&entry.fallback_conversations)
+            .find_map(|id| conversations::known(plugin, folder, id, rows))
             .into_iter()
             .collect()
     } else {
@@ -2023,6 +2037,7 @@ pub(crate) mod test_support {
             spawn_origin: None,
             conversation_id: None,
             background_copies: Vec::new(),
+            fork_origin: None,
             agent_folder: None,
             pending_input: None,
             last_hook_time: None,
@@ -2218,6 +2233,52 @@ mod tests {
             Some("new-conv"),
             "the ended session keeps the conversation it really was in"
         );
+    }
+
+    /// Both entry builders list the conversations a fork copy left after its
+    /// own id, while the fork origin is keyed to it; the raw id stays.
+    #[test]
+    fn both_entry_builders_carry_the_fork_fallbacks() {
+        let origin = crate::session::ForkOrigin {
+            copy: "conv-copy".to_owned(),
+            earlier: vec!["conv-orig".to_owned()],
+        };
+        let mut rec = record("s1", SessionMode::Interactive);
+        rec.conversation_id = Some("conv-copy".to_owned());
+        rec.fork_origin = Some(origin.clone());
+        let entry = entry_from_record(&rec, SessionEnd::TracerLost, Utc::now());
+        assert_eq!(entry.conversation_id.as_deref(), Some("conv-copy"));
+        assert_eq!(entry.fallback_conversations, ["conv-orig"]);
+        rec.conversation_id = Some("conv-cleared".to_owned());
+        assert_eq!(
+            entry_from_record(&rec, SessionEnd::TracerLost, Utc::now()).fallback_conversations,
+            Vec::<String>::new(),
+            "an origin keyed to another id is off"
+        );
+        let mut meta = crate::orphan::meta_from_record(
+            "s1".to_string(),
+            1,
+            "s1".to_string(),
+            SessionKind::Standalone,
+            SessionMode::Interactive,
+            Vec::new(),
+            Utc::now(),
+            None,
+            None,
+            Some(agent_registry::default_agent()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("conv-copy".to_owned()),
+        )
+        .expect("build meta");
+        meta.fork_origin = Some(origin);
+        let entry = entry_from_meta(&meta, SessionEnd::TracerLost, Utc::now());
+        assert_eq!(entry.conversation_id.as_deref(), Some("conv-copy"));
+        assert_eq!(entry.fallback_conversations, ["conv-orig"]);
     }
 
     #[test]
@@ -4869,6 +4930,51 @@ mod recovery_tests {
         entry.primary_cwd = Some(folder.to_owned());
         entry.started_at = Some(ended_at - TimeDelta::hours(1));
         entry
+    }
+
+    /// An entry whose own conversation has no transcript offers the first of
+    /// its fallbacks that has one; one whose conversation has a transcript
+    /// offers only that.
+    #[test]
+    fn a_missing_conversation_offers_its_first_existing_fallback() {
+        let dirs = scratch_dirs("fork-fallback-candidates");
+        let home = dirs.config.join("claude-home");
+        let folder = dirs.config.join("work");
+        std::fs::create_dir_all(&folder).expect("work folder");
+        let folder = folder.to_string_lossy().into_owned();
+        let ended = DateTime::from_timestamp(Utc::now().timestamp() - 600, 0).expect("time");
+        let mut forked = history_entry("forked", SessionMode::Interactive, &folder, ended);
+        forked.conversation_id = Some("conv-copy-2".to_owned());
+        forked.fallback_conversations = vec!["conv-copy-1".to_owned(), "conv-orig".to_owned()];
+        let mut settled = history_entry(
+            "settled",
+            SessionMode::Interactive,
+            &folder,
+            ended - TimeDelta::seconds(1),
+        );
+        settled.conversation_id = Some("conv-settled".to_owned());
+        settled.fallback_conversations = vec!["conv-orig".to_owned()];
+        write_transcript(&home, &folder, "conv-orig", ended - TimeDelta::minutes(5));
+        write_transcript(&home, &folder, "conv-settled", ended);
+        for e in [&forked, &settled] {
+            write_if_absent(&dirs, e).expect("write entry");
+        }
+
+        let items = history_items(&dirs, &[], &home_rows(&home), agent_registry::plugin);
+
+        let cands =
+            |i: usize| -> Vec<&str> { items[i].candidates.iter().map(|c| c.id.as_str()).collect() };
+        assert_eq!(items[0].entry.session_id, "forked");
+        assert_eq!(
+            cands(0),
+            ["conv-orig"],
+            "the first fallback with a transcript"
+        );
+        assert_eq!(
+            cands(1),
+            ["conv-settled"],
+            "an existing conversation is never swapped"
+        );
     }
 
     /// An interactive session's shell follows the user's `cd`; its agent's

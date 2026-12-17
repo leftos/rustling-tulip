@@ -2,7 +2,7 @@
 use super::connection::{ConnCtx, PtyLane};
 use super::git::{blocked_discard_message, probe_locking_processes, retry_worktree_cleanup};
 use super::recovery::{
-    mark_history_recovered, record_end, recovery_conversation_exists, resume_abandoned_for,
+    first_existing_conversation, mark_history_recovered, record_end, resume_abandoned_for,
 };
 use super::spawn::{
     SpawnExtras, VersionInput, agent_program, fresh_agent_version, is_repo_folder,
@@ -1136,7 +1136,7 @@ pub(super) async fn rerun_request(hub: &Hub, session_id: &str) -> anyhow::Result
             // The lookup reads the disk, as Recover's planning does.
             tokio::task::spawn_blocking(move || {
                 let rows = crate::conversations::lookup_rows(&stored_env);
-                recovery_conversation_exists(&c.agent, &c.folder, &c.id, &rows).then_some(c.id)
+                first_existing_conversation(&c.agent, &c.folder, c.ids, &rows)
             })
             .await?
         }
@@ -1218,7 +1218,8 @@ fn finish_rerun(hub: &Hub, source_id: &str, resumed: bool) {
 struct SourceConversation {
     agent: protocol::AgentId,
     folder: String,
-    id: String,
+    /// The conversations to try, in order ([`crate::session::SessionRecord::conversation_candidates`]).
+    ids: Vec<String>,
 }
 
 /// `rec`'s conversation: an interactive session's agent conversation id, if
@@ -1229,12 +1230,15 @@ fn resumable_conversation(rec: &crate::session::SessionRecord) -> Option<SourceC
     if rec.mode != protocol::SessionMode::Interactive {
         return None;
     }
-    let id = rec.conversation_id.clone()?;
+    let ids = rec.conversation_candidates();
+    if ids.is_empty() {
+        return None;
+    }
     let folder = crate::history::primary_cwd(rec).filter(|folder| !folder.is_empty())?;
     Some(SourceConversation {
         agent: rec.agent.clone(),
         folder,
-        id,
+        ids,
     })
 }
 
@@ -3731,6 +3735,86 @@ mod tests {
         std::fs::write(project.join("conv-1.jsonl"), "{}\n").expect("write the transcript");
         assert_eq!(resumed(true).await.as_deref(), Some("conv-1"));
         assert_eq!(resumed(false).await, None, "a Duplicate starts fresh");
+    }
+
+    /// A Restart of a session whose fork copy has no transcript yet resumes
+    /// the conversation the copy forked from, and the copy once its own exists.
+    #[tokio::test]
+    async fn restart_falls_back_to_the_conversation_a_fork_copy_left() {
+        let (hub, scratch) = spawnless_test_hub("restart-fork-fallback");
+        let folder = scratch.path().join("work").to_string_lossy().into_owned();
+        let home = scratch.path().join("claude-home");
+        let mut source = rerunnable_record(
+            "src",
+            &folder,
+            vec![("CLAUDE_CONFIG_DIR".to_owned(), home.display().to_string())],
+        );
+        source.conversation_id = Some("conv-copy".to_owned());
+        source.fork_origin = Some(fork_origin("conv-copy", &["conv-orig"]));
+        hub.sessions.insert(source);
+
+        assert_eq!(
+            rerun_resumes(&hub).await,
+            None,
+            "neither transcript: a fresh conversation"
+        );
+        write_rerun_transcript(&home, &folder, "conv-orig");
+        assert_eq!(
+            rerun_resumes(&hub).await.as_deref(),
+            Some("conv-orig"),
+            "the copy has no transcript: the original"
+        );
+        write_rerun_transcript(&home, &folder, "conv-copy");
+        assert_eq!(
+            rerun_resumes(&hub).await.as_deref(),
+            Some("conv-copy"),
+            "the copy once its transcript exists"
+        );
+    }
+
+    /// A chain of fork copies none of which has a transcript falls back to the
+    /// first conversation in it that has one.
+    #[tokio::test]
+    async fn restart_follows_a_chain_of_fork_copies_to_an_existing_transcript() {
+        let (hub, scratch) = spawnless_test_hub("restart-fork-chain");
+        let folder = scratch.path().join("work").to_string_lossy().into_owned();
+        let home = scratch.path().join("claude-home");
+        let mut source = rerunnable_record(
+            "src",
+            &folder,
+            vec![("CLAUDE_CONFIG_DIR".to_owned(), home.display().to_string())],
+        );
+        source.conversation_id = Some("conv-copy-2".to_owned());
+        source.fork_origin = Some(fork_origin("conv-copy-2", &["conv-copy-1", "conv-orig"]));
+        hub.sessions.insert(source);
+        write_rerun_transcript(&home, &folder, "conv-orig");
+        assert_eq!(rerun_resumes(&hub).await.as_deref(), Some("conv-orig"));
+    }
+
+    /// The conversation a Restart of `src` resumes.
+    async fn rerun_resumes(hub: &Hub) -> Option<String> {
+        duplicate_request(hub, "src", true)
+            .await
+            .expect("src can be rerun")
+            .resume_conversation
+    }
+
+    /// A fork origin keyed to `copy`, with `earlier` behind it.
+    fn fork_origin(copy: &str, earlier: &[&str]) -> crate::session::ForkOrigin {
+        crate::session::ForkOrigin {
+            copy: copy.to_owned(),
+            earlier: earlier.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    /// Writes conversation `id`'s transcript for `folder` under the Claude
+    /// home `home`.
+    fn write_rerun_transcript(home: &std::path::Path, folder: &str, id: &str) {
+        let project = home
+            .join("projects")
+            .join(agent_claude::encode_project_dir(folder));
+        std::fs::create_dir_all(&project).expect("create the transcript folder");
+        std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").expect("write the transcript");
     }
 
     /// A standalone interactive source `id` in `folder`, recorded with
