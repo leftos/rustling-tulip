@@ -6,6 +6,9 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- After an update, an old-version background service that started while the update ran is stopped and the new one started, so the app is not left on the old build.
+- A failed update no longer holds things up for 30 seconds waiting for the old background service.
+- Opening the app while an update is being installed no longer starts the old background service from a half-updated folder.
 - Restart and Resume right after a Claude session is backgrounded continue its conversation instead of opening an empty Claude.
 - While This PC is still connecting, a connected remote host stays usable: a banner at the top replaces the full-window cover.
 - A host update another device asks for starts at once when only a command-line verb such as `watch` is connected, instead of counting down.

@@ -31,9 +31,10 @@ mod wmi_launch;
 
 pub use proof::{Proof, ProvenConnectError, connect_proven};
 pub use supervisor::{
-    DaemonIsElevated, DaemonIsNewer, DaemonIsOrdinary, ELEVATED_DAEMON_REFUSAL,
-    OrdinaryDaemonIncompatible, PROOF_TIMEOUT, SPAWN_WAIT_TIMEOUT, ensure_running,
-    ensure_running_for_bridge, wait_for_daemon_handshake,
+    DaemonIsElevated, DaemonIsNewer, DaemonIsOrdinary, ELEVATED_DAEMON_REFUSAL, HandshakeWait,
+    OrdinaryDaemonIncompatible, PROOF_TIMEOUT, ProcessList, RunningExe, SPAWN_WAIT_TIMEOUT,
+    STAGING_DIR, SystemProcesses, ensure_running, ensure_running_for_bridge, retire_daemon_named,
+    staged_update_running, wait_for_daemon_handshake,
 };
 
 use anyhow::{Context as _, anyhow, bail};

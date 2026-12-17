@@ -28,6 +28,8 @@
 //! and creates no folder but the one the result file lives in.
 
 use anyhow::Context as _;
+use daemon_client::{HandshakeWait, ProcessList, RunningExe, SystemProcesses};
+use protocol::DaemonHandshake;
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::io::Write;
@@ -182,18 +184,6 @@ fn value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> anyhow::Resul
     args.next().with_context(|| format!("{flag} needs a value"))
 }
 
-/// One running process and the exe it runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunningExe {
-    pub pid: u32,
-    pub exe: PathBuf,
-}
-
-/// The running processes whose exe path could be read.
-pub trait ProcessList {
-    fn running(&self) -> Vec<RunningExe>;
-}
-
 /// What a daemon stop found: a running daemon it stopped, or none running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonStopped {
@@ -208,9 +198,16 @@ pub trait DaemonStop {
     /// What the stop found, or `Err` with the reason it failed.
     fn stop(&self) -> Pin<Box<dyn Future<Output = Result<DaemonStopped, String>> + '_>>;
 
-    /// Wait for a daemon to publish a handshake that proves itself; `true`
-    /// when one answered in time.
-    fn ready(&self) -> Pin<Box<dyn Future<Output = bool> + '_>>;
+    /// Wait for a daemon to publish a handshake that proves itself, whatever
+    /// its protocol versions: its handshake, no answer in time, or a refusal.
+    fn ready(&self) -> Pin<Box<dyn Future<Output = HandshakeWait> + '_>>;
+
+    /// Retire exactly the daemon `handshake` names, never another one; `Err`
+    /// with the reason it could not.
+    fn retire<'a>(
+        &'a self,
+        handshake: &'a DaemonHandshake,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + 'a>>;
 }
 
 /// Starts a program detached from this process.
@@ -302,7 +299,16 @@ async fn run_in(
     if let Some(result_file) = result_file {
         record(request, result_file, &outcome, Existing::Replace, out);
     }
-    restart(request, client_was_running, stop, hooks, out).await;
+    let end = RunEnd {
+        applied: outcome.ok,
+        client_was_running,
+        stop,
+    };
+    if let Some(stray) = restart(request, end, hooks, out).await
+        && let Some(result_file) = result_file
+    {
+        mark_host_result(request, result_file, &outcome, stray, out);
+    }
     drop(hold);
     outcome.code
 }
@@ -1045,36 +1051,146 @@ fn write_result(path: &Path, from: Option<&str>, outcome: &Outcome) -> anyhow::R
     crate::atomic_file::write_atomic(path, &serde_json::to_vec(&record)?)
 }
 
-/// Once the run tried the stop, start the installed daemon when the stop
-/// stopped one, when it failed, or under `--restart-daemon`, and wait for its
-/// handshake; then start the client when the run asks for one and none runs
-/// from the install folder.
-async fn restart(
-    request: &Request,
+/// What the run did before [`restart`]: whether the update's files are in
+/// place, whether a client ran from the install folder at the start, and what
+/// the daemon stop did.
+#[derive(Debug, Clone, Copy)]
+struct RunEnd {
+    applied: bool,
     client_was_running: bool,
     stop: StopState,
+}
+
+/// Once the run tried the stop, start the installed daemon when the stop
+/// stopped one, when it failed, or under `--restart-daemon`, and wait for its
+/// handshake (see [`start_and_wait`]); then start the client when the run
+/// asks for one and none runs from the install folder. Returns the line
+/// saying a daemon of another build still runs after an applied update.
+async fn restart(
+    request: &Request,
+    end: RunEnd,
     hooks: &Hooks<'_>,
     out: &mut impl Write,
-) {
-    let start = match stop {
+) -> Option<String> {
+    let start = match end.stop {
         StopState::NotAttempted => false,
         StopState::NoneRunning => request.restart_daemon,
         StopState::Stopped | StopState::Failed => true,
     };
-    // A client reuses a daemon only once its handshake proves it, and until
-    // then would kill it to start its own, so the client waits for it.
-    if start && start_daemon(request, hooks.launcher, out) && !hooks.daemon.ready().await {
-        say(
+    let (waited, stray) = if start {
+        start_and_wait(request, end.applied, hooks, out).await
+    } else {
+        (None, None)
+    };
+    let wanted = request.relaunch || (request.restart_daemon && end.client_was_running);
+    let relaunching = wanted && !client_running(&exe_folder(&request.to), hooks.processes);
+    if let Some(waited) = &waited {
+        say_wait(waited, relaunching, out);
+    }
+    if relaunching {
+        relaunch(request, hooks.launcher, out);
+    }
+    stray
+}
+
+/// Start the installed daemon and wait for its handshake. A client reuses a
+/// daemon only once its handshake proves it, and until then would kill it to
+/// start its own, so the client waits for it. When the update is `applied`
+/// and a daemon of another build answers, that one daemon is retired by its
+/// own handshake and the installed daemon started and waited for once more.
+/// Returns the last wait's result (`None` when a start failed) and, when a
+/// daemon of another build still runs, the line saying so.
+async fn start_and_wait(
+    request: &Request,
+    applied: bool,
+    hooks: &Hooks<'_>,
+    out: &mut impl Write,
+) -> (Option<HandshakeWait>, Option<String>) {
+    if !start_daemon(request, hooks.launcher, out) {
+        return (None, None);
+    }
+    let waited = hooks.daemon.ready().await;
+    let Some(stray) = other_build(&waited, applied) else {
+        return (Some(waited), None);
+    };
+    let build = stray.build_version.clone();
+    say(
+        out,
+        &format!("a daemon of build {build} answered instead of {VERSION}; stopping it"),
+    );
+    if let Err(reason) = hooks.daemon.retire(stray).await {
+        tracing::warn!(%reason, pid = stray.pid, build, "could not retire the daemon of another build");
+        let line =
+            format!("updated to {VERSION}, but a daemon of build {build} could not be stopped");
+        say(out, &line);
+        return (Some(waited), Some(line));
+    }
+    if !start_daemon(request, hooks.launcher, out) {
+        return (None, None);
+    }
+    let again = hooks.daemon.ready().await;
+    let still = other_build(&again, true).map(|stray| {
+        format!(
+            "updated to {VERSION}, but a daemon of build {} still runs",
+            stray.build_version
+        )
+    });
+    if let Some(line) = &still {
+        say(out, line);
+    }
+    (Some(again), still)
+}
+
+/// The handshake of a daemon of another build than this one, when the update
+/// is `applied` and such a daemon answered; a failed update accepts any build.
+fn other_build(waited: &HandshakeWait, applied: bool) -> Option<&DaemonHandshake> {
+    match waited {
+        HandshakeWait::Answered(handshake) if applied && handshake.build_version != VERSION => {
+            Some(handshake)
+        }
+        _ => None,
+    }
+}
+
+/// Under `--restart-daemon`, rewrite [`HOST_RESULT_FILE`] beside
+/// `result_file` as not ok with `message`; a write that fails is only said.
+fn mark_host_result(
+    request: &Request,
+    result_file: &Path,
+    outcome: &Outcome,
+    message: String,
+    out: &mut impl Write,
+) {
+    if !request.restart_daemon {
+        return;
+    }
+    let host = result_file.with_file_name(HOST_RESULT_FILE);
+    let marked = Outcome::failed(outcome.code, message);
+    if let Err(err) = write_result(&host, request.old_version.as_deref(), &marked) {
+        say(out, &format!("could not write {}: {err:#}", host.display()));
+    }
+}
+
+/// Say what the handshake wait found when no daemon answered: no answer in
+/// time, naming the app's start when `relaunching`, or the refusal's reason.
+fn say_wait(waited: &HandshakeWait, relaunching: bool, out: &mut impl Write) {
+    let secs = daemon_client::SPAWN_WAIT_TIMEOUT.as_secs();
+    match waited {
+        HandshakeWait::Answered(_) => {}
+        HandshakeWait::NoAnswer if relaunching => say(
             out,
             &format!(
-                "the installed daemon did not answer within {} s; starting the app anyway",
-                daemon_client::SPAWN_WAIT_TIMEOUT.as_secs()
+                "the installed daemon did not answer within {secs} s; starting the app anyway"
             ),
-        );
-    }
-    let wanted = request.relaunch || (request.restart_daemon && client_was_running);
-    if wanted && !client_running(&exe_folder(&request.to), hooks.processes) {
-        relaunch(request, hooks.launcher, out);
+        ),
+        HandshakeWait::NoAnswer => say(
+            out,
+            &format!("the installed daemon did not answer within {secs} s"),
+        ),
+        HandshakeWait::Refused(reason) => say(
+            out,
+            &format!("could not read the installed daemon's handshake: {reason}"),
+        ),
     }
 }
 
@@ -1108,28 +1224,6 @@ fn relaunch(request: &Request, launcher: &dyn Launcher, out: &mut impl Write) {
     }
 }
 
-/// This machine's processes, read through sysinfo.
-struct SystemProcesses;
-
-impl ProcessList for SystemProcesses {
-    fn running(&self) -> Vec<RunningExe> {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
-
-        let refresh = ProcessRefreshKind::new().with_exe(UpdateKind::Always);
-        let mut sys = System::new_with_specifics(RefreshKind::new().with_processes(refresh));
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
-        sys.processes()
-            .iter()
-            .filter_map(|(pid, process)| {
-                Some(RunningExe {
-                    pid: pid.as_u32(),
-                    exe: process.exe()?.to_path_buf(),
-                })
-            })
-            .collect()
-    }
-}
-
 /// The daemon the config dir's `daemon.json` names, stopped the way
 /// `shutdown` stops it.
 struct ConfigDirDaemon(PathBuf);
@@ -1153,11 +1247,22 @@ impl DaemonStop for ConfigDirDaemon {
         })
     }
 
-    fn ready(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
+    fn ready(&self) -> Pin<Box<dyn Future<Output = HandshakeWait> + '_>> {
         Box::pin(daemon_client::wait_for_daemon_handshake(
             &self.0,
             daemon_client::SPAWN_WAIT_TIMEOUT,
         ))
+    }
+
+    fn retire<'a>(
+        &'a self,
+        handshake: &'a DaemonHandshake,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + 'a>> {
+        Box::pin(async move {
+            daemon_client::retire_daemon_named(&self.0, handshake)
+                .await
+                .map_err(|err| format!("{err:#}"))
+        })
     }
 }
 
@@ -1297,9 +1402,12 @@ mod tests {
         stops: Cell<usize>,
         /// Whether a stop was asked for, which the leaving bridge reads.
         stopped: Cell<bool>,
-        /// Whether a started daemon answers the handshake wait.
-        answers: bool,
+        /// What each handshake wait answers, in order; once none is left, a
+        /// daemon of this build answers.
+        answers: RefCell<std::collections::VecDeque<HandshakeWait>>,
         readies: Cell<usize>,
+        /// The handshakes of the daemons the run retired, in order.
+        retired: RefCell<Vec<DaemonHandshake>>,
         /// What the run asked of this daemon and of [`LoggedLaunches`], in order.
         events: RefCell<Vec<String>>,
     }
@@ -1310,8 +1418,9 @@ mod tests {
                 result,
                 stops: Cell::new(0),
                 stopped: Cell::new(false),
-                answers: true,
+                answers: RefCell::new(std::collections::VecDeque::new()),
                 readies: Cell::new(0),
+                retired: RefCell::new(Vec::new()),
                 events: RefCell::new(Vec::new()),
             }
         }
@@ -1330,10 +1439,27 @@ mod tests {
 
         /// A daemon that stops, and whose started copy never answers.
         fn silent() -> Self {
+            Self::stopping().answering(vec![HandshakeWait::NoAnswer])
+        }
+
+        /// This daemon with its handshake waits answering `answers` in order.
+        fn answering(self, answers: Vec<HandshakeWait>) -> Self {
             Self {
-                answers: false,
-                ..Self::stopping()
+                answers: RefCell::new(answers.into()),
+                ..self
             }
+        }
+    }
+
+    /// The handshake of a daemon of build `build`.
+    fn handshake_of(build: &str) -> DaemonHandshake {
+        DaemonHandshake {
+            protocol_version: 1,
+            port: 4545,
+            auth_token: format!("token-{build}"),
+            pid: 4545,
+            supported_versions: vec![1],
+            build_version: build.to_string(),
         }
     }
 
@@ -1345,7 +1471,7 @@ mod tests {
             Box::pin(std::future::ready(self.result.clone()))
         }
 
-        fn ready(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
+        fn ready(&self) -> Pin<Box<dyn Future<Output = HandshakeWait> + '_>> {
             self.readies.set(self.readies.get() + 1);
             self.events.borrow_mut().push("ready asked".to_string());
             Box::pin(async move {
@@ -1354,7 +1480,21 @@ mod tests {
                 tokio::task::yield_now().await;
                 self.events.borrow_mut().push("ready answered".to_string());
                 self.answers
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or_else(|| HandshakeWait::Answered(handshake_of(VERSION)))
             })
+        }
+
+        fn retire<'a>(
+            &'a self,
+            handshake: &'a DaemonHandshake,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + 'a>> {
+            self.retired.borrow_mut().push(handshake.clone());
+            self.events
+                .borrow_mut()
+                .push(format!("retire {}", handshake.build_version));
+            Box::pin(std::future::ready(Ok(())))
         }
     }
 
@@ -2663,6 +2803,177 @@ mod tests {
             *launches.0.borrow(),
             vec![daemon_start(&fixture.to), client_start(&fixture.to)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_without_a_relaunch_says_only_that() {
+        let fixture = Fixture::new("apply-update-silent-daemon-no-relaunch");
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request_with(false, true),
+            &Processes(Vec::new()),
+            &Daemon::silent(),
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out,
+            format!(
+                "apply-update: updated to {VERSION}\n\
+                 apply-update: the installed daemon did not answer within 30 s\n"
+            )
+        );
+        assert_eq!(*launches.0.borrow(), vec![daemon_start(&fixture.to)]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_handshake_is_said_with_its_reason() {
+        let fixture = Fixture::new("apply-update-refused-handshake");
+        let launches = Launches::default();
+        let daemon = Daemon::stopping().answering(vec![HandshakeWait::Refused(
+            "an elevated daemon holds it".to_string(),
+        )]);
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(true),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out,
+            format!(
+                "apply-update: updated to {VERSION}\n\
+                 apply-update: could not read the installed daemon's handshake: an elevated daemon holds it\n"
+            )
+        );
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to), client_start(&fixture.to)]
+        );
+    }
+
+    /// The builds of the daemons `daemon` was asked to retire.
+    fn retired_builds(daemon: &Daemon) -> Vec<String> {
+        daemon
+            .retired
+            .borrow()
+            .iter()
+            .map(|handshake| handshake.build_version.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_daemon_of_another_build_is_retired_and_the_new_build_started() {
+        let fixture = Fixture::new("apply-update-stray-retired");
+        let launches = Launches::default();
+        let daemon =
+            Daemon::stopping().answering(vec![HandshakeWait::Answered(handshake_of("0.0.1"))]);
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request_with(false, true),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out,
+            format!(
+                "apply-update: updated to {VERSION}\n\
+                 apply-update: a daemon of build 0.0.1 answered instead of {VERSION}; stopping it\n"
+            )
+        );
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to), daemon_start(&fixture.to)]
+        );
+        assert_eq!(retired_builds(&daemon), vec!["0.0.1".to_string()]);
+        assert_eq!(
+            daemon.retired.borrow()[0].pid,
+            4545,
+            "the answering daemon's pid"
+        );
+        assert_eq!(daemon.readies.get(), 2);
+        assert_eq!(fixture.host_json()["ok"], serde_json::json!(true));
+        assert_eq!(fixture.result_json()["ok"], serde_json::json!(true));
+    }
+
+    #[tokio::test]
+    async fn a_daemon_of_another_build_that_remains_marks_the_host_result() {
+        let fixture = Fixture::new("apply-update-stray-remains");
+        let launches = Launches::default();
+        let daemon = Daemon::stopping().answering(vec![
+            HandshakeWait::Answered(handshake_of("0.0.1")),
+            HandshakeWait::Answered(handshake_of("0.0.1")),
+        ]);
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request_with(false, true),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        let message = format!("updated to {VERSION}, but a daemon of build 0.0.1 still runs");
+        assert_eq!(
+            out,
+            format!(
+                "apply-update: updated to {VERSION}\n\
+                 apply-update: a daemon of build 0.0.1 answered instead of {VERSION}; stopping it\n\
+                 apply-update: {message}\n"
+            )
+        );
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to), daemon_start(&fixture.to)]
+        );
+        assert_eq!(
+            retired_builds(&daemon),
+            vec!["0.0.1".to_string()],
+            "no further retries"
+        );
+        assert_eq!(
+            fixture.host_json(),
+            serde_json::json!({
+                "from": "0.1.0",
+                "to": VERSION,
+                "ok": false,
+                "message": message,
+            })
+        );
+        assert_eq!(fixture.result_json()["ok"], serde_json::json!(true));
+    }
+
+    #[tokio::test]
+    async fn a_failed_update_accepts_an_old_build_without_retiring_it() {
+        let fixture = Fixture::new("apply-update-failed-old-build");
+        let launches = Launches::default();
+        let daemon = Daemon::failing("timed out")
+            .answering(vec![HandshakeWait::Answered(handshake_of("0.0.1"))]);
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request_with(false, true),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, STOP_FAILED_CODE, "{out}");
+        assert!(!out.contains("stopping it"), "{out}");
+        assert!(
+            retired_builds(&daemon).is_empty(),
+            "the old build is never retired"
+        );
+        assert_eq!(*launches.0.borrow(), vec![daemon_start(&fixture.to)]);
+        assert_eq!(daemon.readies.get(), 1);
+        assert_eq!(fixture.host_json()["ok"], serde_json::json!(false));
     }
 
     #[tokio::test]

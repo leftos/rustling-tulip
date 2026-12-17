@@ -489,6 +489,7 @@ async fn ensure_running_routed(
                     start_task: async |_: PathBuf, _: u32| Ok(()),
                     wait_ordinary: async || Err(anyhow!("this caller starts no logon task")),
                     start_here,
+                    running: || SystemProcesses.running(),
                 },
             )
             .await
@@ -509,7 +510,7 @@ async fn ensure_running_routed(
                         let ordinary = ordinary_config_dir(&overrides)?;
                         wait_for_handshake_among(
                             &[ordinary],
-                            client_versions,
+                            Some(client_versions),
                             crate::logon_task::LOGON_TASK_WAIT,
                             PROOF_TIMEOUT,
                             crate::read_handshake_file,
@@ -518,6 +519,7 @@ async fn ensure_running_routed(
                         .await
                     },
                     start_here,
+                    running: || SystemProcesses.running(),
                 },
             )
             .await
@@ -526,7 +528,7 @@ async fn ensure_running_routed(
 }
 
 /// How [`ensure_running_in`] starts a daemon when none is reused.
-struct StartSteps<R, L, T, W, H> {
+struct StartSteps<R, L, T, W, H, P> {
     /// Decides the route, and the session the task runs in, once no ordinary
     /// daemon is reused and before the caller's own profile is touched.
     route: R,
@@ -538,6 +540,8 @@ struct StartSteps<R, L, T, W, H> {
     wait_ordinary: W,
     /// Starts the cached binary here and waits on every probed config dir.
     start_here: H,
+    /// Lists the running processes, read only when a daemon would be started.
+    running: P,
 }
 
 /// The ordinary profile's config dir under `overrides`.
@@ -584,18 +588,19 @@ async fn start_daemon_routed(
 /// Return the handshake of a healthy daemon `client` can speak to among the
 /// `probed` profiles (the caller's own last), starting one by `steps` when
 /// none is reused; see [`ensure_running`].
-async fn ensure_running_in<R, L, T, W, H>(
+async fn ensure_running_in<R, L, T, W, H, P>(
     client: Client<'_>,
     probed: &[(Profile, ProfileRoots)],
     overrides: &crate::profile::Overrides,
-    steps: StartSteps<R, L, T, W, H>,
+    steps: StartSteps<R, L, T, W, H, P>,
 ) -> anyhow::Result<DaemonHandshake>
 where
     R: FnOnce() -> (StartRoute, u32),
-    L: FnOnce() -> anyhow::Result<PathBuf>,
+    L: Fn() -> anyhow::Result<PathBuf>,
     T: AsyncFnOnce(PathBuf, u32) -> anyhow::Result<()>,
     W: AsyncFnOnce() -> anyhow::Result<DaemonHandshake>,
     H: AsyncFnOnce(CurrentDaemonBinary, Vec<PathBuf>) -> anyhow::Result<DaemonHandshake>,
+    P: FnOnce() -> Vec<RunningExe>,
 {
     let StartSteps {
         route,
@@ -603,6 +608,7 @@ where
         start_task,
         wait_ordinary,
         start_here,
+        running,
     } = steps;
     let client_versions = client.versions;
     let client_build = client.build;
@@ -670,6 +676,7 @@ where
     }
     refuse_newer(&existing, client_build)?;
     refuse_elevated(&existing)?;
+    refuse_while_updating(&locate_template, running)?;
     // Resolve before retiring, so a missing binary never leaves the user with
     // no daemon at all. The task route only locates the template; the binary
     // is cached (and an elevated root created) only for a start here.
@@ -1066,6 +1073,28 @@ async fn retire_daemon(
     .await
 }
 
+/// Retire exactly the daemon `handshake` (read from `config_dir`'s
+/// `daemon.json`) names, as [`retire_daemon_in`] does: its pid is pinned and
+/// its listener must prove the handshake's token, so another daemon is never
+/// touched.
+///
+/// # Errors
+///
+/// As [`retire_daemon_in`].
+pub async fn retire_daemon_named(
+    config_dir: &Path,
+    handshake: &DaemonHandshake,
+) -> anyhow::Result<()> {
+    retire_daemon_in(
+        config_dir,
+        handshake,
+        PROOF_TIMEOUT,
+        SHUTDOWN_WAIT_TIMEOUT,
+        &listener_owner::listener_owner,
+    )
+    .await
+}
+
 /// Retire the daemon `handshake` (read from `config_dir`'s `daemon.json`)
 /// names: pin its pid (Windows), open a connection, have the listener prove
 /// it holds the token within `proof_budget`, then send the bearer `/shutdown`
@@ -1444,6 +1473,87 @@ fn normalize_process_path(path: &Path) -> String {
 #[cfg(not(windows))]
 fn normalize_process_path(path: &Path) -> String {
     path.to_string_lossy().trim_end_matches('/').to_string()
+}
+
+/// The folder in an install that the installer stages an update into, and
+/// that `apply-update` runs from while it swaps the install folder.
+pub const STAGING_DIR: &str = ".staging";
+
+/// One running process and the exe it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningExe {
+    pub pid: u32,
+    pub exe: PathBuf,
+}
+
+/// The running processes whose exe path could be read.
+pub trait ProcessList {
+    fn running(&self) -> Vec<RunningExe>;
+}
+
+/// This machine's processes, read through sysinfo.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemProcesses;
+
+impl ProcessList for SystemProcesses {
+    fn running(&self) -> Vec<RunningExe> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
+
+        let refresh = ProcessRefreshKind::new().with_exe(UpdateKind::Always);
+        let mut sys = System::new_with_specifics(RefreshKind::new().with_processes(refresh));
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+        sys.processes()
+            .iter()
+            .filter_map(|(pid, process)| {
+                Some(RunningExe {
+                    pid: pid.as_u32(),
+                    exe: process.exe()?.to_path_buf(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Whether a process other than this one runs from `install`'s staging
+/// folder: an update is past its launch and is being applied. A process list
+/// sees every session, which a named mutex held in the updater's session does
+/// not.
+#[must_use]
+pub fn staged_update_running(install: &Path, running: &[RunningExe]) -> bool {
+    let own_pid = std::process::id();
+    let staging = install.join(STAGING_DIR);
+    running
+        .iter()
+        .filter(|process| process.pid != own_pid)
+        .any(|process| path_is_under(&process.exe, &staging))
+}
+
+/// Refuse to start a daemon while an update is being installed (Windows
+/// only): a process other than this one runs from the staging folder beside
+/// the daemon binary `locate` finds, so a daemon started now would run from a
+/// half-swapped install folder. A binary that cannot be located is left to the
+/// start, which fails on it.
+fn refuse_while_updating<L, P>(locate: L, running: P) -> anyhow::Result<()>
+where
+    L: Fn() -> anyhow::Result<PathBuf>,
+    P: FnOnce() -> Vec<RunningExe>,
+{
+    #[cfg(windows)]
+    if let Ok(template) = locate()
+        && let Some(install) = template.parent()
+        && staged_update_running(install, &running())
+    {
+        warn!(
+            install = %install.display(),
+            "an update is being installed; not starting a daemon"
+        );
+        return Err(anyhow!(
+            "an update is being installed; try again in a moment"
+        ));
+    }
+    #[cfg(not(windows))]
+    let _ = (locate, running);
+    Ok(())
 }
 
 /// The handshake in `config_dir`'s `daemon.json`, read once, when the listener
@@ -1936,7 +2046,7 @@ async fn wait_for_handshake(
 ) -> anyhow::Result<DaemonHandshake> {
     wait_for_handshake_among(
         config_dirs,
-        client_versions,
+        Some(client_versions),
         SPAWN_WAIT_TIMEOUT,
         PROOF_TIMEOUT,
         crate::read_handshake_file,
@@ -1945,23 +2055,37 @@ async fn wait_for_handshake(
     .await
 }
 
+/// What [`wait_for_daemon_handshake`] found.
+#[derive(Debug, Clone)]
+pub enum HandshakeWait {
+    /// A daemon proved it holds its token in time; its handshake.
+    Answered(DaemonHandshake),
+    /// No daemon proved itself within the wait.
+    NoAnswer,
+    /// The wait ended early on a refusal, such as an elevated daemon's
+    /// `daemon.json` this process may not read; the reason.
+    Refused(String),
+}
+
 /// Wait up to `timeout` for the `daemon.json` in `config_dir` to name a
-/// daemon that proves it holds the file's token and speaks a protocol this
-/// build supports; `true` when one answered in time, `false` when none did
-/// or its handshake was refused. For a process that started a daemon it does
-/// not supervise, so the client it starts next finds that daemon proven and
-/// reuses it.
-pub async fn wait_for_daemon_handshake(config_dir: &Path, timeout: Duration) -> bool {
-    wait_for_handshake_among(
+/// daemon that proves it holds the file's token, whatever protocol versions it
+/// speaks. For a process that started a daemon it does not supervise, so the
+/// client it starts next finds that daemon proven and reuses it.
+pub async fn wait_for_daemon_handshake(config_dir: &Path, timeout: Duration) -> HandshakeWait {
+    let waited = wait_for_handshake_among(
         std::slice::from_ref(&config_dir.to_path_buf()),
-        protocol::SUPPORTED_PROTOCOL_VERSIONS,
+        None,
         timeout,
         PROOF_TIMEOUT,
         crate::read_handshake_file,
         None,
     )
-    .await
-    .is_ok()
+    .await;
+    match waited {
+        Ok(handshake) => HandshakeWait::Answered(handshake),
+        Err(err) if err.is::<DaemonIsElevated>() => HandshakeWait::Refused(format!("{err:#}")),
+        Err(_) => HandshakeWait::NoAnswer,
+    }
 }
 
 /// The error a daemon that failed to start left in its start-failure file
@@ -1980,8 +2104,8 @@ async fn start_failure_error(path: &Path) -> Option<anyhow::Error> {
 }
 
 /// The handshake `path` holds when its listener proves it holds the token and
-/// speaks one of `client_versions`. A proven but incompatible daemon is
-/// warned about once per wait (`warned` remembers it).
+/// speaks one of `client_versions` (any protocol when `None`). A proven but
+/// incompatible daemon is warned about once per wait (`warned` remembers it).
 ///
 /// # Errors
 ///
@@ -1989,7 +2113,7 @@ async fn start_failure_error(path: &Path) -> Option<anyhow::Error> {
 /// daemon won the start, and no wait makes it readable.
 async fn ready_handshake(
     path: &Path,
-    client_versions: &[u32],
+    client_versions: Option<&[u32]>,
     warned: &mut bool,
     proof_budget: Duration,
     read: HandshakeReader,
@@ -2002,7 +2126,7 @@ async fn ready_handshake(
     if proof::prove(parsed.port, &parsed.auth_token, proof_budget).await != Proof::Proven {
         return Ok(None);
     }
-    if protocol_compatible(&parsed, client_versions) {
+    if client_versions.is_none_or(|versions| protocol_compatible(&parsed, versions)) {
         return Ok(Some(parsed));
     }
     if !*warned {
@@ -2029,7 +2153,7 @@ async fn wait_for_handshake_in(
 ) -> anyhow::Result<DaemonHandshake> {
     wait_for_handshake_among(
         std::slice::from_ref(&config_dir.to_path_buf()),
-        client_versions,
+        Some(client_versions),
         timeout,
         proof_budget,
         read,
@@ -2040,8 +2164,8 @@ async fn wait_for_handshake_in(
 
 /// Wait up to `timeout` for the `daemon.json` (read with `read`) of any of
 /// `config_dirs`, polled in order each round, to name a daemon that proves it
-/// holds the file's token and speaks one of `client_versions`; the first
-/// ready one wins. Every profile the caller may use is polled, since a daemon
+/// holds the file's token and speaks one of `client_versions` (any protocol
+/// when `None`); the first ready one wins. Every profile the caller may use is polled, since a daemon
 /// started through WMI may not run with the caller's token. A stale file
 /// never satisfies the wait; the daemon's pid need not be the one this client
 /// spawned. A file `read` refuses ends the wait at once with that
@@ -2049,7 +2173,7 @@ async fn wait_for_handshake_in(
 /// `start_failure`, which names the error the daemon failed to start with.
 async fn wait_for_handshake_among(
     config_dirs: &[PathBuf],
-    client_versions: &[u32],
+    client_versions: Option<&[u32]>,
     timeout: Duration,
     proof_budget: Duration,
     read: HandshakeReader,
@@ -2422,11 +2546,105 @@ mod tests {
                 start_here: async |_: CurrentDaemonBinary, _: Vec<std::path::PathBuf>| {
                     Err(anyhow::anyhow!("no daemon is started"))
                 },
+                running: Vec::new,
             },
         ))
         .expect("the running daemon is reused");
         assert!(!touched.get(), "the task was touched for a running daemon");
         assert_eq!((got.pid, got.port), (4242, fake.port));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_staged_update_refuses_a_start_but_not_a_reuse() {
+        use super::{RunningExe, STAGING_DIR};
+        use std::path::PathBuf;
+
+        let scratch = ScratchDir::new("staged-update-refuses-a-start");
+        let config = scratch.0.join("config");
+        std::fs::create_dir_all(&config).expect("create the config dir");
+        let overrides = Overrides {
+            config: Some(config.clone()),
+            binaries: Some(scratch.0.join("binaries")),
+            ..Overrides::default()
+        };
+        let probed = roots_to_probe_in(
+            Profile::Ordinary,
+            &overrides,
+            &scratch.0.join("roaming"),
+            &scratch.0.join("local"),
+        );
+        let install = scratch.0.join("install");
+        let updating = || {
+            vec![RunningExe {
+                pid: std::process::id().wrapping_add(1),
+                exe: install.join(STAGING_DIR).join("rustling-tulipd.exe"),
+            }]
+        };
+        let touched = Cell::new(false);
+        let refused = block_on(ensure_running_in(
+            client(),
+            &probed,
+            &overrides,
+            StartSteps {
+                route: || (StartRoute::Direct, 0),
+                locate_template: || Ok(install.join("rustling-tulipd.exe")),
+                start_task: async |_: PathBuf, _: u32| {
+                    touched.set(true);
+                    Ok(())
+                },
+                wait_ordinary: async || {
+                    touched.set(true);
+                    Err(anyhow::anyhow!("not reached"))
+                },
+                start_here: async |_: CurrentDaemonBinary, _: Vec<PathBuf>| {
+                    touched.set(true);
+                    Err(anyhow::anyhow!("no daemon is started"))
+                },
+                running: updating,
+            },
+        ))
+        .expect_err("no daemon is started while an update is installed");
+        assert!(
+            format!("{refused:#}").contains("an update is being installed; try again in a moment"),
+            "{refused:#}"
+        );
+        assert!(!touched.get(), "a start was attempted during the update");
+        assert!(
+            !scratch.0.join("binaries").exists(),
+            "the template was copied during the update"
+        );
+
+        let fake = FakeListener::proving("good-token");
+        write_daemon_json(
+            &config,
+            &handshake_naming(4242, fake.port, "good-token", SUPPORTED),
+        );
+        let reused = block_on(ensure_running_in(
+            client(),
+            &probed,
+            &overrides,
+            StartSteps {
+                route: || (StartRoute::Direct, 0),
+                locate_template: || Ok(install.join("rustling-tulipd.exe")),
+                start_task: async |_: PathBuf, _: u32| {
+                    touched.set(true);
+                    Ok(())
+                },
+                wait_ordinary: async || {
+                    touched.set(true);
+                    Err(anyhow::anyhow!("not reached"))
+                },
+                start_here: async |_: CurrentDaemonBinary, _: Vec<PathBuf>| {
+                    touched.set(true);
+                    Err(anyhow::anyhow!("no daemon is started"))
+                },
+                running: updating,
+            },
+        ))
+        .expect("the running daemon is reused during an update");
+        assert!(!touched.get(), "a start was attempted for a running daemon");
+        assert_eq!((reused.pid, reused.port), (4242, fake.port));
     }
 
     #[test]
@@ -2460,6 +2678,7 @@ mod tests {
                 start_here: async |_: CurrentDaemonBinary, _: Vec<std::path::PathBuf>| {
                     Err(anyhow::anyhow!("no daemon is started here"))
                 },
+                running: Vec::new,
             },
         ))
         .expect("the task's ordinary daemon is returned");
@@ -2989,21 +3208,39 @@ mod tests {
     #[test]
     fn the_public_handshake_wait_says_whether_a_daemon_answered() {
         let scratch = ScratchDir::new("public-handshake-wait");
+        let none = block_on(super::wait_for_daemon_handshake(
+            &scratch.0,
+            Duration::from_millis(300),
+        ));
         assert!(
-            !block_on(super::wait_for_daemon_handshake(
-                &scratch.0,
-                Duration::from_millis(300)
-            )),
-            "no daemon.json: nothing answered"
+            matches!(none, super::HandshakeWait::NoAnswer),
+            "no daemon.json: nothing answered, got {none:?}"
         );
         let daemon = FakeListener::proving("good-token");
         write_daemon_json(
             &scratch.0,
             &handshake_naming(4343, daemon.port, "good-token", SUPPORTED),
         );
+        let answered = block_on(super::wait_for_daemon_handshake(&scratch.0, HANG_GUARD));
         assert!(
-            block_on(super::wait_for_daemon_handshake(&scratch.0, HANG_GUARD)),
-            "the proven daemon answered"
+            matches!(&answered, super::HandshakeWait::Answered(found) if found.pid == 4343),
+            "the proven daemon answered, got {answered:?}"
+        );
+    }
+
+    #[test]
+    fn the_public_handshake_wait_accepts_a_daemon_of_another_protocol() {
+        let scratch = ScratchDir::new("public-handshake-wait-other-protocol");
+        let daemon = FakeListener::proving("good-token");
+        let disjoint = [SUPPORTED.iter().max().copied().unwrap_or(0) + 100];
+        write_daemon_json(
+            &scratch.0,
+            &handshake_naming(4343, daemon.port, "good-token", &disjoint),
+        );
+        let answered = block_on(super::wait_for_daemon_handshake(&scratch.0, HANG_GUARD));
+        assert!(
+            matches!(&answered, super::HandshakeWait::Answered(found) if found.supported() == disjoint),
+            "a proven daemon of another protocol answered, got {answered:?}"
         );
     }
 

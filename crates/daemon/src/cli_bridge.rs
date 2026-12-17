@@ -8,13 +8,13 @@
 //! `Hello` itself, so the token never leaves the host, and nothing but protocol
 //! lines ever reaches stdout.
 
-#[cfg(windows)]
-use crate::cli_apply_update::{ProcessList as _, RunningExe};
 use crate::cli_pair::not_proven_reason;
 #[cfg(windows)]
 use crate::server::{SystemProcesses, staged_update_running};
 use anyhow::anyhow;
 use daemon_client::ProvenConnectError;
+#[cfg(windows)]
+use daemon_client::{ProcessList as _, RunningExe};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt as _, StreamExt as _};
 use protocol::{DaemonHandshake, SUPPORTED_PROTOCOL_VERSIONS};

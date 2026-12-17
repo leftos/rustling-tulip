@@ -44,10 +44,10 @@
 
 use super::connection::{AuthKind, ConnCtx};
 use super::{Hub, StateEvent};
-use crate::cli_apply_update::{
-    CLIENT_EXE, HOST_REQUEST_FILE, HOST_RESULT_FILE, ProcessList, RunningExe,
-};
+use crate::cli_apply_update::{CLIENT_EXE, HOST_REQUEST_FILE, HOST_RESULT_FILE};
 use crate::sync::lock;
+use daemon_client::{ProcessList, RunningExe};
+pub(crate) use daemon_client::{SystemProcesses, staged_update_running};
 use protocol::error_codes::{BUSY, INTERNAL, NOT_FOUND, UPDATE_CANCELED, UPDATE_REFUSED};
 use protocol::{ClientMessage, DaemonMessage, SSH_REQUESTER, THIS_PC_REQUESTER};
 use std::ffi::OsString;
@@ -83,9 +83,6 @@ static NEXT_UPDATE: AtomicU64 = AtomicU64::new(1);
 const DAEMON_EXE: &str = "rustling-tulipd.exe";
 #[cfg(not(windows))]
 const DAEMON_EXE: &str = "rustling-tulipd";
-
-/// The folder in an install that the installer stages an update into.
-const STAGING_DIR: &str = ".staging";
 
 /// The installer's arguments: silent, in its update mode, restarting the
 /// daemon after the swap. Nothing in them comes from the request.
@@ -1357,18 +1354,6 @@ fn process_refusal(install: &Path, running: &[RunningExe], updates: &Path) -> Op
     blocking.then_some((UPDATE_REFUSED, SOMETHING_RUNS))
 }
 
-/// Whether a process other than this one runs from `install`'s staging
-/// folder: an update is past its launch and is being applied. A bridge reads
-/// this too, since its own session cannot see the updater's session.
-pub(crate) fn staged_update_running(install: &Path, running: &[RunningExe]) -> bool {
-    let own_pid = std::process::id();
-    let staging = install.join(STAGING_DIR);
-    running
-        .iter()
-        .filter(|process| process.pid != own_pid)
-        .any(|process| crate::path_is_under(&process.exe, &staging))
-}
-
 /// Whether `exe` is the app, which the launch waits for to quit.
 fn is_client(exe: &Path) -> bool {
     exe.file_name()
@@ -1571,28 +1556,6 @@ mod registry {
     }
 }
 
-/// This machine's processes, read through sysinfo.
-pub(crate) struct SystemProcesses;
-
-impl ProcessList for SystemProcesses {
-    fn running(&self) -> Vec<RunningExe> {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
-
-        let refresh = ProcessRefreshKind::new().with_exe(UpdateKind::Always);
-        let mut sys = System::new_with_specifics(RefreshKind::new().with_processes(refresh));
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
-        sys.processes()
-            .iter()
-            .filter_map(|(pid, process)| {
-                Some(RunningExe {
-                    pid: pid.as_u32(),
-                    exe: process.exe()?.to_path_buf(),
-                })
-            })
-            .collect()
-    }
-}
-
 #[cfg(all(test, windows))]
 #[expect(
     clippy::panic,
@@ -1603,6 +1566,7 @@ mod tests {
         HANG_GUARD, ScratchDir, dispatch_on, dispatch_one, test_hub_in,
     };
     use super::*;
+    use daemon_client::STAGING_DIR;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock, Weak};
     use std::time::Duration;
