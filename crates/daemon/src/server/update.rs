@@ -822,7 +822,7 @@ fn cancel(hub: &Hub, update_id: &str, out_tx: &mpsc::UnboundedSender<DaemonMessa
 /// characters dropped), an SSH client, else this PC.
 pub(super) fn requested_by(auth: &AuthKind) -> String {
     match auth {
-        AuthKind::Local => THIS_PC_REQUESTER.to_owned(),
+        AuthKind::Local | AuthKind::Cli => THIS_PC_REQUESTER.to_owned(),
         AuthKind::Bridge => SSH_REQUESTER.to_owned(),
         AuthKind::Tailnet(peer) => peer
             .name

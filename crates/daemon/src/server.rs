@@ -81,6 +81,7 @@ use self::remote::{
 use self::sessions::shutdown_all;
 use self::settings::start_keep_awake;
 use crate::cli_bridge::BRIDGE_QUERY;
+use crate::cli_client::CLI_QUERY;
 use crate::integrity::{IntegrityLevel, LoopbackPeer, PeerIntegrity};
 use crate::orphan::OrphanMeta;
 use crate::paths::Dirs;
@@ -917,18 +918,18 @@ fn write_handshake(dirs: &Dirs, port: u16, auth_token: &str, elevated: bool) -> 
 
 /// A peer the door refuses still gets its WebSocket: its `Hello` is answered
 /// with `AuthFailed` naming the refusal, which every client shows. A request
-/// carrying the bridge's query is served as the SSH bridge; any other is a
-/// local connection: the host's own app or a command-line verb.
+/// carrying the bridge's query is served as the SSH bridge, one carrying the
+/// command-line query as a command-line verb; any other is the host's own app.
 async fn ws_handler(
     State(hub): State<Hub>,
     peer: PeerInfo,
     RawQuery(query): RawQuery,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let auth = if query.as_deref() == Some(BRIDGE_QUERY) {
-        AuthKind::Bridge
-    } else {
-        AuthKind::Local
+    let auth = match query.as_deref() {
+        Some(BRIDGE_QUERY) => AuthKind::Bridge,
+        Some(CLI_QUERY) => AuthKind::Cli,
+        _ => AuthKind::Local,
     };
     match loopback_door(&hub, peer).await {
         Ok(()) => ws.on_upgrade(move |socket| client_session(hub, socket, auth)),

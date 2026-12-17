@@ -53,23 +53,29 @@ pub(super) enum AuthKind {
     /// loopback listener with the host's token; it has every right a local
     /// connection has, but the app at its other end runs on another machine.
     Bridge,
+    /// A command-line verb (`rustling-tulipd watch`, `wait`, `read`, …) on
+    /// the loopback listener: every right a local connection has, but no app
+    /// at its end to show a host update's countdown.
+    Cli,
     Tailnet(tailnet::PeerIdentity),
 }
 
 impl AuthKind {
     /// Whether the connection came in on the loopback listener: a local
-    /// connection or the SSH bridge. A tailnet connection did not.
+    /// connection, the SSH bridge or a command-line verb. A tailnet
+    /// connection did not.
     pub(super) fn is_loopback(&self) -> bool {
-        matches!(self, Self::Local | Self::Bridge)
+        matches!(self, Self::Local | Self::Bridge | Self::Cli)
     }
 }
 
 /// The origin `Welcome` reports for a connection of `auth`: the listener that
 /// accepted the socket decides it, never anything the client sends. The SSH
-/// bridge dials the loopback listener, so it is `Local`.
+/// bridge and the command-line verbs dial the loopback listener, so they are
+/// `Local`.
 pub(super) fn origin_of(auth: &AuthKind) -> ConnectionOrigin {
     match auth {
-        AuthKind::Local | AuthKind::Bridge => ConnectionOrigin::Local,
+        AuthKind::Local | AuthKind::Bridge | AuthKind::Cli => ConnectionOrigin::Local,
         AuthKind::Tailnet(_) => ConnectionOrigin::Remote,
     }
 }
@@ -851,8 +857,8 @@ pub(super) fn spawn_dispatch_run_forwarder(
 }
 
 /// This connection's state forwarder and, for a local connection but not the
-/// SSH bridge, its count as attached, which a host update's countdown waits
-/// on; the caller holds it until the connection ends.
+/// SSH bridge or a command-line verb, its count as attached, which a host
+/// update's countdown waits on; the caller holds it until the connection ends.
 fn spawn_state_events(
     hub: &Hub,
     out_tx: &mpsc::UnboundedSender<DaemonMessage>,
@@ -2329,6 +2335,40 @@ mod tests {
             hub.host_update.local_connection_count(),
             0,
             "a bridge connection is not counted as attached"
+        );
+
+        let (mut local, _local_session) = mem_session(&hub, AuthKind::Local);
+        local.send(&hello(&hub.auth_token, None));
+        let welcome = tokio::time::timeout(GUARD, local.next(true))
+            .await
+            .expect("the daemon answers the Hello");
+        assert!(
+            matches!(welcome, Some(DaemonMessage::Welcome { .. })),
+            "the local connection is served: {welcome:?}"
+        );
+        assert_eq!(
+            hub.host_update.local_connection_count(),
+            1,
+            "a local connection is counted as attached"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cli_connection_is_not_counted_as_attached() {
+        let (hub, _scratch) = test_hub("cli-not-attached");
+        let (mut cli, _cli_session) = mem_session(&hub, AuthKind::Cli);
+        cli.send(&hello(&hub.auth_token, None));
+        let welcome = tokio::time::timeout(GUARD, cli.next(true))
+            .await
+            .expect("the daemon answers the Hello");
+        assert!(
+            matches!(welcome, Some(DaemonMessage::Welcome { .. })),
+            "the command-line connection is served: {welcome:?}"
+        );
+        assert_eq!(
+            hub.host_update.local_connection_count(),
+            0,
+            "a command-line connection is not counted as attached"
         );
 
         let (mut local, _local_session) = mem_session(&hub, AuthKind::Local);

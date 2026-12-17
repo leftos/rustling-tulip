@@ -109,12 +109,12 @@ impl Connection {
                 .into());
             }
         };
-        let (socket, _) = tokio_tungstenite::client_async(
-            format!("ws://127.0.0.1:{port}/ws"),
-            MaybeTlsStream::Plain(stream),
-        )
-        .await
-        .map_err(|err| anyhow!("could not reach rustling-tulipd on 127.0.0.1:{port}: {err}"))?;
+        let (socket, _) =
+            tokio_tungstenite::client_async(ws_url(port), MaybeTlsStream::Plain(stream))
+                .await
+                .map_err(|err| {
+                    anyhow!("could not reach rustling-tulipd on 127.0.0.1:{port}: {err}")
+                })?;
         let mut connection = Self { socket };
         connection.send(&hello(&handshake, client_name)).await?;
         Ok(connection)
@@ -175,6 +175,15 @@ fn read_handshake(path: &Path) -> anyhow::Result<DaemonHandshake> {
         .map_err(|err| anyhow!("could not read {}: {err}", path.display()))
 }
 
+/// The query the command-line verbs put on their loopback `/ws` URL, so the
+/// daemon tells their connection apart from the host's own app.
+pub(crate) const CLI_QUERY: &str = "via=cli";
+
+/// The loopback `/ws` URL a command-line verb dials.
+fn ws_url(port: u16) -> String {
+    format!("ws://127.0.0.1:{port}/ws?{CLI_QUERY}")
+}
+
 /// The `Hello` that opens the connection: the daemon's own token, every
 /// protocol version this build speaks, and no client identity.
 fn hello(handshake: &DaemonHandshake, client_name: &str) -> ClientMessage {
@@ -191,5 +200,15 @@ fn hello(handshake: &DaemonHandshake, client_name: &str) -> ClientMessage {
         client_version: None,
         client_kind: None,
         client_features: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cli_dials_with_its_query() {
+        assert_eq!(ws_url(4242), "ws://127.0.0.1:4242/ws?via=cli");
     }
 }

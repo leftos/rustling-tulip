@@ -730,8 +730,12 @@ fn answer_waiters(
 fn device_key(auth: &AuthKind, client_id: &str) -> Option<String> {
     match auth {
         AuthKind::Tailnet(peer) => Some(format!("tailnet:{}", peer.stable_id)),
-        AuthKind::Local | AuthKind::Bridge if client_id == crate::state::LEGACY_CLIENT_ID => None,
-        AuthKind::Local | AuthKind::Bridge => Some(format!("local:{client_id}")),
+        AuthKind::Local | AuthKind::Bridge | AuthKind::Cli
+            if client_id == crate::state::LEGACY_CLIENT_ID =>
+        {
+            None
+        }
+        AuthKind::Local | AuthKind::Bridge | AuthKind::Cli => Some(format!("local:{client_id}")),
     }
 }
 

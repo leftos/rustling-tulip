@@ -740,7 +740,7 @@ fn stat_entry(stat: folder_pack::PathStat) -> PathStatEntry {
 pub(super) fn audit_device(auth: &AuthKind) -> Option<String> {
     match auth {
         AuthKind::Tailnet(peer) => Some(peer.name.clone()),
-        AuthKind::Local | AuthKind::Bridge => None,
+        AuthKind::Local | AuthKind::Bridge | AuthKind::Cli => None,
     }
 }
 

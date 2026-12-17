@@ -105,7 +105,7 @@ pub(super) async fn handshake<R: Inbound>(
 ) -> anyhow::Result<Option<Handshake>> {
     let hello = async {
         match auth {
-            AuthKind::Local | AuthKind::Bridge => {
+            AuthKind::Local | AuthKind::Bridge | AuthKind::Cli => {
                 read_hello(hub, auth, life, receiver, out_tx).await
             }
             AuthKind::Tailnet(_) => tokio::time::timeout(
@@ -214,7 +214,7 @@ fn check_hello_auth(
     life: &CancellationToken,
 ) -> HelloAuth {
     match auth {
-        AuthKind::Local | AuthKind::Bridge => {
+        AuthKind::Local | AuthKind::Bridge | AuthKind::Cli => {
             if crate::secret::constant_time_eq(presented.as_bytes(), hub.auth_token.as_bytes()) {
                 HelloAuth::Local
             } else {
