@@ -4,6 +4,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.1-alpha
+
 ### Fixed
 
 - Copying from a panel exactly as wide as its pane, as Claude draws its replies, leaves out the panel's borders and padding again.
