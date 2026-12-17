@@ -1023,10 +1023,13 @@ impl Terminal {
     }
 
     /// One [`CopyRow`] per grid line from `start` to `end`, each clipped to
-    /// the selected columns.
+    /// the selected columns. A line counts as wrapped only when it runs on
+    /// into the next one (`copy_text::wraps_into`, read on the whole lines).
     fn copy_rows(&self, start: Point, end: Point) -> Vec<CopyRow> {
         let grid = self.term.grid();
         let last = grid.last_column();
+        let bottom = grid.bottommost_line().0;
+        let whole = |line: i32| copy_row(&grid[Line(line)], 0, last.0, last);
         (start.line.0..=end.line.0)
             .map(|line| {
                 let from = if line == start.line.0 {
@@ -1039,7 +1042,11 @@ impl Terminal {
                 } else {
                     last.0
                 };
-                copy_row(&grid[Line(line)], from, to, last)
+                let mut row = copy_row(&grid[Line(line)], from, to, last);
+                if row.wrapped && line < bottom {
+                    row.wrapped = copy_text::wraps_into(&whole(line), &whole(line + 1));
+                }
+                row
             })
             .collect()
     }
@@ -1957,6 +1964,51 @@ mod tests {
         assert_eq!(theme.selection_fg, theme.fg);
         assert_eq!(texts[0], (0, "abcd      ", theme.fg));
         assert_eq!(term.selection_text().as_deref(), Some("ab"));
+    }
+
+    /// A panel row from `body`, padded to `inner` columns between two bars.
+    fn panel_side(body: &str, inner: usize) -> String {
+        format!("│{body:<inner$}│")
+    }
+
+    /// A panel exactly as wide as a 22-column pane, written as Claude writes
+    /// it: each row out to the last column and no line break, so the
+    /// terminal's autowrap marks every row wrapped.
+    fn full_width_panel() -> Terminal {
+        let inner = 20;
+        let text = [
+            format!("╭{}╮", "─".repeat(inner)),
+            panel_side("  one two", inner),
+            panel_side("", inner),
+            panel_side("  three", inner),
+            format!("╰{}╯", "─".repeat(inner)),
+        ]
+        .concat();
+        sized(text.as_bytes(), inner + 2, 6)
+    }
+
+    #[test]
+    fn a_panel_as_wide_as_the_pane_copies_only_its_text() {
+        let mut term = full_width_panel();
+        term.start_selection(
+            SelectionType::Simple,
+            Point::new(Line(0), Column(0)),
+            Side::Left,
+        );
+        term.update_selection(Point::new(Line(4), Column(21)), Side::Right);
+        assert_eq!(term.selection_text().as_deref(), Some("one two\n\nthree"));
+    }
+
+    #[test]
+    fn a_selection_starting_mid_row_in_a_full_width_panel_drops_its_bars() {
+        let mut term = full_width_panel();
+        term.start_selection(
+            SelectionType::Simple,
+            Point::new(Line(1), Column(3)),
+            Side::Left,
+        );
+        term.update_selection(Point::new(Line(3), Column(7)), Side::Right);
+        assert_eq!(term.selection_text().as_deref(), Some("one two\n\nthree"));
     }
 
     #[test]

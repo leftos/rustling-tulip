@@ -122,6 +122,28 @@ pub(crate) fn strip_box(rows: &[CopyRow]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Whether a grid line the terminal marked wrapped runs on into `next`.
+/// A TUI that fills each panel row to the pane's last column leaves every
+/// row marked wrapped, so a line that is a whole panel row on its own (a
+/// rule between its two ends, or a row between two bars), followed by one
+/// that starts a row of its own, ends where it is.
+pub(crate) fn wraps_into(line: &CopyRow, next: &CopyRow) -> bool {
+    let no_cut = Cut {
+        left: false,
+        right: false,
+    };
+    let whole = matches!(
+        shape(&cells(line), no_cut),
+        Shape::Rule(_) | Shape::Framed(_)
+    );
+    let starts_row = next
+        .text
+        .chars()
+        .find(|&c| c != ' ')
+        .is_some_and(|c| VERTICALS.contains(&c) || left_end(c).is_some());
+    !(whole && starts_row)
+}
+
 /// The rows with each run of wrapped grid lines joined into the line it
 /// continues, which is wrapped only when the run's last grid line is.
 fn join_wrapped(rows: &[CopyRow]) -> Vec<CopyRow> {
@@ -529,7 +551,7 @@ fn starts_list(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{CopyRow, strip_box};
+    use super::{CopyRow, strip_box, wraps_into};
 
     /// A double-width glyph in these tests: the CJK ideographs.
     fn is_wide(c: char) -> bool {
@@ -747,6 +769,31 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn a_whole_panel_row_does_not_wrap_into_the_next_row() {
+        let w = 10;
+        assert!(!wraps_into(&row(top("", w)), &row(side(" a", w))));
+        assert!(!wraps_into(&row(side(" a", w)), &row(side(" b", w))));
+        assert!(!wraps_into(&row(side(" a", w)), &row(bottom(w))));
+    }
+
+    #[test]
+    fn a_split_panel_row_or_plain_text_wraps_into_the_next_line() {
+        let w = 10;
+        assert!(
+            wraps_into(&row("│ a long r".to_owned()), &row("ow      │".to_owned())),
+            "a panel row the pane split"
+        );
+        assert!(
+            wraps_into(&row(side(" a", w)), &row("text".to_owned())),
+            "the next line starts no row"
+        );
+        assert!(wraps_into(
+            &row("plain".to_owned()),
+            &row("│ x │".to_owned())
+        ));
     }
 
     #[test]
