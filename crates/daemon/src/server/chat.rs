@@ -501,7 +501,8 @@ struct ToolResultAsk {
 }
 
 /// Answer a `GetToolResult` request: the whole text of a tool result, read
-/// from the session's transcript on a task of its own. An unknown session,
+/// from the session's transcript, else from the first transcript of a
+/// conversation it forked from that holds it, on a task of its own. An unknown session,
 /// one with no conversation, folder or agent, an agent that is not
 /// registered, one that keeps no transcript, and a tool id its transcript
 /// holds no result for, are all answered with no text.
@@ -511,7 +512,7 @@ fn get_tool_result(hub: &Hub, ctx: &ConnCtx<'_>, ask: ToolResultAsk) {
         tool_id,
         request_id,
     } = ask;
-    let Some((plugin, path)) = tool_result_source(hub, &session_id) else {
+    let Some((plugin, paths)) = tool_result_source(hub, &session_id) else {
         debug!(
             session_id = %session_id,
             tool_id = %tool_id,
@@ -529,8 +530,12 @@ fn get_tool_result(hub: &Hub, ctx: &ConnCtx<'_>, ask: ToolResultAsk) {
     let asked = tool_id.clone();
     let out_tx = (*ctx.out_tx).clone();
     tokio::spawn(async move {
-        let joined =
-            tokio::task::spawn_blocking(move || plugin.tool_result_text(&path, &asked)).await;
+        let joined = tokio::task::spawn_blocking(move || {
+            paths
+                .iter()
+                .find_map(|path| plugin.tool_result_text(path, &asked))
+        })
+        .await;
         let (text, truncated) = joined
             .unwrap_or_else(|err| {
                 warn!(
@@ -552,16 +557,22 @@ fn get_tool_result(hub: &Hub, ctx: &ConnCtx<'_>, ask: ToolResultAsk) {
     });
 }
 
-/// The plugin and transcript file a session's tool results are read from:
-/// `None` for an unknown session, one with no conversation, folder or agent,
-/// an agent that is not registered, and one that keeps no transcript.
-fn tool_result_source(hub: &Hub, session_id: &str) -> Option<(&'static dyn AgentPlugin, PathBuf)> {
+/// The plugin and transcript files a session's tool results are read from, in
+/// the order they are tried: its conversation's, then those of the
+/// conversations it forked from
+/// ([`crate::session::SessionRecord::conversation_candidates`]). `None` for an
+/// unknown session, one with no conversation, folder or agent, an agent that
+/// is not registered, and one that keeps no transcript.
+fn tool_result_source(
+    hub: &Hub,
+    session_id: &str,
+) -> Option<(&'static dyn AgentPlugin, Vec<PathBuf>)> {
     let record = hub.sessions.get(session_id)?;
-    let (agent, conversation_id, folder, extra_env) = {
+    let (agent, candidates, folder, extra_env) = {
         let record = lock(&record);
         (
             record.agent.clone(),
-            record.conversation_id.clone()?,
+            Some(record.conversation_candidates()).filter(|ids| !ids.is_empty())?,
             crate::history::agent_folder(&record)?,
             record
                 .spawn_config
@@ -572,8 +583,11 @@ fn tool_result_source(hub: &Hub, session_id: &str) -> Option<(&'static dyn Agent
     };
     let plugin = agent_registry::plugin(&agent)?;
     let rows = crate::conversations::lookup_rows(&extra_env);
-    let path = plugin.transcript_path(Path::new(&folder), &conversation_id, &rows)?;
-    Some((plugin, path))
+    let paths: Vec<PathBuf> = candidates
+        .iter()
+        .filter_map(|id| plugin.transcript_path(Path::new(&folder), id, &rows))
+        .collect();
+    (!paths.is_empty()).then_some((plugin, paths))
 }
 
 /// The folders a session's catalog is read from and its agent: every
@@ -1083,6 +1097,33 @@ mod tests {
                 assert_eq!(text.as_deref(), Some("the whole result"));
                 assert!(!truncated);
                 assert_eq!(request_id.as_deref(), Some("req-42"));
+            }
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_tool_result_reads_the_original_while_the_copy_lacks_the_entry() {
+        let fixture = Fixture::new("tool-result-fork", Some("conv-o"));
+        fixture.append(
+            "conv-o",
+            &[
+                tool_call("c1", 1, "toolu_1"),
+                tool_done_with("c2", 2, "toolu_1", "from the original"),
+            ],
+        );
+        fork_to(&fixture, "conv-c", &["conv-o"]);
+        fixture.append("conv-c", &[user(3)]);
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let request = ClientMessage::GetToolResult {
+            session_id: "s1".to_owned(),
+            tool_id: "toolu_1".to_owned(),
+            request_id: None,
+        };
+        dispatch_on(&fixture.hub, request, 1, &out_tx).await;
+        match next_message(&mut out_rx).await {
+            DaemonMessage::ToolResult { text, .. } => {
+                assert_eq!(text.as_deref(), Some("from the original"));
             }
             other => panic!("unexpected reply: {other:?}"),
         }
@@ -2204,6 +2245,112 @@ mod tests {
             drain(&mut a_rx).is_empty(),
             "the old file's line never arrives"
         );
+    }
+
+    /// Move `s1` to background fork copy `copy` of `earlier`, newest first,
+    /// as a fork copy's `SessionStart` does.
+    fn fork_to(fx: &Fixture, copy: &str, earlier: &[&str]) {
+        fx.hub.sessions.update("s1", |record| {
+            record.conversation_id = Some(copy.to_owned());
+            record.fork_origin = Some(crate::session::ForkOrigin {
+                copy: copy.to_owned(),
+                earlier: earlier.iter().map(|id| (*id).to_owned()).collect(),
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn a_move_to_a_copy_with_no_transcript_keeps_tailing_the_original() {
+        let fx = Fixture::new("chat-fork-move", Some("conv-o"));
+        fx.append("conv-o", &[user(1)]);
+        fx.transcript("conv-c");
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        ids_until(&mut a_rx, "u-1").await;
+        fork_to(&fx, "conv-c", &["conv-o"]);
+        fx.append("conv-o", &[user(2)]);
+        let (entries, removed) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["u-2"]);
+        assert_eq!(removed, Vec::<String>::new());
+        assert!(drain(&mut a_rx).is_empty(), "no switch and no cleared row");
+    }
+
+    #[tokio::test]
+    async fn the_copys_transcript_takes_over_with_no_cleared_row() {
+        let fx = Fixture::new("chat-fork-takeover", Some("conv-o"));
+        fx.append("conv-o", &[user(1)]);
+        fx.transcript("conv-c");
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        ids_until(&mut a_rx, "u-1").await;
+        fork_to(&fx, "conv-c", &["conv-o"]);
+        fx.append("conv-o", &[user(2)]);
+        let (entries, _) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["u-2"]);
+        // The copy's transcript holds the whole conversation and its own prompt.
+        fx.append("conv-c", &[user(1), user(2), user(3)]);
+        fx.hub.sessions.update("s1", |_| {});
+        let (entries, hidden, _, request_id) = next_chat(&mut a_rx).await;
+        assert_eq!(request_id, None, "a reset is not a reply");
+        assert_eq!(hidden, 0);
+        assert_eq!(
+            entries.iter().map(id_of).collect::<Vec<_>>(),
+            ["u-1", "u-2", "u-3"],
+            "no cleared row and no entry twice"
+        );
+        fx.append("conv-o", &[user(4)]);
+        fx.append("conv-c", &[user(5)]);
+        let (entries, _) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["u-5"]);
+        assert!(
+            drain(&mut a_rx).is_empty(),
+            "the original's later line never arrives"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_tagged_live_turn_during_the_fallback_is_seeded() {
+        let fx = Fixture::new("chat-fork-live", Some("conv-o"));
+        fx.append("conv-o", &[prompt("u-1", 1, Some("P1"), "go")]);
+        fork_to(&fx, "conv-c", &["conv-o"]);
+        fx.deliver(&serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "conv-c",
+            "prompt_id": "P1",
+            "prompt": "go",
+        }));
+        fx.deliver(&live_body("P1", "m1", 0, "Hel"));
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        assert_eq!(ids_until(&mut a_rx, "live:m1").await, ["u-1", "live:m1"]);
+    }
+
+    #[tokio::test]
+    async fn a_clear_during_the_fallback_still_adds_the_cleared_row() {
+        let fx = Fixture::new("chat-fork-clear", Some("conv-o"));
+        fx.append("conv-o", &[user(1)]);
+        fx.transcript("conv-n");
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        ids_until(&mut a_rx, "u-1").await;
+        fork_to(&fx, "conv-c", &["conv-o"]);
+        fx.append("conv-o", &[user(2)]);
+        let (entries, _) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["u-2"]);
+        fx.hub.sessions.update("s1", |record| {
+            record.conversation_id = Some("conv-n".to_owned());
+        });
+        let (entries, _, _, _) = next_chat(&mut a_rx).await;
+        assert_eq!(
+            entries,
+            [ChatEntry::System {
+                id: "cleared:conv-n".to_owned(),
+                text: "Conversation cleared".to_owned(),
+            }]
+        );
+        fx.append("conv-n", &[user(3)]);
+        let (entries, _) = next_append(&mut a_rx).await;
+        assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["u-3"]);
     }
 
     #[tokio::test]

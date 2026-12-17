@@ -154,12 +154,15 @@ pub struct LoadError {
     pub code: &'static str,
 }
 
-/// The conversation a session's chat reads: its id and, when the agent keeps
-/// one for it, its transcript file.
+/// The conversation a session's chat reads: the record's own id and, when
+/// the agent keeps one for it, the transcript file the chat tails. That file
+/// is the id's own, or, while the id's own does not exist yet, the existing
+/// transcript of a conversation the id forked from, and `on_fallback` says so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Conversation {
     id: String,
     path: Option<PathBuf>,
+    on_fallback: bool,
 }
 
 impl ChatMirror {
@@ -290,7 +293,13 @@ impl ChatMirror {
         let grid = found.screen.as_ref().map(|screen| lock(screen));
         {
             let mut sessions = lock(&self.inner.sessions);
-            let mirror = self.mirror_on(&mut sessions, session_id, plugin, conversation);
+            let mirror = self.mirror_on(
+                &mut sessions,
+                session_id,
+                plugin,
+                conversation,
+                &found.earlier,
+            );
             mirror.take_hook(session_id, found.plan.clone(), found.questions.clone());
             if let Some(screen) = grid.as_deref() {
                 if let Some(reading) = dialogs::read(&found.agent, screen) {
@@ -322,15 +331,17 @@ impl ChatMirror {
     }
 
     /// `session_id`'s mirror in `sessions`, made when there is none (its
-    /// follower subscribing first), on `conversation`: a mirror on another
-    /// conversation switches, and a new one that needs no switch seeds its
-    /// kept live lines.
+    /// follower subscribing first), on `conversation`, whose id forked from
+    /// `earlier`: a mirror on another conversation takes it
+    /// ([`Self::take_conversation`]), and a new one that needs no switch seeds
+    /// its kept live lines.
     fn mirror_on<'a>(
         &self,
         sessions: &'a mut HashMap<String, SessionMirror>,
         session_id: &str,
         plugin: &'static dyn AgentPlugin,
         conversation: Option<Conversation>,
+        earlier: &[String],
     ) -> &'a mut SessionMirror {
         let (mirror, created) = match sessions.entry(session_id.to_owned()) {
             Entry::Occupied(held) => (held.into_mut(), false),
@@ -342,12 +353,39 @@ impl ChatMirror {
                 )
             }
         };
-        if mirror.conversation != conversation {
-            self.switch(session_id, mirror, conversation);
-        } else if created {
+        if !self.take_conversation(session_id, mirror, conversation, earlier) && created {
             self.seed_live(session_id, mirror);
         }
         mirror
+    }
+
+    /// Put `session_id`'s `mirror` on `conversation`, whose id forked from
+    /// `earlier`: a new id on the transcript file the chat already tails is
+    /// taken in place, and any other change switches. Returns whether it
+    /// switched.
+    fn take_conversation(
+        &self,
+        session_id: &str,
+        mirror: &mut SessionMirror,
+        conversation: Option<Conversation>,
+        earlier: &[String],
+    ) -> bool {
+        if mirror.conversation == conversation {
+            return false;
+        }
+        if let (Some(held), Some(next)) = (mirror.conversation.as_mut(), conversation.as_ref())
+            && held.path.is_some()
+            && held.path == next.path
+        {
+            held.clone_from(next);
+            return false;
+        }
+        let forked = mirror
+            .conversation
+            .as_ref()
+            .is_some_and(|held| earlier.contains(&held.id));
+        self.switch(session_id, mirror, conversation, forked);
+        true
     }
 
     /// Show `text`, which a chat send is about to submit in `session_id`'s
@@ -513,20 +551,22 @@ impl ChatMirror {
     /// Start `session_id`'s chat over on `conversation`: the old tail stops,
     /// the entries and live answers go, and the new transcript is read from
     /// its start; a move from one conversation to another starts with the
-    /// row "Conversation cleared". The loaders are sent the fresh chat when
-    /// the new transcript's first read ends, or at once when there is none.
+    /// row "Conversation cleared", unless the new one is `forked` from the
+    /// one held. The loaders are sent the fresh chat when the new
+    /// transcript's first read ends, or at once when there is none.
     fn switch(
         &self,
         session_id: &str,
         mirror: &mut SessionMirror,
         conversation: Option<Conversation>,
+        forked: bool,
     ) {
         if let Some(tail) = mirror.tail.take() {
             tail.stop();
         }
         mirror.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
         let head = match (&mirror.conversation, &conversation) {
-            (Some(_), Some(next)) => Some(ChatEntry::System {
+            (Some(held), Some(next)) if held.id != next.id && !forked => Some(ChatEntry::System {
                 id: format!("cleared:{}", next.id),
                 text: CLEARED_TEXT.to_owned(),
             }),
@@ -755,12 +795,15 @@ impl ChatMirror {
     }
 
     /// `session_id`'s record now names `conversation_id`: a mirrored session
-    /// whose chat reads another conversation switches.
+    /// whose chat reads another conversation, or tails a fallback's transcript
+    /// while the id's own may since have appeared, reads its record again.
     fn follow_conversation(&self, session_id: &str, conversation_id: Option<&str>) {
         let follows = lock(&self.inner.sessions)
             .get(session_id)
             .is_some_and(|mirror| {
-                mirror.conversation.as_ref().map(|held| held.id.as_str()) != conversation_id
+                let held = mirror.conversation.as_ref();
+                held.map(|held| held.id.as_str()) != conversation_id
+                    || held.is_some_and(|held| held.on_fallback)
             });
         if follows {
             self.refresh(session_id);
@@ -792,9 +835,9 @@ impl ChatMirror {
         }
     }
 
-    /// Read `session_id`'s record again and switch its chat when the record
-    /// names another conversation, taking the work it holds; a record that
-    /// is gone drops its mirror.
+    /// Read `session_id`'s record again and put its chat on the conversation
+    /// the record names ([`Self::take_conversation`]), taking the work it
+    /// holds; a record that is gone drops its mirror.
     fn refresh(&self, session_id: &str) {
         let Some(found) = Found::read(&self.inner.registry, session_id) else {
             self.drop_session(session_id);
@@ -806,9 +849,7 @@ impl ChatMirror {
         let conversation = found.conversation(plugin);
         let mut sessions = lock(&self.inner.sessions);
         if let Some(mirror) = sessions.get_mut(session_id) {
-            if mirror.conversation != conversation {
-                self.switch(session_id, mirror, conversation);
-            }
+            self.take_conversation(session_id, mirror, conversation, &found.earlier);
             mirror.take_work(session_id, found.work);
             mirror.take_hook(session_id, found.plan, found.questions);
         }
@@ -1229,6 +1270,9 @@ fn pending_questions(record: &SessionRecord) -> Vec<PendingQuestion> {
 struct Found {
     agent: AgentId,
     conversation_id: Option<String>,
+    /// The conversations `conversation_id` forked from, newest first, while
+    /// the record's fork origin is keyed to it.
+    earlier: Vec<String>,
     folder: Option<String>,
     extra_env: Vec<(String, String)>,
     screen: Option<SharedScreen>,
@@ -1244,6 +1288,11 @@ impl Found {
         Some(Self {
             agent: record.agent.clone(),
             conversation_id: record.conversation_id.clone(),
+            earlier: record
+                .conversation_candidates()
+                .into_iter()
+                .skip(1)
+                .collect(),
             folder: crate::history::agent_folder(&record),
             // A session spawned with no config set no environment rows.
             extra_env: record
@@ -1259,14 +1308,41 @@ impl Found {
     }
 
     /// The conversation the record names, with the transcript `plugin` keeps
-    /// it in.
+    /// it in; while that file does not exist, the existing transcript of the
+    /// newest conversation it forked from, if any. Only a record with such
+    /// conversations checks a file's existence; called off the record's lock.
     fn conversation(&self, plugin: &dyn AgentPlugin) -> Option<Conversation> {
         let id = self.conversation_id.clone()?;
-        let path = self.folder.as_deref().and_then(|folder| {
-            let rows = crate::conversations::lookup_rows(&self.extra_env);
-            plugin.transcript_path(Path::new(folder), &id, &rows)
-        });
-        Some(Conversation { id, path })
+        let Some(folder) = self.folder.as_deref() else {
+            return Some(Conversation {
+                id,
+                path: None,
+                on_fallback: false,
+            });
+        };
+        let rows = crate::conversations::lookup_rows(&self.extra_env);
+        let path_of = |id: &str| plugin.transcript_path(Path::new(folder), id, &rows);
+        let path = path_of(&id);
+        let fallback = if self.earlier.is_empty() || path.as_deref().is_some_and(Path::is_file) {
+            None
+        } else {
+            self.earlier
+                .iter()
+                .filter_map(|earlier| path_of(earlier))
+                .find(|earlier| earlier.is_file())
+        };
+        Some(match fallback {
+            Some(earlier) => Conversation {
+                id,
+                path: Some(earlier),
+                on_fallback: true,
+            },
+            None => Conversation {
+                id,
+                path,
+                on_fallback: false,
+            },
+        })
     }
 }
 
