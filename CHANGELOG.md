@@ -4,13 +4,21 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.2-alpha
+
+### Highlights
+
+- Restart, Resume and the chat right after a Claude session is backgrounded continue its conversation instead of opening empty.
+- While This PC is still connecting, a connected remote host stays usable.
+- A failed host update another device asked for now tells that device why at once.
+- Updates no longer leave the app on an old build or start it from a half-updated folder.
+
 ### Fixed
 
-- When a host update another device asked for fails without restarting the host, that device shows why at once instead of waiting and saying the host hasn't come back.
-- A host update another device asks for reports its failure to that device even when the installer stops before it begins.
+- A failed host update another device asked for now tells that device why at once, even when the installer stops before it begins.
 - Two updates can no longer run at once from different Windows sessions on the same machine, such as a remote login's.
-- A session where Claude exits in a shell now reads as the shell again right away, whatever the shell's prompt looks like, with no brief Working flash.
-- After an update, an old-version background service that started while the update ran is stopped and the new one started, so the app is not left on the old build.
+- When Claude exits in a shell, the session reads as the shell again at once, whatever its prompt looks like, with no brief Working flash.
+- After an update, an old background service that started while it ran is replaced by the new build's.
 - A failed update no longer holds things up for 30 seconds waiting for the old background service.
 - Opening the app while an update is being installed no longer starts the old background service from a half-updated folder.
 - Restart, Resume and the chat right after a Claude session is backgrounded continue its conversation instead of opening empty.
@@ -18,7 +26,6 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A host update another device asks for starts at once when only a command-line verb such as `watch` is connected, instead of counting down.
 - After popping out a window's focused pane, closing a menu with Esc leaves the main window's shortcuts working without a click.
 - A Dashboard key typed in Settings is no longer saved under another provider after switching providers before Apply.
-
 ## v0.23.1-alpha
 
 ### Fixed
