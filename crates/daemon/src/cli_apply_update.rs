@@ -1323,15 +1323,41 @@ pub struct NamedMutex {
 #[cfg(windows)]
 impl UpdateLock for NamedMutex {
     fn try_lock(&self) -> anyhow::Result<Option<LockHold>> {
-        use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::Foundation::{
+            GetLastError, SetLastError, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+        };
         use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
         use windows::core::PCWSTR;
 
         let name: Vec<u16> = self.name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: clearing the calling thread's last-error code so the mutex
+        // creation's own code can be read.
+        unsafe { SetLastError(WIN32_ERROR(0)) };
         // SAFETY: `name` is NUL-terminated UTF-16 that outlives the call.
-        let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
-            .with_context(|| format!("creating the mutex {}", self.name))?;
-        let handle = MutexHandle(handle);
+        let created = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) };
+        // SAFETY: reading the calling thread's last-error code right after
+        // `CreateMutexW`.
+        let last_error = unsafe { GetLastError() }.0;
+        let (outcome, handle) = match created {
+            Ok(raw) => (
+                update_core::mutex_outcome(Ok(()), last_error),
+                Some(MutexHandle(raw)),
+            ),
+            Err(_) => (
+                update_core::mutex_outcome(Err(last_error), last_error),
+                None,
+            ),
+        };
+        match outcome {
+            Ok(update_core::MutexOutcome::Held) => return Ok(None),
+            Err(code) => {
+                anyhow::bail!("creating the mutex {} failed with error {code}", self.name);
+            }
+            Ok(update_core::MutexOutcome::Acquired) => {}
+        }
+        let Some(handle) = handle else {
+            anyhow::bail!("creating the mutex {} returned no handle", self.name);
+        };
         // SAFETY: `handle.0` is the live mutex handle just created.
         let waited = unsafe { WaitForSingleObject(handle.0, 0) };
         if waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED {
@@ -3059,6 +3085,43 @@ mod tests {
         assert!(launches.0.borrow().is_empty(), "no relaunch was asked for");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_update_mutex_is_released_for_the_next_attempt() {
+        let name = format!(
+            r"Local\rustling-tulip-update-test-handle-{}",
+            std::process::id()
+        );
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let name = name.clone();
+            move || {
+                let hold = NamedMutex { name }
+                    .try_lock()
+                    .expect("create the test mutex")
+                    .expect("the test mutex is free");
+                locked_tx.send(()).expect("signal the hold");
+                release_rx.recv().expect("wait for the release");
+                drop(hold);
+            }
+        });
+        locked_rx.recv().expect("the holder took the mutex");
+        let refused = NamedMutex { name: name.clone() }
+            .try_lock()
+            .expect("refuse the held mutex");
+        assert!(refused.is_none(), "the holder owns the mutex");
+        release_tx.send(()).expect("release the holder");
+        holder.join().expect("the holder thread ends");
+        assert!(
+            NamedMutex { name }
+                .try_lock()
+                .expect("take the released mutex")
+                .is_some(),
+            "a refused attempt kept the mutex open"
+        );
+    }
+
     /// The record a run that lost the update lock leaves.
     fn not_applied() -> serde_json::Value {
         serde_json::json!({
@@ -3669,6 +3732,34 @@ mod tests {
                 .iter()
                 .any(|template| template.contains(r#""from":null"#)),
             "a first install records a null from"
+        );
+    }
+
+    #[test]
+    fn the_installers_abort_writes_the_host_result_under_restart_daemon() {
+        let nsi = installer_script();
+        let failed = script_block(&nsi, "Function .onInstFailed", "FunctionEnd");
+        let update = failed
+            .find("${If} $UpdateMode == 1")
+            .expect(".onInstFailed records only under /UPDATE");
+        let restart = failed
+            .find("${If} $RestartDaemonMode == 1")
+            .expect(".onInstFailed writes the host result under /RESTARTDAEMON");
+        let relaunch = failed
+            .find("${If} $RelaunchMode == 1")
+            .expect(".onInstFailed relaunches the client under /RELAUNCH");
+        assert!(
+            update < restart && restart < relaunch,
+            "the host result follows the last-result write under /UPDATE: {failed}"
+        );
+        assert!(
+            failed[..restart].contains(LAST_RESULT_FILE)
+                && failed[..restart].contains("Call RtWriteAbortRecord"),
+            "the abort record is written first: {failed}"
+        );
+        assert!(
+            failed[restart..relaunch].contains(HOST_RESULT_FILE),
+            "the host result is written under /RESTARTDAEMON: {failed}"
         );
     }
 

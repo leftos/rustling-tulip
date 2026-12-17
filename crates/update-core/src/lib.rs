@@ -836,9 +836,9 @@ pub fn clean_old(updates_root: &Path, keep: Option<&Path>) {
     }
 }
 
-/// The named mutex an update holds while it starts or applies; the
-/// installer's `apply-update` takes the same one.
-pub const UPDATE_MUTEX: &str = r"Local\rustling-tulip-update";
+/// The named mutex an update holds while it starts or applies, across every
+/// Windows session; the installer's `apply-update` takes the same one.
+pub const UPDATE_MUTEX: &str = r"Global\rustling-tulip-update";
 
 /// The named mutex an installer run holds from before it clears its staging
 /// folder until its `apply-update` returns, so one installer runs at a time;
@@ -956,6 +956,38 @@ pub fn launch_detached(program: &Path, args: &[std::ffi::OsString]) -> anyhow::R
 /// meanwhile.
 pub type Hold = Box<dyn std::any::Any>;
 
+/// Whether a `CreateMutexW` attempt leaves the update lock held by this
+/// process or by another.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutexOutcome {
+    /// The caller created the mutex and no other process owns it.
+    Acquired,
+    /// Another process holds the mutex.
+    Held,
+}
+
+/// Maps `CreateMutexW`'s result and last error to whether this process can
+/// hold the mutex: a fresh mutex is ours, an existing one or one another
+/// account created (`ERROR_ACCESS_DENIED`) is held, and any other failure is
+/// the Windows error code.
+///
+/// # Errors
+///
+/// Returns the Windows error code when `CreateMutexW` failed for any reason
+/// other than another account's mutex.
+#[cfg(any(windows, test))]
+pub fn mutex_outcome(created: Result<(), u32>, last_error: u32) -> Result<MutexOutcome, u32> {
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    match created {
+        Ok(()) if last_error == ERROR_ALREADY_EXISTS => Ok(MutexOutcome::Held),
+        Ok(()) => Ok(MutexOutcome::Acquired),
+        Err(code) if code == ERROR_ACCESS_DENIED => Ok(MutexOutcome::Held),
+        Err(code) => Err(code),
+    }
+}
+
 /// Takes the mutex `name` without waiting; `Ok(None)` when another process
 /// holds it.
 ///
@@ -964,16 +996,33 @@ pub type Hold = Box<dyn std::any::Any>;
 /// Fails when the mutex cannot be created, or waiting on it fails.
 #[cfg(windows)]
 pub fn try_lock(name: &str) -> anyhow::Result<Option<Hold>> {
-    use anyhow::Context as _;
-    use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::Foundation::{
+        GetLastError, SetLastError, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+    };
     use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
     use windows::core::PCWSTR;
 
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: clearing the calling thread's last-error code so the mutex
+    // creation's own code can be read.
+    unsafe { SetLastError(WIN32_ERROR(0)) };
     // SAFETY: `wide` is NUL-terminated UTF-16 that outlives the call.
-    let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }
-        .with_context(|| format!("creating the mutex {name}"))?;
-    let handle = MutexHandle(handle);
+    let created = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) };
+    // SAFETY: reading the calling thread's last-error code right after
+    // `CreateMutexW`.
+    let last_error = unsafe { GetLastError() }.0;
+    let (outcome, handle) = match created {
+        Ok(raw) => (mutex_outcome(Ok(()), last_error), Some(MutexHandle(raw))),
+        Err(_) => (mutex_outcome(Err(last_error), last_error), None),
+    };
+    match outcome {
+        Ok(MutexOutcome::Held) => return Ok(None),
+        Err(code) => anyhow::bail!("creating the mutex {name} failed with error {code}"),
+        Ok(MutexOutcome::Acquired) => {}
+    }
+    let Some(handle) = handle else {
+        anyhow::bail!("creating the mutex {name} returned no handle");
+    };
     // SAFETY: `handle.0` is the live mutex handle just created.
     let waited = unsafe { WaitForSingleObject(handle.0, 0) };
     if waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED {
@@ -1029,10 +1078,11 @@ impl Drop for OwnedMutex {
 )]
 mod tests {
     use super::{
-        Breaks, BreaksOffer, FEED_PATH, HASH_MISMATCH, LastResult, Offer, Platform, Ready,
-        asset_name, breaks_of, breaks_since, check_and_download, download, fetch_changelog,
-        http_client_within, newest_release, parse_changelog, parse_releases_for, parse_sha256,
-        read_last_result, set_tls_config, stalling_client, take_last_result,
+        Breaks, BreaksOffer, FEED_PATH, HASH_MISMATCH, LastResult, MutexOutcome, Offer, Platform,
+        Ready, UPDATE_MUTEX, asset_name, breaks_of, breaks_since, check_and_download, download,
+        fetch_changelog, http_client_within, mutex_outcome, newest_release, parse_changelog,
+        parse_releases_for, parse_sha256, read_last_result, set_tls_config, stalling_client,
+        take_last_result,
     };
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
@@ -2190,5 +2240,67 @@ mod tests {
         );
 
         assert_eq!(offer, None);
+    }
+
+    #[test]
+    fn the_update_mutex_spans_windows_sessions() {
+        assert!(
+            UPDATE_MUTEX.starts_with("Global\\"),
+            "the update mutex is session-local: {UPDATE_MUTEX}"
+        );
+    }
+
+    #[test]
+    fn a_try_lock_outcome_maps_existing_and_denied_mutexes_to_held() {
+        const ERROR_ACCESS_DENIED: u32 = 5;
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+        const ERROR_INVALID_PARAMETER: u32 = 87;
+
+        assert_eq!(
+            mutex_outcome(Err(ERROR_ACCESS_DENIED), ERROR_ACCESS_DENIED),
+            Ok(MutexOutcome::Held)
+        );
+        assert_eq!(
+            mutex_outcome(Ok(()), ERROR_ALREADY_EXISTS),
+            Ok(MutexOutcome::Held)
+        );
+        assert_eq!(mutex_outcome(Ok(()), 0), Ok(MutexOutcome::Acquired));
+        assert_eq!(
+            mutex_outcome(Err(ERROR_INVALID_PARAMETER), ERROR_INVALID_PARAMETER),
+            Err(ERROR_INVALID_PARAMETER)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_try_lock_closes_the_mutex_handle() {
+        let name = format!(
+            r"Local\rustling-tulip-update-test-handle-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let name = name.clone();
+            move || {
+                let hold = super::try_lock(&name)
+                    .expect("create the test mutex")
+                    .expect("the test mutex is free");
+                locked_tx.send(()).expect("signal the hold");
+                release_rx.recv().expect("wait for the release");
+                drop(hold);
+            }
+        });
+        locked_rx.recv().expect("the holder took the mutex");
+        let refused = super::try_lock(&name).expect("refuse the held mutex");
+        assert!(refused.is_none(), "the holder owns the mutex");
+        release_tx.send(()).expect("release the holder");
+        holder.join().expect("the holder thread ends");
+        assert!(
+            super::try_lock(&name)
+                .expect("take the released mutex")
+                .is_some(),
+            "a refused attempt kept the mutex open"
+        );
     }
 }

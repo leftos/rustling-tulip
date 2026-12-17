@@ -246,7 +246,7 @@ Function RtReleaseQuitEvent
   ${EndIf}
 FunctionEnd
 
-; Writes $FailMessage to last-result.json in the updates folder, in the shape
+; Writes $FailMessage to the file $3 names in the updates folder, in the shape
 ; `apply-update` writes (LastResult in crates/update-core/src/lib.rs): the
 ; folder is RUSTLING_TULIP_UPDATES_DIR when set, else the client's own. The
 ; record goes to a .tmp file first and is renamed over the old one, except
@@ -255,37 +255,39 @@ FunctionEnd
 Function RtWriteAbortRecord
   Push $0
   Push $2
+  Push $3
   ReadEnvStr $0 RUSTLING_TULIP_UPDATES_DIR
   ${If} $0 == ""
     StrCpy $0 "$LOCALAPPDATA\leftos\rustling-tulip\data\updates"
   ${EndIf}
   CreateDirectory $0
-  ClearErrors
-  ${If} $LockTimedOut == 1
-  ${AndIf} ${FileExists} "$0\last-result.json"
-    DetailPrint "Kept the last-result.json already in $0"
-  ${Else}
-    Call RtWriteAbortRecordTo
-  ${EndIf}
+  Call RtWriteAbortRecordTo
+  Pop $3
   Pop $2
   Pop $0
 FunctionEnd
 
-; Writes the abort record into the updates folder $0, using $2 for the file.
+; Writes the abort record into the updates folder $0, using $2 for the file
+; handle and $3 for the file name.
 Function RtWriteAbortRecordTo
   ClearErrors
-  FileOpen $2 "$0\last-result.json.tmp" w
-  ${If} ${Errors}
-    DetailPrint "Could not write $0\last-result.json.tmp"
+  ${If} $LockTimedOut == 1
+  ${AndIf} ${FileExists} "$0\$3"
+    DetailPrint "Kept the $3 already in $0"
   ${Else}
-    ${If} $OldVersion == ""
-      FileWrite $2 '{"from":null,"message":"$FailMessage","ok":false,"to":"${VERSION}"}'
+    FileOpen $2 "$0\$3.tmp" w
+    ${If} ${Errors}
+      DetailPrint "Could not write $0\$3.tmp"
     ${Else}
-      FileWrite $2 '{"from":"$OldVersion","message":"$FailMessage","ok":false,"to":"${VERSION}"}'
+      ${If} $OldVersion == ""
+        FileWrite $2 '{"from":null,"message":"$FailMessage","ok":false,"to":"${VERSION}"}'
+      ${Else}
+        FileWrite $2 '{"from":"$OldVersion","message":"$FailMessage","ok":false,"to":"${VERSION}"}'
+      ${EndIf}
+      FileClose $2
+      Delete "$0\$3"
+      Rename "$0\$3.tmp" "$0\$3"
     ${EndIf}
-    FileClose $2
-    Delete "$0\last-result.json"
-    Rename "$0\last-result.json.tmp" "$0\last-result.json"
   ${EndIf}
 FunctionEnd
 
@@ -312,13 +314,19 @@ FunctionEnd
 ; time, `apply-update` not started or failing) clears the quit-for-update
 ; event. A run that ends before `apply-update` ran then stands in for its
 ; outcome: under /UPDATE it records $FailMessage in last-result.json for the
-; client to show (it writes no host-update-result.json), and under /RELAUNCH,
-; or after it asked a client to quit, it starts the installed client.
+; client to show, and under /RESTARTDAEMON also in host-update-result.json for
+; the daemon to hand to the device that asked; under /RELAUNCH, or after it
+; asked a client to quit, it starts the installed client.
 Function .onInstFailed
   Call RtReleaseQuitEvent
   ${If} $ApplyUpdateRan != 1
     ${If} $UpdateMode == 1
+      StrCpy $3 "last-result.json"
       Call RtWriteAbortRecord
+      ${If} $RestartDaemonMode == 1
+        StrCpy $3 "host-update-result.json"
+        Call RtWriteAbortRecord
+      ${EndIf}
     ${EndIf}
     ${If} $RelaunchMode == 1
       Call RtRelaunchClient
