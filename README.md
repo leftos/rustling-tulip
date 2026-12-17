@@ -44,7 +44,9 @@ It is alpha software.
 - On macOS hosts, programs that ask the terminal for its colours, such as bat and delta, get your theme's.
 - Secret environment values you give a session are stored in Windows Credential Manager, or a Mac's login Keychain, never in a settings file.
 
-![The Dashboard tab's By repo view: a queue and cards for the sessions waiting on you, the accounts card saying when they run dry, then a lane per repo with each session's two-hour activity bar and its sessions, subagents and background work](docs/images/dashboard.png)
+![The Dashboard tab's By repo view: a queue and cards for the sessions waiting on you, the accounts card saying when they run dry, then a lane per repo with each session's two-hour activity bar, its next To do issues with Open plan, and its sessions, subagents and background work](docs/images/dashboard.png)
+
+![The Plan tab: each repo's Linear issues in To do, Doing, Blocked and Done columns, with the sessions working on an issue under its card](docs/images/plan.png)
 
 ![The Costs tab: today's, the week's, the month's and all spend, a 30-day daily chart, and the split by repository, day and session](docs/images/costs.png)
 
