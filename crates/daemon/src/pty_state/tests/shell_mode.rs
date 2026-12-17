@@ -6,6 +6,7 @@ use super::support::{
     set_hook_working, settle, shell_output, shell_prompt_frame, start, start_record,
 };
 use crate::pty_state::screen_write::hand_shell_back;
+use crate::pty_state::shell_watch::HOOK_END_HOLD;
 use crate::pty_state::status::record_status;
 use crate::pty_state::{CHECK_DEBOUNCE, SHELL_IDLE_AFTER};
 use crate::session::SessionRegistry;
@@ -86,7 +87,8 @@ async fn hook_plain_shell_awaiting_input_demotes_once_the_prompt_is_gone() {
 }
 
 /// Once a `SessionEnd` has released a plain shell from its hooks, the
-/// shell's own output promotes it again.
+/// classifier is held off for `HOOK_END_HOLD`, then promotes on the shell's
+/// own output again.
 #[tokio::test(start_paused = true)]
 async fn plain_shell_classifier_runs_again_after_hook_driven_clears() {
     let h = start("shell-hook-release-promote", true);
@@ -100,6 +102,14 @@ async fn plain_shell_classifier_runs_again_after_hook_driven_clears() {
     });
     settle().await;
     h.heartbeat(0);
+    settle().await;
+    assert_eq!(
+        h.status(),
+        SessionStatus::Idle,
+        "the agent's exit output read as shell work during the hold"
+    );
+    advance(HOOK_END_HOLD + Duration::from_secs(1)).await;
+    h.heartbeat(1);
     settle().await;
     assert_eq!(
         h.status(),

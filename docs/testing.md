@@ -106,6 +106,10 @@ Driving that rig with `rustling-tulipd send --keys`: `\e[200~…\e[201~` reaches
 
 More a real-Claude rig needs:
 
+- On Claude Code 2.1.352 a `<Left><Left>` in one `--keys` does nothing: send the two presses about 300 ms apart to move the session.
+- Opening the agents view moves the session to the background, and each agents view's spare carries that view's `--settings`.
+- Teardown must kill Claude's background host and its spares by command line, and any leftover task `sleep.exe`.
+- A daemon started from inside a Claude session must also clear the parent session's `CLAUDE_CODE_*` variables.
 - `ANTHROPIC_*` variables do not pass the daemon's env keep-list into the session, so set them in the isolated home's `settings.json` `env`.
 - In plan mode the request's last message has role `system`, so a mock must look for the last `user` message.
 - A mock's `ExitPlanMode` with no plan shows a stub dialog no rule reads.

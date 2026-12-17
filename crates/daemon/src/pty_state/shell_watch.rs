@@ -14,8 +14,14 @@ use protocol::SessionStatus;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
+
+/// The agent's exit output after a hook-reported end arrives within this window;
+/// measured blips ended within 60 ms of the hook. During it the classifier
+/// never promotes to `Working` and a screen sighting of the agent is ignored.
+pub(super) const HOOK_END_HOLD: Duration = Duration::from_secs(2);
 
 /// What a spawn did to a plain shell just before its watcher starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +63,11 @@ pub enum ShellLaunch {
 /// launch line into the shell (`launch` is [`ShellLaunch::AgentTyped`]), the
 /// classifier and its idle tick stay off for [`LAUNCH_HOLD`] or until the
 /// agent shows on screen, its hooks take over or it ends, so the line's echo
-/// and the agent's first paint never read as a turn. `streams.rules` are the screen
-/// rules the check reads the screen with: those of the session's agent.
+/// and the agent's first paint never read as a turn. After a hook-reported
+/// agent end, the classifier never promotes and a screen sighting of the agent
+/// is ignored for [`HOOK_END_HOLD`], while the idle tick still ends a stale
+/// `Working`. `streams.rules` are the screen rules the check reads the screen
+/// with: those of the session's agent.
 pub fn watch_plain_shell(
     registry: &Arc<SessionRegistry>,
     session_id: String,
@@ -96,6 +105,7 @@ pub fn watch_plain_shell(
             ShellLaunch::AgentTyped => Some(start + LAUNCH_HOLD),
             ShellLaunch::Plain => None,
         },
+        hook_end_until: None,
     };
     tokio::spawn(async move { watcher.run(&mut output).await });
 }
@@ -127,6 +137,11 @@ struct ShellWatcher {
     /// classifier and the idle tick stay off. `None` once the launch is over,
     /// and for a [`ShellLaunch::Plain`] shell.
     launching_until: Option<Instant>,
+    /// The end of the hold after a hook-reported agent end: until then the
+    /// classifier never promotes to `Working` and a screen sighting of the
+    /// agent is ignored, while the idle tick still ends a stale `Working`.
+    /// `None` outside that hold.
+    hook_end_until: Option<Instant>,
 }
 
 impl ShellWatcher {
@@ -145,6 +160,14 @@ impl ShellWatcher {
     /// `now`: its launch line's echo and first paint are not shell activity.
     fn launching(&self, now: Instant) -> bool {
         self.launching_until.is_some_and(|until| now < until) && self.mode() == Mode::Shell
+    }
+
+    /// Whether the hook-end hold covers `now`, clearing it once it has passed.
+    fn in_hook_end_hold(&mut self, now: Instant) -> bool {
+        if self.hook_end_until.is_some_and(|until| now >= until) {
+            self.hook_end_until = None;
+        }
+        self.hook_end_until.is_some()
     }
 
     async fn run(&mut self, output: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
@@ -234,7 +257,7 @@ impl ShellWatcher {
         let title_changed = self.title_activity.feed(bytes);
         let due = self.watch.feed(bytes, now);
         if mode == Mode::Shell && !self.launching(now) {
-            self.classify(title_changed);
+            self.classify(title_changed, now);
         }
         if due {
             return self.check(now, mode);
@@ -242,8 +265,11 @@ impl ShellWatcher {
         ControlFlow::Continue(())
     }
 
-    /// Run the shell classifier over the volume windows.
-    fn classify(&mut self, title_changed: bool) {
+    /// Run the shell classifier over the volume windows. During the hook-end
+    /// hold it keeps the current state, so the agent's exit output and title
+    /// activity never promote the shell.
+    fn classify(&mut self, title_changed: bool, now: Instant) {
+        let held = self.in_hook_end_hold(now);
         let registry = &self.watch.registry;
         let session_id = &self.watch.session_id;
         match record_status(registry, session_id) {
@@ -256,11 +282,8 @@ impl ShellWatcher {
             Some(read) => {
                 let in_sum = window_sum(&self.in_window);
                 let out_sum = window_sum(&self.out_window);
-                let next = if shell_output_is_working(in_sum, out_sum) || title_changed {
-                    State::Working
-                } else {
-                    self.state
-                };
+                let working = !held && (shell_output_is_working(in_sum, out_sum) || title_changed);
+                let next = if working { State::Working } else { self.state };
                 on_plain_shell_transition(registry, session_id, &mut self.state, next, read);
             }
             // The record is gone; there is nothing to write.
@@ -276,14 +299,19 @@ impl ShellWatcher {
             Checked::Done => {}
             Checked::HooksFlipped => self.hooks_flipped(now),
             Checked::AgentShown => {
+                if self.in_hook_end_hold(now) {
+                    return ControlFlow::Continue(());
+                }
                 // Agent mode reads the screen at once, from a fresh window.
                 self.launching_until = None;
+                self.hook_end_until = None;
                 self.agent_on_screen = true;
                 self.watch.confirm.check_at = Some(now);
                 agent_shown_in_shell(&self.watch.registry, &self.watch.session_id);
             }
             Checked::AgentEnded => {
                 self.launching_until = None;
+                self.hook_end_until = None;
                 self.agent_on_screen = false;
                 self.reseed();
                 self.start_shell_mode(now);
@@ -305,12 +333,18 @@ impl ShellWatcher {
 
     /// Hooks started or stopped driving the shell: drop any window, seed the
     /// classifier from the record, and hold off the screen. The agent's
-    /// launch, if one was typed, is over.
+    /// launch, if one was typed, is over. When hooks stopped driving, the
+    /// agent ended and the shell is back with its classifier: for
+    /// [`HOOK_END_HOLD`] after the flip, exit output never promotes it and a
+    /// screen sighting of the agent is ignored, while the idle tick still ends
+    /// a stale `Working`.
     fn hooks_flipped(&mut self, now: Instant) {
         self.launching_until = None;
+        self.hook_end_until = None;
         self.watch.confirm.hold(now);
         self.reseed();
         if self.mode() == Mode::Shell {
+            self.hook_end_until = Some(now + HOOK_END_HOLD);
             self.start_shell_mode(now);
         }
     }

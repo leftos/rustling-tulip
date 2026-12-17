@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- A session where Claude exits in a shell now reads as the shell again right away, whatever the shell's prompt looks like, with no brief Working flash.
 - After an update, an old-version background service that started while the update ran is stopped and the new one started, so the app is not left on the old build.
 - A failed update no longer holds things up for 30 seconds waiting for the old background service.
 - Opening the app while an update is being installed no longer starts the old background service from a half-updated folder.

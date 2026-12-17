@@ -8,8 +8,9 @@ use super::support::{
     terminal_title, test_record, waiting,
 };
 use crate::pty_state::screen_write::hand_shell_back;
+use crate::pty_state::shell_watch::HOOK_END_HOLD;
 use crate::pty_state::status::record_status;
-use crate::pty_state::{LAUNCH_HOLD, ShellLaunch};
+use crate::pty_state::{LAUNCH_HOLD, SHELL_IDLE_AFTER, ShellLaunch};
 use crate::screen::{Screen, SharedScreen};
 use crate::session::{SessionRecord, SessionRegistry};
 use chrono::Utc;
@@ -840,7 +841,99 @@ async fn hooks_taking_over_a_launch_report_hook_status() {
     settle().await;
     assert_eq!(
         h.status(),
+        SessionStatus::Idle,
+        "the hook-reported end held the classifier off"
+    );
+    advance(HOOK_END_HOLD + Duration::from_secs(1)).await;
+    h.chunk(vec![b'x'; 400]);
+    settle().await;
+    assert_eq!(
+        h.status(),
         SessionStatus::Working,
-        "the launch still held the classifier off after the hooks took over"
+        "the classifier did not take the shell back after the hook end"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hook_reported_agent_end_holds_the_classifier_off() {
+    let h = start("shell-hook-end-hold", true);
+    pass_hold().await;
+    set_hook_working(&h, 1);
+    settle().await;
+    assert_eq!(h.status(), SessionStatus::Working, "the hooks' status");
+    h.set_record(|record| {
+        record.hook_driven = false;
+        record.status = SessionStatus::Idle;
+        record.last_hook_time = Some(2);
+    });
+    settle().await;
+    assert_eq!(h.status(), SessionStatus::Idle, "the hooks' status");
+    h.chunk(vec![b'x'; 400]);
+    settle().await;
+    assert_eq!(
+        h.status(),
+        SessionStatus::Idle,
+        "the agent's exit output read as shell work during the hold"
+    );
+    advance(HOOK_END_HOLD + Duration::from_secs(1)).await;
+    h.chunk(vec![b'x'; 400]);
+    settle().await;
+    assert_eq!(
+        h.status(),
+        SessionStatus::Working,
+        "the classifier did not take the shell back after the hold"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_working_record_demotes_after_its_hook_reported_end() {
+    let h = start_record(
+        "shell-hook-end-demotes",
+        true,
+        hook_record(SessionStatus::Working),
+    );
+    pass_hold().await;
+    h.set_record(|record| {
+        record.hook_driven = false;
+        record.last_hook_time = Some(2);
+    });
+    settle().await;
+    assert_eq!(
+        h.status(),
+        SessionStatus::Working,
+        "the hook-reported status"
+    );
+    advance(SHELL_IDLE_AFTER + ms(100)).await;
+    assert_eq!(
+        h.status(),
+        SessionStatus::Idle,
+        "a stale Working outlived the idle silence under the hook-end hold"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_screen_does_not_promote_during_the_hook_end_hold() {
+    let mut record = pwsh_plain_shell();
+    record.hook_driven = true;
+    record.last_hook_time = Some(1);
+    let h = start_record("shell-hook-end-screen", true, record);
+    pass_hold().await;
+    h.chunk(idle_frame(&[]));
+    advance(Duration::from_secs(1)).await;
+    h.set_record(|record| {
+        record.hook_driven = false;
+        record.last_hook_time = Some(2);
+    });
+    settle().await;
+    advance(Duration::from_millis(1100)).await;
+    assert_eq!(
+        h.status(),
+        SessionStatus::Idle,
+        "the agent's frame moved the status"
+    );
+    assert_eq!(
+        promotion(&h),
+        (false, None, None, Some("pwsh".to_owned())),
+        "the screen's agent sighting promoted the shell during the hook-end hold"
     );
 }

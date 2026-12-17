@@ -91,6 +91,10 @@ const BACKGROUND_STOP_SINCE: (u32, u32, u32) = (2, 1, 348);
 /// The event an older CLI does not know (see [`MESSAGE_DISPLAY_SINCE`]).
 const MESSAGE_DISPLAY: &str = "MessageDisplay";
 
+/// The event Claude fires as it exits. Its hook runs in the foreground so
+/// Claude holds the exit until the shim has posted.
+const SESSION_END: &str = "SessionEnd";
+
 /// The version `claude --version` printed in `out` so far, read only from a
 /// first line of the form `<version> (Claude Code)`: the version a token of
 /// ASCII digits and dots with at least two numeric parts, one space, then
@@ -187,11 +191,13 @@ pub(crate) fn hook_plan(shim: &HookShim<'_>) -> HookPlan {
 /// Every event of `events` (the design's table, less any event the CLI does
 /// not know) gets one command hook in exec form
 /// (`command` plus `args`, never a shell string) running the session's cached
-/// tracer's `hook` shim, marked `async` so a hook never blocks the agent's
-/// turn. `tracer_exe` is the cached `rt-tracer.exe` the tracer itself runs from,
-/// which stays valid for the session's lifetime, and `config_dir` is the
-/// daemon's config dir, where the shim reads `daemon.json` for the current port
-/// and auth token.
+/// tracer's `hook` shim. Every event but `SessionEnd` is marked `async` so a
+/// hook never blocks the agent's turn; `SessionEnd` carries no `async` key,
+/// since Claude Code ends a background hook with its own exit and the shim's
+/// post would never finish. `tracer_exe` is the cached `rt-tracer.exe` the
+/// tracer itself runs from, which stays valid for the session's lifetime, and
+/// `config_dir` is the daemon's config dir, where the shim reads `daemon.json`
+/// for the current port and auth token.
 ///
 /// Every key is written in sorted order, so the document reads the same
 /// whether or not `serde_json` keeps insertion order.
@@ -204,17 +210,34 @@ fn build_hook_settings(
 ) -> String {
     let command = tracer_exe.to_string_lossy().into_owned();
     let config_dir = config_dir.to_string_lossy().into_owned();
+    let args = [
+        "hook",
+        "--session",
+        session_id,
+        "--config-dir",
+        config_dir.as_str(),
+    ];
     let hook = serde_json::json!({
-        "args": ["hook", "--session", session_id, "--config-dir", config_dir],
+        "args": args,
         "async": true,
-        "command": command,
+        "command": command.as_str(),
+        "type": "command",
+    });
+    let session_end = serde_json::json!({
+        "args": args,
+        "command": command.as_str(),
         "type": "command",
     });
     let mut entries: Vec<(&str, serde_json::Value)> = events
         .iter()
         .map(|&(event, matcher)| {
+            let entry = if event == SESSION_END {
+                session_end.clone()
+            } else {
+                hook.clone()
+            };
             let mut group = serde_json::Map::new();
-            group.insert("hooks".to_string(), serde_json::json!([hook.clone()]));
+            group.insert("hooks".to_string(), serde_json::json!([entry]));
             if let Some(matcher) = matcher {
                 group.insert("matcher".to_string(), matcher.into());
             }
@@ -309,12 +332,15 @@ fn same_path(a: &str, b: &str) -> bool {
 /// How one event's groups hold an entry of ours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fit {
-    /// Exactly one current entry, in a group with the table's matcher.
+    /// Exactly one current entry, in a group with the table's matcher and the
+    /// event's `async` setting.
     Current,
-    /// Exactly one stale entry, in a group with the table's matcher.
+    /// Exactly one stale entry, in a group with the table's matcher and the
+    /// event's `async` setting.
     Repoint,
     /// Any other shape holding an entry of ours: a duplicate, a wrong
-    /// matcher, or a stale entry beside a current one.
+    /// matcher, an old `SessionEnd` entry still marked `async`, or a stale
+    /// entry beside a current one.
     Rebuild,
     /// No entry of ours.
     None,
@@ -330,9 +356,16 @@ fn matcher_fits(group: &Value, matcher: Option<&str>) -> bool {
     }
 }
 
+/// Whether `handler`'s `async` setting fits `event`: every event but
+/// `SessionEnd` runs in the background, and `SessionEnd` carries no `async`
+/// key so Claude holds its exit until the shim has posted.
+fn async_fits(event: &str, handler: &Value) -> bool {
+    event != SESSION_END || handler.get("async").is_none()
+}
+
 /// How `groups`, one event's groups, hold an entry of ours, whose group needs
-/// the table's `matcher` to count.
-fn fit(groups: &[Value], shim: &str, matcher: Option<&str>) -> Fit {
+/// the table's `matcher` and whose `async` setting must fit `event` to count.
+fn fit(groups: &[Value], event: &str, shim: &str, matcher: Option<&str>) -> Fit {
     let mut held = None;
     let mut found = 0_usize;
     for group in groups {
@@ -342,7 +375,7 @@ fn fit(groups: &[Value], shim: &str, matcher: Option<&str>) -> Fit {
             let marked = mark(handler, shim);
             if marked != Mark::Other {
                 found += 1;
-                held = Some((marked, fits));
+                held = Some((marked, fits && async_fits(event, handler)));
             }
         }
     }
@@ -418,25 +451,38 @@ fn repoint(groups: &mut [Value], shim: &str) {
 }
 
 /// Take every handler of ours out of `groups` and append one fresh group
-/// carrying `matcher` and our entry for `shim`.
-fn rebuild(groups: &mut Vec<Value>, matcher: Option<&str>, shim: &str) {
+/// carrying `matcher` and our entry for `shim` in `event`.
+fn rebuild(groups: &mut Vec<Value>, event: &str, matcher: Option<&str>, shim: &str) {
     prune_ours(groups, shim);
     let mut group = Map::new();
     if let Some(matcher) = matcher {
         group.insert("matcher".to_owned(), Value::from(matcher));
     }
-    group.insert("hooks".to_owned(), Value::Array(vec![user_entry(shim)]));
+    group.insert(
+        "hooks".to_owned(),
+        Value::Array(vec![user_entry(event, shim)]),
+    );
     groups.push(Value::Object(group));
 }
 
-/// The entry the user settings carry for `shim` in every event.
-fn user_entry(shim: &str) -> Value {
-    serde_json::json!({
-        "type": "command",
-        "command": shim,
-        "args": FROM_ENV_ARGS,
-        "async": true,
-    })
+/// The entry the user settings carry for `shim` in `event`: every event but
+/// `SessionEnd` runs in the background, and `SessionEnd` carries no `async`
+/// key so Claude holds its exit until the shim has posted.
+fn user_entry(event: &str, shim: &str) -> Value {
+    if event == SESSION_END {
+        serde_json::json!({
+            "type": "command",
+            "command": shim,
+            "args": FROM_ENV_ARGS,
+        })
+    } else {
+        serde_json::json!({
+            "type": "command",
+            "command": shim,
+            "args": FROM_ENV_ARGS,
+            "async": true,
+        })
+    }
 }
 
 /// How a settings file is laid out, so an edit writes it back the same way.
@@ -555,14 +601,14 @@ fn fit_table(events: &mut Map<String, Value>, shim: &str) -> bool {
         let Value::Array(groups) = target else {
             continue;
         };
-        match fit(groups, shim, matcher) {
+        match fit(groups, event, shim, matcher) {
             Fit::Current => {}
             Fit::Repoint => {
                 repoint(groups, shim);
                 changed = true;
             }
             Fit::None | Fit::Rebuild => {
-                rebuild(groups, matcher, shim);
+                rebuild(groups, event, matcher, shim);
                 changed = true;
             }
         }
@@ -590,10 +636,11 @@ fn fit_table(events: &mut Map<String, Value>, shim: &str) -> bool {
 /// `existing` is `None` when there is no file.
 ///
 /// An event that holds exactly one handler of ours in a group with the
-/// table's matcher is left alone, a stale one having its `command` set to
-/// `shim` where it stands. Every other shape — a duplicate, a wrong matcher,
-/// none of ours — has every handler of ours taken out of it, dropping a group
-/// that removal emptied, and one fresh group with the table's matcher
+/// table's matcher, carrying the event's `async` setting, is left alone; a
+/// stale one having its `command` set to `shim` where it stands. Every other
+/// shape — a duplicate, a wrong matcher, a `SessionEnd` entry still marked
+/// `async`, none of ours — has every handler of ours taken out of it, dropping
+/// a group that removal emptied, and one fresh group with the table's matcher
 /// appended. Handlers of ours in an event the table no longer names are
 /// pruned the same way. Nothing else moves, and text that needs no change
 /// comes back byte for byte.
@@ -702,12 +749,13 @@ fn outside_table(events: &Map<String, Value>, shim: &str) -> bool {
 /// `existing` is `None` when there is no file.
 ///
 /// An event reads current only when it holds exactly one current handler of
-/// ours in a group with the table's matcher; a stale handler, a duplicate or
-/// a wrong matcher reads stale. `On` needs every event of the table current,
-/// `Stale` needs every event holding ours (an older release's install, ours
-/// in every event but the [`NEWER_EVENTS`], counts), and a handler of ours in an event
-/// outside the table makes the whole state `Stale`; `Off` is none of ours
-/// anywhere, and `Partial` anything else.
+/// ours in a group with the table's matcher and with the event's `async`
+/// setting; a stale handler, a duplicate, a wrong matcher or a `SessionEnd`
+/// entry still marked `async` reads stale. `On` needs every event of the
+/// table current, `Stale` needs every event holding ours (an older release's
+/// install, ours in every event but the [`NEWER_EVENTS`], counts), and a
+/// handler of ours in an event outside the table makes the whole state
+/// `Stale`; `Off` is none of ours anywhere, and `Partial` anything else.
 pub(crate) fn user_hooks_state(
     existing: Option<&str>,
     shim: &Path,
@@ -724,7 +772,7 @@ pub(crate) fn user_hooks_state(
             events
                 .and_then(|events| events.get(event))
                 .and_then(Value::as_array)
-                .map_or(Fit::None, |groups| fit(groups, &shim, matcher))
+                .map_or(Fit::None, |groups| fit(groups, event, &shim, matcher))
         })
         .collect();
     older_release_gaps(&mut fits);
@@ -1015,7 +1063,6 @@ mod tests {
               "--config-dir",
               "C:/Users/lefto/AppData/Roaming/leftos/rustling-tulip/config"
             ],
-            "async": true,
             "command": "C:/rt/binaries/rt-tracer-0123456789abcdef.exe",
             "type": "command"
           }
@@ -1300,11 +1347,19 @@ mod tests {
         }
     }
 
+    /// Claude Code ends a background hook with its own exit, so an async
+    /// `SessionEnd` never reaches the daemon; every other event stays in the
+    /// background so a hook never blocks the turn.
     #[test]
-    fn hook_settings_are_async() {
+    fn hook_settings_run_session_end_in_the_foreground() {
         let document = hook_document();
+        assert_ne!(
+            groups(&document, "SessionEnd")[0]["hooks"][0]["async"],
+            serde_json::json!(true),
+            "SessionEnd must hold Claude's exit until the shim has posted"
+        );
         let hooks = document["hooks"].as_object().expect("a hooks object");
-        for event in hooks.keys() {
+        for event in hooks.keys().filter(|event| *event != "SessionEnd") {
             assert_eq!(
                 groups(&document, event)[0]["hooks"][0]["async"],
                 serde_json::json!(true),
@@ -1411,7 +1466,8 @@ mod tests {
 }
 "#;
 
-    /// The entry a user settings install writes for `shim`.
+    /// The entry a user settings install writes for `shim` in every event but
+    /// `SessionEnd`, which runs in the foreground.
     fn user_entry(shim: &str) -> Value {
         json!({
             "type": "command",
@@ -1419,6 +1475,19 @@ mod tests {
             "args": ["hook", "--from-env"],
             "async": true,
         })
+    }
+
+    /// The entry a user settings install writes for `shim` in `event`.
+    fn user_entry_for(event: &str, shim: &str) -> Value {
+        if event == "SessionEnd" {
+            json!({
+                "type": "command",
+                "command": shim,
+                "args": ["hook", "--from-env"],
+            })
+        } else {
+            user_entry(shim)
+        }
     }
 
     fn install(existing: Option<&str>, shim: &str) -> String {
@@ -1468,10 +1537,54 @@ mod tests {
             assert_eq!(event_groups[0]["matcher"].as_str(), matcher, "{event}");
             assert_eq!(
                 event_groups[0]["hooks"],
-                json!([user_entry(SHIM)]),
+                json!([user_entry_for(event, SHIM)]),
                 "{event}"
             );
         }
+    }
+
+    #[test]
+    fn user_settings_session_end_runs_in_the_foreground() {
+        let document = parse(&install(None, SHIM));
+        let end = &groups(&document, "SessionEnd")[0]["hooks"][0];
+        assert!(
+            end.get("async").is_none(),
+            "SessionEnd must hold Claude's exit until the shim has posted: {end}"
+        );
+        assert_eq!(
+            end,
+            &user_entry_for("SessionEnd", SHIM),
+            "SessionEnd installs without an async key"
+        );
+        let hooks = document["hooks"].as_object().expect("a hooks object");
+        for event in hooks.keys().filter(|event| *event != "SessionEnd") {
+            assert_eq!(
+                groups(&document, event)[0]["hooks"][0]["async"],
+                json!(true),
+                "{event} must run in the background, not block the turn"
+            );
+        }
+    }
+
+    #[test]
+    fn an_async_session_end_of_ours_is_rebuilt() {
+        let mut document = parse(&install(None, SHIM));
+        document["hooks"]["SessionEnd"][0]["hooks"][0]["async"] = json!(true);
+        let file = pretty(&document);
+        assert_eq!(
+            state(Some(&file), SHIM),
+            UserHooksState::Stale,
+            "an old async SessionEnd entry must be rebuilt"
+        );
+        let installed = install(Some(&file), SHIM);
+        let rebuilt = parse(&installed);
+        assert!(
+            groups(&rebuilt, "SessionEnd")[0]["hooks"][0]
+                .get("async")
+                .is_none(),
+            "the rebuilt SessionEnd runs in the foreground"
+        );
+        assert_eq!(state(Some(&installed), SHIM), UserHooksState::On);
     }
 
     #[test]
