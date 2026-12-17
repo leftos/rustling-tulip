@@ -273,6 +273,115 @@ fn a_remote_host_never_draws_the_overlay(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn a_connected_remote_host_takes_clicks_while_this_pc_first_connects(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").build());
+    let mut h = Harness::with(cx, &dir, &fixture);
+    remote_beside(
+        &mut h,
+        Vec::new(),
+        vec![session("b1").worktree("r2").build()],
+    );
+
+    h.lose_connection();
+    assert!(
+        drawn(&mut h, "connecting-overlay"),
+        "This PC's first-connect overlay shows"
+    );
+    assert!(
+        shows(&mut h, "connecting-overlay", "Starting daemon…"),
+        "its card's text is drawn"
+    );
+    h.right_click_on(&format!("leaf-{HOST}::b1"));
+    assert_eq!(
+        h.root(|root, _| root.menu_row_label("session-menu-reveal")),
+        Some("Reveal worktree"),
+        "the connected remote host's session takes the right-click"
+    );
+}
+
+#[gpui::test]
+fn this_pc_alone_keeps_the_full_window_overlay(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").build());
+    let mut h = Harness::with(cx, &dir, &fixture);
+
+    h.lose_connection();
+    let window = h.cx.update(|window, _| window.viewport_size());
+    assert_eq!(
+        h.bounds("connecting-overlay").size,
+        window,
+        "with no remote host connected the overlay covers the window"
+    );
+    assert!(
+        h.bounds("leaf-s1").origin.x >= px(0.0),
+        "This PC's session is drawn under the overlay"
+    );
+    h.right_click_on("leaf-s1");
+    assert_eq!(
+        h.root(|root, _| root.menu_row_label("session-menu-reveal")),
+        None,
+        "the overlay takes the right-click"
+    );
+}
+
+/// [`HOST`] connected beside This PC with its session `b1`, then This PC
+/// reported never connected, so the connecting overlay shows as a banner.
+fn banner_up<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
+    let fixture = Fixture::single(session("s1").build());
+    let mut h = Harness::with(cx, dir, &fixture);
+    remote_beside(
+        &mut h,
+        Vec::new(),
+        vec![session("b1").worktree("r2").build()],
+    );
+    h.lose_connection();
+    h
+}
+
+#[gpui::test]
+fn a_remote_hosts_event_keeps_its_menu_open_under_the_banner(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = banner_up(cx, &dir);
+    let menu_open = |h: &mut Harness<'_>| {
+        h.root(|root, _| root.menu_row_label("session-menu-reveal"))
+            .is_some()
+    };
+
+    h.right_click_on(&format!("leaf-{HOST}::b1"));
+    assert!(menu_open(&mut h), "the remote session's menu opens");
+    h.host(&remote_target()).send(DaemonMessage::Sessions {
+        sessions: vec![session("b1").worktree("r2").build()],
+    });
+    assert!(
+        menu_open(&mut h),
+        "an event from the remote host leaves its menu open"
+    );
+    h.lose_connection();
+    assert!(
+        !menu_open(&mut h),
+        "an event from This PC still closes it while the overlay shows"
+    );
+}
+
+#[gpui::test]
+fn the_banner_stays_inside_a_narrow_window(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = banner_up(cx, &dir);
+
+    h.cx.simulate_resize(gpui::size(px(360.0), px(600.0)));
+    let connections = h.bounds("overlay-connections");
+    assert!(
+        connections.origin.x >= px(0.0),
+        "the banner's Connections link is drawn"
+    );
+    assert!(
+        connections.right() <= px(360.0),
+        "the banner wraps inside the window: {connections:?}"
+    );
+}
+
 /// A connection to the tailnet host [`HOST`] that was open and dropped: what
 /// the user reconnects from.
 fn dropped_remote() -> Connection {

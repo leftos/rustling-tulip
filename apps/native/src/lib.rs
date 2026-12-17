@@ -5492,8 +5492,10 @@ impl RootView {
             self.schedule_taskbar_badge(window, cx);
         }
         // The overlay covers the footer; a flyout left open under it would
-        // reappear (possibly armed) when the overlay goes.
-        if self.conn().overlay().is_some() {
+        // reappear (possibly armed) when the overlay goes. Only This PC's own
+        // events close these: a connected remote host's events leave its
+        // menus and dialogs alone while the overlay shows as a banner.
+        if *host == HostKey::Local && self.conn().overlay().is_some() {
             self.close_flyout();
             self.close_spawn_dialog(window, cx);
             self.close_shell_dialog(window, cx);
@@ -7866,10 +7868,7 @@ impl Render for RootView {
         self.settle_panes_for_frame(cx);
         let footer = self.conn().footer(self.sidebar.local_sessions().len());
         let flyout = self.flyout_layers(window, cx);
-        let overlay = self
-            .conn()
-            .overlay()
-            .map(|text| connecting_overlay(text, footer.dot, cx));
+        let overlay = self.connecting_overlay_layer(footer.dot, cx);
         // The quit's walk draws its confirm above the exit dialog.
         let delete_dialog = self.delete_dialog_layer(cx);
         let (delete_under, delete_over) = if self.exit_walk_confirm_open() {
@@ -8280,12 +8279,48 @@ fn hosts_online_item(text: String, cx: &mut Context<RootView>) -> Stateful<Div> 
         }))
 }
 
-/// The full-window card shown until This PC's daemon first connects, with
-/// a restart link and a Connections link, since the card covers the
-/// footer's button.
+impl RootView {
+    /// This PC's connecting overlay while its daemon has not first
+    /// connected: a banner when a remote host is connected, else the scrim.
+    fn connecting_overlay_layer(
+        &self,
+        dot: DotKind,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let text = self.conn().overlay()?;
+        let remote = self
+            .connected_hosts()
+            .iter()
+            .any(|host| *host != HostKey::Local);
+        let form = if remote {
+            OverlayForm::Banner
+        } else {
+            OverlayForm::Scrim
+        };
+        Some(connecting_overlay(text, dot, form, cx))
+    }
+}
+
+/// How the connecting overlay draws while This PC's daemon first connects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayForm {
+    /// No remote host is connected: a scrim over the whole window, which
+    /// takes every click, with the card centred on it.
+    Scrim,
+    /// A remote host is connected: a banner floating at the top centre with
+    /// no scrim, so the rest of the window still takes clicks.
+    Banner,
+}
+
+/// The overlay shown until This PC's daemon first connects: a status dot,
+/// the connecting text, a restart link and a Connections link (the overlay
+/// covers the footer's button). With no remote host connected it is a card
+/// on a full-window scrim; with one connected it is a banner at the top of
+/// the window that blocks clicks only on itself.
 fn connecting_overlay(
     text: &'static str,
     dot: DotKind,
+    form: OverlayForm,
     cx: &mut Context<RootView>,
 ) -> Stateful<Div> {
     let t = theme(cx);
@@ -8317,6 +8352,27 @@ fn connecting_overlay(
         .gap(px(16.0))
         .child(restart)
         .child(connections);
+    let pieces = [
+        status_dot(dot, "overlay-dot", &t),
+        tagged_text("connecting-overlay", text)
+            .text_color(gpui::rgb(t.text))
+            .into_any_element(),
+        links.into_any_element(),
+    ];
+    let root = div()
+        .id("connecting-overlay")
+        .driver_id(|| "connecting-overlay".to_owned())
+        .absolute()
+        .left_0();
+    match form {
+        OverlayForm::Scrim => overlay_scrim(root, pieces, &t),
+        OverlayForm::Banner => overlay_banner(root, pieces, &t),
+    }
+}
+
+/// The overlay's `pieces` in a centred card on a scrim that fills the
+/// window and takes every click.
+fn overlay_scrim(root: Stateful<Div>, pieces: [AnyElement; 3], t: &UiTheme) -> Stateful<Div> {
     let card = div()
         .flex()
         .flex_col()
@@ -8330,14 +8386,8 @@ fn connecting_overlay(
         .border_1()
         .border_color(gpui::rgb(t.modal_edge))
         .rounded(px(MODAL_RADIUS))
-        .child(status_dot(dot, "overlay-dot", &t))
-        .child(tagged_text("connecting-overlay", text).text_color(gpui::rgb(t.text)))
-        .child(links);
-    div()
-        .id("connecting-overlay")
-        .absolute()
-        .top_0()
-        .left_0()
+        .children(pieces);
+    root.top_0()
         .size_full()
         .flex()
         .items_center()
@@ -8345,6 +8395,36 @@ fn connecting_overlay(
         .bg(gpui::rgba(t.scrim))
         .occlude()
         .child(card)
+}
+
+/// The overlay's `pieces` in a row on a banner floating at the top centre,
+/// wrapping onto more rows in a narrow window; only the banner takes clicks,
+/// the window around it still does.
+fn overlay_banner(root: Stateful<Div>, pieces: [AnyElement; 3], t: &UiTheme) -> Stateful<Div> {
+    let banner = div()
+        .flex()
+        .items_center()
+        .gap(px(16.0))
+        .px(px(16.0))
+        .py(px(8.0))
+        .bg(gpui::rgb(t.modal))
+        .border_1()
+        .border_color(gpui::rgb(t.modal_edge))
+        .rounded(px(MODAL_RADIUS))
+        // A narrow window wraps the pieces onto more rows rather than
+        // pushing the banner past its edges.
+        .flex_wrap()
+        .justify_center()
+        .gap_y(px(8.0))
+        .max_w(gpui::relative(1.0))
+        .occlude()
+        .children(pieces);
+    root.top(px(8.0))
+        .w_full()
+        .px(px(16.0))
+        .flex()
+        .justify_center()
+        .child(banner)
 }
 
 /// One of the footer's status counts: its glyph, then its text, tagged
