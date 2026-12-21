@@ -385,7 +385,7 @@ impl CopyStops {
     }
 
     /// Whether something waits on one of `session_id`'s running stops.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn waiting(&self, session_id: &str) -> bool {
         self.lock()
             .by_session

@@ -67,7 +67,7 @@ pub fn list() -> Value {
     json!([
         tool(
             "launch",
-            "Launch an isolated daemon and a cloaked, driven native client from a shadow copy of a driver build, under <repo_root>/.tmp/driver/. Returns {session, pid, pipe, scratch, scratch_repo}: scratch_repo is an empty folder outside the checkout, <parent of repo_root>/.tmp/rt-driver/<session>-<server pid>/repo, removed at stop, for action add_repo (a path inside the checkout is refused). An env that sets RUSTLING_TULIP_CLAUDE logs the real CLI in with the driver token the server holds. remote_host true also starts a second isolated daemon under <scratch>/remote, which the client reaches as the saved SSH host devbox through the checkout's fake ssh (needs node on PATH), and adds remote: {host, scratch, config_dir} to the reply.",
+            "Launch an isolated daemon and a cloaked, driven native client from a shadow copy of a driver build, under <repo_root>/.tmp/driver/. Returns {session, pid, pipe, scratch, scratch_repo}: scratch_repo is an empty folder outside the checkout, <parent of repo_root>/.tmp/rt-driver/<session>-<server pid>/repo, removed at stop, for action add_repo (a path inside the checkout is refused). An env that sets RUSTLING_TULIP_CLAUDE logs the real CLI in with the driver token the server holds. remote_host true also starts a second isolated daemon under <scratch>/remote, which the client reaches as the saved SSH host devbox through the checkout's fake ssh (needs node on PATH), and adds remote: {host, scratch, config_dir} to the reply. linear true lets the isolated daemon reach the owner's Linear.",
             &json!({
                 "session": {"type": "string", "description": "A new session name: letters, digits, '-' and '_'."},
                 "build_dir": {"type": "string", "description": "The folder holding the driver build; default <repo_root>/target/test-release."},
@@ -75,6 +75,7 @@ pub fn list() -> Value {
                 "shell": {"type": "string", "enum": ["cmd", "default"], "description": "The isolated daemon's shell: cmd (default) for a fixed prompt and echo, or default to leave it to the Default shell setting with shell integration on."},
                 "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Variables set on the isolated daemon and the client after the isolation ones, for a run against a real Claude; only RUSTLING_TULIP_CLAUDE, RUSTLING_TULIP_TAILSCALE and RUSTLING_TULIP_TAILNET_DIR are accepted. The config, binaries and worktrees folders and each agent's home stay isolated under .tmp whatever is set."},
                 "remote_host": {"type": "boolean", "description": "Default false. True starts a second isolated daemon (fake agents only, no env rows) that the client reaches as the saved SSH host devbox through tools/e2e/fake-ssh; the client alone gets RUSTLING_TULIP_SSH and RUSTLING_TULIP_FAKE_SSH_STATE."},
+                "linear": {"type": "boolean", "description": "Default false. True lets the isolated daemon reach Linear with the owner's key, which the daemon reads itself from the Windows user or machine environment (LINEAR_API_KEY); the key never passes through this server. The remote host's daemon stays offline."},
             }),
             &["session"],
             [false, false, false],
@@ -204,10 +205,12 @@ impl Tools {
                 "shell",
                 "env",
                 "remote_host",
+                "linear",
             ],
             &["session"],
         )?;
         let remote_host = optional_bool(args, "remote_host")?.unwrap_or(false);
+        let linear = optional_bool(args, "linear")?.unwrap_or(false);
         let shell = match optional_string(args, "shell")? {
             None | Some("cmd") => TestShell::Cmd,
             Some("default") => TestShell::Default,
@@ -226,7 +229,8 @@ impl Tools {
                 self.sessions.listing()
             ));
         }
-        let daemon_only_env = token::daemon_only_env(&env, self.tokens.as_ref())?;
+        let daemon_only_env =
+            with_linear(token::daemon_only_env(&env, self.tokens.as_ref())?, linear);
         let repo_root = match optional_string(args, "repo_root")? {
             Some(root) => PathBuf::from(root),
             None => self.repo_root.clone(),
@@ -418,6 +422,17 @@ fn optional_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, S
     }
 }
 
+/// `rows` plus, when `linear`, the row that turns the isolated daemon's Linear back on.
+fn with_linear(
+    mut rows: Vec<(&'static str, OsString)>,
+    linear: bool,
+) -> Vec<(&'static str, OsString)> {
+    if linear {
+        rows.push(("RUSTLING_TULIP_LINEAR_OFFLINE", OsString::from("0")));
+    }
+    rows
+}
+
 /// `args.env` as environment rows, in the object's own order, refusing a name
 /// off [`ALLOWED_ENV`], a value that is not a string, an empty value and a
 /// tailnet folder that is not an absolute path under `.tmp`.
@@ -586,7 +601,7 @@ mod tests {
 
     use super::{
         Checked, Step, Tools, call_error, launch_env, list, optional_bool,
-        refuse_add_repo_in_checkout, run_batch,
+        refuse_add_repo_in_checkout, run_batch, with_linear,
     };
     use crate::diagnose::tests::ScriptedProbe;
     use crate::pipe::{CallError, Transport};
@@ -1017,6 +1032,31 @@ mod tests {
         let launch = launch_tool();
         let remote = &launch["inputSchema"]["properties"]["remote_host"];
         assert_eq!(remote["type"], json!("boolean"), "{launch}");
+    }
+
+    #[test]
+    fn the_launch_schema_offers_linear() {
+        let launch = launch_tool();
+        let linear = &launch["inputSchema"]["properties"]["linear"];
+        assert_eq!(linear["type"], json!("boolean"), "{launch}");
+    }
+
+    #[test]
+    fn with_linear_adds_only_the_offline_switch() {
+        let rows = vec![
+            (
+                "RUSTLING_TULIP_CLAUDE",
+                OsString::from("C:\\tmp\\fake-claude.cmd"),
+            ),
+            (
+                "RUSTLING_TULIP_TAILSCALE",
+                OsString::from("C:\\tmp\\tailscale.exe"),
+            ),
+        ];
+        assert_eq!(with_linear(rows.clone(), false), rows);
+        let mut expected = rows.clone();
+        expected.push(("RUSTLING_TULIP_LINEAR_OFFLINE", OsString::from("0")));
+        assert_eq!(with_linear(rows, true), expected);
     }
 
     #[test]
