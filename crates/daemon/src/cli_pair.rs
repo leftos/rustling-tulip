@@ -171,16 +171,19 @@ async fn exchange(handshake_file: &Path, proof_budget: Duration) -> anyhow::Resu
                 ));
             }
         };
-    let (mut socket, _) = tokio_tungstenite::client_async(
-        format!("ws://127.0.0.1:{port}/ws"),
-        MaybeTlsStream::Plain(stream),
-    )
-    .await
-    .map_err(|err| anyhow!("could not reach rustling-tulipd on 127.0.0.1:{port}: {err}"))?;
+    let (mut socket, _) =
+        tokio_tungstenite::client_async(pair_url(port), MaybeTlsStream::Plain(stream))
+            .await
+            .map_err(|err| anyhow!("could not reach rustling-tulipd on 127.0.0.1:{port}: {err}"))?;
     send(&mut socket, &hello(&handshake)).await?;
     let minted = read_until_code(&mut socket).await?;
     let _ = socket.close(None).await;
     Ok(minted)
+}
+
+/// The loopback `/ws` URL pair dials: a command-line verb's, so the daemon never counts it as the host's own app.
+fn pair_url(port: u16) -> String {
+    crate::cli_client::ws_url(port)
 }
 
 /// The error when the listener on `port`, named by `path`, did not prove it
@@ -353,6 +356,11 @@ mod tests {
     use crate::server::test_support::{ScratchDir, serve_loopback, test_hub, unproven_listener};
     use std::ffi::OsString;
     use std::time::Instant;
+
+    #[test]
+    fn pair_dials_as_a_command_line_verb() {
+        assert_eq!(pair_url(4242), "ws://127.0.0.1:4242/ws?via=cli");
+    }
 
     /// The `daemon.json` a running daemon leaves in its config dir, written
     /// into `dir` for `run` to read.

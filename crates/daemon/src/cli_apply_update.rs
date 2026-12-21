@@ -74,7 +74,9 @@ const CLIENT_POLL: Duration = Duration::from_millis(250);
 /// it before bringing the client back anyway.
 const LOCK_WAIT: Duration = Duration::from_secs(300);
 
-/// What a run that lost the update lock records for the client it brings back.
+/// What a run that lost the update lock records: for the client it brings
+/// back under `--relaunch`, and without `--relaunch` under
+/// `--restart-daemon`, for the device that asked for the update.
 const NOT_APPLIED: &str = "another update is running; this one was not applied";
 
 /// How long to wait for bridges to leave after the daemon stopped.
@@ -82,6 +84,9 @@ const BRIDGE_WAIT: Duration = Duration::from_secs(30);
 
 /// The daemon stop must finish inside this, as for `shutdown`.
 const STOP_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// How long the look for a stray daemon after an update that starts none waits for a proof.
+const STRAY_LOOK_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Exit codes: a bad command line or unresolvable folders, a failed daemon
 /// stop, something still running from the install folder, a held update lock,
@@ -202,6 +207,10 @@ pub trait DaemonStop {
     /// its protocol versions: its handshake, no answer in time, or a refusal.
     fn ready(&self) -> Pin<Box<dyn Future<Output = HandshakeWait> + '_>>;
 
+    /// Look briefly for a daemon that proves its handshake, without waiting
+    /// for one to start: its handshake, none, or a refusal.
+    fn look(&self) -> Pin<Box<dyn Future<Output = HandshakeWait> + '_>>;
+
     /// Retire exactly the daemon `handshake` names, never another one; `Err`
     /// with the reason it could not.
     fn retire<'a>(
@@ -264,13 +273,16 @@ pub struct Hooks<'a> {
 /// stop, it starts the installed daemon when the stop stopped one, when the
 /// stop failed, or under `--restart-daemon`, and waits for its handshake; then
 /// it starts the client when `--relaunch` asks or `--restart-daemon` saw one
-/// running at the start, unless a client runs from the install folder.
+/// running at the start, unless a client runs from the install folder. After
+/// an applied update whose stop found no daemon and that starts none, it looks
+/// briefly for a daemon of another build started meanwhile and retires it.
 ///
 /// When another update holds the lock it exits `4` without stopping the
 /// daemon or changing a file; under `--relaunch` it first brings the client
 /// back, at once when nothing else runs from `from`, else once the lock is
 /// free or after [`LOCK_WAIT`], recording that it was not applied unless a
-/// result is already there.
+/// result is already there. Without `--relaunch`, under `--restart-daemon`
+/// it records the same not-applied result, again unless one is already there.
 ///
 /// A `result_file` of `None` (the updates folder did not resolve) records
 /// nothing, and a `blocked` outcome keeps the run from applying: it then takes
@@ -314,7 +326,8 @@ async fn run_in(
 }
 
 /// Take the update lock. When another holder has it (or it cannot be taken),
-/// say so and, under `--relaunch`, bring the client back before giving up.
+/// say so and, before giving up, bring the client back under `--relaunch`,
+/// or else, under `--restart-daemon`, record that this run was not applied.
 async fn take_lock(
     request: &Request,
     result_file: Option<&Path>,
@@ -328,6 +341,8 @@ async fn take_lock(
     }
     if request.relaunch {
         bring_back(request, result_file, hooks, out).await;
+    } else if request.restart_daemon {
+        record_not_applied(request, result_file, out);
     }
     None
 }
@@ -352,14 +367,19 @@ async fn bring_back(
         None
     };
     if !client_running(&exe_folder(&request.to), hooks.processes) {
-        if let Some(result_file) = result_file {
-            let outcome = Outcome::failed(LOCKED_CODE, NOT_APPLIED.to_string());
-            record(request, result_file, &outcome, Existing::Keep, out);
-        }
+        record_not_applied(request, result_file, out);
         relaunch(request, hooks.launcher, out);
     }
     // Released here, on the thread that took it.
     drop(hold);
+}
+
+/// Record that this run lost the update lock and was not applied, leaving a result already there.
+fn record_not_applied(request: &Request, result_file: Option<&Path>, out: &mut impl Write) {
+    if let Some(result_file) = result_file {
+        let outcome = Outcome::failed(LOCKED_CODE, NOT_APPLIED.to_string());
+        record(request, result_file, &outcome, Existing::Keep, out);
+    }
 }
 
 /// Try `lock` every [`CLIENT_POLL`] until it is taken or [`LOCK_WAIT`] has
@@ -1063,8 +1083,10 @@ struct RunEnd {
 
 /// Once the run tried the stop, start the installed daemon when the stop
 /// stopped one, when it failed, or under `--restart-daemon`, and wait for its
-/// handshake (see [`start_and_wait`]); then start the client when the run
-/// asks for one and none runs from the install folder. Returns the line
+/// handshake (see [`start_and_wait`]); when the stop found no daemon and none
+/// is started, look for a stray of another build (see [`look_for_stray`]);
+/// then start the client when the run asks for one and none runs from the
+/// install folder. Returns the line
 /// saying a daemon of another build still runs after an applied update.
 async fn restart(
     request: &Request,
@@ -1080,7 +1102,7 @@ async fn restart(
     let (waited, stray) = if start {
         start_and_wait(request, end.applied, hooks, out).await
     } else {
-        (None, None)
+        look_for_stray(request, end, hooks, out).await
     };
     let wanted = request.relaunch || (request.restart_daemon && end.client_was_running);
     let relaunching = wanted && !client_running(&exe_folder(&request.to), hooks.processes);
@@ -1110,6 +1132,41 @@ async fn start_and_wait(
         return (None, None);
     }
     let waited = hooks.daemon.ready().await;
+    retire_other_build(request, waited, applied, hooks, out).await
+}
+
+/// After an applied update whose stop found no daemon and that starts none,
+/// look briefly for a daemon of another build started during the swap and,
+/// when one answers, retire it as [`start_and_wait`] does. A look that finds
+/// no daemon, this build or a refusal does nothing more.
+async fn look_for_stray(
+    request: &Request,
+    end: RunEnd,
+    hooks: &Hooks<'_>,
+    out: &mut impl Write,
+) -> (Option<HandshakeWait>, Option<String>) {
+    if !end.applied || end.stop != StopState::NoneRunning {
+        return (None, None);
+    }
+    let looked = hooks.daemon.look().await;
+    if other_build(&looked, true).is_none() {
+        return (None, None);
+    }
+    retire_other_build(request, looked, true, hooks, out).await
+}
+
+/// When `waited` names a daemon of another build after an `applied` update,
+/// retire that one daemon by its own handshake, then start the installed
+/// daemon and wait for it once more. Returns the last wait's result (`None`
+/// when the start failed) and, when a daemon of another build still runs, the
+/// line saying so.
+async fn retire_other_build(
+    request: &Request,
+    waited: HandshakeWait,
+    applied: bool,
+    hooks: &Hooks<'_>,
+    out: &mut impl Write,
+) -> (Option<HandshakeWait>, Option<String>) {
     let Some(stray) = other_build(&waited, applied) else {
         return (Some(waited), None);
     };
@@ -1251,6 +1308,13 @@ impl DaemonStop for ConfigDirDaemon {
         Box::pin(daemon_client::wait_for_daemon_handshake(
             &self.0,
             daemon_client::SPAWN_WAIT_TIMEOUT,
+        ))
+    }
+
+    fn look(&self) -> Pin<Box<dyn Future<Output = HandshakeWait> + '_>> {
+        Box::pin(daemon_client::wait_for_daemon_handshake(
+            &self.0,
+            STRAY_LOOK_TIMEOUT,
         ))
     }
 
@@ -1432,6 +1496,9 @@ mod tests {
         /// daemon of this build answers.
         answers: RefCell<std::collections::VecDeque<HandshakeWait>>,
         readies: Cell<usize>,
+        looks: Cell<usize>,
+        /// What the look for a stray daemon answers; none reads as no answer.
+        look_answer: RefCell<Option<HandshakeWait>>,
         /// The handshakes of the daemons the run retired, in order.
         retired: RefCell<Vec<DaemonHandshake>>,
         /// What the run asked of this daemon and of [`LoggedLaunches`], in order.
@@ -1446,6 +1513,8 @@ mod tests {
                 stopped: Cell::new(false),
                 answers: RefCell::new(std::collections::VecDeque::new()),
                 readies: Cell::new(0),
+                looks: Cell::new(0),
+                look_answer: RefCell::new(None),
                 retired: RefCell::new(Vec::new()),
                 events: RefCell::new(Vec::new()),
             }
@@ -1472,6 +1541,14 @@ mod tests {
         fn answering(self, answers: Vec<HandshakeWait>) -> Self {
             Self {
                 answers: RefCell::new(answers.into()),
+                ..self
+            }
+        }
+
+        /// This daemon with its look for a stray daemon answering `answer`.
+        fn looking(self, answer: HandshakeWait) -> Self {
+            Self {
+                look_answer: RefCell::new(Some(answer)),
                 ..self
             }
         }
@@ -1510,6 +1587,16 @@ mod tests {
                     .pop_front()
                     .unwrap_or_else(|| HandshakeWait::Answered(handshake_of(VERSION)))
             })
+        }
+
+        fn look(&self) -> Pin<Box<dyn Future<Output = HandshakeWait> + '_>> {
+            self.looks.set(self.looks.get() + 1);
+            let answer = self
+                .look_answer
+                .borrow_mut()
+                .take()
+                .unwrap_or(HandshakeWait::NoAnswer);
+            Box::pin(std::future::ready(answer))
         }
 
         fn retire<'a>(
@@ -2806,6 +2893,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stray_old_build_found_after_an_update_that_starts_none_is_retired() {
+        let fixture = Fixture::new("apply-update-stray-after-none");
+        let daemon = Daemon::none_running().looking(HandshakeWait::Answered(handshake_of("0.0.1")));
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(true),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(retired_builds(&daemon), vec!["0.0.1".to_string()]);
+        assert_eq!(
+            *launches.0.borrow(),
+            vec![daemon_start(&fixture.to), client_start(&fixture.to)]
+        );
+        assert_eq!(daemon.readies.get(), 1);
+        assert_eq!(daemon.looks.get(), 1);
+        assert!(
+            out.contains(&format!(
+                "a daemon of build 0.0.1 answered instead of {VERSION}; stopping it"
+            )),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_look_that_finds_this_build_starts_nothing() {
+        let fixture = Fixture::new("apply-update-look-this-build");
+        let daemon = Daemon::none_running().looking(HandshakeWait::Answered(handshake_of(VERSION)));
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(true),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert!(retired_builds(&daemon).is_empty(), "nothing was retired");
+        assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+        assert_eq!(daemon.readies.get(), 0, "no daemon was waited for");
+        assert_eq!(daemon.looks.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_update_with_no_daemon_does_not_look() {
+        let fixture = Fixture::new("apply-update-failed-no-look");
+        // A folder where the client's `.old` goes makes its rename fail.
+        let blocker = fixture.to.join(format!("{CLIENT_EXE}.old"));
+        std::fs::create_dir_all(&blocker).expect("create the blocking folder");
+        std::fs::write(blocker.join("keep"), "keep").expect("fill the blocking folder");
+        let daemon = Daemon::none_running();
+        let launches = Launches::default();
+        let (code, out) = apply(
+            &fixture,
+            &fixture.request(false),
+            &Processes(Vec::new()),
+            &daemon,
+            &launches,
+        )
+        .await;
+        assert_eq!(code, 5, "{out}");
+        assert_eq!(daemon.looks.get(), 0, "a failed update does not look");
+    }
+
+    #[tokio::test]
     async fn a_daemon_that_never_answers_still_lets_the_client_start() {
         let fixture = Fixture::new("apply-update-silent-daemon");
         let launches = Launches::default();
@@ -3231,6 +3388,51 @@ mod tests {
         }
         assert_eq!(stops, 0);
         assert_eq!(*launches.0.borrow(), vec![client_start(&fixture.to)]);
+    }
+
+    #[tokio::test]
+    async fn a_lost_mutex_without_relaunch_answers_the_host_update() {
+        let fixture = Fixture::new("apply-update-lost-no-relaunch");
+        let lock = CountingLock::refusing(usize::MAX);
+        let launches = Launches::default();
+
+        let request = fixture.request_with(false, true);
+        let (code, out, stops) =
+            lose(&fixture, &request, &Processes(Vec::new()), &lock, &launches).await;
+
+        assert_eq!(code, 4);
+        assert_eq!(out, "apply-update: another update is running\n");
+        assert_eq!(fixture.host_json(), not_applied());
+        assert_eq!(fixture.result_json(), not_applied());
+        assert_eq!(stops, 0, "the daemon was left alone");
+        assert!(launches.0.borrow().is_empty(), "no launch was made");
+    }
+
+    #[tokio::test]
+    async fn a_lost_mutex_without_relaunch_keeps_an_existing_host_result() {
+        let fixture = Fixture::new("apply-update-lost-no-relaunch-kept");
+        let host = fixture.result.with_file_name(HOST_RESULT_FILE);
+        std::fs::create_dir_all(host.parent().expect("the updates folder"))
+            .expect("create the updates folder");
+        let winner = serde_json::json!({
+            "from": "0.1.0",
+            "to": VERSION,
+            "ok": true,
+            "message": "updated",
+        })
+        .to_string();
+        std::fs::write(&host, &winner).expect("write the winning update's result");
+        let lock = CountingLock::refusing(usize::MAX);
+        let launches = Launches::default();
+
+        let request = fixture.request_with(false, true);
+        let (code, _, _) = lose(&fixture, &request, &Processes(Vec::new()), &lock, &launches).await;
+
+        assert_eq!(code, 4);
+        assert_eq!(
+            std::fs::read_to_string(&host).expect("the host result is still there"),
+            winner
+        );
     }
 
     #[tokio::test(start_paused = true)]

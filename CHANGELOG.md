@@ -6,6 +6,9 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- A host update another device asks for while another update is already running now tells that device it was not applied, even with the app closed.
+- A host update asked for while you pair a device starts at once instead of counting down.
+- After an update with no background service running, an old one started during the update is replaced by the new build's.
 - An app run as administrator no longer stops the background service during an update and then leaves none running.
 - The chat's running-work strip counts subagents and shells again while Claude Code's file panel is open.
 - A chat on a backgrounded session's copy no longer jumps back to the original conversation's history after it has switched to the copy.

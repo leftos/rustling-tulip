@@ -180,7 +180,7 @@ fn read_handshake(path: &Path) -> anyhow::Result<DaemonHandshake> {
 pub(crate) const CLI_QUERY: &str = "via=cli";
 
 /// The loopback `/ws` URL a command-line verb dials.
-fn ws_url(port: u16) -> String {
+pub(crate) fn ws_url(port: u16) -> String {
     format!("ws://127.0.0.1:{port}/ws?{CLI_QUERY}")
 }
 

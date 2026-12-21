@@ -15,7 +15,7 @@ apply-update stops the installed daemon, swaps the install folder from `.staging
 - **A stray that remains** keeps exit 0 and `last-result.json` as recorded (ok); only the host result is rewritten ok=false with a message naming the build still running ("updated to V, but a daemon of build Y still runs"), or that it could not be stopped. No further retries.
 - **The give-up line is true when printed.** `the installed daemon did not answer within 30 s; starting the app anyway` prints only after a real timeout and only when a relaunch follows, using the exact relaunch decision computed after the wait; otherwise `the installed daemon did not answer within 30 s`. A refusal prints `could not read the installed daemon's handshake: {reason}`.
 - **A client never starts a daemon during an update.** `ensure_running`'s slow path, after the reuse re-check and before the template copy and any retire, refuses to start when a process other than itself runs from `{template dir}\.staging` (the check the bridge uses, moved into `daemon-client` and shared by the bridge, the remote-update refusal and the client). A running daemon is still reused. The client retries on its normal backoff. Windows only; `--detach` gets no check, since apply-update's own start is `--detach` from `.staging`.
-- **Known residual, booked:** a successful update that starts no daemon (no daemon at the stop and no `--restart-daemon`) never looks for a stray.
+- **A stray is also looked for when no daemon is started.** A successful update whose stop found no daemon and that starts none (no `--restart-daemon`) looks for a daemon for up to 3 s; one of another build that answers is retired, and the installed daemon started and waited for, as above.
 
 ## Case table for restart's handshake
 
