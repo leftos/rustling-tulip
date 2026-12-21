@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Modifiers, TestAppContext};
+use gpui::{Modifiers, TestAppContext, px};
 use protocol::{ClientMessage, DaemonMessage, TabEntry};
 use rustling_tulip_native::target::Target;
 use rustling_tulip_native::{MarkdownMode, ViewerLoad, ViewerOrigin, ViewerTab};
@@ -104,6 +104,62 @@ fn a_markdown_file_opens_rendered(cx: &mut TestAppContext) {
     assert!(!drawn(&mut h, "viewer-line-v1-1"), "no source lines");
     assert!(drawn(&mut h, "viewer-md-rendered-v1"));
     assert!(drawn(&mut h, "viewer-md-source-v1"));
+}
+
+#[gpui::test]
+fn a_task_box_is_centred_on_its_text_line(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "docs/tasks.md", "- [ ] one\n- [x] two\n");
+    let mut h = showing(cx, &dir, &[&file]);
+
+    for offset in [0, -2, 4] {
+        h.root_update(|root, _, cx| root.set_ui_text_size(offset, cx));
+        for ix in 0..2 {
+            let task = h.bounds(&format!("md-task-v1-{ix}"));
+            let text = h.bounds(&format!("md-item-text-v1-{ix}"));
+            assert!(
+                task.origin.x >= px(0.0) && text.origin.x >= px(0.0),
+                "offset {offset} row {ix}: box {task:?} and text {text:?} are painted"
+            );
+            let task_centre = task.origin.y / px(1.0) + task.size.height / px(1.0) / 2.0;
+            let text_centre = text.origin.y / px(1.0) + text.size.height / px(1.0) / 2.0;
+            assert!(
+                (task_centre - text_centre).abs() <= 0.5,
+                "offset {offset} row {ix}: box centre {task_centre} is off text centre \
+                 {text_centre} (box {task:?}, text {text:?})"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_wrapped_task_box_sits_on_its_first_line(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let words = "word ".repeat(400);
+    let text = format!("- [ ] one\n- [ ] {words}\n");
+    let file = write_file(dir.path(), "docs/wrapped.md", &text);
+    let mut h = showing(cx, &dir, &[&file]);
+
+    let first = h.bounds("md-item-text-v1-0");
+    let row = h.bounds("md-item-text-v1-1");
+    let task = h.bounds("md-task-v1-1");
+    assert!(
+        first.origin.x >= px(0.0) && row.origin.x >= px(0.0) && task.origin.x >= px(0.0),
+        "the one-line row {first:?}, wrapped text {row:?} and box {task:?} are painted"
+    );
+    let line = first.size.height / px(1.0);
+    let height = row.size.height / px(1.0);
+    assert!(
+        height >= 2.0 * line - 0.5,
+        "row 1 wraps: height {height} against line height {line}"
+    );
+    let task_centre = task.origin.y / px(1.0) + task.size.height / px(1.0) / 2.0;
+    let line_centre = row.origin.y / px(1.0) + line / 2.0;
+    assert!(
+        (task_centre - line_centre).abs() <= 0.5,
+        "wrapped row: box centre {task_centre} is off first line centre {line_centre} \
+         (box {task:?}, text {row:?})"
+    );
 }
 
 #[gpui::test]

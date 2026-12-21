@@ -55,9 +55,8 @@ const ITEM_GAP: f32 = 4.0;
 /// row is indented by one marker column per level.
 const MARKER_WIDTH: f32 = 24.0;
 const MARKER_PAD: f32 = 6.0;
-/// A task item's box, and how far it sits below the line's top.
+/// A task item's box.
 const TASK_BOX: f32 = 12.0;
-const TASK_BOX_TOP: f32 = 3.0;
 /// The room inside a quote's left border.
 const QUOTE_PAD: f32 = 12.0;
 /// The room inside a code block, and its corners.
@@ -952,7 +951,6 @@ pub(crate) fn select_highlights(
 fn task_box(offset: i8, checked: bool, t: &UiTheme) -> Div {
     let color = if checked { t.accent } else { t.line_strong };
     div()
-        .mt(ui_px_at(offset, TASK_BOX_TOP))
         .size(ui_px_at(offset, TASK_BOX))
         .rounded(px(2.0))
         .border_1()
@@ -1118,9 +1116,10 @@ impl Painter {
     fn item(&self, marker: &Marker, spans: &[Span], ix: usize) -> Div {
         let t = &self.theme;
         let marker = match marker {
-            Marker::Task(checked) => task_box(self.offset, *checked, t),
+            Marker::Task(checked) => self.task_marker(*checked, ix),
             Marker::Text(text) => div().child(text.clone()),
         };
+        let text = format!("md-item-text-{}-{ix}", self.tab_id);
         div()
             .flex()
             .flex_row()
@@ -1138,8 +1137,23 @@ impl Painter {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
+                    .driver_id(move || text)
                     .child(self.inline(spans, ix, 0, TextAlign::Left)),
             )
+    }
+
+    /// Task row `ix`'s marker: the box beside a zero-width text at the item's
+    /// text style, one text line high and aligned to the row's top, so the
+    /// box sits on the first line's vertical centre however the text wraps.
+    fn task_marker(&self, checked: bool, ix: usize) -> Div {
+        let selector = format!("md-task-{}-{ix}", self.tab_id);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .self_start()
+            .child(task_box(self.offset, checked, &self.theme).driver_id(move || selector))
+            .child("\u{200B}")
     }
 
     /// A code line in the terminal font, coloured as the source view
