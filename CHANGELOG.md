@@ -8,6 +8,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 - A session you stop or park while it waits on you no longer shows in Needs you as ended.
 - The Plan detail's Start button no longer moves under your click when the issue finishes loading, and the detail shows the project of an issue the board does not list.
+- Opening Start or Answer in the Plan detail now scrolls the form into view when the window is too short to show it.
 - The host header's tooltips no longer paint over a menu you open from the sidebar.
 - When Linear's rate limit is used up, issue links, hovers and the Plan tab all wait for its reset instead of asking again, and Linear's status says so.
 - Two unnamed tabs started on the same repo are now told apart by their session's branch or name, instead of both reading the repo name.

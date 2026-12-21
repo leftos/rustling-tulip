@@ -49,6 +49,9 @@ pub(crate) struct PlanUi {
     pub(crate) detail: PlanDetailUi,
     /// The pane's scroll, at the top for each new selection.
     pub(crate) detail_scroll: Scrollbar,
+    /// Whether the form last opened waits to be scrolled into the pane's
+    /// view once it is laid out; a new selection drops it.
+    pub(crate) reveal_start: bool,
     /// The forms open to start a session, by the identifier the pane had
     /// selected, which an issue that moved team no longer has. Each
     /// stays until the user closes it or its session arrives.

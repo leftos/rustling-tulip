@@ -9,7 +9,7 @@ use gpui::{
 };
 use protocol::{PlanIssue, RepoEntry, SpawnRequest};
 
-use super::detail::SMALL_TEXT;
+use super::detail::{SMALL_TEXT, reveal_probe};
 use super::{pill_frame, repo_dot, state_button};
 use crate::RootView;
 use crate::buttons::{ButtonSize, Layer, primary_button};
@@ -112,6 +112,7 @@ impl RootView {
             _subscriptions: subscriptions,
         };
         self.plan_ui.starts.insert(identifier.to_owned(), form);
+        self.plan_ui.reveal_start = true;
         cx.notify();
     }
 
@@ -292,7 +293,8 @@ impl RootView {
         start.into_iter().chain(answer).collect()
     }
 
-    /// The form opened on selected `identifier`.
+    /// The form opened on selected `identifier`; the first time it is drawn
+    /// after it opens, it scrolls the pane to show it.
     pub(super) fn start_form(
         &self,
         identifier: &str,
@@ -309,7 +311,10 @@ impl RootView {
         let repo = self.start_repo_row(identifier, form, t, cx);
         let branch = field("plan-start-branch", &form.branch, t);
         let prompt = field("plan-start-prompt", &form.prompt, t);
+        let reveal = self.plan_ui.reveal_start;
+        let handle = self.plan_ui.detail_scroll.handle();
         let view = div()
+            .relative()
             .flex()
             .flex_col()
             .w_full()
@@ -326,7 +331,8 @@ impl RootView {
             .children(line.map(|line| labelled("Agent", agent_view(line, t), t, cx)))
             .child(labelled("Prompt", prompt, t, cx))
             .children(request.as_ref().err().map(|words| problem_view(words, t)))
-            .child(form_buttons(identifier, request.is_ok(), out, t, cx));
+            .child(form_buttons(identifier, request.is_ok(), out, t, cx))
+            .when(reveal, |view| view.child(reveal_probe(handle, cx)));
         Some(view)
     }
 

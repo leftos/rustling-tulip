@@ -3,10 +3,13 @@
 //! sections. What it shows is [`crate::plan_detail`]'s; this module renders it
 //! and holds the clicks, the drag and the key that change it.
 
+use std::mem;
+
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, Keystroke, MouseButton,
-    MouseDownEvent, SharedString, Stateful, StyledText, Window, canvas, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, Keystroke, MouseButton,
+    MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, StyledText, Window, canvas, div,
+    point, prelude::*, px,
 };
 use protocol::{ClientMessage, PlanColumn, PlanIssue, PlanIssueDetail, PlanIssueRef};
 
@@ -88,6 +91,7 @@ impl RootView {
     ) {
         if self.plan_ui.detail.select(identifier) {
             self.plan_ui.detail_scroll = Scrollbar::default();
+            self.plan_ui.reveal_start = false;
             self.sync_plan_detail();
             // The click takes the keyboard from the sidebar, so Esc is the
             // pane's.
@@ -600,6 +604,41 @@ pub(super) fn room_probe(cx: &mut Context<RootView>) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// Carries out a pending scroll to the Start form it is laid over. Drawn in
+/// the form, it runs once the pane's body has been laid out in this frame and
+/// moves the body's `handle` so the form's bottom shows, its top kept at or
+/// below the body's top; the redraw after the frame applies it.
+pub(super) fn reveal_probe(handle: &ScrollHandle, cx: &mut Context<RootView>) -> impl IntoElement {
+    let root = cx.entity();
+    let handle = handle.clone();
+    canvas(
+        move |form, _, cx| {
+            let pending = root.update(cx, |this, _| mem::take(&mut this.plan_ui.reveal_start));
+            if pending && reveal(&handle, form) {
+                cx.defer(move |cx| root.update(cx, |_, cx| cx.notify()));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Scrolls `handle`'s content up by what brings `form`'s bottom into its
+/// view, no further than puts its top at the view's top; whether it moved.
+fn reveal(handle: &ScrollHandle, form: Bounds<Pixels>) -> bool {
+    let body = handle.bounds();
+    let shift = (form.bottom() - body.bottom()).min(form.top() - body.top());
+    if shift <= px(0.0) {
+        return false;
+    }
+    let offset = handle.offset();
+    handle.set_offset(point(offset.x, offset.y - shift));
+    true
 }
 
 /// The identifier, then what is `known` of its state and priority, and the

@@ -1978,6 +1978,84 @@ fn the_form_fits_the_pane_at_its_least_width(cx: &mut TestAppContext) {
     }
 }
 
+/// Paragraphs enough to run the detail far below a 601 px window.
+fn long_description() -> Value {
+    let words = "A paragraph of the issue's description, long enough to wrap in the pane.";
+    json!({ "description": vec![words; 40].join("\n\n") })
+}
+
+/// The Plan tab at 984 x 601, the detail filling it, over `issue` (RT-1)
+/// under a title that wraps over lines, with its card clicked and its detail
+/// answered with [`long_description`].
+fn narrow_detail<'a>(cx: &'a mut TestAppContext, dir: &TestDir, issue: &Value) -> Harness<'a> {
+    let mut issue = issue.clone();
+    issue["title"] =
+        json!(["A title long enough to wrap over several lines of the pane"; 5].join(", "));
+    let issue = &issue;
+    let mut h = on_plan(cx, dir);
+    h.send(DaemonMessage::LinearContext {
+        team_keys: vec!["RT".to_owned()],
+        workspace: Some("acme".to_owned()),
+        key_configured: true,
+    });
+    send_board(&mut h, board(std::slice::from_ref(issue)));
+    h.click_on("plan-card-RT-1");
+    let id = one_ask(&mut h, "RT-1");
+    h.cx.simulate_resize(size(px(984.0), px(601.0)));
+    answer_detail(&mut h, &id, issue, &long_description());
+    assert_eq!(h.bounds("plan-detail"), h.bounds("plan-view"));
+    h
+}
+
+/// Asserts Start session is painted whole inside the detail's body.
+fn session_button_in_view(h: &mut Harness<'_>) {
+    let body = h.bounds("plan-detail-body");
+    let button = h.bounds("plan-start-session");
+    assert!(
+        button.bottom() <= body.bottom(),
+        "{button:?} below {body:?}"
+    );
+    assert!(button.top() >= body.top(), "{button:?} above {body:?}");
+}
+
+#[gpui::test]
+fn opening_start_scrolls_its_form_into_view(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = narrow_detail(cx, &dir, &dated("RT-1", "todo", 0));
+    h.click_on("plan-detail-start");
+    assert!(start_text(&mut h, "RT-1").is_some());
+    session_button_in_view(&mut h);
+    let form = h.bounds("plan-start");
+    assert!(form.top() >= h.bounds("plan-detail-body").top(), "{form:?}");
+    started(&mut h);
+}
+
+#[gpui::test]
+fn opening_answer_scrolls_its_form_into_view(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut noted = dated("RT-1", "blocked", 0);
+    noted["waits_on"] = json!({ "note": "Which one?\n\nA or B" });
+    let mut h = narrow_detail(cx, &dir, &noted);
+    h.click_on("plan-detail-answer");
+    assert!(start_text(&mut h, "RT-1").is_some());
+    session_button_in_view(&mut h);
+    let form = h.bounds("plan-start");
+    assert!(form.top() >= h.bounds("plan-detail-body").top(), "{form:?}");
+    started(&mut h);
+}
+
+#[gpui::test]
+fn a_visible_form_opens_without_scrolling(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    answer_detail(&mut h, &id, &dated("RT-1", "todo", 0), &long_description());
+    let title = "plan-detail-title=Title of RT-1";
+    let before = h.bounds(title);
+    h.click_on("plan-detail-start");
+    session_button_in_view(&mut h);
+    assert_eq!(h.bounds(title), before);
+}
+
 #[gpui::test]
 fn an_issue_that_moved_team_keeps_its_form_on_the_selected_card(cx: &mut TestAppContext) {
     let dir = TestDir::new();
