@@ -330,6 +330,21 @@ fn refuse_newer(existing: &ExistingDaemon, client_build: &semver::Version) -> an
     }
 }
 
+/// Refuse a start for a newer daemon, an unreadable elevated one, or while an
+/// update is being installed.
+fn refuse_start(
+    existing: &ExistingDaemon,
+    client_build: &semver::Version,
+    updating: bool,
+) -> anyhow::Result<()> {
+    refuse_newer(existing, client_build)?;
+    refuse_elevated(existing)?;
+    if updating {
+        return Err(anyhow!(UPDATING_REFUSAL));
+    }
+    Ok(())
+}
+
 /// Why a daemon of `kind` is retired, for the retire log line.
 fn retire_reason(kind: ExistingKind) -> &'static str {
     if kind == ExistingKind::OlderBuild {
@@ -540,7 +555,8 @@ struct StartSteps<R, L, T, W, H, P> {
     wait_ordinary: W,
     /// Starts the cached binary here and waits on every probed config dir.
     start_here: H,
-    /// Lists the running processes, read only when a daemon would be started.
+    /// Lists the running processes, read once the spawn lock is held, to tell
+    /// whether an update is being installed.
     running: P,
 }
 
@@ -663,9 +679,11 @@ where
     // Slow path: a spawn or graceful replacement might be needed. Take the
     // global lock so concurrent callers serialize. Once we hold it, re-check
     // the handshake -- the caller ahead of us may have spawned the daemon
-    // already, in any profile the spawn wait polls.
+    // already, in any profile the spawn wait polls. An update being installed
+    // is decided first, so no retire runs during it.
     let _guard = spawn_lock().lock().await;
-    if let Some(handshake) = reuse_ordinary_daemon(others, client, true).await? {
+    let updating = update_being_installed(&locate_template, running);
+    if let Some(handshake) = reuse_ordinary_daemon(others, client, !updating).await? {
         return Ok(handshake);
     }
     let existing = classify_own(cached).await;
@@ -674,9 +692,7 @@ where
     {
         return Ok(handshake);
     }
-    refuse_newer(&existing, client_build)?;
-    refuse_elevated(&existing)?;
-    refuse_while_updating(&locate_template, running)?;
+    refuse_start(&existing, client_build, updating)?;
     // Resolve before retiring, so a missing binary never leaves the user with
     // no daemon at all. The task route only locates the template; the binary
     // is cached (and an elevated root created) only for a start here.
@@ -731,8 +747,9 @@ fn own_root_exists(roots: &ProfileRoots) -> bool {
 /// there, or the [`OrdinaryDaemonIncompatible`] refusal. The one daemon ever
 /// retired here is an elevated daemon an older release left in the ordinary
 /// profile (the caller's own integrity), and only when `may_retire` (the
-/// caller holds the spawn lock); without it such a daemon counts as none
-/// running, and the caller re-checks under the lock. Nothing is reaped or
+/// caller holds the spawn lock and no update is being installed); without it
+/// such a daemon counts as none running, and the caller re-checks under the
+/// lock or, during an update, refuses its start. Nothing is reaped or
 /// spawned here. An ordinary caller passes no profile.
 async fn reuse_ordinary_daemon(
     ordinary: &[(Profile, ProfileRoots)],
@@ -1528,12 +1545,15 @@ pub fn staged_update_running(install: &Path, running: &[RunningExe]) -> bool {
         .any(|process| path_is_under(&process.exe, &staging))
 }
 
-/// Refuse to start a daemon while an update is being installed (Windows
-/// only): a process other than this one runs from the staging folder beside
-/// the daemon binary `locate` finds, so a daemon started now would run from a
-/// half-swapped install folder. A binary that cannot be located is left to the
-/// start, which fails on it.
-fn refuse_while_updating<L, P>(locate: L, running: P) -> anyhow::Result<()>
+/// The error a client gets for a start it refuses while an update is being installed.
+const UPDATING_REFUSAL: &str = "an update is being installed; try again in a moment";
+
+/// Whether an update is being installed (Windows only): a process other
+/// than this one runs from the staging folder beside the daemon binary
+/// `locate` finds, so a daemon started now would run from a half-swapped
+/// install folder. A binary that cannot be located counts as no update,
+/// leaving it to the start, which fails on it.
+fn update_being_installed<L, P>(locate: L, running: P) -> bool
 where
     L: Fn() -> anyhow::Result<PathBuf>,
     P: FnOnce() -> Vec<RunningExe>,
@@ -1547,13 +1567,11 @@ where
             install = %install.display(),
             "an update is being installed; not starting a daemon"
         );
-        return Err(anyhow!(
-            "an update is being installed; try again in a moment"
-        ));
+        return true;
     }
     #[cfg(not(windows))]
     let _ = (locate, running);
-    Ok(())
+    false
 }
 
 /// The handshake in `config_dir`'s `daemon.json`, read once, when the listener
@@ -2645,6 +2663,48 @@ mod tests {
         .expect("the running daemon is reused during an update");
         assert!(!touched.get(), "a start was attempted for a running daemon");
         assert_eq!((reused.pid, reused.port), (4242, fake.port));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_being_installed_reads_the_staging_folder() {
+        use super::{RunningExe, STAGING_DIR, update_being_installed};
+        use std::path::PathBuf;
+
+        let scratch = ScratchDir::new("update-being-installed-reads-staging");
+        let install = scratch.0.join("install");
+        let template = install.join("rustling-tulipd.exe");
+        let staged = RunningExe {
+            pid: std::process::id().wrapping_add(1),
+            exe: install.join(STAGING_DIR).join("rustling-tulipd.exe"),
+        };
+        assert!(
+            update_being_installed(|| Ok(template.clone()), || vec![staged.clone()]),
+            "a process running from staging is an update being installed"
+        );
+        let own = RunningExe {
+            pid: std::process::id(),
+            exe: install.join(STAGING_DIR).join("rustling-tulipd.exe"),
+        };
+        assert!(
+            !update_being_installed(|| Ok(template.clone()), || vec![own]),
+            "this process's own staging exe is not an update"
+        );
+        let outside = RunningExe {
+            pid: std::process::id().wrapping_add(1),
+            exe: install.join("rustling-tulipd.exe"),
+        };
+        assert!(
+            !update_being_installed(|| Ok(template.clone()), || vec![outside]),
+            "a process outside staging is not an update"
+        );
+        assert!(
+            !update_being_installed(
+                || -> anyhow::Result<PathBuf> { Err(anyhow::anyhow!("no template")) },
+                || vec![staged],
+            ),
+            "a binary that cannot be located counts as no update"
+        );
     }
 
     #[test]

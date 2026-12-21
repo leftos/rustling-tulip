@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- An app run as administrator no longer stops the background service during an update and then leaves none running.
 - The chat's running-work strip counts subagents and shells again while Claude Code's file panel is open.
 - A chat on a backgrounded session's copy no longer jumps back to the original conversation's history after it has switched to the copy.
 - A shell running Claude now moves under the repo or workspace added for its folder, instead of keeping its own Shell header.
