@@ -249,6 +249,33 @@ fn tab_display_name_reads_repo_workspace_and_filed_shell() {
 }
 
 #[test]
+fn a_promoted_standalone_shell_takes_its_repo_group_name() {
+    let local = crate::target::HostKey::Local;
+    let mut model = SidebarModel::default();
+    model.apply(
+        &local,
+        &DaemonMessage::Repos {
+            repos: vec![repo("r1", "D:\\r1")],
+        },
+    );
+    // A plain shell an agent was typed into: its snapshot reports Interactive.
+    let mut promoted = shell("s", Some("D:\\r1\\src"), SessionKind::Standalone);
+    promoted.mode = SessionMode::Interactive;
+    model.apply(
+        &local,
+        &DaemonMessage::Sessions {
+            sessions: vec![promoted],
+        },
+    );
+    assert_eq!(
+        model
+            .session_group_name(&SessionRef::new(local, "s"))
+            .as_deref(),
+        Some("r1")
+    );
+}
+
+#[test]
 fn tab_view_skips_pane_sessions_the_daemon_does_not_list() {
     let grid = split2(
         pane("p1", Some("gone")),

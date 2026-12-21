@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- A shell running Claude now moves under the repo or workspace added for its folder, instead of keeping its own Shell header.
+
 ### Changed
 
 - Clicking a running gate in the Gates view opens its log in a tab that follows it as it grows, shows whether it passed or failed, and can pop out into its own window.

@@ -92,9 +92,10 @@ impl SessionHome<'_> {
     }
 }
 
-/// Where session `s`'s leaf sits: a plain shell by its folder, a standalone
-/// session among the shells, any other under the workspace or repo it was
-/// spawned for; one whose workspace or repo is no longer registered under
+/// Where session `s`'s leaf sits: a plain shell or a standalone session by
+/// its folder (a standalone shell an agent was typed into reports
+/// Interactive), else a standalone session among the shells, any other under
+/// the workspace or repo it was spawned for; one whose workspace or repo is no longer registered under
 /// Detached.
 pub(super) fn session_home<'r>(
     s: &SessionSnapshot,
@@ -114,7 +115,7 @@ pub(super) fn session_home<'r>(
             .find(|r| r.id == id)
             .map_or(SessionHome::Detached, |r| SessionHome::Repo(&r.id))
     };
-    if s.mode == SessionMode::PlainShell
+    if (s.mode == SessionMode::PlainShell || s.kind == SessionKind::Standalone)
         && let Some(cwd) = s.current_cwd.as_deref().filter(|cwd| !cwd.is_empty())
     {
         return match find_container_for_cwd(cwd, repos, workspaces, members) {

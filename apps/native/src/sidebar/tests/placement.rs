@@ -59,6 +59,47 @@ fn plain_shell_in_member_repo_cwd_lands_in_workspace() {
 }
 
 #[test]
+fn promoted_standalone_shell_in_repo_cwd_lands_in_repo() {
+    // A plain shell an agent was typed into: its snapshot reports Interactive.
+    let mut s = shell(
+        "s",
+        Some("X:\\dev\\fm27-commentary"),
+        SessionKind::Standalone,
+    );
+    s.mode = SessionMode::Interactive;
+    let tree = Fixture::new(
+        vec![repo("r1", "X:\\dev\\fm27-commentary")],
+        vec![],
+        vec![s],
+    )
+    .build();
+    assert_eq!(leaf_ids(&tree, "repo:r1"), ["s"]);
+    assert_eq!(keys(&tree), ["repo:r1"], "no SH header is left behind");
+}
+
+#[test]
+fn promoted_standalone_shell_in_member_repo_cwd_lands_in_workspace() {
+    let mut s = shell("s", Some("D:\\src\\r1"), SessionKind::Standalone);
+    s.mode = SessionMode::Interactive;
+    let tree = Fixture::new(
+        vec![repo("r1", "D:\\src\\r1")],
+        vec![workspace("w1", &["r1"])],
+        vec![s],
+    )
+    .build();
+    assert_eq!(leaf_ids(&tree, "ws:w1"), ["s"]);
+}
+
+#[test]
+fn promoted_standalone_shell_in_unregistered_cwd_keeps_its_shell_header() {
+    let mut s = shell("s", Some("C:\\elsewhere"), SessionKind::Standalone);
+    s.mode = SessionMode::Interactive;
+    let tree = Fixture::new(vec![repo("r1", "D:\\src\\r1")], vec![], vec![s]).build();
+    assert_eq!(keys(&tree), ["repo:r1", "standalone:s"]);
+    assert_eq!(leaf_ids(&tree, "standalone:s"), ["s"]);
+}
+
+#[test]
 fn longest_repo_prefix_wins() {
     let repos = [repo("outer", "D:\\src"), repo("inner", "D:\\src\\inner")];
     let home = find_container_for_cwd("D:\\src\\inner\\x", &repos, &[], &HashSet::new());

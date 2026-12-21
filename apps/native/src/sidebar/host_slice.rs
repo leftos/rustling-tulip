@@ -2,8 +2,8 @@
 //! into it, and the keys and labels that name a host's rows.
 
 use protocol::{
-    AgentDescriptor, ContainerRef, DaemonMessage, DispatchRunSnapshot, RepoEntry, SessionMode,
-    SessionSnapshot, SessionStatus, WorkspaceEntry,
+    AgentDescriptor, ContainerRef, DaemonMessage, DispatchRunSnapshot, RepoEntry, SessionKind,
+    SessionMode, SessionSnapshot, SessionStatus, WorkspaceEntry,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -291,11 +291,11 @@ impl HostSlice {
 
     /// The name an unnamed tab reads for session `id` of this slice: a
     /// workspace session's workspace, a repo or worktree session's repo, a
-    /// plain shell's filed repo or workspace; `None` for a session the slice
+    /// plain shell's or standalone session's filed repo or workspace; `None` for a session the slice
     /// does not list.
     pub(super) fn session_group_name(&self, id: &str) -> Option<String> {
         let s = self.session(id)?;
-        if s.mode == SessionMode::PlainShell {
+        if s.mode == SessionMode::PlainShell || s.kind == SessionKind::Standalone {
             return self.filed_group_name(s);
         }
         if let Some(workspace_id) = s.workspace_id.as_deref() {
