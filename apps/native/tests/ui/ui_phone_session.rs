@@ -2564,6 +2564,45 @@ fn the_dock_paste_reads_no_clipboard_where_the_paste_control_pastes(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_composer_paste_shows_its_label_while_the_control_is_hidden(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
+    h.cx.update(|window, cx| {
+        let phone = window
+            .root::<PhoneRoot>()
+            .flatten()
+            .expect("the window's root is the phone's");
+        phone.update(cx, |phone, cx| {
+            phone.set_control_pastes(true);
+            cx.notify();
+        });
+    });
+    h.cx.run_until_parked();
+
+    assert!(
+        drawn(&mut h, "phone-composer-paste-label"),
+        "no control shows over the composer's Paste, so the button draws its label"
+    );
+
+    h.cx.update(|window, cx| {
+        let phone = window
+            .root::<PhoneRoot>()
+            .flatten()
+            .expect("the window's root is the phone's");
+        phone.update(cx, |phone, cx| {
+            phone.set_composer_paste_shown(true);
+            cx.notify();
+        });
+    });
+    h.cx.run_until_parked();
+
+    assert!(
+        !drawn(&mut h, "phone-composer-paste-label"),
+        "the control shown over the composer's Paste draws its label"
+    );
+}
+
+#[gpui::test]
 fn only_the_composer_paste_hides_its_label_under_the_paste_control(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
@@ -2580,6 +2619,7 @@ fn only_the_composer_paste_hides_its_label_under_the_paste_control(cx: &mut Test
             .expect("the window's root is the phone's");
         phone.update(cx, |phone, cx| {
             phone.set_control_pastes(true);
+            phone.set_composer_paste_shown(true);
             cx.notify();
         });
     });

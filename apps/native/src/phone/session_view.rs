@@ -104,9 +104,9 @@ pub(super) const fn control_pastes() -> bool {
 }
 
 /// A Paste label, tagged `{button_id}-label` unless `covered`: only the
-/// composer's Paste button is covered, since the system paste control draws
-/// its label only where it fits; a covered label is laid out invisible and
-/// carries no driver id.
+/// composer's Paste button is covered, and only while its system paste
+/// control shows over it, since the control draws its label only where it
+/// fits; a covered label is laid out invisible and carries no driver id.
 pub(super) fn paste_label(button_id: &str, label: SharedString, covered: bool) -> Div {
     if covered {
         div().invisible().child(label)
@@ -1029,7 +1029,7 @@ impl PhoneRoot {
                 .child(Self::composer_buttons(
                     keyboard_up,
                     uploads,
-                    self.control_pastes,
+                    self.control_pastes && self.control_shows_over(PasteSpot::Composer),
                     cx,
                 )),
         )

@@ -22,6 +22,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A shell running Claude now moves under the repo or workspace added for its folder, instead of keeping its own Shell header.
 - Checklist boxes in the Markdown viewer and the Plan detail sit level with their item's first line instead of a few pixels below it.
 - Repos with no colour of their own now each get a different one in the sidebar, the Plan tab and the Dashboard lanes, instead of all sharing the theme's.
+- On iPhone, the chat's Paste button keeps its label while the system paste control is hidden, such as behind a sheet or the pairing screen, instead of showing an empty box.
 
 ### Changed
 

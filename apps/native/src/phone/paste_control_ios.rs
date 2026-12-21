@@ -236,7 +236,8 @@ pub(super) fn record_touch_cover(cover: Bounds<Pixels>) {
 /// control, for the session that spot pastes into; the control of a spot
 /// not drawn, with no session (a field's needs none) or under what touch editing drew over the
 /// window ([`covered_spots`]), hides, and every control hides when a sheet
-/// covered the page.
+/// covered the page. `PhoneRoot` then learns which controls show
+/// ([`publish_shown`]).
 pub(super) fn frame_end(frame: &PasteFrame, root: WeakEntity<PhoneRoot>, cx: &mut App) {
     let drawn = DRAWN.with(RefCell::take);
     let covers = COVERS.with(RefCell::take);
@@ -259,25 +260,48 @@ pub(super) fn frame_end(frame: &PasteFrame, root: WeakEntity<PhoneRoot>, cx: &mu
     let under_touch = covered_spots(&kept, &covers);
     kept.retain(|(spot, _)| !under_touch.contains(spot));
     let kept_spots: Vec<PasteSpot> = kept.iter().map(|(spot, _)| *spot).collect();
-    let up: Vec<PasteSpot> = OWNER.with(|owner| {
-        let owner = owner.borrow();
+    for spot in spots_to_hide(&shown_spots(), &kept_spots) {
+        hide(spot);
+    }
+    if !kept.is_empty() {
+        listen(root.clone(), cx);
+        for (spot, bounds) in kept {
+            place(mtm, spot, bounds, frame);
+        }
+    }
+    publish_shown(root, cx);
+}
+
+/// The spots whose control shows now.
+fn shown_spots() -> Vec<PasteSpot> {
+    OWNER.with(|owner| {
         owner
+            .borrow()
             .controls
             .iter()
             .filter(|control| control.shown)
             .map(|control| control.spot)
             .collect()
+    })
+}
+
+/// Tells `PhoneRoot` which spots' controls show after this frame's
+/// placing, redrawing it only when that changed, since the composer's Paste
+/// hides its label only under a shown control. The update runs once the
+/// frame is drawn: a view notified while its window draws is not redrawn.
+fn publish_shown(root: WeakEntity<PhoneRoot>, cx: &mut App) {
+    let shown = shown_spots();
+    cx.defer(move |cx| {
+        let updated = root.update(cx, |root, cx| {
+            if root.shown_pastes != shown {
+                root.shown_pastes = shown;
+                cx.notify();
+            }
+        });
+        if updated.is_err() {
+            tracing::debug!("phone: the paste controls changed after the phone's root was gone");
+        }
     });
-    for spot in spots_to_hide(&up, &kept_spots) {
-        hide(spot);
-    }
-    if kept.is_empty() {
-        return;
-    }
-    listen(root, cx);
-    for (spot, bounds) in kept {
-        place(mtm, spot, bounds, frame);
-    }
 }
 
 /// Starts the task that applies each paste on the GPUI side, once.

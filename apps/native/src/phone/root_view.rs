@@ -24,7 +24,7 @@ use super::hosts_view::phone_button;
 use super::inbox::{self, LAST_USED_FILE, LastUsed};
 use super::key_bar::KeyBar;
 use super::open_tap::{self, PendingOpen};
-use super::pasteboard::{LoggingPasteboard, PhonePasteboard};
+use super::pasteboard::{LoggingPasteboard, PasteSpot, PhonePasteboard};
 use super::photos::{LoggingPhotos, PHOTOS_LABEL, PhotoPicker};
 use super::prompt_sheet::SheetState;
 use super::push::{self, Authorization, Effect, PushPlatform, PushState};
@@ -277,6 +277,11 @@ pub struct PhoneRoot {
     /// Whether the system paste control, not a GPUI tap, takes the Paste
     /// buttons' and keys' pastes: on iOS 16 and later.
     pub(super) control_pastes: bool,
+    /// The Paste spots whose system paste control showed over them in the
+    /// last placed frame: the composer's Paste hides its label only under a
+    /// shown control. Written by the iOS control layer at each frame's end,
+    /// and by specs off iOS.
+    pub(super) shown_pastes: Vec<PasteSpot>,
     /// The platform's photo picker, which the Attach sheet's Photos opens.
     pub(super) photos: Arc<dyn PhotoPicker>,
     /// The platform's file picker, which the Attach sheet's Files opens.
@@ -320,15 +325,7 @@ impl PhoneRoot {
         if platform.supported() {
             Self::learn_token(&platform, cx);
         }
-        let mut taps = platform.taps();
-        cx.spawn(async move |this, cx| {
-            while let Some(tap) = taps.next().await {
-                if this.update(cx, |this, cx| this.tap(tap, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        Self::listen_for_taps(&platform, cx);
         let visibility = cx.observe_window_visibility(window, |this, visibility, window, cx| {
             this.in_front = visibility == WindowVisibility::Visible;
             if this.in_front {
@@ -401,6 +398,7 @@ impl PhoneRoot {
             share: Arc::new(LoggingShare),
             pasteboard: Arc::new(LoggingPasteboard),
             control_pastes: super::session_view::control_pastes(),
+            shown_pastes: Vec::new(),
             photos: Arc::new(LoggingPhotos),
             files: Arc::new(LoggingFiles),
             camera: Arc::new(LoggingCamera),
@@ -412,6 +410,20 @@ impl PhoneRoot {
         };
         this.sweep_files(cx);
         this
+    }
+
+    /// Hands each notification tap `platform` reports to [`Self::tap`],
+    /// while the phone's root lives.
+    fn listen_for_taps(platform: &Arc<dyn PushPlatform>, cx: &mut Context<Self>) {
+        let mut taps = platform.taps();
+        cx.spawn(async move |this, cx| {
+            while let Some(tap) = taps.next().await {
+                if this.update(cx, |this, cx| this.tap(tap, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Launch and foreground housekeeping: deletes the fetched copies past
@@ -857,6 +869,23 @@ impl PhoneRoot {
     /// pasteboard; specs set it to stand in for that iOS.
     pub fn set_control_pastes(&mut self, control_pastes: bool) {
         self.control_pastes = control_pastes;
+    }
+
+    /// From now on the composer's Paste counts as having its system paste
+    /// control shown over it when `shown`, as the iOS control layer finds at
+    /// a frame's end; specs set it to stand in for that layer.
+    pub fn set_composer_paste_shown(&mut self, shown: bool) {
+        self.shown_pastes
+            .retain(|spot| *spot != PasteSpot::Composer);
+        if shown {
+            self.shown_pastes.push(PasteSpot::Composer);
+        }
+    }
+
+    /// Whether the system paste control showed over `spot` in the last
+    /// placed frame.
+    pub(super) fn control_shows_over(&self, spot: PasteSpot) -> bool {
+        self.shown_pastes.contains(&spot)
     }
 
     /// The same root picking photos through `photos`; its Photos picks
