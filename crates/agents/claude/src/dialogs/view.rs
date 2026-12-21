@@ -8,7 +8,7 @@ use protocol::ComposerState;
 
 use super::composer::{is_agent_placeholder, is_try_placeholder, suggestion};
 use super::rows::{box_rules, hint_ends_with, rule_indices};
-use super::side_panel::{panel_cut, without_side_panel};
+use super::side_panel::{left_of_side_panel, panel_cut, without_side_panel};
 use super::{CURSOR, RULE_CHAR, read};
 
 /// [`read_view`] of `rows`, `dim` as in [`read_styled`]: a box holding only
@@ -89,8 +89,11 @@ pub(crate) fn read_view(rows: &[String]) -> ViewReading {
 /// figures, and the shells the mode line counts. `None` while a dialog is
 /// up, while the panel holds the keys (its hint replaces the mode line), or
 /// when no mode line shows under the box. A frame with no prompt box at all
-/// (the shell's prompt is back) counts none of either.
+/// (the shell's prompt is back) counts none of either. A right-hand side panel
+/// is cut off first.
 pub(crate) fn read_work(rows: &[String]) -> Option<ScreenWork> {
+    let left = left_of_side_panel(rows);
+    let rows = left.as_deref().unwrap_or(rows);
     let view = read_view(rows);
     if view.dialog || view.key_holder == KeyHolder::Panel {
         return None;

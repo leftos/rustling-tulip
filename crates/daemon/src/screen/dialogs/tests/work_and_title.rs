@@ -64,6 +64,11 @@ fn every_fixture_reads_its_work() {
             include_str!("../../fixtures/v192-agent-view-ask-with-chat-about-this.txt"),
             None,
         ),
+        (
+            "synthesized-file-panel-working",
+            include_str!("../../fixtures/claude--synthesized-file-panel-working.txt"),
+            work(2, 1),
+        ),
         ("shell-prompt", SHELL_PROMPT, work(0, 0)),
     ];
     let wrong: Vec<String> = cases
