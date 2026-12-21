@@ -361,6 +361,76 @@ pub(crate) fn covered_spots(
         .collect()
 }
 
+/// A Dynamic Type content size category a paste control's label is
+/// pinned to: the system draws the label in body style at its category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(target_os = "ios", test)),
+    expect(dead_code, reason = "only the iOS paste control places itself")
+)]
+pub(crate) enum LabelCategory {
+    ExtraSmall,
+    Small,
+    Medium,
+    Large,
+}
+
+#[cfg_attr(
+    not(any(target_os = "ios", test)),
+    expect(dead_code, reason = "only the iOS paste control places itself")
+)]
+impl LabelCategory {
+    /// The body text size, in points, the category draws a paste
+    /// control's label at.
+    pub(crate) const fn body_pt(self) -> f32 {
+        match self {
+            Self::ExtraSmall => 14.0,
+            Self::Small => 15.0,
+            Self::Medium => 16.0,
+            Self::Large => 17.0,
+        }
+    }
+}
+
+/// How a paste control's label is drawn: pinned to `category` and scaled
+/// by `scale`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    not(any(target_os = "ios", test)),
+    expect(dead_code, reason = "only the iOS paste control places itself")
+)]
+pub(crate) struct LabelFit {
+    pub(crate) category: LabelCategory,
+    pub(crate) scale: f32,
+}
+
+/// The smallest scale a paste control's label is drawn at: below it the
+/// system asks the user before it pastes.
+const MIN_LABEL_SCALE: f32 = 12.0 / 14.0;
+
+/// The fit that draws a paste control's label at `text_px`, the size of
+/// the button labels beside it: the largest category whose body size is at
+/// most `text_px` (`ExtraSmall` when none is), scaled to `text_px`
+/// within [`MIN_LABEL_SCALE`, 1].
+#[cfg_attr(
+    not(any(target_os = "ios", test)),
+    expect(dead_code, reason = "only the iOS paste control places itself")
+)]
+pub(crate) fn label_fit(text_px: f32) -> LabelFit {
+    let category = [
+        LabelCategory::Large,
+        LabelCategory::Medium,
+        LabelCategory::Small,
+    ]
+    .into_iter()
+    .find(|category| category.body_pt() <= text_px)
+    .unwrap_or(LabelCategory::ExtraSmall);
+    LabelFit {
+        category,
+        scale: (text_px / category.body_pt()).clamp(MIN_LABEL_SCALE, 1.0),
+    }
+}
+
 /// The type identifiers the composer's and the dock's controls offer to
 /// paste.
 const COMPOSER_ACCEPTS: [&str; 5] = [
@@ -388,8 +458,9 @@ mod tests {
     use gpui::{Bounds, ImageFormat, Pixels, point, px, size};
 
     use super::{
-        IMAGE_TYPE, ImageSource, PasteKind, PasteSpot, covered_spots, image_source, must_unhide,
-        paste_kind, pasted_name, source_from_types, spot_fully_visible, spots_to_hide,
+        IMAGE_TYPE, ImageSource, LabelCategory, LabelFit, PasteKind, PasteSpot, covered_spots,
+        image_source, label_fit, must_unhide, paste_kind, pasted_name, source_from_types,
+        spot_fully_visible, spots_to_hide,
     };
 
     /// The image types the tests' items offer, each conforming to
@@ -653,6 +724,34 @@ mod tests {
             PasteKind::Text
         );
         assert_eq!(kind_of(&["public.png"], uploads), PasteKind::Nothing);
+    }
+
+    #[test]
+    fn a_paste_controls_label_draws_at_the_buttons_text_size() {
+        for offset in -2_i8..=4 {
+            let want = 13.0 + f32::from(offset);
+            let fit = label_fit(want);
+            let drawn = fit.category.body_pt() * fit.scale;
+            assert!(fit.scale >= 12.0 / 14.0, "{offset}: {fit:?}");
+            if want >= 12.0 {
+                assert!(
+                    (drawn - want).abs() < 0.01,
+                    "{offset}: {fit:?} draws {drawn}"
+                );
+            } else {
+                assert!(
+                    (drawn - 12.0).abs() < 0.01,
+                    "{offset}: {fit:?} draws {drawn}"
+                );
+            }
+        }
+        assert_eq!(
+            label_fit(17.0),
+            LabelFit {
+                category: LabelCategory::Large,
+                scale: 1.0
+            }
+        );
     }
 
     #[test]

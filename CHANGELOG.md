@@ -23,6 +23,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Checklist boxes in the Markdown viewer and the Plan detail sit level with their item's first line instead of a few pixels below it.
 - Repos with no colour of their own now each get a different one in the sidebar, the Plan tab and the Dashboard lanes, instead of all sharing the theme's.
 - On iPhone, the chat's Paste button keeps its label while the system paste control is hidden, such as behind a sheet or the pairing screen, instead of showing an empty box.
+- On iPhone, the system Paste buttons draw their label at the size of the buttons beside them, following the app's text size, instead of larger.
 
 ### Changed
 

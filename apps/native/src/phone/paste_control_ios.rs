@@ -35,21 +35,22 @@ use gpui::{App, Bounds, Context, Focusable as _, ImageFormat, Pixels, WeakEntity
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSData, NSError, NSItemProvider, NSObject, NSOperatingSystemVersion, NSProcessInfo,
     NSString,
 };
 use objc2_ui_kit::{
-    UIApplication, UIButtonConfigurationCornerStyle, UIColor, UIPasteConfiguration,
-    UIPasteConfigurationSupporting as _, UIPasteControl, UIPasteControlConfiguration,
-    UIPasteControlDisplayMode, UIResponder, UIView,
+    UIApplication, UIButtonConfigurationCornerStyle, UIColor, UIContentSizeCategory,
+    UIContentSizeCategoryExtraSmall, UIContentSizeCategoryLarge, UIContentSizeCategoryMedium,
+    UIContentSizeCategorySmall, UIPasteConfiguration, UIPasteConfigurationSupporting as _,
+    UIPasteControl, UIPasteControlConfiguration, UIPasteControlDisplayMode, UIResponder, UIView,
 };
 
 use super::PhoneRoot;
 use super::pasteboard::{
-    ImageSource, PasteKind, PasteSpot, PastedImage, TEXT_TYPES, covered_spots, must_unhide,
-    paste_kind, pasted_name, spots_to_hide,
+    ImageSource, LabelCategory, LabelFit, PasteKind, PasteSpot, PastedImage, TEXT_TYPES,
+    covered_spots, must_unhide, paste_kind, pasted_name, spots_to_hide,
 };
 use super::photos_ios::{as_jpeg, fitted};
 use crate::buttons::ButtonSize;
@@ -120,6 +121,9 @@ pub(super) struct PasteFrame {
     /// The colours of a control on a popover: the edit bar's Paste item
     /// ([`PasteSpot::on_popover`]).
     pub(super) popover: PasteColors,
+    /// How every control's label is drawn, at the size of the button
+    /// labels beside it.
+    pub(super) fit: LabelFit,
 }
 
 impl PasteFrame {
@@ -158,6 +162,8 @@ struct Control {
     /// The control holds its target weakly, so this keeps it alive.
     target: Retained<PasteTarget>,
     colors: PasteColors,
+    /// The label fit applied to the control; none until its first placing.
+    fit: Option<LabelFit>,
     /// The spot the control was made for, which decides what it accepts
     /// and where its paste goes.
     spot: PasteSpot,
@@ -324,7 +330,8 @@ fn listen(root: WeakEntity<PhoneRoot>, cx: &mut App) {
 
 /// Puts `spot`'s control over `bounds` and shows it, for the session the
 /// spot pastes into in `frame`, making it on the spot's first placing (or
-/// anew when the theme's colours changed); no other spot's control is
+/// anew when the theme's colours changed) and applying the frame's label
+/// fit when it differs from the control's; no other spot's control is
 /// touched.
 fn place(mtm: MainThreadMarker, spot: PasteSpot, bounds: Bounds<Pixels>, frame: &PasteFrame) {
     let session = spot.session(frame.session.clone(), frame.terminal.clone());
@@ -351,7 +358,11 @@ fn place(mtm: MainThreadMarker, spot: PasteSpot, bounds: Bounds<Pixels>, frame: 
         let Some(control) = controls.iter_mut().find(|control| control.spot == spot) else {
             return;
         };
-        control.view.setFrame(rect(bounds));
+        if control.fit != Some(frame.fit) {
+            apply_fit(&control.view, frame.fit);
+            control.fit = Some(frame.fit);
+        }
+        position(&control.view, bounds, frame.fit.scale);
         if must_unhide(control.shown, remade) {
             control.view.setHidden(false);
             tracing::info!(spot = ?spot, "phone: paste control shown");
@@ -387,6 +398,53 @@ fn rect(bounds: Bounds<Pixels>) -> CGRect {
         CGPoint::new(point(bounds.origin.x), point(bounds.origin.y)),
         CGSize::new(point(bounds.size.width), point(bounds.size.height)),
     )
+}
+
+/// Pins `view`'s label to `fit`'s content size category and scales the
+/// view by `fit`'s scale.
+fn apply_fit(view: &UIView, fit: LabelFit) {
+    let category = content_size_category(fit.category);
+    view.setMinimumContentSizeCategory(Some(category));
+    view.setMaximumContentSizeCategory(Some(category));
+    let scale = f64::from(fit.scale);
+    view.setTransform(CGAffineTransform {
+        a: scale,
+        b: 0.0,
+        c: 0.0,
+        d: scale,
+        tx: 0.0,
+        ty: 0.0,
+    });
+}
+
+/// `UIKit`'s content size category for `category`.
+fn content_size_category(category: LabelCategory) -> &'static UIContentSizeCategory {
+    // SAFETY: the statics are `UIKit`'s constant category strings, set
+    // when the framework loads and never changed.
+    unsafe {
+        match category {
+            LabelCategory::ExtraSmall => UIContentSizeCategoryExtraSmall,
+            LabelCategory::Small => UIContentSizeCategorySmall,
+            LabelCategory::Medium => UIContentSizeCategoryMedium,
+            LabelCategory::Large => UIContentSizeCategoryLarge,
+        }
+    }
+}
+
+/// Puts `view`, scaled by `scale`, over `bounds`: its own size is the
+/// bounds' divided by the scale, centred on theirs, since a transformed
+/// view's frame is undefined.
+fn position(view: &UIView, bounds: Bounds<Pixels>, scale: f32) {
+    let at = rect(bounds);
+    let scale = f64::from(scale);
+    view.setBounds(CGRect::new(
+        CGPoint::new(0.0, 0.0),
+        CGSize::new(at.size.width / scale, at.size.height / scale),
+    ));
+    view.setCenter(CGPoint::new(
+        at.origin.x + at.size.width / 2.0,
+        at.origin.y + at.size.height / 2.0,
+    ));
 }
 
 /// `rgb` (`0xRRGGBB`) as an opaque `UIColor`.
@@ -435,6 +493,7 @@ fn make(mtm: MainThreadMarker, colors: PasteColors, spot: PasteSpot) -> Option<C
         view: control,
         target,
         colors,
+        fit: None,
         spot,
         session: None,
         uploads: false,

@@ -247,6 +247,7 @@ These need TestFlight builds, an iPad and an iPhone, and a host with a working C
 These need a TestFlight build from this work, an iPhone at iOS's default "Paste from Other Apps: Ask", and, for the keyboard steps, an iPad or iPhone with a hardware keyboard.
 
 - [ ] Copy text in another app, open a session's Chat page, tap `Keys` and tap the dock's `Paste` key. **Expect:** the text lands in the box with no "Allow Paste" refusal.
+- [ ] Look at a session's Chat page: the composer's `Paste` label. **Expect:** it is the same size as `Attach`, `Quick` and `Keys` beside it, at the default text size and again at a larger app text size (Settings), and tapping it still pastes with no "Allow Paste" prompt.
 - [ ] Type a line in the Chat box, double-tap a word so the edit bar shows, and tap the bar's `Paste`. **Expect:** the copied text replaces the word, no refusal, and the bar closes.
 - [ ] In Settings › Keys move `Paste` to the end of the grid, open `Keys` on a Chat page, select a word so the edit bar lies over the dock's last row, and tap the bar's `Copy` and then `Select All`. **Expect:** each does what it says; nothing is pasted.
 - [ ] Copy a HEIC photo from Photos and paste it into the Chat box, then copy a GIF and paste it. **Expect:** each attaches, with at most one "Allow Paste" question per paste (none on iOS 16 and later through the paste button).

@@ -185,6 +185,7 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = [
     "UIApplication",
     "UIButtonConfiguration",
     "UIColor",
+    "UIContentSizeCategory",
     "UIControl",
     "UIDocumentPickerViewController",
     "UIGraphicsImageRenderer",

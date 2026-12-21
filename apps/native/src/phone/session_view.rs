@@ -1374,11 +1374,14 @@ impl PhoneRoot {
             .is_some_and(|id| takes_uploads(this.root.read(cx), id));
         let root = cx.entity().downgrade();
         let t = theme(cx);
+        // 13.0 is a Large `phone_button`'s label size.
+        let text_px = crate::fonts::ui_px_at(crate::fonts::ui_text_size(cx), 13.0);
         let frame = super::paste_control_ios::PasteFrame {
             covered,
             session,
             terminal: this.terminal_session(),
             uploads,
+            fit: pasteboard::label_fit(f32::from(text_px)),
             colors: super::paste_control_ios::PasteColors {
                 text: t.text,
                 ground: t.ground,
