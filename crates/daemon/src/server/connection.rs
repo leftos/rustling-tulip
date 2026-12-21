@@ -1184,8 +1184,9 @@ fn spawn_preset_forwarder(
 
 pub(super) type FetchRegistry = Arc<AsyncMutex<HashMap<String, CancellationToken>>>;
 
-/// A connection's `TailFile` follows by session id and path as requested,
-/// each stopped through its entry.
+/// A connection's follows, each stopped through its entry: a `TailFile`
+/// follow by session id and path as requested, and a `TailGateLog` follow
+/// by `("gate", "gate:<pid>@<started>")`.
 pub(super) type TailRegistry = Arc<AsyncMutex<HashMap<(String, String), super::tail::TailEntry>>>;
 
 /// Per-connection handles that [`dispatch`] needs beyond the [`Hub`].

@@ -8,9 +8,10 @@
     )
 )]
 
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -20,6 +21,7 @@ use tracing::warn;
 
 use crate::paths::GatesRoot;
 use crate::server::StateEvent;
+use crate::sync::lock;
 
 /// A count as the wire carries it, saturating at `u32::MAX`.
 fn count(value: usize) -> u32 {
@@ -858,6 +860,111 @@ pub(crate) fn live_gate_reads(_root: GatesRoot) -> GateReads {
 /// Whether this host is set up to run gates, asked before a slot-count write or a history read.
 pub(crate) type InstalledCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// How many gate runs' logs a hub remembers for [`GateHub::gate_log`]; past it the oldest is dropped.
+pub(crate) const GATE_LOG_MEMORY: usize = 256;
+
+/// A gate run's key: its busy claim's gate pid and slot start.
+type RunKey = (u32, DateTime<Utc>);
+
+/// The absolute logs of the busy claims a hub published, by run, the oldest first. The publish site is its only
+/// writer and [`GateHub::gate_log`] its only reader, so a followed path only ever comes from a published claim.
+#[derive(Default)]
+struct GateLogMemory {
+    order: VecDeque<RunKey>,
+    logs: HashMap<RunKey, PathBuf>,
+}
+
+impl GateLogMemory {
+    /// Remember the log of every busy claim in `state` that names one, then drop the oldest runs past
+    /// [`GATE_LOG_MEMORY`]. A run already remembered moves to the newest place, so the run dropped is always the
+    /// least recently published one.
+    fn remember(&mut self, state: &protocol::GateState) {
+        for (key, log) in published_claims(state).filter_map(claim_log) {
+            if self.logs.insert(key, log).is_some()
+                && let Some(at) = self.order.iter().position(|held| *held == key)
+            {
+                self.order.remove(at);
+            }
+            self.order.push_back(key);
+        }
+        while self.order.len() > GATE_LOG_MEMORY {
+            if let Some(oldest) = self.order.pop_front() {
+                self.logs.remove(&oldest);
+            }
+        }
+    }
+}
+
+/// The busy claims of every slot list `state` carries: each pool's, the remote pool's, each builder's and the
+/// critical holder's.
+fn published_claims(state: &protocol::GateState) -> impl Iterator<Item = &protocol::GateClaim> {
+    let pools = state.pools.iter().flat_map(|pool| pool.slots.iter());
+    let remote = state.remote.iter().flat_map(|pool| pool.slots.iter());
+    let builders = state.builders.iter().flat_map(|pool| pool.slots.iter());
+    let holder = state
+        .critical
+        .iter()
+        .filter_map(|critical| critical.holder.as_ref());
+    pools
+        .chain(remote)
+        .chain(builders)
+        .chain(holder)
+        .filter_map(|slot| slot.claim.as_ref())
+}
+
+/// A claim's run and absolute log, a relative log joined to the claim's folder; `None` for a claim missing its pid,
+/// slot start or log, and for a relative log with no folder or whose join is still not absolute.
+fn claim_log(claim: &protocol::GateClaim) -> Option<(RunKey, PathBuf)> {
+    let key = (claim.pid?, claim.started?);
+    let log = Path::new(claim.log.as_deref()?);
+    let path = if log.is_absolute() {
+        log.to_path_buf()
+    } else {
+        Path::new(claim.cwd.as_deref()?).join(log)
+    };
+    path.is_absolute().then_some((key, path))
+}
+
+/// A wire gate state whose heavy pool holds one busy slot per claim, for tests of what a hub remembers of them.
+#[cfg(test)]
+pub(crate) fn busy_wire_state(claims: Vec<protocol::GateClaim>) -> protocol::GateState {
+    let slots: Vec<protocol::GateSlot> = claims
+        .into_iter()
+        .zip(0u32..)
+        .map(|(claim, index)| protocol::GateSlot {
+            index,
+            name: format!("gate-slot-{index}"),
+            state: protocol::GateSlotState::Busy,
+            claim: Some(claim),
+            stale: None,
+            processes: 0,
+            last_line: None,
+            critical: false,
+            extra: Some(false),
+        })
+        .collect();
+    let count = count(slots.len());
+    protocol::GateState {
+        now: None,
+        machine: "test".to_owned(),
+        processors: 4,
+        critical: None,
+        queue: Vec::new(),
+        pools: vec![protocol::GatePool {
+            kind: protocol::GateSlotKind::Heavy,
+            count,
+            default: count,
+            set: None,
+            problem: None,
+            slots,
+            waiting: Vec::new(),
+        }],
+        remote: None,
+        builders: Vec::new(),
+        covered: Vec::new(),
+    }
+}
+
 /// The hub's current gate state, `None` until a read finds a gate. The poll is its only writer; a connection reads it
 /// at its initial state and when its state stream lags, and otherwise takes the poll's broadcasts. A slot-count write
 /// never publishes: it asks the poll to read again ([`GateHub::repoll`]), so a write and a tick never publish out of
@@ -871,6 +978,7 @@ pub(crate) struct GateHub {
     installed: InstalledCheck,
     root: Arc<GatesRoot>,
     repoll: Arc<Notify>,
+    logs: Arc<Mutex<GateLogMemory>>,
 }
 
 impl GateHub {
@@ -917,6 +1025,7 @@ impl GateHub {
             }),
             root,
             repoll: Arc::new(Notify::new()),
+            logs: Arc::default(),
         }
     }
 
@@ -964,14 +1073,25 @@ impl GateHub {
         self.current.borrow()
     }
 
+    /// The absolute log of the gate run whose busy claim this hub published with gate `pid` and slot start
+    /// `started`, among the last [`GATE_LOG_MEMORY`] runs it published, finished runs included; `None` for any
+    /// other run.
+    pub(crate) fn gate_log(&self, pid: u32, started: DateTime<Utc>) -> Option<PathBuf> {
+        lock(&self.logs).logs.get(&(pid, started)).cloned()
+    }
+
     /// Store `state` and, when it differs from the current one by more than its moment and ages, broadcast it on
     /// `events` as a [`StateEvent::GateState`]; returns whether it was broadcast. An equal state still replaces the
-    /// stored one silently, so a connection's initial state carries the latest moment.
+    /// stored one silently, so a connection's initial state carries the latest moment. Every busy claim's log is
+    /// remembered for [`GateHub::gate_log`] first.
     pub(crate) fn publish(
         &self,
         state: Option<protocol::GateState>,
         events: &broadcast::Sender<StateEvent>,
     ) -> bool {
+        if let Some(state) = &state {
+            lock(&self.logs).remember(state);
+        }
         self.current.send_if_modified(|current| {
             let same = match (&*current, &state) {
                 (None, None) => true,
@@ -1080,9 +1200,10 @@ mod tests {
     use crate::state::AppState;
 
     use super::{
-        GateHub, GateReader, POLL_INTERVAL, RepoFolders, command_key, counts_path_under,
-        gate_installed, history_to_wire, inner_command, inputs_under, installed_under, read_once,
-        same_state, spawn_poll, ticket_of, to_wire, waiting_of,
+        GATE_LOG_MEMORY, GateHub, GateReader, POLL_INTERVAL, RepoFolders, busy_wire_state,
+        command_key, counts_path_under, gate_installed, history_to_wire, inner_command,
+        inputs_under, installed_under, read_once, same_state, spawn_poll, ticket_of, to_wire,
+        waiting_of,
     };
 
     /// The moment a test describes.
@@ -2580,5 +2701,115 @@ mod tests {
             assert_eq!(runs.len(), 1, "the run that ended in the window is read");
             assert_eq!(runs[0].pid, 3000);
         }
+    }
+
+    /// A claim of gate `pid`, which took its slot at [`START`], logging to `log` from `cwd`.
+    fn log_claim(pid: u32, cwd: Option<&Path>, log: &str) -> GateClaim {
+        GateClaim {
+            pid: Some(pid),
+            started: Some(start()),
+            cwd: cwd.map(|cwd| cwd.display().to_string()),
+            log: Some(log.to_owned()),
+            ..GateClaim::default()
+        }
+    }
+
+    /// A hub with no state yet, and a channel to publish on.
+    fn log_hub() -> (GateHub, broadcast::Sender<StateEvent>) {
+        let hub = GateHub::new(Arc::new(|| None), Arc::new(|_: RepoFolders| None));
+        let (events, _) = broadcast::channel(16);
+        (hub, events)
+    }
+
+    /// An absolute log path under the system's temp folder.
+    fn absolute_log(name: &str) -> PathBuf {
+        std::env::temp_dir().join("gate-logs").join(name)
+    }
+
+    #[test]
+    fn gate_log_memory_resolves_a_published_claim() {
+        let (hub, events) = log_hub();
+        let log = absolute_log("41.log");
+        let claim = log_claim(41, None, &log.display().to_string());
+        hub.publish(Some(busy_wire_state(vec![claim])), &events);
+        assert_eq!(hub.gate_log(41, start()), Some(log));
+        assert_eq!(hub.gate_log(42, start()), None, "another pid");
+        let later = start() + chrono::Duration::seconds(1);
+        assert_eq!(hub.gate_log(41, later), None, "another slot start");
+    }
+
+    #[test]
+    fn gate_log_memory_joins_a_relative_log_to_the_claim_cwd() {
+        let (hub, events) = log_hub();
+        let cwd = std::env::temp_dir().join("repo");
+        let joined = log_claim(41, Some(&cwd), ".tmp/a.log");
+        let no_cwd = log_claim(42, None, ".tmp/b.log");
+        hub.publish(Some(busy_wire_state(vec![joined, no_cwd])), &events);
+        assert_eq!(hub.gate_log(41, start()), Some(cwd.join(".tmp/a.log")));
+        assert_eq!(
+            hub.gate_log(42, start()),
+            None,
+            "a relative log with no cwd"
+        );
+    }
+
+    #[test]
+    fn gate_log_memory_keeps_a_finished_claim() {
+        let (hub, events) = log_hub();
+        let log = absolute_log("41.log");
+        let claim = log_claim(41, None, &log.display().to_string());
+        hub.publish(Some(busy_wire_state(vec![claim])), &events);
+        hub.publish(Some(busy_wire_state(Vec::new())), &events);
+        assert_eq!(hub.gate_log(41, start()), Some(log));
+    }
+
+    #[test]
+    fn gate_log_memory_drops_the_oldest_past_its_bound() {
+        let (hub, events) = log_hub();
+        let publish = |pid: u32| {
+            let log = absolute_log(&format!("{pid}.log"));
+            let claim = log_claim(pid, None, &log.display().to_string());
+            hub.publish(Some(busy_wire_state(vec![claim])), &events);
+        };
+        // Published twice, the first run still takes one entry.
+        publish(0);
+        publish(0);
+        let bound = u32::try_from(GATE_LOG_MEMORY).expect("a small bound");
+        for pid in 1..bound {
+            publish(pid);
+        }
+        assert!(
+            hub.gate_log(0, start()).is_some(),
+            "the memory holds its bound"
+        );
+        publish(bound);
+        assert_eq!(hub.gate_log(0, start()), None, "the oldest is dropped");
+        assert!(hub.gate_log(1, start()).is_some());
+        assert!(hub.gate_log(bound, start()).is_some());
+    }
+
+    #[test]
+    fn gate_log_memory_keeps_a_run_still_published_past_its_bound() {
+        let (hub, events) = log_hub();
+        let held = absolute_log("held.log");
+        let held_claim = || log_claim(100_000, None, &held.display().to_string());
+        hub.publish(Some(busy_wire_state(vec![held_claim()])), &events);
+        let bound = u32::try_from(GATE_LOG_MEMORY).expect("a small bound");
+        for pid in 0..bound {
+            let log = absolute_log(&format!("{pid}.log"));
+            let claim = log_claim(pid, None, &log.display().to_string());
+            hub.publish(Some(busy_wire_state(vec![held_claim(), claim])), &events);
+        }
+        assert_eq!(
+            hub.gate_log(100_000, start()),
+            Some(held),
+            "a run still published is kept"
+        );
+        assert_eq!(
+            hub.gate_log(0, start()),
+            None,
+            "the least recently published run is dropped"
+        );
+        assert!(hub.gate_log(1, start()).is_some());
     }
 }

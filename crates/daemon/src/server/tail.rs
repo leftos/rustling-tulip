@@ -7,21 +7,33 @@
 //! included. `UntailFile` and a restart wait for the stopped follow's task
 //! to end, so nothing it sends comes after what follows; the follow does not
 //! wait for a read still blocked.
+//!
+//! `TailGateLog` follows a gate run's log the same way, as `GateLogTail`
+//! messages: the client names the run by its busy claim's pid and slot start,
+//! and the path comes only from the claims the hub's gate state published
+//! ([`crate::gate_state::GateHub::gate_log`]). `UntailGateLog`, a restart
+//! and the connection's end stop it; a tailnet device's follow is audited.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::Hub;
 use super::connection::{ConnCtx, TailRegistry};
-use crate::file_tail::{self, Follow};
+use crate::file_tail::{self, Echo, Follow};
 use crate::session::{SessionEvent, SessionRegistry};
 use crate::sync::lock;
-use protocol::error_codes::{INVALID_REQUEST, NOT_FOUND};
+use chrono::{DateTime, Utc};
+use protocol::error_codes::{INVALID_REQUEST, NOT_FOUND, UNSUPPORTED_MESSAGE};
 use protocol::{ClientMessage, DaemonMessage};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
+
+/// The refusal of a gate log follow on a daemon that serves no gate state,
+/// as the gate view's own requests are refused there.
+const NO_GATE_STATE: &str = "the gate view is not served by this daemon";
 
 /// Tells one follow's entry from a later follow's of the same file.
 static NEXT_FOLLOW: AtomicU64 = AtomicU64::new(0);
@@ -56,28 +68,66 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
             path,
             request_id,
         } => {
-            if let Err((code, message)) = start(hub, ctx, session_id, path).await {
-                // A closed outbox is a connection already ending.
-                let _ = ctx.out_tx.send(DaemonMessage::Error {
-                    message,
-                    code: Some(code.to_owned()),
-                    request_id,
-                });
-            }
+            let started = start(hub, ctx, session_id, path).await;
+            answer(ctx, started, request_id);
         }
         ClientMessage::UntailFile { session_id, path } => {
-            let stopped = ctx.tails.lock().await.remove(&(session_id, path));
-            if let Some(entry) = stopped {
-                entry.stop().await;
-            } else {
-                debug!("UntailFile for a file this connection does not follow");
-            }
+            let unknown = "UntailFile for a file this connection does not follow";
+            untail(ctx, &(session_id, path), unknown).await;
+        }
+        ClientMessage::TailGateLog {
+            pid,
+            started,
+            request_id,
+        } => {
+            let begun = start_gate_log(hub, ctx, pid, started).await;
+            answer(ctx, begun, request_id);
+        }
+        ClientMessage::UntailGateLog { pid, started } => {
+            let unknown = "UntailGateLog for a run this connection does not follow";
+            untail(ctx, &gate_key(pid, started), unknown).await;
         }
         other => warn!(
             ?other,
             "tail: a message that is not a follow was routed here"
         ),
     }
+}
+
+/// Answer a refused follow with an `Error` carrying `request_id`.
+fn answer(
+    ctx: &ConnCtx<'_>,
+    started: Result<(), (&'static str, String)>,
+    request_id: Option<String>,
+) {
+    if let Err((code, message)) = started {
+        // A closed outbox is a connection already ending.
+        let _ = ctx.out_tx.send(DaemonMessage::Error {
+            message,
+            code: Some(code.to_owned()),
+            request_id,
+        });
+    }
+}
+
+/// Stop this connection's follow under `key` and wait for its task to end;
+/// a follow it does not have is logged with `unknown` and ignored.
+async fn untail(ctx: &ConnCtx<'_>, key: &(String, String), unknown: &str) {
+    let stopped = ctx.tails.lock().await.remove(key);
+    if let Some(entry) = stopped {
+        entry.stop().await;
+    } else {
+        debug!("{unknown}");
+    }
+}
+
+/// A gate run's follow key in a connection's [`TailRegistry`]: `gate` and
+/// `gate:<pid>@<started, RFC 3339>`, which also names the run in the audit.
+fn gate_key(pid: u32, started: DateTime<Utc>) -> (String, String) {
+    (
+        "gate".to_owned(),
+        format!("gate:{pid}@{}", started.to_rfc3339()),
+    )
 }
 
 /// Start following `path` for `session_id`, replacing this connection's
@@ -112,14 +162,73 @@ async fn start(
     if let Some(device) = super::folder::audit_device(ctx.auth) {
         super::folder::audit_read("tail", &device, &session_id, &normal);
     }
+    let sessions = Arc::clone(&hub.sessions);
     let spec = Follow {
-        session_id,
-        path,
+        echo: Echo::File {
+            session_id: session_id.clone(),
+            path,
+        },
         normal,
     };
+    let until = async move { removed(events, &sessions, &session_id).await };
+    spawn_follow(ctx, key, spec, until).await;
+    Ok(())
+}
+
+/// Start following the log of gate `pid`'s run that took its slot at
+/// `started`, the path taken from the hub's gate state, replacing this
+/// connection's follow of the same run; the refusal's code and message
+/// otherwise. The follow ends only when stopped: by `UntailGateLog`, a
+/// restart or the connection's end.
+async fn start_gate_log(
+    hub: &Hub,
+    ctx: &ConnCtx<'_>,
+    pid: u32,
+    started: DateTime<Utc>,
+) -> Result<(), (&'static str, String)> {
+    let Some(gate) = hub.gate_state.as_ref().filter(|gate| gate.installed()) else {
+        return Err((UNSUPPORTED_MESSAGE, NO_GATE_STATE.to_owned()));
+    };
+    let Some(normal) = gate.gate_log(pid, started) else {
+        let started = started.to_rfc3339();
+        return Err((
+            NOT_FOUND,
+            format!("unknown gate run: pid {pid} started {started}"),
+        ));
+    };
+    file_tail::prepare(normal.clone()).await.map_err(|why| {
+        (
+            INVALID_REQUEST,
+            format!("refusing to follow gate log {:?}: {why}", normal.display()),
+        )
+    })?;
+    let key = gate_key(pid, started);
+    let old = ctx.tails.lock().await.remove(&key);
+    if let Some(old) = old {
+        old.stop().await;
+    }
+    if let Some(device) = super::folder::audit_device(ctx.auth) {
+        super::folder::audit_read("gate-log", &device, &key.1, &normal);
+    }
+    let spec = Follow {
+        echo: Echo::GateLog { pid, started },
+        normal,
+    };
+    spawn_follow(ctx, key, spec, std::future::pending()).await;
+    Ok(())
+}
+
+/// Run `spec`'s follow on a task of its own until it is stopped or `until`
+/// resolves, registered in this connection's follows under `key`; the task
+/// forgets its entry when it ends.
+async fn spawn_follow(
+    ctx: &ConnCtx<'_>,
+    key: (String, String),
+    spec: Follow,
+    until: impl Future<Output = ()> + Send + 'static,
+) {
     let id = NEXT_FOLLOW.fetch_add(1, Ordering::Relaxed);
     let token = CancellationToken::new();
-    let sessions = Arc::clone(&hub.sessions);
     let registry = Arc::clone(ctx.tails);
     let file_tx = ctx.file_tx.clone();
     let follow_token = token.clone();
@@ -128,15 +237,13 @@ async fn start(
     let mut tails = ctx.tails.lock().await;
     let entry_key = key.clone();
     let task = tokio::spawn(async move {
-        let session_id = spec.session_id.clone();
         tokio::select! {
             () = file_tail::follow(spec, file_tx, follow_token) => {}
-            () = removed(events, &sessions, &session_id) => {}
+            () = until => {}
         }
         forget(&registry, &entry_key, id).await;
     });
     tails.insert(key, TailEntry { id, token, task });
-    Ok(())
 }
 
 /// Drop a finished follow's entry, unless the key since belongs to a newer
@@ -177,10 +284,14 @@ async fn removed(
 mod tests {
     use super::super::connection::{AuthKind, FetchRegistry, PtyLane, stop_transfers};
     use super::super::dispatch;
-    use super::super::test_support::{HANG_GUARD, ScratchDir, idle_record, test_hub};
+    use super::super::test_support::{
+        HANG_GUARD, ScratchDir, enable_gate_state, idle_record, test_hub,
+    };
     use super::*;
     use crate::file_tail::hooks::{OpenHold, make_dir_link};
+    use crate::gate_state::busy_wire_state;
     use base64::Engine as _;
+    use chrono::{DateTime, Utc};
     use protocol::SessionMember;
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
@@ -288,6 +399,39 @@ mod tests {
                 }
                 other => panic!("expected a refusal, got {other:?}"),
             }
+        }
+
+        /// Ask to follow gate `pid`'s run that took its slot at [`run_started`].
+        async fn tail_gate(&self, hub: &Hub, pid: u32) {
+            let msg = ClientMessage::TailGateLog {
+                pid,
+                started: run_started(),
+                request_id: Some("req".to_owned()),
+            };
+            self.send(hub, msg).await;
+        }
+
+        /// The next `GateLogTail`: its data, offset and reset flag.
+        async fn next_gate_tail(&mut self) -> (Vec<u8>, u64, bool) {
+            let msg = tokio::time::timeout(HANG_GUARD, self.file_rx.recv())
+                .await
+                .expect("hung waiting for a GateLogTail")
+                .expect("the file queue stays open");
+            let DaemonMessage::GateLogTail {
+                pid,
+                started,
+                data_b64,
+                offset,
+                reset,
+            } = msg
+            else {
+                panic!("expected a GateLogTail, got {msg:?}");
+            };
+            assert_eq!((pid, started), (RUN_PID, run_started()));
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(data_b64)
+                .expect("valid base64");
+            (data, offset, reset)
         }
     }
 
@@ -727,5 +871,142 @@ mod tests {
             conn.next_tail().await,
             (b"abcdefghijklmnop".to_vec(), 0, true)
         );
+    }
+
+    /// The gate whose run the gate log tests follow.
+    const RUN_PID: u32 = 4242;
+
+    /// When [`RUN_PID`]'s run took its slot.
+    fn run_started() -> DateTime<Utc> {
+        "2026-10-01T11:00:00.5Z".parse().expect("a moment")
+    }
+
+    /// A hub whose published gate state holds one busy claim, [`RUN_PID`]'s,
+    /// logging to `<scratch>/gate/<name>`, which this does not create.
+    fn gate_log_hub(tag: &str, name: &str) -> (Hub, ScratchDir, PathBuf) {
+        let (mut hub, scratch) = test_hub(tag);
+        let log = scratch.path().join("gate").join(name);
+        let claim = protocol::GateClaim {
+            pid: Some(RUN_PID),
+            started: Some(run_started()),
+            log: Some(log.display().to_string()),
+            ..protocol::GateClaim::default()
+        };
+        enable_gate_state(&mut hub, Some(busy_wire_state(vec![claim])), None);
+        (hub, scratch, log)
+    }
+
+    /// Write `bytes` to `log`, creating its folder.
+    fn write_log(log: &Path, bytes: &[u8]) {
+        if let Some(folder) = log.parent() {
+            std::fs::create_dir_all(folder).expect("create the log folder");
+        }
+        std::fs::write(log, bytes).expect("write log");
+    }
+
+    #[tokio::test]
+    async fn a_gate_log_tail_sends_the_last_64k_then_new_bytes() {
+        let (hub, _scratch, log) = gate_log_hub("gate-tail-last", "run.log");
+        let content: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        write_log(&log, &content);
+        let mut conn = Conn::new();
+        conn.tail_gate(&hub, RUN_PID).await;
+
+        let (data, offset, reset) = conn.next_gate_tail().await;
+        assert_eq!(offset, 100_000 - 65_536);
+        assert_eq!(data, content[100_000 - 65_536..]);
+        assert!(reset);
+
+        append(&log, b"hello\n");
+        let (data, offset, reset) = conn.next_gate_tail().await;
+        assert_eq!(
+            (data.as_slice(), offset, reset),
+            (&b"hello\n"[..], 100_000, false)
+        );
+        assert!(conn.out_rx.try_recv().is_err(), "a follow sends no reply");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_gate_run_is_refused() {
+        let (hub, _scratch, log) = gate_log_hub("gate-tail-unknown", "run.log");
+        write_log(&log, b"run");
+        let mut conn = Conn::new();
+        conn.tail_gate(&hub, RUN_PID + 1).await;
+        let (code, message) = conn.refusal_why();
+        assert_eq!(code, "not_found");
+        assert_eq!(
+            message,
+            format!(
+                "unknown gate run: pid {} started {}",
+                RUN_PID + 1,
+                run_started().to_rfc3339()
+            )
+        );
+        conn.tail_gate(&hub, RUN_PID + 1).await;
+        assert_eq!(
+            conn.refusal(),
+            ("not_found".to_owned(), Some("req".to_owned()))
+        );
+        assert_eq!(conn.tails.lock().await.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_missing_gate_log_is_followed_once_it_appears() {
+        let (hub, _scratch, log) = gate_log_hub("gate-tail-missing", "later/gate-new.log");
+        let missing = OpenHold::new("gate-new.log");
+        let mut conn = Conn::new();
+        conn.tail_gate(&hub, RUN_PID).await;
+        tokio::time::timeout(HANG_GUARD, missing.entered())
+            .await
+            .expect("hung: the follow never opened its log");
+        assert!(
+            conn.out_rx.try_recv().is_err(),
+            "a missing log is not refused"
+        );
+
+        // As in `a_missing_file_is_followed_once_it_appears`: the second
+        // open is held while the folder and log appear.
+        let appearing = OpenHold::new("gate-new.log");
+        drop(missing);
+        tokio::time::timeout(HANG_GUARD, appearing.entered())
+            .await
+            .expect("hung: the follow never opened its log again");
+        write_log(&log, b"hi");
+        drop(appearing);
+        assert_eq!(conn.next_gate_tail().await, (b"hi".to_vec(), 0, true));
+    }
+
+    #[tokio::test]
+    async fn untail_gate_log_stops_the_follow() {
+        let (hub, _scratch, log) = gate_log_hub("gate-tail-untail", "run.log");
+        write_log(&log, b"a");
+        let mut conn = Conn::new();
+        conn.tail_gate(&hub, RUN_PID).await;
+        conn.next_gate_tail().await;
+        conn.send(
+            &hub,
+            ClientMessage::UntailGateLog {
+                pid: RUN_PID,
+                started: run_started(),
+            },
+        )
+        .await;
+        assert_eq!(conn.tails.lock().await.len(), 0);
+        conn.follows_ended().await;
+    }
+
+    #[tokio::test]
+    async fn a_gate_log_tail_without_gate_state_is_refused() {
+        let (hub, _scratch) = test_hub("gate-tail-no-state");
+        let mut conn = Conn::new();
+        conn.tail_gate(&hub, RUN_PID).await;
+        assert_eq!(
+            conn.refusal(),
+            (
+                protocol::error_codes::UNSUPPORTED_MESSAGE.to_owned(),
+                Some("req".to_owned())
+            )
+        );
+        assert_eq!(conn.tails.lock().await.len(), 0);
     }
 }

@@ -745,7 +745,7 @@ pub(super) fn audit_device(auth: &AuthKind) -> Option<String> {
 }
 
 /// Log one read of `path` served to the tailnet `device`: `kind` is
-/// `fetch_file`, `fetch_folder`, `stat`, `list` or `tail`.
+/// `fetch_file`, `fetch_folder`, `stat`, `list`, `tail` or `gate-log`.
 pub(super) fn audit_read(kind: &str, device: &str, id: &str, path: &Path) {
     let path = host_path::shown(path);
     info!(%kind, %device, %id, %path, "served a host file read to a tailnet device");

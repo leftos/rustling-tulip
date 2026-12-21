@@ -13,11 +13,11 @@ Clicking a gate opens its log inside rustling-tulip, following it as the gate wr
 
 ## Security boundary
 
-The existing `ClientMessage::TailFile` follows a path a session names, read on that session's host, so it needs a session; a gate run belongs to no session. The gate follow therefore names a gate, not a path: the client sends the gate's run id, and the daemon resolves the log path from its own gate state (the claim's `log`, `apps/native/src/gates.rs` reads it from the same source), refusing a run it does not know. Its reads and its bytes-first-then-new-lines stream match `TailFile`'s.
+The existing `ClientMessage::TailFile` follows a path a session names, read on that session's host, so it needs a session; a gate run belongs to no session. The gate follow therefore names a gate, not a path: the client sends the gate run key (the claim's pid and slot start time), and the daemon resolves the log path from its own gate state (the claim's `log`, `apps/native/src/gates.rs` reads it from the same source), refusing a run it does not know. Its reads and its bytes-first-then-new-lines stream match `TailFile`'s.
 
 ## Steps
 
-- [ ] Daemon and protocol: `TailGateLog { run_id, request_id }` and `UntailGateLog { run_id }`, answered by the same `FileTail`-shaped stream (or a `GateLogTail` message carrying it), under a new `Welcome.features` entry. The path comes from the daemon's gate state only. Tests: a known run streams its log's tail then new lines; an unknown run is refused; a run whose log does not exist yet is followed once it appears.
+- [x] Daemon and protocol: `TailGateLog { run_id, request_id }` and `UntailGateLog { run_id }`, answered by the same `FileTail`-shaped stream (or a `GateLogTail` message carrying it), under a new `Welcome.features` entry. The path comes from the daemon's gate state only. Tests: a known run streams its log's tail then new lines; an unknown run is refused; a run whose log does not exist yet is followed once it appears.
 - [ ] Client: the log tab (lane A), with the 2,000-line tail, follow and pause, the header, the end-of-run chip and banner, and focusing an already-open tab. UI specs for opening, following, pausing on scroll, resuming and a failed run's banner.
 - [ ] Client: Pop out for the log tab, as panes have.
 - [ ] Gate rows open the tab, and Open in default app moves to the header. Remote hosts' gate rows use their host's daemon.

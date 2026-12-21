@@ -19,6 +19,7 @@
 use crate::file_fetch::{CanonicalRoot, send_unless_cancelled};
 use crate::session::SessionRecord;
 use base64::Engine as _;
+use chrono::{DateTime, Utc};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use protocol::{DaemonMessage, SpawnTarget};
 use std::fs::File;
@@ -403,13 +404,56 @@ fn file_id(file: &File) -> std::io::Result<(u64, u64)> {
     Ok((meta.dev(), meta.ino()))
 }
 
+/// What a follow's messages name it by.
+pub enum Echo {
+    /// A [`protocol::ClientMessage::TailFile`] follow: its session and the
+    /// path as the request named it, echoed on every
+    /// [`DaemonMessage::FileTail`].
+    File { session_id: String, path: String },
+    /// A [`protocol::ClientMessage::TailGateLog`] follow: the run's gate pid
+    /// and slot start, echoed on every [`DaemonMessage::GateLogTail`].
+    GateLog { pid: u32, started: DateTime<Utc> },
+}
+
 /// What one follow sends and may read.
 pub struct Follow {
-    pub session_id: String,
-    /// The path as the request named it, echoed on every message.
-    pub path: String,
-    /// The path [`crate::host_path::check`] made of it.
+    /// What every message echoes.
+    pub echo: Echo,
+    /// The path the follow reads: for a file, the one
+    /// [`crate::host_path::check`] made of the request's; for a gate log, the
+    /// one the hub's gate state holds.
     pub normal: PathBuf,
+}
+
+impl Follow {
+    /// The follow's name in its log lines: the path as the request named it,
+    /// or a gate log's own path.
+    fn shown(&self) -> String {
+        match &self.echo {
+            Echo::File { path, .. } => path.clone(),
+            Echo::GateLog { .. } => self.normal.display().to_string(),
+        }
+    }
+
+    /// The message carrying one read's data.
+    fn message(&self, data_b64: String, offset: u64, reset: bool) -> DaemonMessage {
+        match &self.echo {
+            Echo::File { session_id, path } => DaemonMessage::FileTail {
+                session_id: session_id.clone(),
+                path: path.clone(),
+                data_b64,
+                offset,
+                reset,
+            },
+            Echo::GateLog { pid, started } => DaemonMessage::GateLogTail {
+                pid: *pid,
+                started: *started,
+                data_b64,
+                offset,
+                reset,
+            },
+        }
+    }
 }
 
 /// Follow `spec`'s file until `cancel` fires or `tx` closes. The path is
@@ -441,10 +485,10 @@ pub async fn follow(spec: Follow, tx: mpsc::Sender<DaemonMessage>, cancel: Cance
                     "a read has not returned in {} s; waiting for it",
                     STEP_BOUND.as_secs()
                 );
-                cursor.note(&spec.path, &why);
+                cursor.note(&spec.shown(), &why);
                 pending = Some(step);
             }
-            Some(Err(err)) => cursor.note(&spec.path, &format!("a read failed: {err}")),
+            Some(Err(err)) => cursor.note(&spec.shown(), &format!("a read failed: {err}")),
             Some(Ok(found)) => {
                 if found.watcher.is_some() {
                     watcher = found.watcher;
@@ -658,7 +702,7 @@ impl Cursor {
                 return true;
             }
             Err(StepError::Failed(why)) => {
-                self.note(&sink.spec.path, &why);
+                self.note(&sink.spec.shown(), &why);
                 return true;
             }
         };
@@ -667,13 +711,11 @@ impl Cursor {
             self.offset = Some(read.offset);
             return true;
         }
-        let message = DaemonMessage::FileTail {
-            session_id: sink.spec.session_id.clone(),
-            path: sink.spec.path.clone(),
-            data_b64: base64::engine::general_purpose::STANDARD.encode(&read.data),
-            offset: read.offset,
-            reset: read.reset,
-        };
+        let message = sink.spec.message(
+            base64::engine::general_purpose::STANDARD.encode(&read.data),
+            read.offset,
+            read.reset,
+        );
         if !send_unless_cancelled(sink.tx, sink.cancel, message).await {
             return false;
         }

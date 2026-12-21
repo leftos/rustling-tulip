@@ -891,6 +891,24 @@ pub enum DaemonMessage {
         #[serde(default)]
         reset: bool,
     },
+    /// Bytes of a gate run's log followed by
+    /// [`crate::ClientMessage::TailGateLog`], base64, at most 64 KiB a
+    /// message, read as [`Self::FileTail`] reads its file. `pid` and
+    /// `started` name the run as the request named it; `offset` is the file
+    /// offset of the first byte. `reset` marks a follow's first message (a
+    /// restarted follow's included), and later means the log shrank, was
+    /// replaced or rewritten, came back after going missing, or grew by more
+    /// than 64 KiB since the last message (this data is then its last
+    /// 64 KiB): the client drops what it holds, chunks that arrived before
+    /// this one included, and starts over from this data.
+    GateLogTail {
+        pid: u32,
+        started: DateTime<Utc>,
+        data_b64: String,
+        offset: u64,
+        #[serde(default)]
+        reset: bool,
+    },
     /// Persisted scrollback bytes (raw PTY output for interactive sessions,
     /// raw stream-json lines for headless), base64-encoded. `truncated` is
     /// true when the on-disk ring buffer overflowed at some point and the

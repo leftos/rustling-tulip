@@ -1190,7 +1190,10 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
         }
         m @ ClientMessage::UpdateConnectedClients { .. } => clients::handle(hub, m, ctx),
         ClientMessage::CancelFetch { id } => cancel_fetch(ctx.fetches, &id).await,
-        m @ (ClientMessage::TailFile { .. } | ClientMessage::UntailFile { .. }) => {
+        m @ (ClientMessage::TailFile { .. }
+        | ClientMessage::UntailFile { .. }
+        | ClientMessage::TailGateLog { .. }
+        | ClientMessage::UntailGateLog { .. }) => {
             tail::handle(hub, m, ctx).await;
         }
         ClientMessage::Shutdown { drain } => {

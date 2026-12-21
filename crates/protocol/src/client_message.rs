@@ -886,6 +886,32 @@ pub enum ClientMessage {
         session_id: String,
         path: String,
     },
+    /// Follow the log of the gate run whose busy claim the daemon published
+    /// with this pid and slot start, as [`Self::TailFile`] follows a file:
+    /// its last 64 KiB first, then new bytes, as
+    /// [`crate::DaemonMessage::GateLogTail`]s. The daemon takes the log path
+    /// from its own gate state, never from the client; a run it has not
+    /// published is refused with an `Error` carrying `request_id`. A repeat
+    /// for the same run restarts the follow. Advertised by the
+    /// `gate_log_tail` feature.
+    TailGateLog {
+        /// The run's gate's process id, as its claim names it.
+        pid: u32,
+        /// When the run's gate took its slot, as its claim names it.
+        started: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    /// Stop the [`ClientMessage::TailGateLog`] follow of the gate run with
+    /// this pid and slot start. The daemon reads no more of the log, but
+    /// [`crate::DaemonMessage::GateLogTail`]s already queued for it may still
+    /// arrive: a client that has stopped a follow ignores them, and one that
+    /// follows the run again drops whatever arrives before the new follow's
+    /// first message, which carries `reset`. An unknown follow is ignored.
+    UntailGateLog {
+        pid: u32,
+        started: DateTime<Utc>,
+    },
     /// Request the persisted scrollback for a session, replayed on attach.
     /// The daemon answers with [`crate::DaemonMessage::Scrollback`].
     LoadScrollback {

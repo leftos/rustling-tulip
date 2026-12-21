@@ -38,6 +38,13 @@ pub const FEATURE_DAEMON_ID: &str = "daemon_id";
 /// connected daemon lists it.
 pub const FEATURE_FILE_TAIL: &str = "file_tail";
 
+/// `Welcome.features` entry: the daemon follows the log of a gate run it
+/// published, named by the run, never by a path
+/// ([`crate::ClientMessage::TailGateLog`], [`crate::DaemonMessage::GateLogTail`],
+/// [`crate::ClientMessage::UntailGateLog`]). Listed only beside `gate_state`.
+/// A client offers a gate log follow only when the connected daemon lists it.
+pub const FEATURE_GATE_LOG_TAIL: &str = "gate_log_tail";
+
 /// `Welcome.features` entry: the daemon's log filter is reloadable at runtime
 /// ([`crate::ClientMessage::SetDetailedLogging`], [`crate::DaemonMessage::DetailedLogging`]).
 /// A client offers the Detailed logging switch only when the connected daemon

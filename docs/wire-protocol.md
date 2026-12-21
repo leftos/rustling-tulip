@@ -107,6 +107,14 @@ The rules of the daemon/client protocol that the types in `crates/protocol/src/`
 
   It is served on tailnet connections too, and a journal the daemon cannot read is answered with all three lists empty, never an `Error`; a daemon without gate state answers `Error { code: "unsupported_message" }`, echoing `request_id`.
 
+  A daemon that lists `gate_log_tail` (`FEATURE_GATE_LOG_TAIL`, listed right after `gate_state` and only when `gate_state` is listed) follows a gate run's log: `TailGateLog { pid, started, request_id? }` (`tail_gate_log`) and `UntailGateLog { pid, started }` (`untail_gate_log`), `pid` and `started` being the busy claim's pid and slot start time (the gate run key, never a path).
+
+  The daemon answers with `GateLogTail { pid, started, data_b64, offset, reset }` (`gate_log_tail`), which means what `FileTail` means: the log's last 64 KiB first, then each append, `offset` the file offset of the first byte. `reset` comes on each follow's first message and when the log shrank, was replaced, came back or grew by more than 64 KiB between two messages.
+
+  A repeat `TailGateLog` restarts that follow, `UntailGateLog` of an unknown follow is ignored, and the follow ends with the connection. The daemon takes the path from the log of a busy claim it has published, a relative claim log joined to the claim's folder. It remembers the 256 most recently published runs, so a finished run's log stays followable while the daemon runs.
+
+  Refusals are `Error` echoing `request_id`: `not_found` "unknown gate run: pid {pid} started {rfc3339}", `unsupported_message` "the gate view is not served by this daemon", and `invalid_request` "refusing to follow gate log \"<path>\": <why>" when the log cannot be prepared for following. Tailnet connections may follow, and a tailnet device's follow is audited as kind `gate-log`.
+
   The native client asks This PC only: once when the Gates view opens, then every 15 s while it shows, and every 60 s while a gate state is known and the view is hidden, one request at a time; a refusal echoing that id is logged at info, with no toast.
 
   A daemon that lists `dispatch_runs` (`FEATURE_DISPATCH_RUNS`) in `Welcome.features`, which it does only when a live-run folder is watched, sends `DispatchRuns { runs }` (`dispatch_runs`) after `Sessions` on connect, then `DispatchRunUpdated { run }` and `DispatchRunRemoved { run_id }` to every connection as the runs change; a connection that lags is sent the full `DispatchRuns` list again.

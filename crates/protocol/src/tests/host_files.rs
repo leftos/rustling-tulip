@@ -738,3 +738,72 @@ fn an_unknown_tool_kind_decodes_as_unknown() {
         "{decoded:?}"
     );
 }
+
+#[test]
+fn gate_log_tail_messages_round_trip() {
+    let started: chrono::DateTime<chrono::Utc> =
+        "2026-10-01T11:00:00.5Z".parse().expect("a moment");
+    let tail = ClientMessage::TailGateLog {
+        pid: 42,
+        started,
+        request_id: Some("req-gate".to_owned()),
+    };
+    let json = serde_json::to_string(&tail).expect("serialize");
+    assert!(json.contains(r#""type":"tail_gate_log""#), "{json}");
+    let InboundClientMessage::Known(ClientMessage::TailGateLog {
+        pid,
+        started: back,
+        request_id,
+    }) = InboundClientMessage::from_json_str(&json).expect("parse")
+    else {
+        panic!("not a TailGateLog: {json}");
+    };
+    assert_eq!(
+        (pid, back, request_id.as_deref()),
+        (42, started, Some("req-gate"))
+    );
+    let bare = ClientMessage::TailGateLog {
+        pid: 42,
+        started,
+        request_id: None,
+    };
+    let bare_json = serde_json::to_string(&bare).expect("serialize");
+    assert!(!bare_json.contains("request_id"), "{bare_json}");
+
+    let untail = ClientMessage::UntailGateLog { pid: 42, started };
+    let json = serde_json::to_string(&untail).expect("serialize");
+    assert!(json.contains(r#""type":"untail_gate_log""#), "{json}");
+    let InboundClientMessage::Known(ClientMessage::UntailGateLog { pid, started: back }) =
+        InboundClientMessage::from_json_str(&json).expect("parse")
+    else {
+        panic!("not an UntailGateLog: {json}");
+    };
+    assert_eq!((pid, back), (42, started));
+
+    let chunk = DaemonMessage::GateLogTail {
+        pid: 42,
+        started,
+        data_b64: "aGk=".to_owned(),
+        offset: 65_536,
+        reset: true,
+    };
+    let json = serde_json::to_string(&chunk).expect("serialize");
+    assert!(json.contains(r#""type":"gate_log_tail""#), "{json}");
+    let InboundDaemonMessage::Known(parsed) =
+        InboundDaemonMessage::from_json_str(&json).expect("parse")
+    else {
+        panic!("an unknown daemon message: {json}");
+    };
+    let DaemonMessage::GateLogTail {
+        pid,
+        started: back,
+        data_b64,
+        offset,
+        reset,
+    } = *parsed
+    else {
+        panic!("not a GateLogTail: {json}");
+    };
+    assert_eq!((pid, back), (42, started));
+    assert_eq!((data_b64.as_str(), offset, reset), ("aGk=", 65_536, true));
+}
