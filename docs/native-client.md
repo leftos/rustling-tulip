@@ -471,7 +471,7 @@ Under a waiting Dashboard row an ask block (driver ids `dash-ask-{session}`, `-t
 
 The client sends `WatchDashboard { on }` while the Dashboard tab is the active tab, a pane of a shown tab (the active tab's, or a popped-out one's) draws a chat, or the phone's session page is open, and off when none of them is, per host (`watch_wanted` in `dashboard_tab.rs`; a chat's context label reads the facts), sends on again after a new `Welcome`, to each connected host in turn, since every host has its own watch. The tab pill shows a dashboard icon and the need-you count, with no busy pill; the rail button carries the Needs You count as its badge and is lit while the Dashboard tab is active.
 
-Dashboard, viewer and follow tabs cannot be renamed (no Rename row in the tab menu, and a double-click on the pill starts nothing), and a Dashboard tab cannot be popped out (a saved pop-out key naming one is not opened). A follow tab cannot be popped out or merged either: the tab menu's Pop out is dimmed with "Follow tabs can't be popped out" and Merge with "Follow tabs can't be merged".
+Dashboard, viewer and follow tabs cannot be renamed (no Rename row in the tab menu, and a double-click on the pill starts nothing), and a Dashboard tab cannot be popped out (a saved pop-out key naming one is not opened). A follow tab cannot be merged: the tab menu's Merge is dimmed with "Follow tabs can't be merged". It can be popped out, as a grid or diff tab can (see "Windows and pop-outs").
 
 A pick marks the tab with `RearrangeTab`; an `ExtractToNewTab` that names a layout marks its new tab too (the first-connect chooser's overflow tabs, the Move-panes dialog; the chooser's first tab is rearranged). The remembered type is the one the daemon actually built, so a wire layout it does not know is kept as `Balanced`.
 
@@ -1709,7 +1709,7 @@ A pop-out is an extra window of the one client process: one `RootView` holding o
 
 `popouts.rs` keys a pop-out by what it holds: `Pane { tab_id, pane_id }`, `Tab { tab_id }` or `Session { session_id, host }` (`host` absent for This PC's session), kept in open order. A pane and a tab belong to This PC, the layout home; `PopoutKey::hosts` lists the hosts whose sessions a pop-out shows, and a pop-out's restore waits for those hosts' session lists. Opening one again raises the first. A pop-out that would share content with an open one raises that one instead and its Pop out row is dimmed "Already in a pop-out": a session already shown by a pane or session pop-out, or a pane and the tab that holds it.
 
-A viewer tab is refused ("Viewer tabs can't be popped out"), and so is a follow tab ("Follow tabs can't be popped out"). A pane keeps its id when it moves in the main window, so its pop-out follows it to its new tab.
+A viewer tab is refused ("Viewer tabs can't be popped out"); a follow tab, a file follow or a gate log tab, pops out like a grid or diff tab. A pane keeps its id when it moves in the main window, so its pop-out follows it to its new tab.
 
 A pop-out opens 1100×720 (minimum 700×400), centred on the main window's display; each further one opens 32 px right and down of the one before it. Its title is the session's label or the tab's name, and a session pop-out whose session the daemon has removed reads "Session not found". Only the main window's close runs the quit flow; closing a pop-out docks it back.
 
@@ -1725,7 +1725,7 @@ The main window keeps the popped content's place as a card, which is not a termi
 
 A pane pop-out's toolbar has the status glyph, the label, the tab it came from, the member and runtime chips, a two-step Stop and Dock back.
 
-A tab pop-out has its own toolbar (the tab's name, Dock back) and no tab strip; it draws the tab's whole grid, with splits, divider drags, pane drops and menus working inside it, or a diff tab's own view, which moves over without a refetch. In it Pop out on a pane is dimmed, and empty panes have New session… and Shell here dimmed "Spawn from the main window". A session pop-out has Stop and Close window.
+A tab pop-out has its own toolbar (the tab's name, Dock back) and no tab strip; it draws the tab's whole grid, with splits, divider drags, pane drops and menus working inside it, or a diff tab's own view, which moves over without a refetch, or a follow tab's header, lines and Follow button (a gate log tab's chip and banner too) under the same toolbar (`popout-tab-title-<id>`, `popout-tab-dock-<id>`). A popped follow tab keeps following, and a popped running gate log tab updates its times every second while the main window shows another tab. A follow tab's pop-out is saved and reopens at launch like any tab's. In it Pop out on a pane is dimmed, and empty panes have New session… and Shell here dimmed "Spawn from the main window". A session pop-out has Stop and Close window.
 
 A pop-out's terminal takes part in `tabs::size_drivers`, so only one view of a session answers terminal queries, and a popped tab's panes are sized and focused from the pop-out whichever tab the main window shows. The grid's bounds (`window_layouts.rs`) and the drag state are keyed by window. A drag stays inside the window it started in: on Windows the press captures the mouse to that window, so panes move between windows by Dock back and Move to ▸, never by a cross-window drop.
 

@@ -19,5 +19,5 @@ The existing `ClientMessage::TailFile` follows a path a session names, read on t
 
 - [x] Daemon and protocol: `TailGateLog { run_id, request_id }` and `UntailGateLog { run_id }`, answered by the same `FileTail`-shaped stream (or a `GateLogTail` message carrying it), under a new `Welcome.features` entry. The path comes from the daemon's gate state only. Tests: a known run streams its log's tail then new lines; an unknown run is refused; a run whose log does not exist yet is followed once it appears.
 - [x] Client: the log tab (lane A), with the 2,000-line tail, follow and pause, the header, the end-of-run chip and banner, and focusing an already-open tab. UI specs for opening, following, pausing on scroll, resuming and a failed run's banner.
-- [ ] Client: Pop out for the log tab, as panes have.
+- [x] Client: Pop out for the log tab, as panes have.
 - [x] Gate rows open the tab, and Open in default app moves to the header. Remote hosts' gate rows use their host's daemon. Delivered for busy rows; queued and recent rows and other hosts are RT-2453 and RT-2454.

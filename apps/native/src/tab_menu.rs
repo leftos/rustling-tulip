@@ -9,8 +9,6 @@ use crate::tabs::TabSelection;
 
 /// Why the tab menu's Pop out is dimmed for a viewer tab.
 pub(crate) const VIEWER_POP_OUT_TIP: &str = "Viewer tabs can't be popped out";
-/// Why the tab menu's Pop out is dimmed for a follow tab.
-pub(crate) const FOLLOW_POP_OUT_TIP: &str = "Follow tabs can't be popped out";
 /// Why the tab menu's Pop out is dimmed for a Dashboard tab or a tab kind
 /// this build does not know.
 pub(crate) const OTHER_POP_OUT_TIP: &str = "This tab can't be popped out";
@@ -200,11 +198,10 @@ pub(crate) fn head_lines(tab: &TabEntry, tabs: &[TabEntry], popouts: &Popouts) -
 fn pop_out_lines(tab: &TabEntry, tabs: &[TabEntry], popouts: &Popouts) -> Vec<MenuLine> {
     let refusal = match &tab.content {
         TabContent::Viewer { .. } => VIEWER_POP_OUT_TIP,
-        TabContent::Follow { .. } => FOLLOW_POP_OUT_TIP,
         TabContent::Dashboard | TabContent::Costs | TabContent::Plan | TabContent::Unknown => {
             OTHER_POP_OUT_TIP
         }
-        TabContent::Grid { .. } | TabContent::Diff { .. } => {
+        TabContent::Grid { .. } | TabContent::Diff { .. } | TabContent::Follow { .. } => {
             let key = PopoutKey::Tab {
                 tab_id: tab.id.clone(),
             };

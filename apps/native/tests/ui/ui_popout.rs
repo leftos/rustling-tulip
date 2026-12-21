@@ -4,6 +4,9 @@
 
 use crate::support;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use chrono::Utc;
 use gpui::{
     App, AppContext as _, EntityId, InputHandler, Modifiers, MouseButton, MouseDownEvent, Pixels,
     Point, TestAppContext, VisualContext as _, VisualTestContext, Window, WindowId, point, px,
@@ -11,8 +14,8 @@ use gpui::{
 };
 use protocol::{
     AttentionReason, ChatAnswerKind, ChatOption, ChatPrompt, ChatPromptKind, ChatScreen,
-    ClientMessage, ComposerState, DaemonMessage, PaneDropEdge, SplitDirection, SuggestTarget,
-    TabEntry,
+    ClientMessage, ComposerState, DaemonMessage, FEATURE_GATE_LOG_TAIL, FEATURE_GATE_STATE,
+    FollowSource, PaneDropEdge, SplitDirection, SuggestTarget, TabContent, TabEntry,
 };
 use rustling_tulip_native::target::{HostKey, Target};
 use rustling_tulip_native::{
@@ -21,9 +24,9 @@ use rustling_tulip_native::{
 };
 use serde_json::json;
 use support::{
-    Fixture, Harness, PROTOCOL, REMOTE, TestDir, mixed_tabs, pane, remote_lists, remote_pane, repo,
-    saved_remote, saved_remote_over, saved_ui, seed_ui, session, split, tab, two_tab_fixture,
-    two_tabs,
+    Fixture, Harness, PROTOCOL, REMOTE, TestDir, gate_state_full, gate_state_msg, mixed_tabs, pane,
+    remote_lists, remote_pane, repo, saved_remote, saved_remote_over, saved_ui, seed_ui, session,
+    split, tab, two_tab_fixture, two_tabs,
 };
 
 /// A diff tab of `path` in `r1`'s main tree.
@@ -5456,5 +5459,169 @@ fn an_activating_click_on_a_card_in_a_popout_sends_no_answer(cx: &mut TestAppCon
         chat_answers(&mut h),
         [ChatAnswerKind::Option { number: 1 }],
         "the next click answers"
+    );
+}
+
+/// A follow tab `f1` of `C:/work/build.log`, which session `s1` writes.
+fn file_follow_tab() -> TabEntry {
+    serde_json::from_value(json!({
+        "id": "f1",
+        "name": "build.log",
+        "content": {
+            "kind": "follow",
+            "source": { "kind": "file", "session_id": "s1", "path": "C:/work/build.log" },
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+    }))
+    .expect("follow tab fixture")
+}
+
+#[gpui::test]
+fn a_follow_tab_pops_out(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = Fixture::single(session("s1").build());
+    fixture.tabs.push(file_follow_tab());
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.click_on("tab-f1");
+    h.sent();
+
+    h.right_click_on("tab-f1");
+    let text = h.root(|root, _| root.tab_menu_text());
+    assert!(text.contains(&"Pop out".to_owned()), "{text:?}");
+    assert!(
+        !text.iter().any(|line| line.contains("can't be popped out")),
+        "Pop out is not refused: {text:?}"
+    );
+    h.click_on("tab-menu-popout");
+
+    assert_eq!(
+        h.window_count(),
+        2,
+        "the follow tab has a window of its own"
+    );
+    assert!(tab_popped(&mut h, "f1"));
+    assert_eq!(h.root(|root, _| root.popout_count()), 1);
+    let sent = h.sent();
+    assert!(
+        !sent.iter().any(changes_layout_or_sessions),
+        "popping a follow tab out asks the daemon for nothing: {sent:?}"
+    );
+    let mut popout = h.popout_window();
+    for part in ["popout-tab-title-f1", "popout-tab-dock-f1", "follow-tab-f1"] {
+        assert!(drawn_in_popout(&mut popout, part), "{part} is drawn");
+    }
+    assert!(
+        on_screen(&mut h, "popped-tab-f1"),
+        "the main window shows the popped tab's card"
+    );
+}
+
+/// This PC follows gate logs and pushed [`gate_state_full`], whose
+/// heavy-0 claim is running; gate log tab `g1` of that claim arrived. The
+/// claim's pid and start.
+fn running_gate_tab(h: &mut Harness<'_>, dir: &TestDir) -> (u32, chrono::DateTime<Utc>) {
+    let log = dir.path().join("gate.log");
+    std::fs::write(&log, "done\n").expect("write the gate's log");
+    let state = gate_state_full("BOX", &log);
+    let claim = state.pools[0].slots[0]
+        .claim
+        .clone()
+        .expect("heavy-0 holds a claim");
+    let (pid, started) = (
+        claim.pid.expect("the claim names its pid"),
+        claim.started.expect("the claim names its start"),
+    );
+    h.reconnect_with_features(&[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.send(gate_state_msg(Some(state)));
+    h.send(DaemonMessage::TabUpdated {
+        tab: TabEntry {
+            id: "g1".to_owned(),
+            name: "cargo nextest run".to_owned(),
+            content: TabContent::Follow {
+                source: FollowSource::GateLog { pid, started },
+                host: None,
+            },
+            created_at: Utc::now(),
+            picked_layout: None,
+        },
+    });
+    (pid, started)
+}
+
+#[gpui::test]
+fn a_gate_log_tab_pops_out_and_shows_its_lines(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let (pid, started) = running_gate_tab(&mut h, &dir);
+    h.click_on("tab-g1");
+    h.send(DaemonMessage::GateLogTail {
+        pid,
+        started,
+        data_b64: B64.encode(b"compiling\nrunning 3 tests\n"),
+        offset: 0,
+        reset: true,
+    });
+
+    h.right_click_on("tab-g1");
+    h.click_on("tab-menu-popout");
+
+    assert!(tab_popped(&mut h, "g1"));
+    let mut popout = h.popout_window();
+    for part in [
+        "popout-tab-title-g1",
+        "follow-tab-g1",
+        "follow-tab-lines-g1",
+        "follow-tab-line-0-g1",
+    ] {
+        assert!(drawn_in_popout(&mut popout, part), "{part} is drawn");
+    }
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_lines("g1")),
+        Some(vec!["compiling".to_owned(), "running 3 tests".to_owned()])
+    );
+}
+
+#[gpui::test]
+fn a_popped_running_gate_tab_repaints_while_another_tab_is_active(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));
+    running_gate_tab(&mut h, &dir);
+    h.click_on("tab-g1");
+    pop_out_tab(&mut h, "g1");
+    assert!(tab_popped(&mut h, "g1"));
+
+    h.click_on("tab-t1");
+    let before = h.root(|root, _| root.gates_repaints());
+    h.advance(std::time::Duration::from_secs(1));
+    assert_eq!(
+        h.root(|root, _| root.gates_repaints()),
+        before + 1,
+        "the popped running gate's tab repaints every second"
+    );
+}
+
+#[gpui::test]
+fn popping_out_an_inactive_running_gate_tab_arms_its_repaint(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));
+    running_gate_tab(&mut h, &dir);
+    h.click_on("tab-t1");
+    let before = h.root(|root, _| root.gates_repaints());
+    h.advance(std::time::Duration::from_secs(1));
+    assert_eq!(
+        h.root(|root, _| root.gates_repaints()),
+        before,
+        "no repaint while the gate tab is neither active nor popped out"
+    );
+
+    h.right_click_on("tab-g1");
+    h.click_on("tab-menu-popout");
+    assert!(tab_popped(&mut h, "g1"));
+    let popped = h.root(|root, _| root.gates_repaints());
+    h.advance(std::time::Duration::from_secs(1));
+    assert_eq!(
+        h.root(|root, _| root.gates_repaints()),
+        popped + 1,
+        "the popped running gate's tab repaints every second"
     );
 }

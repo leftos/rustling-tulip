@@ -2394,10 +2394,10 @@ impl RootView {
     }
 
     /// Opens `key` in a window of its own, or activates the open pop-out
-    /// that already shows it. A pane, a grid or diff tab or a session
-    /// pop-out opens; a viewer tab, or a session the daemon does not list
-    /// or no terminal can show, opens nothing and reports itself as already
-    /// open.
+    /// that already shows it. A pane, a grid, diff or follow tab or a
+    /// session pop-out opens; a viewer, Dashboard, Costs or Plan tab, or a
+    /// session the daemon does not list or no terminal can show, opens
+    /// nothing and reports itself as already open.
     pub fn open_popout(
         &mut self,
         key: PopoutKey,
@@ -2428,7 +2428,6 @@ impl RootView {
                 !matches!(
                     tab.content,
                     TabContent::Viewer { .. }
-                        | TabContent::Follow { .. }
                         | TabContent::Dashboard
                         | TabContent::Costs
                         | TabContent::Plan
@@ -2457,6 +2456,8 @@ impl RootView {
                 self.unfocus_popped_pane(&key, window, cx);
                 self.update_pane_roles(cx);
                 self.mark_popout_resized(&key, cx);
+                // A popped running gate log tab repaints every second.
+                self.arm_gates_repaint(cx);
                 self.open_popout_window(key, place, window, cx);
             }
             // A restore raises nothing: the pop-out already open stays

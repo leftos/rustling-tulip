@@ -297,7 +297,7 @@ impl RootView {
     /// How often the repaint timer fires: the shorter of the panel's
     /// cadence and the gate tab's; never when neither needs it.
     fn gates_repaint_delay(&self) -> Option<Duration> {
-        let tab = self.active_gate_tab_running().then_some(FAST_REPAINT);
+        let tab = self.shown_gate_tab_running().then_some(FAST_REPAINT);
         [tab, self.gates_panel_repaint_delay()]
             .into_iter()
             .flatten()
@@ -322,11 +322,12 @@ impl RootView {
         None
     }
 
-    /// Whether the active tab is a gate log tab whose run is running.
-    fn active_gate_tab_running(&self) -> bool {
+    /// Whether a gate log tab whose run is running shows: the active tab,
+    /// or one popped out into a window of its own whatever tab is active.
+    fn shown_gate_tab_running(&self) -> bool {
         let active = self.tabs.active_id();
         self.gate_log_tabs().into_iter().any(|(tab_id, key)| {
-            Some(tab_id) == active
+            (Some(tab_id) == active || self.is_tab_popped(tab_id))
                 && matches!(self.gate_tab_status(key), GateTabStatus::Running { .. })
         })
     }
@@ -367,8 +368,9 @@ impl RootView {
         gates::gate_tab_status(key, self.gate_state.as_ref(), remembered, runs, open)
     }
 
-    /// Starts the repaint timer while the panel shows or the active tab
-    /// follows a running gate's log, and drops it otherwise.
+    /// Starts the repaint timer while the panel shows or a shown tab (the
+    /// active one or a popped-out one) follows a running gate's log, and
+    /// drops it otherwise.
     pub(crate) fn arm_gates_repaint(&mut self, cx: &mut Context<Self>) {
         let Some(delay) = self.gates_repaint_delay() else {
             self.gates_ui.timer = None;
@@ -382,7 +384,7 @@ impl RootView {
     }
 
     /// The timer fired: repaint the times and go again while the panel
-    /// still shows or the running gate's log tab is still active.
+    /// still shows or the running gate's log tab still shows.
     fn repaint_gates(&mut self, cx: &mut Context<Self>) {
         if self.gates_repaint_delay().is_none() {
             self.gates_ui.timer = None;

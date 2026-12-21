@@ -2139,7 +2139,7 @@ impl RootView {
         let content = match self.tabs.active_tab() {
             None => self.no_tab(cx),
             Some(tab) => match &tab.content {
-                TabContent::Grid { .. } | TabContent::Diff { .. }
+                TabContent::Grid { .. } | TabContent::Diff { .. } | TabContent::Follow { .. }
                     if self.is_tab_popped(&tab.id) =>
                 {
                     Self::popped_tab_card(tab, self.sidebar.tab_display_name(tab), cx)
@@ -2583,8 +2583,9 @@ impl RootView {
 
     /// What tab `tab_id`'s pop-out window `here` draws: a toolbar with the
     /// tab's name and Dock back over the tab's whole grid, or over a diff
-    /// tab's diff (its loading note before it has a view), with no tab
-    /// strip. `None` once the tab has gone, or for a viewer tab.
+    /// tab's diff (its loading note before it has a view), or over a follow
+    /// tab's header and lines, with no tab strip. `None` once the tab has
+    /// gone, or for a viewer tab.
     fn popped_tab(
         &self,
         tab_id: &str,
@@ -2598,8 +2599,8 @@ impl RootView {
             TabContent::Diff { .. } => self.diff_tab_element(tab_id).unwrap_or_else(|| {
                 muted_note(crate::fonts::ui_text_size(cx), DIFF_LOADING_TEXT, &t).into_any_element()
             }),
+            TabContent::Follow { source, .. } => self.follow_tab_element(tab_id, source, cx),
             TabContent::Viewer { .. }
-            | TabContent::Follow { .. }
             | TabContent::Dashboard
             | TabContent::Costs
             | TabContent::Plan
