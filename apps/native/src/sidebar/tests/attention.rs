@@ -22,18 +22,26 @@ fn attention_message_flags_the_session() {
 
 #[test]
 fn calm_status_update_clears_attention() {
-    for (status, cleared) in [
-        (SessionStatus::Working, true),
-        (SessionStatus::Idle, true),
-        (SessionStatus::Spawning, true),
-        (SessionStatus::AwaitingInput, false),
-        (SessionStatus::Stopped, false),
-        (SessionStatus::Error, false),
+    // (status, exit code, abandoned, mark cleared)
+    for (status, exit_code, abandoned, cleared) in [
+        (SessionStatus::Working, None, false, true),
+        (SessionStatus::Idle, None, false, true),
+        (SessionStatus::Spawning, None, false, true),
+        (SessionStatus::AwaitingInput, None, false, false),
+        // A self-exit carries its exit code and keeps the mark.
+        (SessionStatus::Stopped, Some(1), false, false),
+        // A stop the owner asked for has no exit code and drops it.
+        (SessionStatus::Stopped, None, false, true),
+        // An abandoned session keeps its Error mark.
+        (SessionStatus::Stopped, None, true, false),
+        (SessionStatus::Error, None, false, false),
     ] {
         let mut model = model_with(vec![in_repo("a", "r1")]);
         flag(&mut model, "a");
         let mut updated = in_repo("a", "r1");
         updated.status = status;
+        updated.exit_code = exit_code;
+        updated.is_abandoned = abandoned;
         model.apply(
             &crate::target::HostKey::Local,
             &DaemonMessage::SessionUpdated {
@@ -41,8 +49,33 @@ fn calm_status_update_clears_attention() {
                 request_id: None,
             },
         );
-        assert_eq!(attention_of(&model, "a"), !cleared, "status {status:?}");
+        assert_eq!(
+            attention_of(&model, "a"),
+            !cleared,
+            "status {status:?}, exit {exit_code:?}, abandoned {abandoned}"
+        );
     }
+}
+
+#[test]
+fn a_parked_waiting_session_loses_its_mark() {
+    let mut waiting = in_repo("a", "r1");
+    waiting.status = SessionStatus::AwaitingInput;
+    let mut model = model_with(vec![waiting]);
+    flag(&mut model, "a");
+    assert!(attention_of(&model, "a"), "the waiting session is marked");
+    let mut parked = in_repo("a", "r1");
+    parked.status = SessionStatus::Stopped;
+    parked.is_inactive = true;
+    parked.exit_code = None;
+    model.apply(
+        &crate::target::HostKey::Local,
+        &DaemonMessage::SessionUpdated {
+            session: parked,
+            request_id: None,
+        },
+    );
+    assert!(!attention_of(&model, "a"), "the park drops the mark");
 }
 
 #[test]

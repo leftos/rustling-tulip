@@ -293,7 +293,7 @@ impl RootView {
                             .children(back)
                             .child(header_line(identifier, known, t, cx))
                             .children(title.map(|issue| title_view(issue, cx)))
-                            .children(held.map(|held| self.meta_line(&held.issue, scene, cx)))
+                            .children(self.meta_slot(held, loading && known.is_some(), scene, cx))
                             .children(known.map(|issue| self.actions(identifier, issue, t, cx)))
                             .children(form)
                             .children(ui.error().map(|words| error_line(words, t)))
@@ -307,10 +307,33 @@ impl RootView {
             .child(self.plan_ui.detail_scroll.overlay())
     }
 
-    /// `issue`'s repo, project, releases, labels, assignee and parent, each
-    /// when it is set.
-    fn meta_line(&self, issue: &PlanIssue, scene: &Scene<'_>, cx: &mut Context<Self>) -> Div {
+    /// The meta line's slot: the line once `held` is, and with `reserve` (while
+    /// a known issue loads) a line's room for it, so the actions below it stay
+    /// put when it arrives.
+    fn meta_slot(
+        &self,
+        held: Option<&HeldDetail>,
+        reserve: bool,
+        scene: &Scene<'_>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if let Some(held) = held {
+            return Some(self.meta_line(held, scene, cx));
+        }
+        reserve.then(|| {
+            div()
+                .text_size(ui_px(cx, SMALL_TEXT))
+                .driver_id(|| "plan-detail-meta-reserve".to_owned())
+                .child("\u{a0}")
+        })
+    }
+
+    /// `held`'s repo, project, releases, labels, assignee and parent, each
+    /// when it is set. The project is named as the board lists it, else as the
+    /// detail does, else left out; "No project" is for an issue with none.
+    fn meta_line(&self, held: &HeldDetail, scene: &Scene<'_>, cx: &mut Context<Self>) -> Div {
         let t = scene.t;
+        let issue = &held.issue;
         let repo = scene.team_repo(&issue.team_key).map(|look| {
             div()
                 .flex()
@@ -320,9 +343,18 @@ impl RootView {
                 .child(look.name.clone())
         });
         let project = match issue.project_id.as_deref() {
-            Some(id) => self.plan_ui.store.project_name(id).map(str::to_owned),
+            Some(id) => self
+                .plan_ui
+                .store
+                .project_name(id)
+                .or(held.project_name.as_deref())
+                .map(str::to_owned),
             None => Some("No project".to_owned()),
         };
+        let project = project.map(|name| {
+            let selector = format!("plan-detail-project={name}");
+            div().driver_id(move || selector).child(name)
+        });
         let labels = issue.labels.iter().map(|label| {
             div()
                 .px(px(6.0))

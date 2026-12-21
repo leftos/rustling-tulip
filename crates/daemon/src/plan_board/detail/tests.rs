@@ -152,6 +152,7 @@ async fn the_whole_mapping_comes_from_one_reply() {
     assert_eq!(issue.priority, 2);
     assert_eq!(issue.priority_label, "High");
     assert_eq!(issue.project_id.as_deref(), Some("proj-1"));
+    assert_eq!(detail.project_name.as_deref(), Some("Plan"));
     assert_eq!(issue.parent.as_deref(), Some("RT-0"), "whatever its state");
     assert_eq!(issue.labels, ["plan", "backend"]);
     assert_eq!(issue.releases, ["v1.0"]);

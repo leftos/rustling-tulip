@@ -1083,6 +1083,35 @@ fn the_add_repo_tooltip_goes_when_its_dialog_opens(cx: &mut TestAppContext) {
     );
 }
 
+/// Whether the + Repo tooltip shows once its delay is out, after resting on
+/// the button and running `open` (which opens a menu with the mouse still
+/// there) before the delay ends.
+fn add_repo_tip_under(h: &mut Harness<'_>, open: impl FnOnce(&mut Harness<'_>)) -> bool {
+    let at = h.center(&format!("host-add-repo-{HOST}"));
+    h.hover(at, Modifiers::none());
+    open(h);
+    h.advance(Duration::from_millis(600));
+    h.bounds("tooltip=Add a repo on box").origin.x >= px(0.0)
+}
+
+#[gpui::test]
+fn a_header_tooltip_stays_hidden_under_the_host_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_in_pane(cx, &dir, &json!({}), &[], session("b1").build());
+    let shows = add_repo_tip_under(&mut h, |h| {
+        let at = h.center(&format!("host-add-repo-{HOST}"));
+        h.right_click(at);
+    });
+    assert!(
+        h.root(|root, _| root.host_menu_open()),
+        "the right-click opens the host menu"
+    );
+    assert!(
+        !shows,
+        "a tooltip still due when the host menu opens never shows"
+    );
+}
+
 #[gpui::test]
 fn add_repo_on_an_offline_host_refuses(cx: &mut TestAppContext) {
     let dir = TestDir::new();

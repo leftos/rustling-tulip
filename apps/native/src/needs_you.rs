@@ -441,6 +441,20 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_stopped_waiting_session_is_not_listed() {
+        let mut model = list(vec![asking("s1")]);
+        attend(&mut model, "s1");
+        model.apply(
+            &crate::target::HostKey::Local,
+            &DaemonMessage::SessionUpdated {
+                session: ended("s1", SessionStatus::Stopped, None),
+                request_id: None,
+            },
+        );
+        assert_eq!(rows(&model), [] as [crate::needs_you::NeedsYouRow; 0]);
+    }
+
+    #[test]
     fn stopped_without_attention_is_not_listed() {
         let model = list(vec![ended("s1", SessionStatus::Stopped, Some(0))]);
         assert_eq!(rows(&model), [] as [crate::needs_you::NeedsYouRow; 0]);

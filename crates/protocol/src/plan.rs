@@ -212,6 +212,9 @@ pub struct PlanIssueDetail {
     pub children: Vec<PlanIssueRef>,
     /// When the daemon fetched the detail.
     pub fetched_at: DateTime<Utc>,
+    /// The issue's project's name, for a project the board does not list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
 }
 
 /// One comment on an issue.
@@ -311,6 +314,7 @@ mod tests {
                 column: None,
             }],
             fetched_at: time("2026-11-18T09:30:00Z"),
+            project_name: Some("Plan tab".to_string()),
         }
     }
 
@@ -338,6 +342,18 @@ mod tests {
             json.contains(r#""created_at":"2026-11-17T13:00:00Z""#),
             "{json}"
         );
+        assert!(json.contains(r#""project_name":"Plan tab""#), "{json}");
+    }
+
+    #[test]
+    fn an_issue_detail_without_a_project_name_decodes() {
+        let mut old = serde_json::to_value(full_detail()).expect("serialize");
+        old.as_object_mut()
+            .expect("an object")
+            .remove("project_name");
+        let back: PlanIssueDetail = serde_json::from_value(old).expect("deserialize");
+        assert_eq!(back.project_name, None);
+        assert_eq!(back.issue, full_issue());
     }
 
     fn assert_round_trips<T>(json: &str)

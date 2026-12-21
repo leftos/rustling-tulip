@@ -1102,6 +1102,39 @@ fn detail_open<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> (Harness<'a>, S
     (h, id)
 }
 
+#[gpui::test]
+fn the_start_button_stays_put_when_the_detail_arrives(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    let before = h.bounds("plan-detail-start");
+    assert!(
+        before.origin.x >= px(0.0),
+        "Start shows while the issue loads"
+    );
+    let mut issue = dated("RT-1", "todo", 0);
+    issue["labels"] = json!(["Bug"]);
+    issue["project_id"] = json!("p1");
+    answer_detail(&mut h, &id, &issue, &json!({ "description": "Some words" }));
+    assert!(drawn(&mut h, "plan-detail-meta"), "the meta line arrives");
+    let after = h.bounds("plan-detail-start");
+    assert_eq!(after.origin.x, before.origin.x, "Start keeps its x");
+    assert_eq!(after.origin.y, before.origin.y, "Start keeps its y");
+}
+
+#[gpui::test]
+fn a_backlog_issues_project_shows_from_the_detail(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    let mut issue = dated("RT-1", "todo", 0);
+    issue["project_id"] = json!("p9");
+    answer_detail(&mut h, &id, &issue, &json!({ "project_name": "Ops" }));
+    assert!(drawn(&mut h, "plan-detail-meta"), "the meta line arrives");
+    assert!(
+        drawn(&mut h, "plan-detail-project=Ops"),
+        "a project the board does not list reads its name from the detail"
+    );
+}
+
 fn no_toasts(h: &mut Harness<'_>) -> bool {
     h.root(|root, _| root.toasts().is_empty())
 }

@@ -333,8 +333,17 @@ impl RootView {
             state: self.host_header_state(host),
             first,
             chrome,
-            offers_tips: !self.overlay_open(),
+            offers_tips: self.header_tips_free(),
         }
+    }
+
+    /// Whether the host header may offer its tooltips: no dialog, no menu (the
+    /// main window's menus, the More menu and the host menu) is open.
+    fn header_tips_free(&self) -> bool {
+        !(self.overlay_open()
+            || self.menu_open()
+            || self.sidebar_more_open()
+            || self.host_menu_open())
     }
 
     /// The body's rows: each of `containers` with its leaves, or, while
@@ -1127,8 +1136,8 @@ struct HostHeaderLook {
     /// Whether it is the body's first header, which has no rule above it.
     first: bool,
     chrome: SidebarChrome,
-    /// Whether its buttons offer tooltips: not while a dialog is open,
-    /// since a tooltip paints above its backdrop.
+    /// Whether its buttons offer tooltips: not while a dialog or a menu is
+    /// open, since a tooltip paints above its backdrop or the menu.
     offers_tips: bool,
 }
 

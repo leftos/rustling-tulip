@@ -70,6 +70,9 @@ pub(crate) struct HeldDetail {
     pub(crate) comments: Vec<HeldComment>,
     /// How many comments the issue has.
     pub(crate) comment_count: usize,
+    /// The issue's project's name from the detail, for a project the board
+    /// does not list.
+    pub(crate) project_name: Option<String>,
 }
 
 impl HeldDetail {
@@ -91,6 +94,7 @@ impl HeldDetail {
                 })
                 .collect(),
             comment_count,
+            project_name: detail.project_name,
         }
     }
 

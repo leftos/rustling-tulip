@@ -129,7 +129,8 @@ impl HostSlice {
     }
 
     /// Replace or append the session; a session that settled back into
-    /// working, idle or spawning on its own no longer needs attention.
+    /// working, idle or spawning on its own, or that its owner stopped or
+    /// parked, no longer needs attention.
     fn update_session(&mut self, session: &SessionSnapshot, focused: Option<&str>) {
         let before = self.turn_state(&session.id);
         self.note_turn(before, session, focused);
@@ -137,7 +138,7 @@ impl HostSlice {
             Some(existing) => existing.clone_from(session),
             None => self.sessions.push(session.clone()),
         }
-        if settled(session.status) {
+        if settled(session.status) || ended_by_owner(session) {
             self.attention.remove(&session.id);
         }
     }
@@ -316,6 +317,15 @@ fn settled(status: SessionStatus) -> bool {
         status,
         SessionStatus::Working | SessionStatus::Idle | SessionStatus::Spawning
     )
+}
+
+/// Whether `snapshot` is a session the owner ended: stopped or parked with no
+/// exit code and not abandoned. A self-exit carries its exit code, and an
+/// abandoned session keeps its Error mark.
+fn ended_by_owner(snapshot: &SessionSnapshot) -> bool {
+    snapshot.status == SessionStatus::Stopped
+        && snapshot.exit_code.is_none()
+        && !snapshot.is_abandoned
 }
 
 /// Whether `session` waits on the user while live, rather than parked,

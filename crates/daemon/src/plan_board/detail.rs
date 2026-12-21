@@ -253,6 +253,7 @@ fn into_detail(raw: RawDetailIssue, now: DateTime<Utc>) -> PlanIssueDetail {
     let mut raw_children: Vec<RawChild> = list_of(children);
     raw_children.sort_by(child_order);
     let children = raw_children.into_iter().map(child_ref).collect();
+    let project_name = project.as_ref().and_then(|project| project.name.clone());
     let issue = PlanIssue {
         identifier,
         title,
@@ -278,6 +279,7 @@ fn into_detail(raw: RawDetailIssue, now: DateTime<Utc>) -> PlanIssueDetail {
         comments,
         children,
         fetched_at: now,
+        project_name,
     }
 }
 
