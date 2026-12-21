@@ -48,9 +48,6 @@
 - [ ] RT-1431 Clear a host update in flight when apply-update cannot stop the daemon
 - [ ] RT-1456 Stop apply-update logging a failed .staging removal on every update
 - [ ] RT-1599 Show one toast when a manual update check meets the end of a remote-update countdown
-- [ ] RT-2447 Mark rustling-tulipd pair's connection as a command-line verb · release vNext
-- [ ] RT-2450 Answer a host update's requester when apply-update loses the update lock · release vNext
-- [ ] RT-2451 Deliver a host update's result on the requester's live connection, not a dead one · release vNext
 
 ## Session lifecycle and daemon CLI
 
@@ -147,7 +144,6 @@
 - [ ] RT-2251 Re-read docs/tracer-abi.md against the tracer client changes
 - [ ] RT-2255 Split testflight.ps1 Read-SigningSet under the complexity limit
 - [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end
-- [ ] RT-2443 Let an rt-driver launch reach Linear for a release smoke run · release vNext
 
 ## Elevated daemon and security
 
@@ -200,7 +196,6 @@
 - [ ] RT-2176 Leave no Answered elsewhere line when an overlay card closes in the terminal
 - [ ] RT-2265 Read a running script row whose chips follow its #number
 - [ ] RT-2360 Capture and read a Claude Code 2.1.339 AskUserQuestion step whose options carry previews
-- [ ] RT-2430 Read the chat's running-work counts while Claude Code's file panel is open · release vNext
 
 ## Settings and themes
 
@@ -266,7 +261,6 @@
 - [ ] RT-1762 Follow Markdown links and stretches in a popped-out pane window
 - [ ] RT-1929 Keep the daemon troubleshooting flyout on screen in a short window
 - [ ] RT-2322 Point architecture.md's native-shot view list at one source
-- [ ] RT-2418 Hide the host header's tooltips under an open menu · release vNext
 
 ## Terminal, panes and links
 
@@ -414,7 +408,6 @@
 - [ ] RT-1318 Carry a dashboard answer's request in one struct instead of six parameters
 - [ ] RT-1661 Toast position picker: say it applies only to the app's own toasts, and show the chosen spot clearly
 - [ ] RT-1663 Keep the test toast from dropping or overlapping real toasts, and decide tall cards at middle spots
-- [ ] RT-2431 Drop the Needs you mark of a waiting session the owner stops or parks · release vNext
 
 ## Files, fetch and viewers
 
@@ -484,6 +477,7 @@
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
 - [ ] RT-2399 Tell apart two hosts that share a first label on the phone's Needs you card
 - [ ] RT-2419 Keep a phone Paste button's label when the system paste control is hidden · release vNext
+- [ ] RT-2468 Tell apart colliding unnamed tabs in the phone's Desktop tabs headings
 
 ## Dashboard, Gates and Linear
 
@@ -532,9 +526,6 @@
 - [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts
 - [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive
 - [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix
-- [ ] RT-2423 Make the Linear hub own requests wait out a rate limit · release vNext
-- [ ] RT-2427 Show the project of a Backlog issue in the Plan detail · release vNext
-- [ ] RT-2434 Keep the Plan detail's Start button still while the issue loads · release vNext
 - [ ] RT-2453 Open a queued or recent gate run's log in the log tab
 - [ ] RT-2454 Show a remote host's gates and open their logs in the Gates view
 
@@ -602,6 +593,7 @@
 - [ ] RT-1550 Reap the opener and browser processes the client starts on macOS and Linux
 - [ ] RT-1551 Read a leading // as a local path when building a page URL off Windows
 - [ ] RT-1672 Bind the viewer and font-size shortcuts to Cmd on macOS
+- [ ] RT-2467 Fix the macOS clippy items-after-test-module error in agent_version.rs
 
 ## Dictation
 
@@ -648,7 +640,6 @@
 - [ ] RT-2264 Document the phone share inbox folder in on-disk.md
 - [ ] RT-2274 Define the gpui re-pin's desktop pass in docs/testing.md
 - [ ] RT-2385 Re-read docs/README.md against the changes to its named files since 2026-12-02
-- [ ] RT-2446 Correct the spike notes on async SessionEnd hooks · release vNext
 
 ## Backlog
 
@@ -787,12 +778,19 @@
 - [ ] RT-2437 Polish found by the v0.23.0-alpha smoke run · release vNext
   - [ ] RT-2438 Give each repo its own colour in the Plan pills, card dots and Dashboard lane swatches · release vNext
   - [ ] RT-2439 Scroll the Plan detail's Start and Answer form into view when it opens · release vNext
-  - [ ] RT-2440 Tell apart two session tabs started on the same repo · release vNext
   - [ ] RT-2441 Draw the phone composer's system Paste label at the size of its neighbours · release vNext
-- [ ] RT-2442 Fix the macOS dead-code warning for SessionsHandler's waiting under e2e-loopback-peers · release vNext
-- [ ] RT-2444 Look for a stray old-build daemon after an update that starts none · release vNext
-- [ ] RT-2448 Refuse an elevated client's start before it retires a daemon during an update · release vNext
-- [ ] RT-2449 Keep the chat on a fork copy's transcript once it has switched to it · release vNext
+- [ ] RT-2459 Accept a fork's fallback while the held copy's transcript does not exist yet
+- [ ] RT-2460 Keep a stale chat load from switching back across a /clear
+- [ ] RT-2461 Show a running script's live card while Claude Code's file panel is open
+- [ ] RT-2462 Never retire the ordinary profile's elevated daemon while the daemon binary is missing
+- [ ] RT-2463 Split ensure_running_in under the function size and complexity limits
+- [ ] RT-2464 Decide an update in progress again after the elevated re-check retires a daemon
+- [ ] RT-2465 Say a failed update lock, not another update, when apply-update cannot create the lock
+- [ ] RT-2466 Release the host update guard when the result has no request record to deliver to
+- [ ] RT-2469 Close the shared Linear rate-limit wait's lend, scan and batch gaps
+- [ ] RT-2470 Tell a headless signal exit and a reconnect's owner stop apart in the Needs you mark
+- [ ] RT-2471 Count the dispatch run and perf menus as open menus
+- [ ] RT-2472 Keep the Plan detail's Start row still when the issue's answer is an error
 
 ## Design files
 
@@ -822,4 +820,4 @@
 - [remote-update.md](remote-update.md) — RT-1353, RT-1355, Updates and installer
 - [screen-status.md](screen-status.md) — RT-289
 - [ssh-remote.md](ssh-remote.md) — RT-536, RT-792, Remote hosts and connections
-- [update-window.md](update-window.md) — RT-2444, RT-2448
+- [update-window.md](update-window.md) — RT-2464
