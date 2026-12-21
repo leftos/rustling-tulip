@@ -21,6 +21,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A chat on a backgrounded session's copy no longer jumps back to the original conversation's history after it has switched to the copy.
 - A shell running Claude now moves under the repo or workspace added for its folder, instead of keeping its own Shell header.
 - Checklist boxes in the Markdown viewer and the Plan detail sit level with their item's first line instead of a few pixels below it.
+- Repos with no colour of their own now each get a different one in the sidebar, the Plan tab and the Dashboard lanes, instead of all sharing the theme's.
 
 ### Changed
 

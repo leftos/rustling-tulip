@@ -83,10 +83,12 @@ impl RootView {
         let sources = ordered
             .into_iter()
             .map(|container| {
-                let swatch = container
-                    .leaves
-                    .iter()
-                    .find_map(|leaf| accents.get(leaf.id.as_str()).copied());
+                let swatch = self.sidebar.container_accent(&container).or_else(|| {
+                    container
+                        .leaves
+                        .iter()
+                        .find_map(|leaf| accents.get(leaf.id.as_str()).copied())
+                });
                 let sessions = container
                     .leaves
                     .iter()

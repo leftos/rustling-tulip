@@ -2,11 +2,11 @@
 //! font sizes, appearance and recent colours, last-used folders and saved
 //! hosts with their session counts.
 
-use protocol::{AppearanceOverrides, SessionSnapshot};
+use protocol::{AppearanceOverrides, RepoEntry, SessionSnapshot};
 use std::collections::{HashMap, HashSet};
 
 use super::{SavedKeyClash, SidebarModel};
-use crate::appearance::{AppLevel, Resolved};
+use crate::appearance::{AppLevel, Resolved, Source};
 use crate::chat::{ChatMode, PaneView};
 use crate::connection_picker::SavedHost;
 use crate::popouts::{PopoutKey, SavedPopout};
@@ -284,17 +284,15 @@ impl SidebarModel {
     }
 
     /// The accent a repo or workspace header's stripe draws in, `0xRRGGBB`:
-    /// its own, else the app's, else the built-in one. `None` for every other
-    /// row, a plain folder, and a container its host no longer lists.
+    /// its own, else its default slot in [`appearance::ACCENT_PRESETS`] for a
+    /// git repo (the first slot being the active theme's accent) and the
+    /// theme's accent for a workspace. `None` for every other row, a plain
+    /// folder, and a container its host no longer lists.
     pub fn container_accent(&self, container: &Container) -> Option<u32> {
         let slice = self.slice(&container.host)?;
         let overrides = match container.kind {
             ContainerKind::Repo if !container.plain => {
-                &slice
-                    .repos
-                    .iter()
-                    .find(|repo| repo.id == container.id)?
-                    .appearance
+                return self.repo_default_or_own(&slice.repos, &container.id);
             }
             ContainerKind::Workspace => {
                 &slice
@@ -310,18 +308,62 @@ impl SidebarModel {
             | ContainerKind::Tab
             | ContainerKind::Unbound => return None,
         };
-        let app = AppLevel {
+        Some(
+            appearance::resolve_container(overrides, self.app_level())
+                .accent
+                .value,
+        )
+    }
+
+    /// The accent a git repo `repo_id` draws: its own, else its default slot
+    /// ([`Self::default_repo_accent`]). `None` for a repo `repos` does not
+    /// list.
+    fn repo_default_or_own(&self, repos: &[RepoEntry], repo_id: &str) -> Option<u32> {
+        let repo = repos.iter().find(|repo| repo.id == repo_id)?;
+        let resolved = appearance::resolve_container(&repo.appearance, self.app_level());
+        if resolved.accent.source == Source::BuiltIn {
+            self.default_repo_accent(repos, &repo.id)
+        } else {
+            Some(resolved.accent.value)
+        }
+    }
+
+    /// The accent a git repo with no accent of its own draws: the preset at
+    /// its slot among the host's git repos that take a default, in sorted id
+    /// order, `Theme` showing the active theme's accent.
+    fn default_repo_accent(&self, repos: &[RepoEntry], repo_id: &str) -> Option<u32> {
+        let app = self.app_level();
+        let mut ids: Vec<&str> = repos
+            .iter()
+            .filter(|repo| {
+                repo.is_git
+                    && appearance::resolve_container(&repo.appearance, app)
+                        .accent
+                        .source
+                        == Source::BuiltIn
+            })
+            .map(|repo| repo.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        let slots = appearance::default_accent_slots(&ids);
+        let index = ids.iter().position(|id| *id == repo_id)?;
+        let slot = *slots.get(index)?;
+        Some(appearance::ACCENT_PRESETS[slot].shown(self.theme_base.accent))
+    }
+
+    /// The app level as the appearance cascade sees it.
+    fn app_level(&self) -> AppLevel<'_> {
+        AppLevel {
             font: &self.ui.terminal_font,
             theme: self.theme_base,
             frame_width: self.app_frame_width(),
-        };
-        Some(appearance::resolve_container(overrides, app).accent.value)
+        }
     }
 
     /// The accent of `host`'s repo `repo_id`, which the repo's own header
     /// draws ([`Self::container_accent`]) and a repo that only a workspace
-    /// holds takes by the same rule: its own, else the app's. `None` for a
-    /// plain folder and a repo the host does not list.
+    /// holds takes by the same rule: its own, else its default slot. `None`
+    /// for a plain folder and a repo the host does not list.
     pub(crate) fn repo_accent(&self, host: &HostKey, repo_id: &str) -> Option<u32> {
         let repo = self.repos_of(host).iter().find(|repo| repo.id == repo_id)?;
         self.container_accent(&Container {
@@ -344,16 +386,7 @@ impl SidebarModel {
     /// it (This PC's for none).
     fn resolve(&self, session: Option<&SessionSnapshot>) -> Resolved {
         let slice = session.map_or(&self.local, |s| self.slice_of_session(&s.id));
-        appearance::resolve(
-            session,
-            &slice.repos,
-            &slice.workspaces,
-            AppLevel {
-                font: &self.ui.terminal_font,
-                theme: self.theme_base,
-                frame_width: self.app_frame_width(),
-            },
-        )
+        appearance::resolve(session, &slice.repos, &slice.workspaces, self.app_level())
     }
 
     /// The recent custom colours to offer, `0xRRGGBB`, newest first.
@@ -446,5 +479,130 @@ impl SidebarModel {
     /// Drops `host`'s recorded session count; returns whether it had one.
     pub fn forget_host_session_count(&mut self, host: &str) -> bool {
         self.ui.host_session_counts.remove(host).is_some()
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "tests assert preconditions with expect; failure messages aid debugging"
+)]
+mod tests {
+    use super::*;
+    use crate::appearance::{ACCENT_PRESETS, ThemeBase};
+    use crate::target::HostKey;
+    use protocol::{DaemonMessage, RepoEntry};
+    use serde_json::json;
+
+    fn repo_fixture(id: &str, accent: Option<&str>) -> RepoEntry {
+        let appearance = accent.map_or_else(|| json!({}), |color| json!({ "accent_color": color }));
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "path": format!("D:/src/{id}"),
+            "appearance": appearance,
+        }))
+        .expect("repo fixture")
+    }
+
+    fn model_with_repos(repos: Vec<RepoEntry>) -> SidebarModel {
+        let mut model = SidebarModel::default();
+        model.apply(&HostKey::Local, &DaemonMessage::Repos { repos });
+        model
+    }
+
+    fn repo_header(id: &str) -> Container {
+        Container {
+            key: format!("repo:{id}"),
+            id: id.to_owned(),
+            kind: ContainerKind::Repo,
+            plain: false,
+            name: id.to_owned(),
+            summary: None,
+            hover: None,
+            path: None,
+            leaves: Vec::new(),
+            attention: false,
+            collapsed: false,
+            host: HostKey::Local,
+        }
+    }
+
+    #[test]
+    fn container_accent_gives_three_default_repos_distinct_colours() {
+        let model = model_with_repos(vec![
+            repo_fixture("gate", None),
+            repo_fixture("rustling-tulip", None),
+            repo_fixture("tc3d", None),
+        ]);
+        let accents: Vec<u32> = ["gate", "rustling-tulip", "tc3d"]
+            .iter()
+            .map(|id| {
+                model
+                    .container_accent(&repo_header(id))
+                    .expect("a git repo header has an accent")
+            })
+            .collect();
+        let mut distinct = accents.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 3, "three repos differ: {accents:?}");
+    }
+
+    #[test]
+    fn container_accent_repo_with_its_own_keeps_it_and_takes_no_slot() {
+        let with_own = model_with_repos(vec![
+            repo_fixture("gate", Some("#38bdf8")),
+            repo_fixture("rustling-tulip", None),
+            repo_fixture("tc3d", None),
+        ]);
+        assert_eq!(
+            with_own.container_accent(&repo_header("gate")),
+            Some(0x0038_bdf8)
+        );
+        let defaults_only = model_with_repos(vec![
+            repo_fixture("rustling-tulip", None),
+            repo_fixture("tc3d", None),
+        ]);
+        for id in ["rustling-tulip", "tc3d"] {
+            assert_eq!(
+                with_own.container_accent(&repo_header(id)),
+                defaults_only.container_accent(&repo_header(id)),
+                "{id} keeps its slot when gate has its own accent"
+            );
+        }
+    }
+
+    #[test]
+    fn container_accent_repos_without_their_own_take_slots_under_a_theme_accent() {
+        let mut model = model_with_repos(vec![
+            repo_fixture("gate", None),
+            repo_fixture("rustling-tulip", None),
+            repo_fixture("tc3d", None),
+        ]);
+        let theme = ThemeBase {
+            accent: 0x12_3456,
+            ..ThemeBase::default()
+        };
+        model.set_theme_base(theme);
+        let ids = ["gate", "rustling-tulip", "tc3d"];
+        let slots = appearance::default_accent_slots(&ids);
+        for (&id, &slot) in ids.iter().zip(&slots) {
+            assert_eq!(
+                model.container_accent(&repo_header(id)),
+                Some(ACCENT_PRESETS[slot].shown(theme.accent)),
+                "{id} takes slot {slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn container_accent_of_a_plain_folder_stays_none() {
+        let model = model_with_repos(vec![repo_fixture("gate", None)]);
+        let plain = Container {
+            plain: true,
+            ..repo_header("gate")
+        };
+        assert_eq!(model.container_accent(&plain), None);
     }
 }

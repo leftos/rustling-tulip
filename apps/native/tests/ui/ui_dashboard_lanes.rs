@@ -18,8 +18,8 @@ use rustling_tulip_native::fonts;
 use rustling_tulip_native::{ANSWER_IN_NEED_YOU, Lane, Lanes};
 use serde_json::json;
 use support::{
-    Fixture, Harness, TestDir, activity_tracks_message, facts, facts_message, pane, repo, saved_ui,
-    seed_ui, session, tab, workspace,
+    Fixture, Harness, TestDir, activity_tracks_message, facts, facts_message, pane, plain_repo,
+    repo, saved_ui, seed_ui, session, tab, workspace,
 };
 
 fn dashboard_tab(id: &str) -> TabEntry {
@@ -114,6 +114,37 @@ fn a_repo_with_a_listed_session_gets_a_lane(cx: &mut TestAppContext) {
     assert!(
         !drawn(&mut h, "dashboard-columns"),
         "By status is not drawn"
+    );
+}
+
+#[gpui::test]
+fn a_lane_swatch_takes_a_repos_accent_and_a_plain_folders_session_accent(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut r1 = repo("r1", "D:/src/r1");
+    r1.appearance.accent_color = Some("#38bdf8".to_owned());
+    let mut f1 = plain_repo("f1", "D:/src/f1");
+    f1.appearance.accent_color = Some("#f59e0b".to_owned());
+    let fixture = Fixture {
+        repos: vec![r1, f1],
+        sessions: vec![
+            session("w1").in_repo("r1").status("working").build(),
+            session("w2").in_repo("f1").status("working").build(),
+        ],
+        tabs: vec![tab("t1", &pane("p1", Some("w1"))), dashboard_tab("d1")],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &fixture);
+    open_lanes(&mut h);
+
+    assert_eq!(
+        lane(&mut h, "repo:r1").swatch,
+        Some(0x0038_bdf8),
+        "a git repo lane takes its container accent"
+    );
+    assert_eq!(
+        lane(&mut h, "repo:f1").swatch,
+        Some(0x00f5_9e0b),
+        "a plain folder lane keeps its first session's accent"
     );
 }
 

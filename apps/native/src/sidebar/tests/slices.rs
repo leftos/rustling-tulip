@@ -388,17 +388,16 @@ fn tinted_model() -> SidebarModel {
 }
 
 #[test]
-fn a_repo_header_takes_its_own_accent_else_the_apps() {
+fn a_repo_header_takes_its_own_accent_else_its_default_slot() {
     let model = tinted_model();
-    let app = model.session_accents()["s1"];
     assert_eq!(
         model.container_accent(&header(ContainerKind::Repo, "r1")),
         Some(0x0038_bdf8)
     );
     assert_eq!(
         model.container_accent(&header(ContainerKind::Repo, "r2")),
-        Some(app),
-        "a repo with no accent of its own takes the app's"
+        Some(0x00e7_849b),
+        "a repo with no accent of its own takes its default slot: Rose"
     );
 }
 

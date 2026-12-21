@@ -84,6 +84,39 @@ pub const ACCENT_PRESETS: [Preset; 6] = [
     },
 ];
 
+/// The accent slot each of `ids` takes among [`ACCENT_PRESETS`], in the same
+/// order, for the repos that take a default accent with `ids` sorted: each
+/// starts at [`fnv1a_64`] of its id modulo the presets' count and takes the
+/// first slot from there, wrapping, with the fewest repos so far, so up to
+/// as many repos as presets are all distinct.
+#[must_use]
+pub(crate) fn default_accent_slots(ids: &[&str]) -> Vec<usize> {
+    let count = ACCENT_PRESETS.len();
+    let radix = u64::try_from(count).unwrap_or(u64::MAX);
+    let mut used = vec![0usize; count];
+    let mut slots = Vec::with_capacity(ids.len());
+    for id in ids {
+        let start = usize::try_from(fnv1a_64(id.as_bytes()) % radix).unwrap_or_default();
+        let least = used.iter().copied().min().unwrap_or_default();
+        let slot = (0..count)
+            .map(|step| (start + step) % count)
+            .find(|&slot| used[slot] == least)
+            .unwrap_or(start);
+        used[slot] += 1;
+        slots.push(slot);
+    }
+    slots
+}
+
+/// FNV-1a, 64-bit.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    bytes.iter().fold(OFFSET_BASIS, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    })
+}
+
 /// The terminal background choices. The first is the active theme's
 /// terminal background.
 pub const BACKGROUND_PRESETS: [Preset; 6] = [
@@ -1692,5 +1725,75 @@ mod tests {
         assert_eq!(size(&sends, &HostKey::Local), Some(14));
         sends.clear_host(&HostKey::Local);
         assert_eq!(size(&sends, &HostKey::Local), None, "a new connection");
+    }
+
+    #[test]
+    fn default_accent_slots_of_no_ids_is_empty() {
+        assert_eq!(default_accent_slots(&[]), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn default_accent_slots_gives_three_repos_three_distinct_slots() {
+        let ids = ["gate", "rustling-tulip", "tc3d"];
+        let slots = default_accent_slots(&ids);
+        let mut distinct = slots.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(slots.len(), 3);
+        assert_eq!(distinct.len(), 3, "three repos draw three slots: {slots:?}");
+    }
+
+    #[test]
+    fn default_accent_slots_gives_six_repos_six_distinct_slots() {
+        let ids = ["r1", "r2", "r3", "r4", "r5", "r6"];
+        let slots = default_accent_slots(&ids);
+        let mut distinct = slots.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), ACCENT_PRESETS.len(), "{slots:?}");
+    }
+
+    #[test]
+    fn default_accent_slots_gives_a_seventh_repo_a_shared_slot() {
+        let ids = ["r1", "r2", "r3", "r4", "r5", "r6", "r7"];
+        let slots = default_accent_slots(&ids);
+        let mut counts = vec![0usize; ACCENT_PRESETS.len()];
+        for &slot in &slots {
+            counts[slot] += 1;
+        }
+        counts.sort_unstable();
+        assert_eq!(counts, vec![1, 1, 1, 1, 1, 2], "{slots:?}");
+    }
+
+    #[test]
+    fn default_accent_slots_are_the_same_every_time() {
+        let ids = ["gate", "rustling-tulip", "tc3d"];
+        assert_eq!(default_accent_slots(&ids), default_accent_slots(&ids));
+    }
+
+    #[test]
+    fn default_accent_slots_separate_repos_whose_hash_slots_collide() {
+        let ids: Vec<String> = (0..200).map(|i| format!("repo-{i:03}")).collect();
+        let radix = ACCENT_PRESETS.len() as u64;
+        let mut pair = None;
+        for (i, a) in ids.iter().enumerate() {
+            for b in &ids[i + 1..] {
+                if fnv1a_64(a.as_bytes()) % radix == fnv1a_64(b.as_bytes()) % radix {
+                    pair = Some((a.as_str(), b.as_str()));
+                    break;
+                }
+            }
+            if pair.is_some() {
+                break;
+            }
+        }
+        let (a, b) = pair.expect("two ids share a hash slot");
+        assert_eq!(
+            fnv1a_64(a.as_bytes()) % radix,
+            fnv1a_64(b.as_bytes()) % radix,
+            "the pair's hash slots collide"
+        );
+        let slots = default_accent_slots(&[a, b]);
+        assert_ne!(slots[0], slots[1], "{a} and {b}: {slots:?}");
     }
 }
