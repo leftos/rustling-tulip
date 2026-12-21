@@ -28,11 +28,19 @@
 //! is taken, held and dropped on that one thread, and the verified file
 //! stays open until the launch has started. The answer is
 //! `RemoteUpdateStarted` once the launch runs, else an `Error`; exactly one
-//! per request. After a launch the daemon watches for how the update ended
-//! while the requester's connection stays open: every second for at most ten
-//! minutes, and ending at once when the daemon stops, it sends the result to
-//! the requester and releases the update guard; a result the connection
-//! closed before is delivered at the requester's next `Welcome`.
+//! per request. A request clears the result kept for its own client id
+//! before any check, and claiming the update guard clears the last update's
+//! request record and result, so a kept result is never read as the answer
+//! to a newer request.
+//! After a launch the daemon watches for how the update ended: every second
+//! for at most ten minutes, and ending at once when the daemon stops. Once
+//! the result is there and deliverable, it releases the update guard and
+//! sends a copy to every connection of the requesting client id registered
+//! then, keeping the files: only a `Welcome`'s initial state consumes them,
+//! so a connection that was dead or closed gets the result when its client
+//! reconnects. Delivery is at least once; a client ignores a result it no
+//! longer waits on. A `Welcome` that takes the result first also releases
+//! the guard.
 //!
 //! The go-ahead: with no local connection attached (the SSH bridge is not
 //! counted as one), at once.
@@ -47,7 +55,7 @@
 //! current one.
 
 use super::connection::{AuthKind, ConnCtx};
-use super::{Hub, StateEvent};
+use super::{Clients, Hub, StateEvent};
 use crate::cli_apply_update::{CLIENT_EXE, HOST_REQUEST_FILE, HOST_RESULT_FILE};
 use crate::sync::lock;
 use daemon_client::{ProcessList, RunningExe};
@@ -235,8 +243,9 @@ pub(crate) struct HostUpdate {
     seams: Seams,
     /// True while an update runs in this daemon; checked and set in one lock
     /// hold, never held across an `.await`. It stays set once the installer
-    /// has started, which is about to stop this daemon, until the watch
-    /// sends the requester a failed result.
+    /// has started, which is about to stop this daemon, until the update is
+    /// known to be over: the watch sees a deliverable result, or a `Welcome`
+    /// takes one. A watch that ends with no result leaves it set.
     in_flight: std::sync::Mutex<bool>,
     /// True from the update's start until it answers anything but started:
     /// the idle-exit watcher's hold-off for it.
@@ -250,8 +259,9 @@ pub(crate) struct HostUpdate {
     /// The countdown's phase. Every host update notice is published under
     /// this lock, and a snapshot is read and sent under it.
     phase: std::sync::Mutex<Countdown>,
-    /// Held across one look for the host result and its delivery, so two
-    /// `Welcome`s at once deliver it once ([`HostUpdate::host_result_for`]).
+    /// Held across every read, write and delete of the request record and
+    /// the host result, so two `Welcome`s at once deliver it once
+    /// ([`HostUpdate::host_result_for`]) and a claim clears it whole.
     delivery: std::sync::Mutex<()>,
 }
 
@@ -294,22 +304,46 @@ fn for_another_version(result: &update_core::LastResult, running: &str) -> bool 
 /// (logged at warn and left), or does not parse, which deletes it with a
 /// warn naming it.
 fn read_host_file<T: serde::de::DeserializeOwned>(held: &Delivering<'_>, path: &Path) -> Option<T> {
+    read_host_file_or_unreadable(held, path).ok().flatten()
+}
+
+/// A host file that exists but could not be read: an error other than
+/// missing, logged at warn, the file left.
+struct Unreadable;
+
+/// Like [`read_host_file`], telling a file that could not be read
+/// ([`Unreadable`]) from one that is missing or did not parse (`None`).
+fn read_host_file_or_unreadable<T: serde::de::DeserializeOwned>(
+    held: &Delivering<'_>,
+    path: &Path,
+) -> Result<Option<T>, Unreadable> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             warn!(file = %path.display(), "host update: could not read the file: {err}");
-            return None;
+            return Err(Unreadable);
         }
     };
     match serde_json::from_slice(&bytes) {
-        Ok(value) => Some(value),
+        Ok(value) => Ok(Some(value)),
         Err(err) => {
             warn!(file = %path.display(), "host update: the file did not parse; deleting it: {err}");
             remove_host_file(held, path);
-            None
+            Ok(None)
         }
     }
+}
+
+/// The request record at `record_file` when it names `client_id`; `None`
+/// when it is missing, does not parse (deleted) or names another client.
+fn record_naming(
+    held: &Delivering<'_>,
+    record_file: &Path,
+    client_id: &str,
+) -> Result<Option<RequestRecord>, Unreadable> {
+    let record = read_host_file_or_unreadable::<RequestRecord>(held, record_file)?;
+    Ok(record.filter(|record| record.client_id == client_id))
 }
 
 /// Deletes `path`; a missing file is already gone, any other failure is
@@ -319,6 +353,71 @@ fn remove_host_file(_held: &Delivering<'_>, path: &Path) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => warn!(file = %path.display(), "host update: could not delete the file: {err}"),
+    }
+}
+
+/// What the updates folder holds for one requester ([`find`]).
+enum Found {
+    /// A result its requester is to be told.
+    Deliverable(update_core::LastResult),
+    /// A record naming the requester, with no result it can be told yet, or
+    /// a record that could not be read, which a later look may still read.
+    Waiting,
+    /// Nothing for the requester: no record, a record for another client,
+    /// the legacy id, or a result for another version (dropped).
+    Nothing,
+}
+
+/// What one look by the watch after a launch saw ([`HostUpdate::observe_result`]).
+enum Seen {
+    /// The result, for every connection of the requester; the guard is
+    /// released.
+    Ready(Box<DaemonMessage>),
+    /// No result the requester can be told yet.
+    Waiting,
+    /// Nothing left to watch for: a `Welcome` took the result, or no record
+    /// names the requester.
+    Gone,
+}
+
+/// Reads the updates folder `updates` for `client_id` with this daemon
+/// running `running`, under the `delivery` lock `held`: a result whose
+/// `to` and `from` both differ from `running` drops both files; a file
+/// that does not parse is deleted. Deletes nothing else.
+fn find(held: &Delivering<'_>, updates: &Path, client_id: &str, running: &str) -> Found {
+    let record_file = updates.join(HOST_REQUEST_FILE);
+    let result_file = updates.join(HOST_RESULT_FILE);
+    let result = read_host_file::<update_core::LastResult>(held, &result_file);
+    if let Some(stale) = result
+        .as_ref()
+        .filter(|found| for_another_version(found, running))
+    {
+        info!(to = %stale.to, %running, "host update: dropping a result for another version");
+        remove_host_file(held, &result_file);
+        remove_host_file(held, &record_file);
+        return Found::Nothing;
+    }
+    if client_id == crate::state::LEGACY_CLIENT_ID {
+        return Found::Nothing;
+    }
+    let record = match record_naming(held, &record_file, client_id) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Found::Nothing,
+        Err(Unreadable) => return Found::Waiting,
+    };
+    match result {
+        Some(result) if deliverable(&record, &result, running) => Found::Deliverable(result),
+        _ => Found::Waiting,
+    }
+}
+
+/// `result` as the `HostUpdateResult` its requester is sent.
+fn result_message(result: update_core::LastResult) -> DaemonMessage {
+    DaemonMessage::HostUpdateResult {
+        from: result.from,
+        to: result.to,
+        ok: result.ok,
+        message: result.message,
     }
 }
 
@@ -414,7 +513,7 @@ impl HostUpdate {
     }
 
     /// How the update `client_id` asked of this host ended, as a
-    /// `HostUpdateResult`, sent once: [`HostUpdate::host_result_at`] at the
+    /// `HostUpdateResult`, taken once: [`HostUpdate::host_result_at`] at the
     /// version this daemon runs. A client that sent no `client_id` (the
     /// legacy id) never gets one, since no request record names it.
     pub(crate) fn host_result_for(&self, client_id: &str) -> Option<DaemonMessage> {
@@ -429,52 +528,79 @@ impl HostUpdate {
     /// The updates folder's `host-update-result.json` as a
     /// `HostUpdateResult` for `client_id`, with this daemon running
     /// `running`: only when `host-update-request.json` names `client_id`
-    /// and [`deliverable`] holds. Once it is handed back both files are
-    /// deleted. A result whose `to` and `from` both differ from `running`
-    /// is for another version: both files are dropped and nothing is sent.
-    /// Anything else hands back nothing and leaves the files (a record with
-    /// no result yet may still get one), but a file that does not parse,
-    /// which is deleted. Under the `delivery` lock, so two looks at once
-    /// deliver once and a launch's new record is never deleted by a look
-    /// that read the old one.
+    /// and [`deliverable`] holds. This is the `Welcome` path, the only one
+    /// that consumes a result: once it is handed back both files are deleted
+    /// and the update guard is released, the update being over. A result
+    /// whose `to` and `from` both differ from `running` is for another
+    /// version: both files are dropped and nothing is sent. Anything else
+    /// hands back nothing and leaves the files (a record with no result yet
+    /// may still get one), but a file that does not parse, which is deleted.
+    /// Under the `delivery` lock, so two looks at once deliver once and a
+    /// launch's new record is never deleted by a look that read the old one.
     pub(crate) fn host_result_at(&self, client_id: &str, running: &str) -> Option<DaemonMessage> {
         let held = self.delivering();
-        let updates = match (self.seams.updates_dir)() {
-            Ok(updates) => updates,
-            Err(err) => {
-                warn!("host update: no updates folder to read the host result from: {err:#}");
-                return None;
+        let updates = self.updates_folder()?;
+        let Found::Deliverable(result) = find(&held, &updates, client_id, running) else {
+            return None;
+        };
+        remove_host_file(&held, &updates.join(HOST_RESULT_FILE));
+        remove_host_file(&held, &updates.join(HOST_REQUEST_FILE));
+        self.finish();
+        info!(%client_id, to = %result.to, ok = result.ok, "host update: result sent to its requester");
+        Some(result_message(result))
+    }
+
+    /// One look by the watch after a launch for how the update `client_id`
+    /// asked for ended, at the version this daemon runs, under the
+    /// `delivery` lock. A deliverable result releases the update guard and
+    /// is handed back with both files kept for the requester's next
+    /// `Welcome`. An updates folder that cannot be found is still waiting.
+    fn observe_result(&self, client_id: &str) -> Seen {
+        let held = self.delivering();
+        let Some(updates) = self.updates_folder() else {
+            return Seen::Waiting;
+        };
+        match find(&held, &updates, client_id, protocol::BUILD_VERSION) {
+            Found::Deliverable(result) => {
+                self.finish();
+                Seen::Ready(Box::new(result_message(result)))
             }
+            Found::Waiting => Seen::Waiting,
+            Found::Nothing => Seen::Gone,
+        }
+    }
+
+    /// Before a new request from `client_id` runs any check: deletes the
+    /// request record and the host result when the record names
+    /// `client_id`, so a result kept from its last update is never taken as
+    /// this request's answer. Under the `delivery` lock, then `in_flight`
+    /// read. While an update runs, the record and any result are that
+    /// update's and are left; so are a record naming another client and one
+    /// that cannot be read.
+    fn forget_result_of(&self, client_id: &str) {
+        let held = self.delivering();
+        if *lock(&self.in_flight) {
+            return;
+        }
+        let Some(updates) = self.updates_folder() else {
+            return;
         };
         let record_file = updates.join(HOST_REQUEST_FILE);
-        let result_file = updates.join(HOST_RESULT_FILE);
-        let result = read_host_file::<update_core::LastResult>(&held, &result_file);
-        if let Some(stale) = result
-            .as_ref()
-            .filter(|found| for_another_version(found, running))
-        {
-            info!(to = %stale.to, %running, "host update: dropping a result for another version");
-            remove_host_file(&held, &result_file);
+        if matches!(record_naming(&held, &record_file, client_id), Ok(Some(_))) {
+            info!(%client_id, "host update: a new request clears its client's last result");
+            remove_host_file(&held, &updates.join(HOST_RESULT_FILE));
             remove_host_file(&held, &record_file);
-            return None;
         }
-        if client_id == crate::state::LEGACY_CLIENT_ID {
-            return None;
-        }
-        let record = read_host_file::<RequestRecord>(&held, &record_file)?;
-        let result = result?;
-        if record.client_id != client_id || !deliverable(&record, &result, running) {
-            return None;
-        }
-        remove_host_file(&held, &result_file);
-        remove_host_file(&held, &record_file);
-        info!(%client_id, to = %result.to, ok = result.ok, "host update: result sent to its requester");
-        Some(DaemonMessage::HostUpdateResult {
-            from: result.from,
-            to: result.to,
-            ok: result.ok,
-            message: result.message,
-        })
+    }
+
+    /// The updates folder the host files live in; `None`, logged at warn,
+    /// when there is none.
+    fn updates_folder(&self) -> Option<PathBuf> {
+        (self.seams.updates_dir)()
+            .inspect_err(|err| {
+                warn!("host update: no updates folder to read the host result from: {err:#}");
+            })
+            .ok()
     }
 
     /// Counts a local connection as attached until the hold is dropped.
@@ -742,6 +868,21 @@ impl HostUpdate {
         true
     }
 
+    /// Claims the guard under the `delivery` lock and, once claimed, deletes
+    /// the last update's request record and result in `updates_root`, so a
+    /// kept result is never read as this update's answer: false when an
+    /// update already holds the guard. Lock order: `delivery`, then
+    /// `in_flight`.
+    fn claim(&self, updates_root: &Path) -> bool {
+        let held = self.delivering();
+        if !self.try_begin() {
+            return false;
+        }
+        remove_host_file(&held, &updates_root.join(HOST_RESULT_FILE));
+        remove_host_file(&held, &updates_root.join(HOST_REQUEST_FILE));
+        true
+    }
+
     /// Releases the guard and the idle-exit hold-off.
     fn finish(&self) {
         self.update_in_flight.store(false, Ordering::SeqCst);
@@ -775,7 +916,11 @@ struct Requester {
     /// The requester's `Hello.client_id`, which the update's result is kept
     /// for ([`HostUpdate::host_result_for`]).
     client_id: String,
+    /// Where the request's one answer goes.
     out_tx: mpsc::UnboundedSender<DaemonMessage>,
+    /// The registered connections, every one of the requester's client id
+    /// getting the update's result.
+    clients: Clients,
 }
 
 /// Where the countdown's notices go, and the daemon's shutdown signal.
@@ -841,8 +986,10 @@ pub(super) fn requested_by(auth: &AuthKind) -> String {
     }
 }
 
-/// An update request: the checks, then the update.
+/// An update request: the requester's kept result cleared, the checks, then
+/// the update.
 async fn request(hub: &Hub, request_id: String, ctx: &ConnCtx<'_>) {
+    hub.host_update.forget_result_of(ctx.client_id);
     let checking = hub.clone();
     let checked = tokio::task::spawn_blocking(move || begin(&checking)).await;
     let plan = match checked {
@@ -865,6 +1012,7 @@ async fn request(hub: &Hub, request_id: String, ctx: &ConnCtx<'_>) {
         requested_by: requested_by(ctx.auth),
         client_id: ctx.client_id.to_owned(),
         out_tx: ctx.out_tx.clone(),
+        clients: hub.clients.clone(),
     };
     let notices = Notices {
         events: hub.state_events.clone(),
@@ -877,7 +1025,7 @@ async fn request(hub: &Hub, request_id: String, ctx: &ConnCtx<'_>) {
 /// work.
 fn begin(hub: &Hub) -> Result<Plan, Refusal> {
     let plan = host_check(hub)?;
-    if !hub.host_update.try_begin() {
+    if !hub.host_update.claim(&plan.updates_root) {
         return Err((BUSY, ANOTHER_UPDATE));
     }
     Ok(plan)
@@ -963,29 +1111,37 @@ fn start(update: Arc<HostUpdate>, plan: Plan, requester: Requester, notices: Not
         send(&requester.out_tx, reply);
         if launched {
             let client_id = requester.client_id;
-            let out_tx = requester.out_tx.downgrade();
+            let clients = requester.clients;
             tokio::spawn(async move {
-                watch_result(&update, &client_id, &out_tx, &mut shutdown).await;
+                watch_result(&update, &clients, &client_id, &mut shutdown).await;
             });
         }
     });
 }
 
-/// Watches for how a launched update ended while its requester's connection
-/// stays open: every [`RESULT_POLL`], for at most [`RESULT_WATCH`] and ending
-/// at once when the daemon stops, it sends the host result for `client_id` on
-/// `out_tx` and releases the update guard. A requester whose connection
-/// closed first ends the watch and leaves the files for its next `Welcome`.
+/// Watches for how a launched update ended: every [`RESULT_POLL`], for at
+/// most [`RESULT_WATCH`] and ending at once when the daemon stops. Once the
+/// host result for `client_id` is deliverable, the look releases the update
+/// guard and the watch sends a copy to every connection of `client_id` in
+/// `clients`, keeping the files for the requester's next `Welcome`; a
+/// `Welcome` that took the result first ends it. A watch that ends at its
+/// deadline or at shutdown releases nothing.
 async fn watch_result(
     update: &HostUpdate,
+    clients: &Clients,
     client_id: &str,
-    out_tx: &mpsc::WeakUnboundedSender<DaemonMessage>,
     shutdown: &mut watch::Receiver<bool>,
 ) {
     let deadline = Instant::now() + RESULT_WATCH;
     while Instant::now() < deadline && watch_step(shutdown, deadline).await {
-        if deliver_result(update, client_id, out_tx) {
-            return;
+        match update.observe_result(client_id) {
+            Seen::Ready(result) => {
+                let connections = clients.send_to_client(client_id, &result);
+                info!(%client_id, connections, "host update: result sent to the requester's connections");
+                return;
+            }
+            Seen::Waiting => {}
+            Seen::Gone => return,
         }
     }
 }
@@ -999,29 +1155,6 @@ async fn watch_step(shutdown: &mut watch::Receiver<bool>, deadline: Instant) -> 
         _ = shutdown.wait_for(|stopping| *stopping) => false,
         () = tokio::time::sleep(RESULT_POLL.min(left)) => true,
     }
-}
-
-/// One look for how the launch ended: sends the result for `client_id` on the
-/// open `out_tx` and releases the update guard; true when the watch should
-/// end, also when the requester's connection closed, which leaves the files
-/// for its next `Welcome`.
-fn deliver_result(
-    update: &HostUpdate,
-    client_id: &str,
-    out_tx: &mpsc::WeakUnboundedSender<DaemonMessage>,
-) -> bool {
-    let Some(out_tx) = out_tx.upgrade() else {
-        return true;
-    };
-    if out_tx.is_closed() {
-        return true;
-    }
-    let Some(result) = update.host_result_for(client_id) else {
-        return false;
-    };
-    send(&out_tx, result);
-    update.finish();
-    true
 }
 
 /// The go-ahead for the verified `version`: at once with no local
@@ -1635,11 +1768,14 @@ mod registry {
     reason = "tests fail with the reply they got; panic messages aid debugging"
 )]
 mod tests {
+    use super::super::clients::{ClientEntry, ClientGuard};
+    use super::super::connection::{FetchRegistry, PtyLane};
     use super::super::test_support::{
         HANG_GUARD, ScratchDir, dispatch_on, dispatch_one, test_hub_in,
     };
     use super::*;
     use daemon_client::STAGING_DIR;
+    use protocol::ClientKind;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock, Weak};
     use std::time::Duration;
@@ -2216,15 +2352,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_result_reaches_the_open_requester_without_a_reconnect() {
         let rig = passing("update-watch-result", SETUP);
-        let (_out_tx, mut replies) = send_request_open(&rig.hub).await;
+        let (_out_tx, mut replies, _requester) = send_request_open(&rig.hub).await;
         let reply = answer(&mut replies).await;
         assert!(
             matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
             "{reply:?}"
         );
-        let updates = rig.root.join("update-root");
-        let record = updates.join(HOST_REQUEST_FILE);
-        let result = updates.join(HOST_RESULT_FILE);
+        let result = rig.root.join("update-root").join(HOST_RESULT_FILE);
         std::fs::write(&result, failed_host_result_body())
             .unwrap_or_else(|err| panic!("host result: {err}"));
 
@@ -2243,8 +2377,6 @@ mod tests {
             ),
             "{got:?}"
         );
-        assert!(!record.exists(), "the request record is deleted once sent");
-        assert!(!result.exists(), "the host result is deleted once sent");
         assert!(!guard_set(&rig.hub), "the update guard is released");
         assert!(!held_off(&rig.hub), "idle exit is no longer held off");
 
@@ -2259,13 +2391,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_closed_requester_leaves_the_result_for_welcome() {
         let rig = passing("update-watch-closed", SETUP);
-        let (_out_tx, mut replies) = send_request_open(&rig.hub).await;
+        let (_out_tx, mut replies, requester) = send_request_open(&rig.hub).await;
         let reply = answer(&mut replies).await;
         assert!(
             matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
             "{reply:?}"
         );
         drop(replies);
+        drop(requester);
         let updates = rig.root.join("update-root");
         let record = updates.join(HOST_REQUEST_FILE);
         let result = updates.join(HOST_RESULT_FILE);
@@ -2290,6 +2423,272 @@ mod tests {
             ),
             "{delivered:?}"
         );
+    }
+
+    /// The next message on `replies`, failing when none comes.
+    async fn next_reply(replies: &mut mpsc::UnboundedReceiver<DaemonMessage>) -> DaemonMessage {
+        tokio::time::timeout(HANG_GUARD, replies.recv())
+            .await
+            .unwrap_or_else(|_| panic!("hung: no update result on the open connection"))
+            .unwrap_or_else(|| panic!("the connection closed with no result"))
+    }
+
+    /// Whether `message` is the failed result [`failed_host_result_body`] writes.
+    fn is_failed_result(message: Option<&DaemonMessage>) -> bool {
+        matches!(
+            message,
+            Some(DaemonMessage::HostUpdateResult { ok: false, .. })
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_reaches_every_connection_of_its_requester() {
+        let rig = passing("update-result-every-connection", SETUP);
+        let (_out_tx, mut replies, _requester) = send_request_open(&rig.hub).await;
+        let reply = answer(&mut replies).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "{reply:?}"
+        );
+        let (mut b_rx, _b) = register(&rig.hub, 2, "c1");
+        let (mut c_rx, _c) = register(&rig.hub, 3, "c2");
+        let result = rig.root.join("update-root").join(HOST_RESULT_FILE);
+        std::fs::write(&result, failed_host_result_body())
+            .unwrap_or_else(|err| panic!("host result: {err}"));
+
+        let got = next_reply(&mut replies).await;
+
+        assert!(is_failed_result(Some(&got)), "{got:?}");
+        let b = b_rx.try_recv();
+        assert!(
+            is_failed_result(b.as_ref().ok()),
+            "the requester's other connection gets it too: {b:?}"
+        );
+        assert!(c_rx.try_recv().is_err(), "another client gets nothing");
+        assert!(!guard_set(&rig.hub), "the update guard is released");
+        assert!(!held_off(&rig.hub), "idle exit is no longer held off");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_sent_on_an_open_connection_stays_for_the_next_welcome() {
+        let rig = passing("update-result-stays", SETUP);
+        let (_out_tx, mut replies, _requester) = send_request_open(&rig.hub).await;
+        let reply = answer(&mut replies).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "{reply:?}"
+        );
+        let updates = rig.root.join("update-root");
+        let record = updates.join(HOST_REQUEST_FILE);
+        let result = updates.join(HOST_RESULT_FILE);
+        std::fs::write(&result, failed_host_result_body())
+            .unwrap_or_else(|err| panic!("host result: {err}"));
+
+        let got = next_reply(&mut replies).await;
+
+        assert!(is_failed_result(Some(&got)), "{got:?}");
+        assert!(record.exists(), "the request stays for the next Welcome");
+        assert!(result.exists(), "the result stays for the next Welcome");
+        let at_welcome = rig.hub.host_update.host_result_for("c1");
+        assert!(is_failed_result(at_welcome.as_ref()), "{at_welcome:?}");
+        assert!(
+            !record.exists() && !result.exists(),
+            "the Welcome took both files"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_requester_releases_the_update_guard_once_its_result_is_written() {
+        let rig = passing("update-watch-closed-released", SETUP);
+        let (_out_tx, mut replies, requester) = send_request_open(&rig.hub).await;
+        let reply = answer(&mut replies).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "{reply:?}"
+        );
+        drop(replies);
+        drop(requester);
+        let updates = rig.root.join("update-root");
+        let record = updates.join(HOST_REQUEST_FILE);
+        let result = updates.join(HOST_RESULT_FILE);
+        std::fs::write(&result, failed_host_result_body())
+            .unwrap_or_else(|err| panic!("host result: {err}"));
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+
+        assert!(
+            record.exists(),
+            "the request stays for the requester's Welcome"
+        );
+        assert!(
+            result.exists(),
+            "the result stays for the requester's Welcome"
+        );
+        assert!(!guard_set(&rig.hub), "the update guard is released");
+        assert!(!held_off(&rig.hub), "idle exit is no longer held off");
+        let mut again = send_request(&rig.hub).await;
+        let reply = answer(&mut again).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "the next update is not answered busy: {reply:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_taken_at_welcome_releases_the_update_guard() {
+        let rig = passing("update-welcome-releases", SETUP);
+        let (_out_tx, mut replies, _requester) = send_request_open(&rig.hub).await;
+        let reply = answer(&mut replies).await;
+        assert!(
+            matches!(reply, DaemonMessage::RemoteUpdateStarted { .. }),
+            "{reply:?}"
+        );
+        let result = rig.root.join("update-root").join(HOST_RESULT_FILE);
+        std::fs::write(&result, failed_host_result_body())
+            .unwrap_or_else(|err| panic!("host result: {err}"));
+
+        // No await since the write: the paused watch has not looked yet.
+        let delivered = rig.hub.host_update.host_result_for("c1");
+
+        assert!(is_failed_result(delivered.as_ref()), "{delivered:?}");
+        assert!(!guard_set(&rig.hub), "the update guard is released");
+        assert!(!held_off(&rig.hub), "idle exit is no longer held off");
+    }
+
+    /// Sends the request over connection 2 of client `client_id`; the
+    /// receiver its answer comes on. No timer.
+    async fn send_request_as(hub: &Hub, client_id: &str) -> mpsc::UnboundedReceiver<DaemonMessage> {
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (file_tx, _file_rx) = mpsc::channel(1);
+        let pty_lane: Arc<PtyLane> = Arc::default();
+        let fetches: FetchRegistry = Arc::default();
+        let ctx = ConnCtx {
+            out_tx: &out_tx,
+            file_tx: &file_tx,
+            pty_lane: &pty_lane,
+            fetches: &fetches,
+            tails: &Arc::default(),
+            client_id,
+            client_name: None,
+            connection: 2,
+            auth: &AuthKind::Local,
+        };
+        handle(hub, request(), &ctx)
+            .await
+            .unwrap_or_else(|err| panic!("the request is answered on the wire: {err}"));
+        out_rx
+    }
+
+    /// Writes `c1`'s request record and the failed result of its update from
+    /// this build to `0.99.0`, as a result kept after a live send; the two
+    /// files' paths.
+    fn kept_result(rig: &Rig) -> (PathBuf, PathBuf) {
+        let record = serde_json::json!({
+            "client_id": "c1",
+            "from": protocol::BUILD_VERSION,
+            "to": "0.99.0",
+        })
+        .to_string();
+        host_files(rig, Some(&record), Some(&failed_host_result_body()))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_request_clears_its_clients_kept_result() {
+        // No install: refused by the checks, before the claim, guard unset.
+        let rig = rig("update-request-clears-own", None, &[], SETUP);
+        let (record, result) = kept_result(&rig);
+
+        let mut replies = send_request_as(&rig.hub, "c1").await;
+        let reply = refusal(answer(&mut replies).await);
+
+        assert_eq!(reply, expected(UPDATE_REFUSED, NO_INSTALL));
+        let at_welcome = rig.hub.host_update.host_result_for("c1");
+        assert!(at_welcome.is_none(), "{at_welcome:?}");
+        assert!(
+            !record.exists() && !result.exists(),
+            "the client's new request cleared its kept result"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_clients_request_keeps_the_kept_result() {
+        let rig = rig("update-request-keeps-other", None, &[], SETUP);
+        let (record, result) = kept_result(&rig);
+
+        let mut replies = send_request_as(&rig.hub, "c2").await;
+        let reply = refusal(answer(&mut replies).await);
+
+        assert_eq!(reply, expected(UPDATE_REFUSED, NO_INSTALL));
+        assert!(
+            record.exists() && result.exists(),
+            "another client's request leaves c1's result"
+        );
+        let at_welcome = rig.hub.host_update.host_result_for("c1");
+        assert!(is_failed_result(at_welcome.as_ref()), "{at_welcome:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_during_its_own_running_update_keeps_the_record() {
+        let rig = passing("update-request-own-running", SETUP);
+        let record_body = serde_json::json!({
+            "client_id": "c1",
+            "from": protocol::BUILD_VERSION,
+            "to": "0.99.0",
+        })
+        .to_string();
+        let (record, _) = host_files(&rig, Some(&record_body), None);
+        *lock(&rig.hub.host_update.in_flight) = true;
+
+        let mut replies = send_request_as(&rig.hub, "c1").await;
+        let reply = refusal(answer(&mut replies).await);
+
+        assert_eq!(reply, expected(BUSY, ANOTHER_UPDATE));
+        assert!(record.exists(), "the running update's record stays");
+    }
+
+    #[test]
+    fn an_unreadable_record_keeps_the_watch_waiting() {
+        let rig = rig("update-unreadable-record", Some(OWN), &[], SETUP);
+        let (record, _) = host_files(&rig, None, None);
+        // A folder where the record should be: reading it fails, not as missing.
+        std::fs::create_dir_all(&record).unwrap_or_else(|err| panic!("record folder: {err}"));
+
+        let seen = match rig.hub.host_update.observe_result("c1") {
+            Seen::Ready(_) => "ready",
+            Seen::Waiting => "waiting",
+            Seen::Gone => "gone",
+        };
+
+        assert_eq!(
+            seen, "waiting",
+            "an unreadable record may still be read later"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_update_clears_the_last_result_before_it_runs() {
+        let rig = passing(
+            "update-claim-clears",
+            Setup {
+                feed: Feed::Failing,
+                ..SETUP
+            },
+        );
+        let old_record = serde_json::json!({
+            "client_id": "c1",
+            "from": protocol::BUILD_VERSION,
+            "to": "0.99.0",
+        })
+        .to_string();
+        let old_result = failed_host_result_body();
+        let (record, result) = host_files(&rig, Some(&old_record), Some(&old_result));
+
+        let mut replies = send_request(&rig.hub).await;
+        let reply = refusal(answer(&mut replies).await);
+
+        assert_eq!(reply, expected(UPDATE_REFUSED, DOWNLOAD_FAILED));
+        assert!(!record.exists(), "the last update's request is cleared");
+        assert!(!result.exists(), "the last update's result is cleared");
     }
 
     #[tokio::test]
@@ -2466,16 +2865,51 @@ mod tests {
     }
 
     /// Like [`send_request`], also returning the sender, which a test keeps
-    /// while its requester connection stays open.
+    /// while its requester connection stays open, and the guard that keeps
+    /// that connection registered as connection 1 of client `c1`.
     async fn send_request_open(
         hub: &Hub,
     ) -> (
         mpsc::UnboundedSender<DaemonMessage>,
         mpsc::UnboundedReceiver<DaemonMessage>,
+        ClientGuard,
     ) {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let registered = register_on(hub, 1, "c1", &out_tx);
         dispatch_on(hub, request(), 1, &out_tx).await;
-        (out_tx, out_rx)
+        (out_tx, out_rx, registered)
+    }
+
+    /// Registers `connection` under `client_id`, as a served connection's
+    /// `Hello` does; the channel its messages arrive on and the guard that
+    /// keeps it registered.
+    fn register(
+        hub: &Hub,
+        connection: u64,
+        client_id: &str,
+    ) -> (mpsc::UnboundedReceiver<DaemonMessage>, ClientGuard) {
+        let (out_tx, rx) = mpsc::unbounded_channel();
+        let registered = register_on(hub, connection, client_id, &out_tx);
+        (rx, registered)
+    }
+
+    /// Registers `connection` under `client_id`, its messages going to `out_tx`.
+    fn register_on(
+        hub: &Hub,
+        connection: u64,
+        client_id: &str,
+        out_tx: &mpsc::UnboundedSender<DaemonMessage>,
+    ) -> ClientGuard {
+        let entry = ClientEntry {
+            out_tx: out_tx.clone(),
+            kind: Some(ClientKind::Native),
+            version: None,
+            features: Vec::new(),
+            name: None,
+            auth: AuthKind::Local,
+            client_id: client_id.to_owned(),
+        };
+        hub.clients.register(connection, entry)
     }
 
     /// The failed host result for an update launched from this build to

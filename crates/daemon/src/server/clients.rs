@@ -28,6 +28,9 @@ pub(crate) struct ClientEntry {
     pub(super) name: Option<String>,
     /// How it authenticated.
     pub(super) auth: AuthKind,
+    /// The client id it is served under: its `Hello`'s `client_id`, else the
+    /// shared legacy id.
+    pub(super) client_id: String,
 }
 
 /// Every served connection's record, by connection id. An entry lives only
@@ -46,6 +49,15 @@ impl Clients {
             clients: self.clone(),
             connection,
         }
+    }
+
+    /// Send `message` to every registered connection of `client_id`; how many took it.
+    pub(crate) fn send_to_client(&self, client_id: &str, message: &DaemonMessage) -> usize {
+        self.snapshot()
+            .into_iter()
+            .filter(|(_, entry)| entry.client_id == client_id)
+            .filter(|(_, entry)| entry.out_tx.send(message.clone()).is_ok())
+            .count()
     }
 
     /// A copy of every entry, taken under the lock, which is released before
@@ -188,6 +200,21 @@ mod tests {
         kind: Option<ClientKind>,
         features: &[&str],
     ) -> Registered {
+        register_entry(hub, connection, kind, features, "c1")
+    }
+
+    /// A native client's connection served under `client_id`.
+    fn register_as(hub: &Hub, connection: u64, client_id: &str) -> Registered {
+        register_entry(hub, connection, Some(ClientKind::Native), &[], client_id)
+    }
+
+    fn register_entry(
+        hub: &Hub,
+        connection: u64,
+        kind: Option<ClientKind>,
+        features: &[&str],
+        client_id: &str,
+    ) -> Registered {
         let (out_tx, rx) = mpsc::unbounded_channel();
         let entry = ClientEntry {
             out_tx,
@@ -199,6 +226,7 @@ mod tests {
                 .collect(),
             name: None,
             auth: AuthKind::Local,
+            client_id: client_id.to_owned(),
         };
         let guard = hub.clients.register(connection, entry);
         Registered { rx, _guard: guard }
@@ -420,6 +448,27 @@ mod tests {
             ),
             "{reply:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn send_to_client_reaches_only_that_clients_connections() {
+        let (hub, _scratch) = test_hub("clients-send-to-client");
+        let mut first = register_as(&hub, 2, "c1");
+        let mut second = register_as(&hub, 3, "c1");
+        let mut other = register_as(&hub, 4, "c2");
+
+        let sent = hub.clients.send_to_client("c1", &DaemonMessage::ReloadApp);
+
+        assert_eq!(sent, 2, "both of c1's connections took it");
+        assert!(
+            matches!(first.rx.try_recv(), Ok(DaemonMessage::ReloadApp)),
+            "c1's first connection gets it"
+        );
+        assert!(
+            matches!(second.rx.try_recv(), Ok(DaemonMessage::ReloadApp)),
+            "c1's second connection gets it"
+        );
+        assert!(other.rx.try_recv().is_err(), "another client gets nothing");
     }
 
     #[tokio::test]

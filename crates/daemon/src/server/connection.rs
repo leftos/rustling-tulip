@@ -339,8 +339,18 @@ fn register_client(
             features: handshake.client_features.clone(),
             name: handshake.client_name.clone(),
             auth: auth.clone(),
+            client_id: served_client_id(handshake),
         },
     )
+}
+
+/// The client id a connection is served under: its `Hello`'s `client_id`,
+/// else the shared legacy id for a client that sent none.
+fn served_client_id(handshake: &Handshake) -> String {
+    handshake
+        .client_id
+        .clone()
+        .unwrap_or_else(|| crate::state::LEGACY_CLIENT_ID.to_string())
 }
 
 /// Serve one connection until the peer closes it, the daemon shuts down,
@@ -424,10 +434,7 @@ pub(super) async fn client_session_until<S: Socket>(
     // Effective per-client layout key: the client's id, or the shared legacy
     // key for connections that don't send one. Same value drives the tab-event
     // filter, push_initial_state, and every tab handler in `dispatch`.
-    let client_id = handshake
-        .client_id
-        .clone()
-        .unwrap_or_else(|| crate::state::LEGACY_CLIENT_ID.to_string());
+    let client_id = served_client_id(&handshake);
     let client_name = handshake.client_name.clone();
     // A real client_id the daemon has never seen gets the first-connect chooser
     // (LayoutInitRequired instead of Tabs). Legacy/no-id clients can't handle
