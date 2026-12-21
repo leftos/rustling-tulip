@@ -165,6 +165,16 @@ struct Conversation {
     on_fallback: bool,
 }
 
+/// Whether taking `next` over `held` would move a chat already on a
+/// conversation's own transcript back to the transcript it forked from: the
+/// same id, `held` on its own path and `next` on a fallback. A fork copies
+/// a transcript that exists, and a copy's own transcript never disappears, so
+/// such a `next` was read before the copy's file existed and is stale.
+fn regresses_to_fallback(held: Option<&Conversation>, next: Option<&Conversation>) -> bool {
+    matches!((held, next), (Some(held), Some(next))
+        if held.id == next.id && held.path.is_some() && !held.on_fallback && next.on_fallback)
+}
+
 impl ChatMirror {
     /// A mirror of `registry`'s sessions, merging the lines of `live_lines`;
     /// its tails park while `client_count` is zero.
@@ -360,9 +370,10 @@ impl ChatMirror {
     }
 
     /// Put `session_id`'s `mirror` on `conversation`, whose id forked from
-    /// `earlier`: a new id on the transcript file the chat already tails is
-    /// taken in place, and any other change switches. Returns whether it
-    /// switched.
+    /// `earlier`: a stale move of the same id back to a fallback is refused
+    /// (see [`regresses_to_fallback`]), a new id on the transcript file the
+    /// chat already tails is taken in place, and any other change switches.
+    /// Returns whether it switched.
     fn take_conversation(
         &self,
         session_id: &str,
@@ -371,6 +382,9 @@ impl ChatMirror {
         earlier: &[String],
     ) -> bool {
         if mirror.conversation == conversation {
+            return false;
+        }
+        if regresses_to_fallback(mirror.conversation.as_ref(), conversation.as_ref()) {
             return false;
         }
         if let (Some(held), Some(next)) = (mirror.conversation.as_mut(), conversation.as_ref())
@@ -3466,6 +3480,62 @@ mod tests {
             },
             place,
         }
+    }
+
+    #[test]
+    fn a_chat_on_a_copys_own_transcript_never_falls_back() {
+        let conv = |id: &str, path: Option<&str>, on_fallback: bool| Conversation {
+            id: id.to_owned(),
+            path: path.map(PathBuf::from),
+            on_fallback,
+        };
+        let cases: Vec<(Option<Conversation>, Option<Conversation>, bool)> = vec![
+            (
+                Some(conv("conv-c", Some("c.jsonl"), false)),
+                Some(conv("conv-c", Some("o.jsonl"), true)),
+                true,
+            ),
+            (
+                Some(conv("conv-c", Some("o.jsonl"), true)),
+                Some(conv("conv-c", Some("c.jsonl"), false)),
+                false,
+            ),
+            (
+                Some(conv("conv-c", Some("c.jsonl"), false)),
+                Some(conv("conv-n", Some("o.jsonl"), true)),
+                false,
+            ),
+            (None, Some(conv("conv-c", Some("o.jsonl"), true)), false),
+            (Some(conv("conv-c", Some("c.jsonl"), false)), None, false),
+            (
+                Some(conv("conv-c", Some("o.jsonl"), true)),
+                Some(conv("conv-c", Some("o.jsonl"), true)),
+                false,
+            ),
+            (
+                Some(conv("conv-c", None, false)),
+                Some(conv("conv-c", Some("o.jsonl"), true)),
+                false,
+            ),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (held, next, expected))| {
+                let read = regresses_to_fallback(held.as_ref(), next.as_ref());
+                (read != *expected).then(|| {
+                    format!(
+                        "row {}: held {held:?}, next {next:?}: read {read}, expected {expected}",
+                        i + 1
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "rows read the wrong result:\n{}",
+            wrong.join("\n")
+        );
     }
 
     #[test]

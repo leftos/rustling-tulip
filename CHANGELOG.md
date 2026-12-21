@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- A chat on a backgrounded session's copy no longer jumps back to the original conversation's history after it has switched to the copy.
 - A shell running Claude now moves under the repo or workspace added for its folder, instead of keeping its own Shell header.
 
 ### Changed
