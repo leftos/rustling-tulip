@@ -171,6 +171,28 @@ fn a_follow_source_this_build_does_not_know_decodes_as_unknown() {
 }
 
 #[test]
+fn a_gate_log_follow_source_round_trips() {
+    let started: chrono::DateTime<Utc> = "2026-10-01T11:00:00.5Z".parse().expect("a moment");
+    let source = FollowSource::GateLog { pid: 4242, started };
+    let json = serde_json::to_string(&source).expect("serialize");
+    assert!(json.contains(r#""kind":"gate_log""#), "{json}");
+    assert!(json.contains(r#""pid":4242"#), "{json}");
+    let back: FollowSource = serde_json::from_str(&json).expect("round-trips");
+    assert_eq!(back, source);
+    let tab = TabEntry {
+        id: "tab-g".to_string(),
+        name: "cargo nextest run".to_string(),
+        content: TabContent::Follow { source, host: None },
+        created_at: Utc::now(),
+        picked_layout: None,
+    };
+    let json = serde_json::to_string(&tab).expect("serialize");
+    assert!(json.contains(r#""source":{"kind":"gate_log""#), "{json}");
+    let back: TabEntry = serde_json::from_str(&json).expect("round-trips");
+    assert_eq!(back, tab);
+}
+
+#[test]
 fn open_follow_tab_and_follow_tab_opened_round_trip() {
     let open = ClientMessage::OpenFollowTab {
         id: "open-f".to_string(),

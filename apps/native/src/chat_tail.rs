@@ -6,7 +6,9 @@
 //! dropped, UTF-8 decoded lossily across chunk edges), its newest
 //! [`MAX_LINES`] lines and the refusal it shows; and its readers, each with
 //! whether it follows its bottom. The first reader sends the `TailFile`,
-//! the last to go the `UntailFile`.
+//! the last to go the `UntailFile`. A gate log a follow tab reads is held
+//! the same way under a key of its own ([`gate_key`]), asked for with
+//! `TailGateLog` and stopped with `UntailGateLog`.
 //!
 //! It is plain data: the view sends the messages it returns and draws what
 //! it holds.
@@ -15,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use chrono::{DateTime, Utc};
 use protocol::ClientMessage;
 
 use crate::target::HostKey;
@@ -200,6 +203,9 @@ pub struct Tail {
     /// The follow tabs reading it, by tab id, each with whether it follows
     /// its bottom.
     tabs: BTreeMap<String, bool>,
+    /// The gate run (pid, slot start) whose log it follows; none for a
+    /// file.
+    gate: Option<(u32, DateTime<Utc>)>,
 }
 
 impl Tail {
@@ -214,6 +220,33 @@ impl Tail {
             error: None,
             card: None,
             tabs: BTreeMap::new(),
+            gate: None,
+        }
+    }
+
+    /// The message that asks for it under `request_id`: a `TailGateLog`
+    /// for a gate log, else a `TailFile` of `path` in session
+    /// `session_id`.
+    fn ask(&self, session_id: &str, path: &str, request_id: String) -> ClientMessage {
+        match self.gate {
+            Some((pid, started)) => ClientMessage::TailGateLog {
+                pid,
+                started,
+                request_id: Some(request_id),
+            },
+            None => ClientMessage::TailFile {
+                session_id: session_id.to_owned(),
+                path: path.to_owned(),
+                request_id: Some(request_id),
+            },
+        }
+    }
+
+    /// The message that stops it, followed under `key`.
+    fn untail(&self, (session_id, path): (String, String)) -> ClientMessage {
+        match self.gate {
+            Some((pid, started)) => ClientMessage::UntailGateLog { pid, started },
+            None => ClientMessage::UntailFile { session_id, path },
         }
     }
 
@@ -277,8 +310,11 @@ fn key(session_id: &str, path: &str) -> (String, String) {
     (session_id.to_owned(), path.to_owned())
 }
 
-fn untail((session_id, path): (String, String)) -> ClientMessage {
-    ClientMessage::UntailFile { session_id, path }
+/// The session id a gate run's log is held under, with an empty path:
+/// `gate:<pid>@<started, RFC 3339>`.
+#[must_use]
+pub fn gate_key(pid: u32, started: DateTime<Utc>) -> String {
+    format!("gate:{pid}@{}", started.to_rfc3339())
 }
 
 /// Whether `scrolled` of `max_scroll` pixels is at the bottom.
@@ -352,6 +388,26 @@ impl ChatTails {
         self.read(host, (session_id, path), Reader::Tab(tab_id), request_id)
     }
 
+    /// Follow tab `tab_id` reads the log of gate run (`pid`, `started`) on
+    /// `host`: the `TailGateLog` to send under `request_id` when it is the
+    /// follow's first reader or its follow was refused, as
+    /// [`Self::open_tab`]; else the tab reads the follow as it stands.
+    pub fn open_gate_tab(
+        &mut self,
+        host: HostKey,
+        pid: u32,
+        started: DateTime<Utc>,
+        tab_id: &str,
+        request_id: String,
+    ) -> Option<ClientMessage> {
+        let session_id = gate_key(pid, started);
+        self.tails
+            .entry(key(&session_id, ""))
+            .or_insert_with(|| Tail::new(host.clone(), request_id.clone()))
+            .gate = Some((pid, started));
+        self.read(host, (&session_id, ""), Reader::Tab(tab_id), request_id)
+    }
+
     fn read(
         &mut self,
         host: HostKey,
@@ -371,11 +427,7 @@ impl ChatTails {
             tail.stale = false;
             tail.waiting = true;
             tail.request_id.clone_from(&request_id);
-            ClientMessage::TailFile {
-                session_id: session_id.to_owned(),
-                path: path.to_owned(),
-                request_id: Some(request_id),
-            }
+            tail.ask(session_id, path, request_id)
         });
         match reader {
             Reader::Card(card) => tail.card = Some((card, true)),
@@ -415,7 +467,10 @@ impl ChatTails {
             return None;
         }
         let tail = self.tails.remove(&key)?;
-        tail.followed().then(|| (tail.host, untail(key)))
+        tail.followed().then(|| {
+            let msg = tail.untail(key);
+            (tail.host, msg)
+        })
     }
 
     /// Closes every Chat box of session `session_id`: the `UntailFile`s to
@@ -504,6 +559,20 @@ impl ChatTails {
         true
     }
 
+    /// A `GateLogTail` from `host` for gate run (`pid`, `started`), taken
+    /// by the run's follow as [`Self::on_file_tail`] takes a `FileTail`.
+    /// Returns whether a follow took it.
+    pub fn on_gate_log_tail(
+        &mut self,
+        host: &HostKey,
+        pid: u32,
+        started: DateTime<Utc>,
+        data_b64: &str,
+        reset: bool,
+    ) -> bool {
+        self.on_file_tail(host, &gate_key(pid, started), "", data_b64, reset)
+    }
+
     /// A refusal from `host` answering `request_id`: the follow whose
     /// `TailFile` it answers shows `message` to every reader until it is
     /// asked for again: by a reader opening on it, or by [`Self::resend`]
@@ -565,11 +634,7 @@ impl ChatTails {
             tail.waiting = true;
             tail.error = None;
             tail.request_id.clone_from(&request_id);
-            let msg = ClientMessage::TailFile {
-                session_id,
-                path,
-                request_id: Some(request_id),
-            };
+            let msg = tail.ask(&session_id, &path, request_id);
             sends.push((tail.host.clone(), msg));
         }
         sends
@@ -1082,5 +1147,103 @@ mod tests {
         );
         assert_eq!(tab_shown(&tails, "f1"), ["last"]);
         assert!(tails.close_tab("f1").is_none());
+    }
+    /// The gate run the gate log tests follow.
+    const PID: u32 = 4242;
+
+    fn started() -> chrono::DateTime<chrono::Utc> {
+        "2026-10-01T11:00:00.5Z".parse().unwrap_or_default()
+    }
+
+    fn is_tail_gate_log(msg: &ClientMessage, request: &str) -> bool {
+        matches!(
+            msg,
+            ClientMessage::TailGateLog { pid, started: at, request_id }
+                if *pid == PID && *at == started() && request_id.as_deref() == Some(request)
+        )
+    }
+
+    #[test]
+    fn a_gate_tab_follow_sends_tail_gate_log_once() {
+        let mut tails = ChatTails::default();
+        let first = tails.open_gate_tab(HostKey::Local, PID, started(), "g1", "r1".to_owned());
+        assert!(
+            first
+                .as_ref()
+                .is_some_and(|msg| is_tail_gate_log(msg, "r1")),
+            "{first:?}"
+        );
+        let second = tails.open_gate_tab(HostKey::Local, PID, started(), "g2", "r2".to_owned());
+        assert!(
+            second.is_none(),
+            "the second tab reads the same follow: {second:?}"
+        );
+        assert!(tails.tab("g1").is_some() && tails.tab("g2").is_some());
+        assert_eq!(
+            super::gate_key(PID, started()),
+            "gate:4242@2026-10-01T11:00:00.500+00:00"
+        );
+    }
+
+    #[test]
+    fn closing_a_gate_tab_sends_untail_gate_log() {
+        let mut tails = ChatTails::default();
+        tails.open_gate_tab(HostKey::Local, PID, started(), "g1", "r1".to_owned());
+        tails.open_gate_tab(HostKey::Local, PID, started(), "g2", "r2".to_owned());
+        assert!(tails.close_tab("g1").is_none(), "g2 still reads it");
+        let last = tails.close_tab("g2");
+        assert!(
+            matches!(
+                &last,
+                Some((HostKey::Local, ClientMessage::UntailGateLog { pid, started: at }))
+                    if *pid == PID && *at == started()
+            ),
+            "{last:?}"
+        );
+        assert!(tails.tab("g2").is_none());
+    }
+
+    #[test]
+    fn resend_repeats_a_gate_tab_follow() {
+        let mut tails = ChatTails::default();
+        tails.open_gate_tab(HostKey::Local, PID, started(), "g1", "r1".to_owned());
+        tails.reset_host(&HostKey::Local);
+        let key = super::gate_key(PID, started());
+        let again = tails.resend(
+            |_| false,
+            |host, session| *host == HostKey::Local && session == key,
+            || "r2".to_owned(),
+        );
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert!(
+            again
+                .iter()
+                .all(|(host, msg)| *host == HostKey::Local && is_tail_gate_log(msg, "r2")),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn a_gate_log_tail_fills_its_tab() {
+        let mut tails = ChatTails::default();
+        tails.open_gate_tab(HostKey::Local, PID, started(), "g1", "r1".to_owned());
+        let take = |tails: &mut ChatTails, pid: u32, bytes: &[u8], reset: bool| {
+            tails.on_gate_log_tail(&HostKey::Local, pid, started(), &B64.encode(bytes), reset)
+        };
+        assert!(
+            !take(&mut tails, PID, b"early\n", false),
+            "dropped before the reset"
+        );
+        assert!(take(&mut tails, PID, b"\x1b[32mone\x1b[0m\r\n", true));
+        assert!(take(&mut tails, PID, b"two\n", false));
+        assert!(
+            !take(&mut tails, PID + 1, b"other\n", false),
+            "another run's log"
+        );
+        let shows = tails.tab("g1").map(Tail::shows);
+        assert!(
+            matches!(&shows, Some(TailShows::Lines(lines)) if *lines == ["one", "two"]),
+            "{shows:?}"
+        );
     }
 }

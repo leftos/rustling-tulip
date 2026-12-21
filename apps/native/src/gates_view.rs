@@ -544,9 +544,28 @@ impl RootView {
         cx.notify();
     }
 
+    /// Asks This PC's daemon to open, or focus, the tab that follows the log
+    /// of gate run (`pid`, `started`); the daemon names the run's log.
+    pub(crate) fn open_gate_log_tab(&mut self, pid: u32, started: DateTime<Utc>) {
+        let id = self.follow_opens.open_id();
+        self.send_to(
+            &HostKey::Local,
+            ClientMessage::OpenFollowTab {
+                id,
+                source: protocol::FollowSource::GateLog { pid, started },
+                host: None,
+            },
+        );
+    }
+
     /// Opens `log` in the OS default app; nothing when the gate reported no
     /// log.
-    fn open_gate_log(&mut self, log: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_gate_log(
+        &mut self,
+        log: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(log) = log else {
             return;
         };
@@ -1009,6 +1028,7 @@ impl RootView {
             command,
             cwd,
             started,
+            pid,
             last_line,
             stale_pid,
             log,
@@ -1055,7 +1075,7 @@ impl RootView {
             GateSlotState::Busy => {
                 let short = command
                     .as_deref()
-                    .map(gates::short_command)
+                    .map(protocol::short_command)
                     .unwrap_or_default();
                 let held = started
                     .map(|since| needs_you::waited(now, since))
@@ -1117,6 +1137,9 @@ impl RootView {
                             )),
                     );
                 let open = log.clone();
+                // A run with a log to follow opens its tab; else, as before,
+                // the default app (nothing without a log).
+                let run = pid.zip(*started).filter(|_| log.is_some());
                 frame
                     .cursor_pointer()
                     .tooltip(tooltip(tip))
@@ -1126,9 +1149,12 @@ impl RootView {
                         MouseButton::Right,
                         Self::menu_opener(command.as_deref(), cwd.as_deref(), log.as_deref(), cx),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_gate_log(open.clone(), window, cx);
-                    }))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| match run {
+                            Some((pid, started)) => this.open_gate_log_tab(pid, started),
+                            None => this.open_gate_log(open.clone(), window, cx),
+                        }),
+                    )
             }
             GateSlotState::Held => frame
                 .child(
@@ -1394,7 +1420,7 @@ fn recent_row(
         }
         gates::RunResult::Other => t.subtle,
     };
-    let short = gates::short_command(&run.command);
+    let short = protocol::short_command(&run.command);
     let held = gates::held_text(run.held_seconds);
     let ago = gates::run_end(run)
         .map(|end| format!("{} ago", needs_you::waited(now, end)))
@@ -1494,7 +1520,7 @@ fn recent_row(
 /// One Last 7 days row: its short command, run count and p90 held time.
 fn week_row(n: usize, row: &GateCommandSummary, offset: i8, t: &UiTheme) -> AnyElement {
     let selector = format!("gates-week-{n}");
-    let short = gates::short_command(&row.command);
+    let short = protocol::short_command(&row.command);
     div()
         .driver_id({
             let selector = selector.clone();
@@ -1543,7 +1569,7 @@ fn queue_row(
     let short = ticket
         .command_line
         .as_deref()
-        .map(gates::short_command)
+        .map(protocol::short_command)
         .unwrap_or_default();
     let folder = ticket
         .cwd
@@ -1621,7 +1647,7 @@ fn wait_row(
     t: &UiTheme,
 ) -> AnyElement {
     let selector = format!("gates-wait-{key}-{n}");
-    let short = gates::short_command(&gate.command_line);
+    let short = protocol::short_command(&gate.command_line);
     let folder = gate
         .cwd
         .as_deref()

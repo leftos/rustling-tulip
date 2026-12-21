@@ -95,6 +95,30 @@ impl RootView {
         }
     }
 
+    /// A `GateLogTail` from `host`: the follow of its gate run's log takes
+    /// it for every tab reading it, else it is dropped.
+    fn on_gate_log_tail(&mut self, host: &HostKey, msg: &DaemonMessage, cx: &mut Context<Self>) {
+        let DaemonMessage::GateLogTail {
+            pid,
+            started,
+            data_b64,
+            reset,
+            ..
+        } = msg
+        else {
+            return;
+        };
+        if self
+            .chat
+            .tails
+            .on_gate_log_tail(host, *pid, *started, data_b64, *reset)
+        {
+            cx.notify();
+        } else {
+            tracing::debug!(pid, %started, reset, "GateLogTail for a run nothing reads, or queued before its follow's reset: dropped");
+        }
+    }
+
     /// The summaries some summary pane shows are now `wanted`: unloads the
     /// ones no pane shows any more and loads the new ones.
     pub(super) fn sync_summary_loads(&mut self, wanted: BTreeSet<String>) {
@@ -159,6 +183,7 @@ impl RootView {
                 self.summary_folded(&session_id, applied, cx);
             }
             msg @ DaemonMessage::FileTail { .. } => self.on_file_tail(host, &msg, cx),
+            msg @ DaemonMessage::GateLogTail { .. } => self.on_gate_log_tail(host, &msg, cx),
             DaemonMessage::FileMatches {
                 session_id,
                 matches,

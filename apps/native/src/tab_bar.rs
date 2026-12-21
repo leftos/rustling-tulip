@@ -1444,7 +1444,8 @@ impl PillLook {
 
 /// A tab's pill text from `name`, the name it shows
 /// (`SidebarModel::tab_display_name`); a diff tab's is marked Δ, and a
-/// viewer tab's, and a follow tab's of a file, is its file's name.
+/// viewer tab's, and a follow tab's of a file, is its file's name; a gate
+/// log tab's is the name its daemon gave it.
 pub(crate) fn pill_label(tab: &TabEntry, name: &str) -> String {
     match &tab.content {
         TabContent::Diff { .. } => format!("Δ {name}"),
@@ -1455,7 +1456,7 @@ pub(crate) fn pill_label(tab: &TabEntry, name: &str) -> String {
         } => display_name(path).to_owned(),
         TabContent::Grid { .. }
         | TabContent::Follow {
-            source: FollowSource::Unknown,
+            source: FollowSource::GateLog { .. } | FollowSource::Unknown,
             ..
         }
         | TabContent::Dashboard

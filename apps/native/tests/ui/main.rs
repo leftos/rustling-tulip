@@ -42,6 +42,7 @@ mod ui_finished_badge;
 mod ui_folder_fetch;
 mod ui_follow_tab;
 mod ui_font_size;
+mod ui_gate_log_tab;
 mod ui_gates;
 mod ui_history;
 mod ui_host_chips;

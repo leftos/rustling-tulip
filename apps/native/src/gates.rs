@@ -191,7 +191,10 @@ pub(crate) fn critical_note(state: &GateState) -> Option<String> {
         slot.claim
             .as_ref()
             .and_then(|claim| claim.command.as_deref())
-            .map_or_else(|| "a gate with no claim".to_owned(), short_command)
+            .map_or_else(
+                || "a gate with no claim".to_owned(),
+                protocol::short_command,
+            )
     });
     let waiting = critical.waiting.len();
     match (holder, waiting) {
@@ -287,75 +290,6 @@ pub(crate) fn pool_waiting(pool: &GatePool) -> Vec<&GateWaiting> {
     let mut waiting: Vec<&GateWaiting> = pool.waiting.iter().collect();
     waiting.sort_by_key(|gate| oldest_first(gate.since));
     waiting
-}
-
-/// The program extensions a row drops from a program's name, and that an
-/// unquoted program path with spaces in it may end in; lower-case.
-const PROGRAM_EXTENSIONS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
-
-/// `text` without its program extension, in any case, when it ends in one;
-/// `None` when it ends in none.
-fn without_program_extension(text: &str) -> Option<&str> {
-    let lower = text.to_ascii_lowercase();
-    PROGRAM_EXTENSIONS
-        .iter()
-        .find(|ext| lower.ends_with(*ext))
-        .and_then(|ext| text.get(..text.len() - ext.len()))
-}
-
-/// Whether `text` ends in a program extension, in any case.
-fn has_program_extension(text: &str) -> bool {
-    without_program_extension(text).is_some()
-}
-
-/// Splits `command` into its program and the rest. A quoted program runs
-/// to its closing quote; an unquoted one runs to the first space, unless
-/// the first word is a path and a longer prefix that ends at a space ends
-/// in a program extension with a path separator after its first space
-/// (`C:\Program Files\...\pwsh.exe`).
-fn split_program(command: &str) -> (&str, &str) {
-    if let Some(quoted) = command.strip_prefix('"') {
-        return match quoted.find('"') {
-            Some(end) => (&quoted[..end], &quoted[end + 1..]),
-            None => (quoted, ""),
-        };
-    }
-    let mut ends = command
-        .char_indices()
-        .filter(|(_, c)| c.is_whitespace())
-        .map(|(at, _)| at)
-        .chain(std::iter::once(command.len()));
-    let first = ends.next().unwrap_or(command.len());
-    if command[..first].contains(['\\', '/']) {
-        // A prefix past the first word counts only when a separator follows
-        // its first space, so the space sits inside the path rather than
-        // before an argument.
-        let program = std::iter::once(first).chain(ends).find(|&end| {
-            let inside_path = end == first || command[first..end].contains(['\\', '/']);
-            inside_path && has_program_extension(&command[..end])
-        });
-        if let Some(end) = program {
-            return (&command[..end], &command[end..]);
-        }
-    }
-    (&command[..first], &command[first..])
-}
-
-/// A command as a row shows it: the program's file name with no folder and
-/// no program extension (`.exe`, `.cmd`, `.bat`, `.com`; any other dot
-/// stays), then a space and the rest unchanged; a quoted program loses
-/// its quotes, and an empty command stays empty.
-#[must_use]
-pub(crate) fn short_command(command: &str) -> String {
-    let (program, rest) = split_program(command.trim_start());
-    let name = program.rsplit(['\\', '/']).next().unwrap_or(program);
-    let name = without_program_extension(name).unwrap_or(name);
-    let rest = rest.trim_start();
-    if rest.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{name} {rest}")
-    }
 }
 
 /// A folder as a row shows it: its last two components joined by `/`; a
@@ -1033,48 +967,6 @@ mod tests {
                 "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd"
             ]
         );
-    }
-
-    #[test]
-    fn short_command_drops_the_programs_folder_and_extension() {
-        assert_eq!(
-            short_command(r"C:\Program Files\PowerShell\7\pwsh.exe -NoProfile -File x.ps1"),
-            "pwsh -NoProfile -File x.ps1"
-        );
-        assert_eq!(
-            short_command(r#""C:\Program Files\Git\bin\git.exe" status --short"#),
-            "git status --short",
-            "a quoted first word loses its quotes"
-        );
-        assert_eq!(short_command("cargo nextest run"), "cargo nextest run");
-        assert_eq!(short_command(r"C:\tools\gate.exe"), "gate", "one word");
-        assert_eq!(short_command("cargo"), "cargo");
-        assert_eq!(short_command(""), "");
-    }
-
-    #[test]
-    fn short_command_keeps_a_path_programs_arguments_out_of_it() {
-        assert_eq!(
-            short_command(r"C:\Program Files\PowerShell\7\pwsh.exe -NoProfile"),
-            "pwsh -NoProfile",
-            "the space sits inside the path"
-        );
-        assert_eq!(
-            short_command("/usr/bin/cargo run tool.exe --x"),
-            "cargo run tool.exe --x",
-            "an argument ending in .exe is no part of the program"
-        );
-        assert_eq!(
-            short_command(r"C:\tools\cargo run x.exe"),
-            "cargo run x.exe"
-        );
-    }
-
-    #[test]
-    fn short_command_strips_only_a_program_extension() {
-        assert_eq!(short_command("python3.11 -c x"), "python3.11 -c x");
-        assert_eq!(short_command(r"C:\Tools\PWSH.EXE"), "PWSH", "any case");
-        assert_eq!(short_command("node.js-runner"), "node.js-runner");
     }
 
     #[test]

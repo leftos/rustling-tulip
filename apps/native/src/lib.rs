@@ -5732,8 +5732,9 @@ impl RootView {
         }
     }
 
-    /// Folds This PC's gate state from `msg`: a `GateState` push sets it,
-    /// a `Welcome` clears it until the next push, a `GateSlotCountSet`
+    /// Folds This PC's gate state from `msg`: a `GateState` push sets it
+    /// (the first one since a `Welcome` lets the gate log tabs ask for
+    /// their logs), a `Welcome` clears it until the next push, a `GateSlotCountSet`
     /// ends the stepper write it answers, and a `GateHistory` answering the
     /// pending request is kept for the panel. Another host's messages leave
     /// it alone.
@@ -5743,9 +5744,15 @@ impl RootView {
         }
         match msg {
             DaemonMessage::GateState { state } => {
+                let first = self.gate_state.is_none();
                 match state.as_deref() {
                     Some(state) => self.gate_state = Some(state.clone()),
                     None => self.forget_gate_state(),
+                }
+                // A gate log tab waits for This PC's first gate state before
+                // it asks for its log, or asks again after a reconnect.
+                if first && self.gate_state.is_some() {
+                    self.sync_chat_loads(cx);
                 }
                 self.arm_gates_repaint(cx);
                 self.arm_gates_history(cx);

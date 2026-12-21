@@ -17,11 +17,11 @@ use std::time::Duration;
 use crate::support;
 
 use gpui::{TestAppContext, px};
-use protocol::{ClientMessage, DaemonMessage, GateSlotKind};
+use protocol::{ClientMessage, DaemonMessage, FollowSource, GateSlotKind};
 use rustling_tulip_native::Activity;
 use serde_json::json;
 use support::{
-    Fixture, Harness, Opened, TestDir, gate_history_msg, gate_history_run, gate_history_runs,
+    Fixture, Harness, TestDir, gate_history_msg, gate_history_run, gate_history_runs,
     gate_history_summary, gate_state, gate_state_full, gate_state_msg, saved_remote,
     saved_remote_over, saved_ui,
 };
@@ -445,19 +445,49 @@ fn the_row_menu_copies_the_command_folder_and_log_path(cx: &mut TestAppContext) 
     assert!(!h.in_model("gates-menu"), "a free row has no menu");
 }
 
+/// The sources and hosts of the `OpenFollowTab`s the client sent since the
+/// last read.
+fn follow_opens(h: &mut Harness<'_>) -> Vec<(FollowSource, Option<String>)> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::OpenFollowTab { source, host, .. } => Some((source, host)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[gpui::test]
 fn a_click_on_a_busy_row_opens_its_log(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &Fixture::default());
-    let log = full(&mut h, &dir);
+    let log = dir.path().join("gate.log");
+    std::fs::write(&log, "done\n").expect("write the gate's log");
+    let state = gate_state_full("BOX", &log);
+    let claim = state.pools[0].slots[0]
+        .claim
+        .clone()
+        .expect("heavy-0 holds a claim");
+    h.reconnect_with_features(&[protocol::FEATURE_GATE_STATE]);
+    h.send(gate_state_msg(Some(state)));
+    h.click_on("activity-gates");
+    h.sent();
     h.click_on("gates-slot-heavy-0");
-    assert_eq!(h.opened(), [Opened::DefaultApp(log.clone())]);
-    h.click_on("gates-slot-light-0");
     assert_eq!(
-        h.opened(),
-        [Opened::DefaultApp(log)],
-        "no log path, nothing more opens"
+        follow_opens(&mut h),
+        [(
+            FollowSource::GateLog {
+                pid: claim.pid.expect("the claim names its pid"),
+                started: claim.started.expect("the claim names its start"),
+            },
+            None
+        )],
+        "the busy row asks This PC for its gate log tab"
     );
+    assert_eq!(h.opened(), [], "nothing opens in the default app");
+    h.click_on("gates-slot-light-0");
+    assert_eq!(follow_opens(&mut h), [], "no log path, nothing is asked");
+    assert_eq!(h.opened(), [], "and nothing opens");
 }
 
 #[gpui::test]

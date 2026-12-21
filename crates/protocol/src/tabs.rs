@@ -240,6 +240,10 @@ pub enum FollowSource {
     /// A session's file. `path` is the path as the session's daemon resolves
     /// it, the same path [`crate::ClientMessage::TailFile`] takes.
     File { session_id: String, path: String },
+    /// The log of the gate run whose busy claim This PC's daemon published
+    /// with this pid and slot start, followed through
+    /// [`crate::ClientMessage::TailGateLog`].
+    GateLog { pid: u32, started: DateTime<Utc> },
     /// Forward-compat fallback: a source the current build does not know.
     /// Its fields are dropped, so it re-serializes as `{"kind":"unknown"}`.
     #[serde(other)]
