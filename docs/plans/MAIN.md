@@ -18,6 +18,7 @@
 - [ ] RT-2232 Recapture cui screen fixtures for every surface since 2.1.307
 - [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
 - [ ] RT-2320 Split hook_status apply_report under the complexity limit
+- [ ] RT-2458 Stop inferring a shell's folder from prompt-like agent output
 
 ## Updates and installer
 
@@ -507,11 +508,6 @@
   - [ ] RT-1091 Show a rail Performance view of each pane's process tree CPU and memory beside the machine's totals
   - [ ] RT-1093 Add a full Performance tab with PID, history, threads, command line and End process tree
   - [ ] RT-1597 Sample each session's process tree CPU and memory for the Performance view
-- [ ] RT-1119 Open a clicked gate's log in an in-app tab that follows it, not the OS default app
-  - [ ] RT-1120 Follow a gate run's log through the daemon by run id, never by path
-  - [ ] RT-1121 Show a gate's log in a tab that follows it like tail -f
-  - [ ] RT-1122 Pop out a gate log tab into its own window
-  - [ ] RT-1123 Open the log tab from every gate row, on every host
 - [ ] RT-1133 Tag registered folders DIR in the compact Dashboard and drop Source Control's stale pinned host
 - [ ] RT-1451 List a backgrounded subagent once on the Dashboard, not again as a bg shell
 - [ ] RT-1479 Keep the Dashboard's subagent name uncut while its row has room
@@ -538,6 +534,8 @@
 - [ ] RT-2423 Make the Linear hub own requests wait out a rate limit · release vNext
 - [ ] RT-2427 Show the project of a Backlog issue in the Plan detail · release vNext
 - [ ] RT-2434 Keep the Plan detail's Start button still while the issue loads · release vNext
+- [ ] RT-2453 Open a queued or recent gate run's log in the log tab
+- [ ] RT-2454 Show a remote host's gates and open their logs in the Gates view
 
 ## Repos, workspaces and worktrees
 
@@ -552,6 +550,8 @@
 - [ ] RT-1132 Treat an all-folder workspace like a folder in the spawn dialog and launch last, and stop fetching folder members
 - [ ] RT-1291 Take the worktree size walk off the connection's reader
 - [ ] RT-1711 Run the daemon's read-only git calls with --no-optional-locks
+- [ ] RT-2456 Follow a promoted shell's folder repo in Source control
+- [ ] RT-2457 Match folders under a repo registered at a drive root
 
 ## Agents and subagents
 
@@ -793,6 +793,10 @@
 - [ ] RT-2448 Refuse an elevated client's start before it retires a daemon during an update · release vNext
 - [ ] RT-2449 Keep the chat on a fork copy's transcript once it has switched to it · release vNext
 
+## No project
+
+- [ ] RT-2452 Split or map the oversized native app and daemon files agents re-read
+
 ## Design files
 
 - [accounts-fleet.md](accounts-fleet.md) — RT-1106, RT-1107, RT-1108, RT-1109, RT-1110, RT-1111, RT-1112, RT-1113, RT-1114, RT-1115, RT-1117
@@ -806,7 +810,7 @@
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
 - [elevated-daemon.md](elevated-daemon.md) — RT-785, RT-787, RT-867, RT-868, RT-869, RT-1841
 - [finished-toast.md](finished-toast.md) — RT-755, RT-757
-- [gate-log-tail.md](gate-log-tail.md) — RT-1119, RT-1120, RT-1121, RT-1122, RT-1123
+- [gate-log-tail.md](gate-log-tail.md) — RT-2453, RT-2454
 - [hook-status.md](hook-status.md) — RT-277
 - [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-1735, RT-2147, RT-2274, Phone app
 - [mock-pane.md](mock-pane.md) — RT-318, RT-355, RT-356, RT-357, RT-358, RT-395
