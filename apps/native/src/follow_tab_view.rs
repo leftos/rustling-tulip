@@ -4,7 +4,10 @@
 //! naming the file and the file's lines as the follow sends them. A gate
 //! log tab follows the log of a gate run This PC's daemon published, by
 //! the run's pid and slot start, and its header carries the tab's name, the
-//! log's path and buttons that copy it and open it in the default app.
+//! slot the run held, a chip with how it stands, the log's path, Follow
+//! while the tab is scrolled up, and buttons that copy the path and open it
+//! in the default app; a failed run gets a banner under it, and a log not
+//! shown from its start a note over its lines.
 
 use std::collections::HashSet;
 
@@ -15,6 +18,7 @@ use crate::chat_view::file_name;
 use crate::connection::Connection;
 use crate::driver_id::DriverId as _;
 use crate::fonts::{self, DEFAULT_FAMILY, ui_px_at};
+use crate::gates::{self, GateTabStatus, RunKey, RunResult};
 use crate::grid_view::muted_note;
 use crate::notices::ToastKind;
 use crate::tabs::host_of_wire;
@@ -26,8 +30,9 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, ScrollEvent, SharedString, Stateful, Window,
     div, prelude::*, px,
 };
+use protocol::error_codes::NOT_FOUND;
 use protocol::{
-    ClientMessage, DaemonMessage, FEATURE_FILE_TAIL, FEATURE_GATE_LOG_TAIL, FollowSource, GateSlot,
+    ClientMessage, DaemonMessage, FEATURE_FILE_TAIL, FEATURE_GATE_LOG_TAIL, FollowSource,
     GateState, TabContent, TabEntry,
 };
 
@@ -42,6 +47,15 @@ pub const GATE_CANNOT_FOLLOW: &str = "This PC's daemon does not follow gate logs
 
 /// What a gate log tab says before its log sent any data.
 pub const GATE_WAITING: &str = "Waiting for the gate's log\u{2026}";
+
+/// What a gate log tab says when This PC's daemon refuses its run as not
+/// found.
+pub const GATE_RUN_GONE: &str =
+    "This PC's daemon no longer knows this gate run, so its log cannot be followed.";
+
+/// The muted first line of a gate log tab whose log is not shown from its
+/// start.
+pub const GATE_CUT_NOTE: &str = "Earlier lines are not shown";
 
 /// What a follow tab says once its host no longer lists its session.
 pub const SESSION_ENDED: &str = "The session has ended.";
@@ -125,26 +139,148 @@ fn followed(tab: &TabEntry) -> Option<Followed<'_>> {
     })
 }
 
-/// Every slot of `state` that can hold a claim: each local pool's, the
-/// remote pool's, each builder's and the critical holder.
-fn every_slot(state: &GateState) -> impl Iterator<Item = &GateSlot> {
-    let pools = state.pools.iter().flat_map(|pool| &pool.slots);
-    let remote = state.remote.iter().flat_map(|remote| &remote.slots);
-    let builders = state.builders.iter().flat_map(|builder| &builder.slots);
-    let critical = state
-        .critical
-        .iter()
-        .filter_map(|critical| critical.holder.as_ref());
-    pools.chain(remote).chain(builders).chain(critical)
-}
-
 /// The log of the claim with gate `pid` and slot start `started` in
 /// `state`, while it holds that claim and the claim names a log.
 fn claim_log(state: Option<&GateState>, pid: u32, started: DateTime<Utc>) -> Option<String> {
-    every_slot(state?)
+    gates::every_slot(state?)
         .filter_map(|slot| slot.claim.as_ref())
         .find(|claim| claim.pid == Some(pid) && claim.started == Some(started))
         .and_then(|claim| claim.log.clone())
+}
+
+/// A held time of the seconds between `since` and `now`.
+fn elapsed_text(since: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let seconds = i32::try_from((now - since).num_seconds()).unwrap_or(i32::MAX);
+    gates::held_text(Some(f64::from(seconds)))
+}
+
+/// `word`, then ` · ` and the held time when it is known.
+fn with_held(word: &str, held_seconds: Option<f64>) -> String {
+    let held = gates::held_text(held_seconds);
+    if held.is_empty() {
+        word.to_owned()
+    } else {
+        format!("{word} \u{b7} {held}")
+    }
+}
+
+/// What a gate log tab's state chip says at `now`; none for a run
+/// neither the gate state nor the claim memory knows.
+fn chip_text(status: GateTabStatus, now: DateTime<Utc>) -> Option<String> {
+    let (result, held_seconds) = match status {
+        GateTabStatus::Running { since } => {
+            return Some(format!("Running \u{b7} {}", elapsed_text(since, now)));
+        }
+        GateTabStatus::Unknown => return None,
+        GateTabStatus::Ended {
+            result,
+            held_seconds,
+            ..
+        } => (result, held_seconds),
+    };
+    Some(match result {
+        Some(RunResult::Ok) => with_held("Passed", held_seconds),
+        Some(RunResult::Failed) => with_held("Failed", held_seconds),
+        Some(RunResult::TimedOut) => with_held("Timed out", held_seconds),
+        Some(RunResult::Abandoned) => "Abandoned".to_owned(),
+        _ => "Ended".to_owned(),
+    })
+}
+
+/// The colour of a gate log tab's state chip: the accent while running,
+/// the Gates panel's ok glyph colour for a pass, danger for a bad end,
+/// muted otherwise.
+fn chip_color(status: GateTabStatus, t: &UiTheme) -> u32 {
+    match status {
+        GateTabStatus::Running { .. } => t.accent,
+        GateTabStatus::Ended {
+            result: Some(RunResult::Ok),
+            ..
+        } => t.waiting,
+        GateTabStatus::Ended {
+            result: Some(result),
+            ..
+        } if result.bad() => t.danger,
+        _ => t.muted,
+    }
+}
+
+/// The banner under a failed, timed out or abandoned run's header.
+fn banner_text(status: GateTabStatus) -> Option<String> {
+    let GateTabStatus::Ended {
+        result: Some(result),
+        status,
+        ..
+    } = status
+    else {
+        return None;
+    };
+    match (result, status) {
+        (RunResult::Failed, Some(code)) => Some(format!("The gate failed with exit {code}.")),
+        (RunResult::Failed, None) => Some("The gate failed.".to_owned()),
+        (RunResult::TimedOut, _) => Some("The gate timed out.".to_owned()),
+        (RunResult::Abandoned, _) => Some("The gate was abandoned.".to_owned()),
+        _ => None,
+    }
+}
+
+/// A gate log tab's state chip (tagged `follow-tab-state-<id>`).
+fn status_chip(
+    tab_id: &str,
+    status: GateTabStatus,
+    now: DateTime<Utc>,
+    t: &UiTheme,
+) -> Option<Div> {
+    let text = chip_text(status, now)?;
+    let name = format!("follow-tab-state-{tab_id}");
+    Some(
+        div()
+            .driver_id(move || name)
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(gpui::rgb(chip_color(status, t)))
+            .child(text),
+    )
+}
+
+/// A failed run's banner (tagged `follow-tab-banner-<id>`): one line
+/// washed and barred in the danger colour, as the Gates panel's bad rows.
+fn status_banner(tab_id: &str, status: GateTabStatus, offset: i8, t: &UiTheme) -> Option<Div> {
+    let text = banner_text(status)?;
+    let name = format!("follow-tab-banner-{tab_id}");
+    Some(
+        div()
+            .driver_id(move || name)
+            .relative()
+            .flex_none()
+            .px(px(PAD_X))
+            .py(px(4.0))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_size(ui_px_at(offset, UI_TEXT_SIZE))
+            .text_color(gpui::rgb(t.danger_text))
+            .bg(gpui::rgba(t.danger_wash))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.0))
+                    .bg(gpui::rgb(t.danger)),
+            )
+            .child(text),
+    )
+}
+
+/// The muted note over a gate log's lines (tagged `follow-tab-cut-<id>`)
+/// when earlier lines are not shown.
+fn cut_note(tab_id: &str, t: &UiTheme) -> Div {
+    let name = format!("follow-tab-cut-{tab_id}");
+    div()
+        .driver_id(move || name)
+        .text_color(gpui::rgb(t.muted))
+        .child(GATE_CUT_NOTE)
 }
 
 /// A gate log tab's header buttons.
@@ -353,10 +489,69 @@ impl RootView {
         let mut state = self.follow_host_state(followed);
         // A gate log never ends with a session: until This PC's gate state
         // arrives it waits.
-        if matches!(followed.source, FollowedSource::GateLog { .. }) {
+        let gate = matches!(followed.source, FollowedSource::GateLog { .. });
+        if gate {
             state.listed = true;
         }
-        follow_body(state, self.chat.tails.tab(followed.tab_id))
+        let tail = self.chat.tails.tab(followed.tab_id);
+        let body = follow_body(state, tail);
+        // A run the daemon no longer knows says so in words.
+        let gone = gate && tail.and_then(Tail::error_code) == Some(NOT_FOUND);
+        if gone && matches!(body, FollowBody::Refused(_)) {
+            return FollowBody::Refused(GATE_RUN_GONE);
+        }
+        body
+    }
+
+    /// The gate run gate log tab `tab_id` follows.
+    fn gate_run_of(&self, tab_id: &str) -> Option<RunKey> {
+        match followed(self.tabs.tab(tab_id)?)?.source {
+            FollowedSource::GateLog { pid, started } => Some((pid, started)),
+            FollowedSource::File { .. } => None,
+        }
+    }
+
+    /// Every gate log tab in the layout, with the run it follows.
+    pub(crate) fn gate_log_tabs(&self) -> Vec<(&str, RunKey)> {
+        self.follow_tabs()
+            .into_iter()
+            .filter_map(|tab| match tab.source {
+                FollowedSource::GateLog { pid, started } => Some((tab.tab_id, (pid, started))),
+                FollowedSource::File { .. } => None,
+            })
+            .collect()
+    }
+
+    /// What gate log tab `tab_id`'s state chip says; none for another tab
+    /// or a run nothing knows.
+    #[must_use]
+    pub fn follow_tab_chip(&self, tab_id: &str) -> Option<String> {
+        chip_text(
+            self.gate_tab_status(self.gate_run_of(tab_id)?),
+            self.wall_now(),
+        )
+    }
+
+    /// The slot gate log tab `tab_id`'s run held, as its header names it.
+    #[must_use]
+    pub fn follow_tab_slot(&self, tab_id: &str) -> Option<String> {
+        let seen = self.gate_claim_seen(self.gate_run_of(tab_id)?)?;
+        Some(seen.slot.clone())
+    }
+
+    /// The banner under gate log tab `tab_id`'s header, for a failed,
+    /// timed out or abandoned run.
+    #[must_use]
+    pub fn follow_tab_banner(&self, tab_id: &str) -> Option<String> {
+        banner_text(self.gate_tab_status(self.gate_run_of(tab_id)?))
+    }
+
+    /// The log of gate run `key`: the remembered claim's, else the live
+    /// one's.
+    fn gate_run_log(&self, key: RunKey) -> Option<String> {
+        self.gate_claim_seen(key)
+            .and_then(|seen| seen.claim.log.clone())
+            .or_else(|| self.gate_claim_log(key.0, key.1))
     }
 
     /// The log of This PC's live claim with gate `pid` and slot start
@@ -464,24 +659,7 @@ impl RootView {
             host,
             source,
         };
-        let body = self.follow_body_of(&followed);
-        let content = match body {
-            FollowBody::Lines(lines) => self.follow_lines(tab_id, lines, cx),
-            FollowBody::Refused(message) => {
-                let name = format!("follow-tab-refused-{tab_id}");
-                div()
-                    .driver_id(move || name)
-                    .flex_1()
-                    .px(px(PAD_X))
-                    .py(px(PAD_Y))
-                    .text_size(ui_px_at(offset, UI_TEXT_SIZE))
-                    .text_color(gpui::rgb(t.danger))
-                    .child(message.to_owned())
-                    .into_any_element()
-            }
-            other => muted_note(offset, body_note(&other, source).unwrap_or_default(), &t)
-                .into_any_element(),
-        };
+        let content = self.follow_content(&followed, cx);
         let header = match source {
             FollowedSource::File { path, .. } => self.follow_header(&followed, path, offset, &t),
             FollowedSource::GateLog { pid, started } => {
@@ -496,6 +674,40 @@ impl RootView {
             .child(header)
             .child(content)
             .into_any_element()
+    }
+
+    /// A follow tab's body under its header: its lines (a gate log's under
+    /// the cut note when earlier lines are not shown), a note, or the
+    /// daemon's refusal in the danger colour.
+    fn follow_content(&self, followed: &Followed<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let offset = fonts::ui_text_size(cx);
+        let tab_id = followed.tab_id;
+        match self.follow_body_of(followed) {
+            FollowBody::Lines(lines) => {
+                let gate = matches!(followed.source, FollowedSource::GateLog { .. });
+                let cut = gate && self.chat.tails.tab(tab_id).is_some_and(Tail::cut);
+                self.follow_lines(tab_id, lines, cut, cx)
+            }
+            FollowBody::Refused(message) => {
+                let name = format!("follow-tab-refused-{tab_id}");
+                div()
+                    .driver_id(move || name)
+                    .flex_1()
+                    .px(px(PAD_X))
+                    .py(px(PAD_Y))
+                    .text_size(ui_px_at(offset, UI_TEXT_SIZE))
+                    .text_color(gpui::rgb(t.danger))
+                    .child(message.to_owned())
+                    .into_any_element()
+            }
+            other => muted_note(
+                offset,
+                body_note(&other, followed.source).unwrap_or_default(),
+                &t,
+            )
+            .into_any_element(),
+        }
     }
 
     /// The frame of a follow tab's header row (tagged
@@ -515,15 +727,13 @@ impl RootView {
             .text_size(ui_px_at(offset, UI_TEXT_SIZE))
     }
 
-    /// A gate log tab's header row: the tab's name, the log's path in the
-    /// muted colour while This PC's gate state holds the run's claim, and
-    /// its Copy path and Open in default app buttons, which need that path.
-    fn gate_log_header(
-        &self,
-        tab_id: &str,
-        (pid, started): (u32, DateTime<Utc>),
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// A gate log tab's header: a row with the tab's name, the slot the run
+    /// held (muted), its state chip, the log's path (muted, ellipsized),
+    /// Follow while the tab is scrolled up, and Copy path and Open in default
+    /// app, which need the path; under it a failed run's banner. The slot and
+    /// the path come from the client's claim memory, so they stay once the
+    /// run ends.
+    fn gate_log_header(&self, tab_id: &str, key: RunKey, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         let offset = fonts::ui_text_size(cx);
         let name = self
@@ -531,18 +741,30 @@ impl RootView {
             .tab(tab_id)
             .map(|tab| tab.name.clone())
             .unwrap_or_default();
-        let log = self.gate_claim_log(pid, started);
-        Self::follow_header_row(tab_id, offset, &t)
+        let slot = self.gate_claim_seen(key).map(|seen| seen.slot.clone());
+        let log = self.gate_run_log(key);
+        let status = self.gate_tab_status(key);
+        let row = Self::follow_header_row(tab_id, offset, &t)
             .child(div().flex_none().text_color(gpui::rgb(t.text)).child(name))
+            .children(slot.map(|slot| {
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(gpui::rgb(t.muted))
+                    .child(slot)
+            }))
+            .children(status_chip(tab_id, status, self.wall_now(), &t))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_color(gpui::rgb(t.muted))
                     .children(log.clone()),
             )
+            .children(self.follow_button(tab_id, cx))
             .child(gate_header_button(
                 tab_id,
                 GateHeaderAction::CopyPath,
@@ -554,7 +776,39 @@ impl RootView {
                 GateHeaderAction::OpenDefault,
                 log,
                 cx,
-            ))
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(row)
+            .children(status_banner(tab_id, status, offset, &t))
+    }
+
+    /// The Follow button (tagged `follow-tab-follow-<id>`), while follow
+    /// tab `tab_id` reads a follow and is scrolled up from its bottom: a
+    /// click follows the bottom again, which scrolls the lines there.
+    fn follow_button(&self, tab_id: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.follow_tab_following(tab_id) != Some(false) {
+            return None;
+        }
+        let tab = tab_id.to_owned();
+        let button = outlined_button(
+            fonts::ui_text_size(cx),
+            fonts::ui_weight_shift(cx),
+            &format!("follow-tab-follow-{tab_id}"),
+            ButtonSize::Compact,
+            true,
+            Layer::Base,
+            &theme(cx),
+        )
+        .flex_none()
+        .child("Follow")
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.chat.tails.resume_tab(&tab);
+            cx.notify();
+        }));
+        Some(button)
     }
 
     /// A follow tab's header row: the file's name, its full path in the
@@ -586,10 +840,16 @@ impl RootView {
     }
 
     /// A follow tab's lines (tagged `follow-tab-lines-<id>`) in the
-    /// terminal font, scrolling, following the bottom while scrolled to it
+    /// terminal font, under the cut note when `cut`, scrolling, following the bottom while scrolled to it
     /// and holding still while scrolled up. The scrolling viewport is inset
     /// by [`PAD_Y`] so a line never paints under the header's border.
-    fn follow_lines(&self, tab_id: &str, lines: Vec<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn follow_lines(
+        &self,
+        tab_id: &str,
+        lines: Vec<&str>,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let size = ui_px_at(fonts::ui_text_size(cx), UI_TEXT_SIZE);
         let line = (size / px(1.0) * LINE_RATIO).round();
@@ -611,6 +871,7 @@ impl RootView {
             .text_size(size)
             .line_height(px(line))
             .text_color(gpui::rgb(t.text_2))
+            .children(cut.then(|| cut_note(tab_id, &t)))
             .children(lines.into_iter().enumerate().map(|(index, text)| {
                 let line = div().child(text.to_owned());
                 if index == 0 {

@@ -25,6 +25,16 @@ use crate::target::HostKey;
 /// How many lines a Tail box keeps; older ones drop off its top.
 pub const MAX_LINES: usize = 2000;
 
+/// One chunk of a follow's data as a `FileTail` or `GateLogTail` carries
+/// it: base64 bytes, the file offset of the first byte, and whether it is
+/// the follow's first (or restarted) chunk.
+#[derive(Debug, Clone, Copy)]
+pub struct TailChunk<'a> {
+    pub data_b64: &'a str,
+    pub offset: u64,
+    pub reset: bool,
+}
+
 /// What a Tail box says before its file sent any data.
 pub const NO_OUTPUT: &str = "No output yet";
 
@@ -156,9 +166,10 @@ struct Lines {
 }
 
 impl Lines {
-    fn push(&mut self, text: &str) {
+    /// Appends `text`; returns whether lines dropped off the top.
+    fn push(&mut self, text: &str) -> bool {
         if text.is_empty() {
-            return;
+            return false;
         }
         let mut parts = text.split('\n');
         if let Some(first) = parts.next() {
@@ -172,6 +183,7 @@ impl Lines {
         let cap = MAX_LINES + usize::from(open_empty);
         let over = self.lines.len().saturating_sub(cap);
         self.lines.drain(..over);
+        over > 0
     }
 
     /// The lines drawn: all but an empty open line.
@@ -197,6 +209,11 @@ pub struct Tail {
     decoder: Decoder,
     lines: Lines,
     error: Option<String>,
+    /// The code the daemon refused it with, while `error` is set.
+    error_code: Option<String>,
+    /// Whether it does not hold the file from its start: its first data
+    /// began past the file's start, or lines dropped off its top.
+    cut: bool,
     /// The Chat box reading it: the tool card it opened under and whether
     /// it follows its bottom.
     card: Option<(TailCard, bool)>,
@@ -218,6 +235,8 @@ impl Tail {
             decoder: Decoder::default(),
             lines: Lines::default(),
             error: None,
+            error_code: None,
+            cut: false,
             card: None,
             tabs: BTreeMap::new(),
             gate: None,
@@ -267,6 +286,19 @@ impl Tail {
     #[must_use]
     pub fn tab_following(&self, tab_id: &str) -> bool {
         self.tabs.get(tab_id).copied().unwrap_or(false)
+    }
+
+    /// The code of the daemon's refusal, while it shows one.
+    #[must_use]
+    pub fn error_code(&self) -> Option<&str> {
+        self.error.as_ref().and(self.error_code.as_deref())
+    }
+
+    /// Whether earlier lines of the file are not shown: its first data
+    /// began past the file's start, or lines dropped off its top.
+    #[must_use]
+    pub fn cut(&self) -> bool {
+        self.cut
     }
 
     /// What its readers draw.
@@ -424,6 +456,7 @@ impl ChatTails {
         let fresh = tail.card.is_none() && tail.tabs.is_empty();
         let ask = (fresh || tail.error.is_some()).then(|| {
             tail.error = None;
+            tail.error_code = None;
             tail.stale = false;
             tail.waiting = true;
             tail.request_id.clone_from(&request_id);
@@ -533,9 +566,13 @@ impl ChatTails {
         host: &HostKey,
         session_id: &str,
         path: &str,
-        data_b64: &str,
-        reset: bool,
+        chunk: TailChunk<'_>,
     ) -> bool {
+        let TailChunk {
+            data_b64,
+            offset,
+            reset,
+        } = chunk;
         let Some(tail) = self.tails.get_mut(&key(session_id, path)) else {
             return false;
         };
@@ -553,9 +590,12 @@ impl ChatTails {
             tail.waiting = false;
             tail.decoder = Decoder::default();
             tail.lines = Lines::default();
+            tail.cut = offset > 0;
         }
         let text = tail.decoder.decode(&bytes);
-        tail.lines.push(&text);
+        if tail.lines.push(&text) {
+            tail.cut = true;
+        }
         true
     }
 
@@ -567,17 +607,23 @@ impl ChatTails {
         host: &HostKey,
         pid: u32,
         started: DateTime<Utc>,
-        data_b64: &str,
-        reset: bool,
+        chunk: TailChunk<'_>,
     ) -> bool {
-        self.on_file_tail(host, &gate_key(pid, started), "", data_b64, reset)
+        self.on_file_tail(host, &gate_key(pid, started), "", chunk)
     }
 
-    /// A refusal from `host` answering `request_id`: the follow whose
-    /// `TailFile` it answers shows `message` to every reader until it is
-    /// asked for again: by a reader opening on it, or by [`Self::resend`]
-    /// after a reconnect. Returns whether it answered a follow.
-    pub fn on_refused(&mut self, host: &HostKey, request_id: &str, message: &str) -> bool {
+    /// A refusal from `host` answering `request_id` with `code`: the
+    /// follow whose `TailFile` it answers shows `message` to every reader
+    /// until it is asked for again: by a reader opening on it, or by
+    /// [`Self::resend`] after a reconnect. Returns whether it answered a
+    /// follow.
+    pub fn on_refused(
+        &mut self,
+        host: &HostKey,
+        request_id: &str,
+        message: &str,
+        code: Option<&str>,
+    ) -> bool {
         let refused = self
             .tails
             .values_mut()
@@ -586,6 +632,7 @@ impl ChatTails {
             return false;
         };
         tail.error = Some(message.to_owned());
+        tail.error_code = code.map(str::to_owned);
         true
     }
 
@@ -633,6 +680,7 @@ impl ChatTails {
             tail.stale = false;
             tail.waiting = true;
             tail.error = None;
+            tail.error_code = None;
             tail.request_id.clone_from(&request_id);
             let msg = tail.ask(&session_id, &path, request_id);
             sends.push((tail.host.clone(), msg));
@@ -651,6 +699,20 @@ impl ChatTails {
         if let Some((_, following)) = card {
             *following = at_bottom(scrolled, max_scroll);
         }
+    }
+
+    /// Follow tab `tab_id` follows its bottom again, as Follow asks;
+    /// returns whether a follow had the tab.
+    pub fn resume_tab(&mut self, tab_id: &str) -> bool {
+        let following = self
+            .tails
+            .values_mut()
+            .find_map(|tail| tail.tabs.get_mut(tab_id));
+        if let Some(following) = following {
+            *following = true;
+            return true;
+        }
+        false
     }
 
     /// Follow tab `tab_id` was scrolled, by the same rule as
@@ -672,10 +734,19 @@ mod tests {
     use base64::engine::general_purpose::STANDARD as B64;
     use protocol::ClientMessage;
 
-    use super::{ChatTails, MAX_LINES, Tail, TailCard, TailShows};
+    use super::{ChatTails, MAX_LINES, Tail, TailCard, TailChunk, TailShows};
     use crate::target::HostKey;
 
     const S: &str = "s1";
+
+    /// A chunk of `data_b64` at the file's start.
+    fn chunk_of(data_b64: &str, reset: bool) -> TailChunk<'_> {
+        TailChunk {
+            data_b64,
+            offset: 0,
+            reset,
+        }
+    }
     const P: &str = "C:/work/build.log";
 
     fn card(tool_id: &str) -> TailCard {
@@ -700,7 +771,7 @@ mod tests {
     }
 
     fn chunk(tails: &mut ChatTails, bytes: &[u8], reset: bool) -> bool {
-        tails.on_file_tail(&HostKey::Local, S, P, &B64.encode(bytes), reset)
+        tails.on_file_tail(&HostKey::Local, S, P, chunk_of(&B64.encode(bytes), reset))
     }
 
     /// What the box draws, one string per line; a placeholder line for no
@@ -868,8 +939,8 @@ mod tests {
     #[test]
     fn a_refusal_shows_its_message_until_asked_again() {
         let mut tails = asked();
-        assert!(!tails.on_refused(&HostKey::Local, "other", "no"));
-        assert!(tails.on_refused(&HostKey::Local, "r1", "refusing to follow"));
+        assert!(!tails.on_refused(&HostKey::Local, "other", "no", None));
+        assert!(tails.on_refused(&HostKey::Local, "r1", "refusing to follow", None));
         assert_eq!(shown(&tails), ["<error> refusing to follow"]);
         assert!(
             !chunk(&mut tails, b"x\n", true),
@@ -889,7 +960,7 @@ mod tests {
     fn a_reader_joining_a_refused_follow_asks_again_for_every_reader() {
         let mut tails = ChatTails::default();
         tails.open_tab(HostKey::Local, S, P, "f1", "r1".to_owned());
-        assert!(tails.on_refused(&HostKey::Local, "r1", "limit reached"));
+        assert!(tails.on_refused(&HostKey::Local, "r1", "limit reached", None));
         let ask = tails.open(HostKey::Local, S, P, card("t1"), "r2".to_owned());
         assert!(
             ask.as_ref().is_some_and(|msg| is_tail_file(msg, "r2")),
@@ -900,10 +971,10 @@ mod tests {
         assert!(chunk(&mut tails, b"x\n", true));
         assert_eq!(tab_shown(&tails, "f1"), ["x"]);
         assert!(
-            !tails.on_refused(&HostKey::Local, "r1", "old"),
+            !tails.on_refused(&HostKey::Local, "r1", "old", None),
             "the old ask"
         );
-        assert!(tails.on_refused(&HostKey::Local, "r2", "again"));
+        assert!(tails.on_refused(&HostKey::Local, "r2", "again", None));
         assert_eq!(shown(&tails), ["<error> again"], "a refusal shows again");
         assert_eq!(tab_shown(&tails, "f1"), ["<error> again"]);
     }
@@ -911,7 +982,7 @@ mod tests {
     #[test]
     fn a_reconnect_asks_a_refused_follow_again() {
         let mut tails = asked();
-        assert!(tails.on_refused(&HostKey::Local, "r1", "limit reached"));
+        assert!(tails.on_refused(&HostKey::Local, "r1", "limit reached", None));
         tails.reset_host(&HostKey::Local);
         assert!(
             tails
@@ -970,8 +1041,8 @@ mod tests {
     fn another_hosts_chunk_is_not_taken() {
         let mut tails = opened();
         let remote = HostKey::Remote("box".to_owned());
-        assert!(!tails.on_file_tail(&remote, S, P, &B64.encode(b"x\n"), true));
-        assert!(!tails.on_refused(&remote, "r1", "no"));
+        assert!(!tails.on_file_tail(&remote, S, P, chunk_of(&B64.encode(b"x\n"), true)));
+        assert!(!tails.on_refused(&remote, "r1", "no", None));
         assert_eq!(shown(&tails), ["<nothing>"]);
     }
 
@@ -1062,10 +1133,10 @@ mod tests {
         let mut tails = asked();
         tails.open_tab(HostKey::Local, S, P, "f1", "r2".to_owned());
         assert!(
-            !tails.on_refused(&HostKey::Local, "r2", "no"),
+            !tails.on_refused(&HostKey::Local, "r2", "no", None),
             "only r1 went out"
         );
-        assert!(tails.on_refused(&HostKey::Local, "r1", "limit reached"));
+        assert!(tails.on_refused(&HostKey::Local, "r1", "limit reached", None));
         assert_eq!(shown(&tails), ["<error> limit reached"]);
         assert_eq!(tab_shown(&tails, "f1"), ["<error> limit reached"]);
         assert!(tails.close(S, P).is_none());
@@ -1228,7 +1299,12 @@ mod tests {
         let mut tails = ChatTails::default();
         tails.open_gate_tab(HostKey::Local, PID, started(), "g1", "r1".to_owned());
         let take = |tails: &mut ChatTails, pid: u32, bytes: &[u8], reset: bool| {
-            tails.on_gate_log_tail(&HostKey::Local, pid, started(), &B64.encode(bytes), reset)
+            tails.on_gate_log_tail(
+                &HostKey::Local,
+                pid,
+                started(),
+                chunk_of(&B64.encode(bytes), reset),
+            )
         };
         assert!(
             !take(&mut tails, PID, b"early\n", false),
@@ -1245,5 +1321,50 @@ mod tests {
             matches!(&shows, Some(TailShows::Lines(lines)) if *lines == ["one", "two"]),
             "{shows:?}"
         );
+    }
+
+    #[test]
+    fn a_follow_starting_past_the_file_start_is_cut() {
+        let mut tails = asked();
+        let at = |tails: &mut ChatTails, bytes: &[u8], offset: u64, reset: bool| {
+            let data = B64.encode(bytes);
+            let chunk = TailChunk {
+                data_b64: &data,
+                offset,
+                reset,
+            };
+            tails.on_file_tail(&HostKey::Local, S, P, chunk)
+        };
+        assert!(at(&mut tails, b"late\n", 4096, true));
+        assert!(
+            tails.get(S, P).is_some_and(Tail::cut),
+            "began past the start"
+        );
+        assert!(at(&mut tails, b"whole\n", 0, true));
+        assert!(
+            !tails.get(S, P).is_some_and(Tail::cut),
+            "a reset from the start holds it all"
+        );
+        let many = "x\n".repeat(MAX_LINES + 5);
+        assert!(at(&mut tails, many.as_bytes(), 6, false));
+        assert!(
+            tails.get(S, P).is_some_and(Tail::cut),
+            "lines dropped off the top"
+        );
+    }
+
+    #[test]
+    fn resume_tab_follows_again() {
+        let mut tails = ChatTails::default();
+        tails.open_tab(HostKey::Local, S, P, "f1", "r1".to_owned());
+        tails.on_tab_scrolled("f1", 0.0, 500.0);
+        assert!(
+            tails
+                .tab("f1")
+                .is_some_and(|tail| !tail.tab_following("f1"))
+        );
+        assert!(tails.resume_tab("f1"));
+        assert!(tails.tab("f1").is_some_and(|tail| tail.tab_following("f1")));
+        assert!(!tails.resume_tab("nope"), "no follow has that tab");
     }
 }

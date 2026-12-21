@@ -21,7 +21,7 @@ use protocol::{
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::{ellipsized, truncating};
 use crate::fonts::{self, DEFAULT_FAMILY, ui_px, ui_px_at};
-use crate::gates::{self, GateRow};
+use crate::gates::{self, GateClaimSeen, GateRow, GateTabStatus, RunKey};
 use crate::needs_you;
 use crate::open::OpenJob;
 use crate::open_view::Then;
@@ -92,6 +92,9 @@ pub(crate) struct GatesUi {
     hidden_history_timer: Option<Task<()>>,
     /// Whether the Last 7 days block is folded; in memory only.
     week_folded: bool,
+    /// The claims This PC's gate state showed, kept after they leave it
+    /// for the gate log tabs; across reconnects too.
+    claims: gates::GateClaims,
 }
 
 /// A `GateHistory` reply as the panel keeps it.
@@ -131,6 +134,11 @@ impl GatesUi {
         self.history = None;
         self.history_timer = None;
         self.hidden_history_timer = None;
+    }
+
+    /// Remembers the claims of This PC's gate state `state`.
+    pub(crate) fn remember_claims(&mut self, state: &GateState) {
+        self.claims.remember(state);
     }
 
     /// Keeps the `GateHistory` reply to `request_id` when it answers the
@@ -286,26 +294,85 @@ impl RootView {
         self.shown_activity() == Activity::Gates && !self.sidebar.is_collapsed()
     }
 
-    /// Starts the panel's repaint timer while the panel shows, and drops it
-    /// when the panel is hidden.
+    /// How often the repaint timer fires: the shorter of the panel's
+    /// cadence and the gate tab's; never when neither needs it.
+    fn gates_repaint_delay(&self) -> Option<Duration> {
+        let tab = self.active_gate_tab_running().then_some(FAST_REPAINT);
+        [tab, self.gates_panel_repaint_delay()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The panel's repaint cadence while it shows: every second while some
+    /// time reads in seconds, else every 30 s.
+    fn gates_panel_repaint_delay(&self) -> Option<Duration> {
+        if let Some(state) = self.gate_state.as_ref()
+            && self.gates_shown()
+        {
+            let now = Utc::now();
+            let history_fresh = self
+                .gates_ui
+                .history
+                .as_ref()
+                .is_some_and(|history| gates::history_fresh(&history.runs, &history.open, now));
+            let fast = gates::fresh(state, now) || history_fresh;
+            return Some(if fast { FAST_REPAINT } else { SLOW_REPAINT });
+        }
+        None
+    }
+
+    /// Whether the active tab is a gate log tab whose run is running.
+    fn active_gate_tab_running(&self) -> bool {
+        let active = self.tabs.active_id();
+        self.gate_log_tabs().into_iter().any(|(tab_id, key)| {
+            Some(tab_id) == active
+                && matches!(self.gate_tab_status(key), GateTabStatus::Running { .. })
+        })
+    }
+
+    /// Whether a gate log tab in the layout waits for its ended run's
+    /// result from the history.
+    fn gate_tab_awaits_result(&self) -> bool {
+        self.gate_log_tabs().into_iter().any(|(_, key)| {
+            matches!(
+                self.gate_tab_status(key),
+                GateTabStatus::Ended { result: None, .. }
+            )
+        })
+    }
+
+    /// Whether the history is asked for at the shown cadence: while the
+    /// panel shows, or a gate log tab waits for its run's result.
+    fn gates_history_fast(&self) -> bool {
+        self.gates_shown() || self.gate_tab_awaits_result()
+    }
+
+    /// The client's remembered claim of gate run `key`.
+    pub(crate) fn gate_claim_seen(&self, key: RunKey) -> Option<&GateClaimSeen> {
+        self.gates_ui.claims.get(key)
+    }
+
+    /// How gate run `key` stands for its gate log tab, from This PC's gate
+    /// state, the claim memory and the last history reply.
+    pub(crate) fn gate_tab_status(&self, key: RunKey) -> GateTabStatus {
+        let (runs, open) = self
+            .gates_ui
+            .history
+            .as_ref()
+            .map_or((&[][..], &[][..]), |history| {
+                (history.runs.as_slice(), history.open.as_slice())
+            });
+        let remembered = self.gates_ui.claims.get(key).is_some();
+        gates::gate_tab_status(key, self.gate_state.as_ref(), remembered, runs, open)
+    }
+
+    /// Starts the repaint timer while the panel shows or the active tab
+    /// follows a running gate's log, and drops it otherwise.
     pub(crate) fn arm_gates_repaint(&mut self, cx: &mut Context<Self>) {
-        let delay = match self.gate_state.as_ref() {
-            Some(state) if self.gates_shown() => {
-                let now = Utc::now();
-                let history_fresh =
-                    self.gates_ui.history.as_ref().is_some_and(|history| {
-                        gates::history_fresh(&history.runs, &history.open, now)
-                    });
-                if gates::fresh(state, now) || history_fresh {
-                    FAST_REPAINT
-                } else {
-                    SLOW_REPAINT
-                }
-            }
-            _ => {
-                self.gates_ui.timer = None;
-                return;
-            }
+        let Some(delay) = self.gates_repaint_delay() else {
+            self.gates_ui.timer = None;
+            return;
         };
         self.gates_ui.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
@@ -315,9 +382,9 @@ impl RootView {
     }
 
     /// The timer fired: repaint the times and go again while the panel
-    /// still shows.
+    /// still shows or the running gate's log tab is still active.
     fn repaint_gates(&mut self, cx: &mut Context<Self>) {
-        if !self.gates_shown() {
+        if self.gates_repaint_delay().is_none() {
             self.gates_ui.timer = None;
             return;
         }
@@ -358,18 +425,18 @@ impl RootView {
         !self.gates_ui.week_folded
     }
 
-    /// Asks This PC for the gate's history when the panel opens and starts
-    /// asking every 15 s; while the panel is hidden and a gate state is
-    /// known, asks every 60 s instead, for the footer's failure tail. A
-    /// running timer of the right cadence is left alone; with no gate state
-    /// both stop.
+    /// Asks This PC for the gate's history when the panel opens, or a gate
+    /// log tab waits for its ended run's result, and starts asking every
+    /// 15 s; otherwise, while a gate state is known, asks every 60 s, for
+    /// the footer's failure tail. A running timer of the right cadence is
+    /// left alone; with no gate state both stop.
     pub(crate) fn arm_gates_history(&mut self, cx: &mut Context<Self>) {
         if self.gate_state.is_none() {
             self.gates_ui.history_timer = None;
             self.gates_ui.hidden_history_timer = None;
             return;
         }
-        if !self.gates_shown() {
+        if !self.gates_history_fast() {
             self.gates_ui.history_timer = None;
             if self.gates_ui.hidden_history_timer.is_none() {
                 self.schedule_hidden_gate_history(cx);
@@ -395,10 +462,10 @@ impl RootView {
     }
 
     /// The hidden-panel history timer fired: ask again and go on while the
-    /// panel is still hidden and the gate state still known.
+    /// slow cadence still holds and the gate state is still known.
     fn tick_hidden_gate_history(&mut self, cx: &mut Context<Self>) {
         self.gates_ui.hidden_history_timer = None;
-        if self.gate_state.is_none() || self.gates_shown() {
+        if self.gate_state.is_none() || self.gates_history_fast() {
             return;
         }
         self.request_gate_history();
@@ -433,10 +500,12 @@ impl RootView {
     }
 
     /// The history timer fired: ask again and go on while the panel still
-    /// shows.
+    /// shows or a gate log tab still waits for its run's result; else fall
+    /// back to the slow cadence.
     fn tick_gate_history(&mut self, cx: &mut Context<Self>) {
-        if !self.gates_shown() {
+        if !self.gates_history_fast() {
             self.gates_ui.history_timer = None;
+            self.arm_gates_history(cx);
             return;
         }
         self.request_gate_history();

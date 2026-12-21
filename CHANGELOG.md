@@ -6,7 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Changed
 
-- Clicking a running gate in the Gates view opens its log in a tab that follows it as it grows, instead of the default app.
+- Clicking a running gate in the Gates view opens its log in a tab that follows it as it grows and shows whether it passed or failed.
 
 ## v0.23.2-alpha
 

@@ -9,7 +9,7 @@ use protocol::{ChatEntry, ClientMessage, DaemonMessage};
 
 use super::{ChatPanes, LOAD_FAILED_NOTE, SessionChat, UNSUPPORTED_NOTE};
 use crate::chat::{self, PaneView};
-use crate::chat_tail::TailCard;
+use crate::chat_tail::{TailCard, TailChunk};
 use crate::connection::Connection;
 use crate::sidebar::session_view_key;
 use crate::summary::SummaryLog;
@@ -78,17 +78,22 @@ impl RootView {
             session_id,
             path,
             data_b64,
+            offset,
             reset,
-            ..
         } = msg
         else {
             return;
         };
-        if self
-            .chat
-            .tails
-            .on_file_tail(host, session_id, path, data_b64, *reset)
-        {
+        if self.chat.tails.on_file_tail(
+            host,
+            session_id,
+            path,
+            TailChunk {
+                data_b64,
+                offset: *offset,
+                reset: *reset,
+            },
+        ) {
             cx.notify();
         } else {
             tracing::debug!(%session_id, path, reset, "FileTail for a file nothing reads, or queued before its follow's reset: dropped");
@@ -102,17 +107,22 @@ impl RootView {
             pid,
             started,
             data_b64,
+            offset,
             reset,
-            ..
         } = msg
         else {
             return;
         };
-        if self
-            .chat
-            .tails
-            .on_gate_log_tail(host, *pid, *started, data_b64, *reset)
-        {
+        if self.chat.tails.on_gate_log_tail(
+            host,
+            *pid,
+            *started,
+            TailChunk {
+                data_b64,
+                offset: *offset,
+                reset: *reset,
+            },
+        ) {
             cx.notify();
         } else {
             tracing::debug!(pid, %started, reset, "GateLogTail for a run nothing reads, or queued before its follow's reset: dropped");
@@ -364,7 +374,7 @@ impl RootView {
         let Some(request_id) = request_id else {
             return false;
         };
-        if self.chat.tails.on_refused(host, request_id, message) {
+        if self.chat.tails.on_refused(host, request_id, message, code) {
             tracing::info!(
                 request_id,
                 ?code,

@@ -1,7 +1,10 @@
 //! Gate log tab specs: a follow tab of a gate run's log asks This PC's
 //! daemon for the log once, shows its lines as they arrive, stops the follow
 //! when it closes, says so when the daemon cannot follow gate logs, and
-//! opens the claim's log in the default app from its header.
+//! opens the claim's log in the default app from its header. Its header
+//! names the slot and how the run stands, keeps its buttons once the run
+//! ends, shows a failed run's banner and Follow while scrolled up, and a run
+//! the daemon no longer knows says so in words.
 
 #![expect(
     clippy::expect_used,
@@ -16,11 +19,15 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, Utc};
 use gpui::TestAppContext;
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px};
 use protocol::{
     ClientMessage, DaemonMessage, FEATURE_GATE_LOG_TAIL, FEATURE_GATE_STATE, FollowSource,
-    TabContent, TabEntry,
+    GateRunState, TabContent, TabEntry,
 };
-use support::{Fixture, Harness, Opened, TestDir, gate_state_full, gate_state_msg};
+use support::{
+    Fixture, Harness, Opened, TestDir, gate_history_msg, gate_history_run, gate_state_full,
+    gate_state_msg,
+};
 
 /// The gate run the tab follows: heavy-0's claim in [`gate_state_full`].
 struct Run {
@@ -253,5 +260,214 @@ fn a_gate_log_tab_waits_for_gate_state_before_asking(cx: &mut TestAppContext) {
         tail_requests(&sent, &run).len(),
         1,
         "the first gate state asks once: {sent:?}"
+    );
+}
+
+fn chip(h: &mut Harness<'_>) -> Option<String> {
+    h.root(|root, _| root.follow_tab_chip("g1"))
+}
+
+fn banner(h: &mut Harness<'_>) -> Option<String> {
+    h.root(|root, _| root.follow_tab_banner("g1"))
+}
+
+/// This PC pushes [`gate_state_full`] with heavy-0's claim gone: the run
+/// ended.
+fn run_ends(h: &mut Harness<'_>, dir: &TestDir) {
+    let mut state = gate_state_full("BOX", &dir.path().join("gate.log"));
+    let slot = &mut state.pools[0].slots[0];
+    slot.claim = None;
+    slot.state = protocol::GateSlotState::Free;
+    h.send(gate_state_msg(Some(state)));
+}
+
+/// Answers the pending `GateHistory` among `sent` with `run`'s history
+/// entry in `state`.
+fn answer_history(h: &mut Harness<'_>, run: &Run, state: GateRunState) {
+    let sent = h.sent();
+    let request_id = sent
+        .iter()
+        .find_map(|msg| match msg {
+            ClientMessage::GateHistory { request_id } => request_id.clone(),
+            _ => None,
+        })
+        .expect("the ended run's tab asks for the history");
+    let mut entry = gate_history_run(run.pid, "cargo nextest run", "repo", 0, state, 1);
+    entry.started = Some(run.started);
+    h.send(gate_history_msg(
+        Some(request_id),
+        vec![entry],
+        Vec::new(),
+        Vec::new(),
+    ));
+}
+
+#[gpui::test]
+fn a_running_gate_tab_shows_running_and_its_slot(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _run) = shown_tab(cx, &dir);
+    assert!(drawn(&mut h, "follow-tab-state-g1"), "the chip is drawn");
+    let text = chip(&mut h).expect("a running run has a chip");
+    assert!(text.starts_with("Running \u{b7} "), "{text}");
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_slot("g1")).as_deref(),
+        Some("heavy 0")
+    );
+    assert_eq!(banner(&mut h), None);
+}
+
+#[gpui::test]
+fn a_failed_gate_tab_shows_the_failed_chip_and_banner(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = shown_tab(cx, &dir);
+    h.sent();
+    run_ends(&mut h, &dir);
+    assert_eq!(chip(&mut h).as_deref(), Some("Ended"), "no result yet");
+    answer_history(&mut h, &run, GateRunState::Failed);
+    assert_eq!(chip(&mut h).as_deref(), Some("Failed \u{b7} 1m 48s"));
+    assert_eq!(
+        banner(&mut h).as_deref(),
+        Some("The gate failed with exit 1.")
+    );
+    assert!(drawn(&mut h, "follow-tab-banner-g1"), "the banner is drawn");
+}
+
+#[gpui::test]
+fn a_passed_gate_tab_shows_passed_and_no_banner(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = shown_tab(cx, &dir);
+    h.sent();
+    run_ends(&mut h, &dir);
+    answer_history(&mut h, &run, GateRunState::Ok);
+    assert_eq!(chip(&mut h).as_deref(), Some("Passed \u{b7} 1m 48s"));
+    assert_eq!(banner(&mut h), None);
+    assert!(!drawn(&mut h, "follow-tab-banner-g1"), "no banner is drawn");
+}
+
+#[gpui::test]
+fn copy_path_still_works_after_the_run_ends(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = shown_tab(cx, &dir);
+    run_ends(&mut h, &dir);
+    h.click_on("follow-tab-copy-path-g1");
+    assert_eq!(h.clipboard(), Some(run.log.display().to_string()));
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_slot("g1")).as_deref(),
+        Some("heavy 0"),
+        "the slot stays too"
+    );
+}
+
+#[gpui::test]
+fn scrolling_up_shows_follow_and_follow_resumes(cx: &mut TestAppContext) {
+    use std::fmt::Write as _;
+
+    let dir = TestDir::new();
+    let (mut h, run) = shown_tab(cx, &dir);
+    let mut long = String::new();
+    for n in 0..200 {
+        let _ = writeln!(long, "line-{n}");
+    }
+    h.send(gate_log_tail(&run, long.as_bytes(), true));
+    assert!(drawn(&mut h, "follow-tab-lines-g1"));
+    assert!(
+        !drawn(&mut h, "follow-tab-follow-g1"),
+        "following: no Follow"
+    );
+    let viewport = h.bounds("follow-tab-lines-g1");
+    h.cx.simulate_event(ScrollEvent {
+        position: viewport.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(1_000_000.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_following("g1")),
+        Some(false)
+    );
+    assert!(drawn(&mut h, "follow-tab-follow-g1"), "scrolled up: Follow");
+    h.click_on("follow-tab-follow-g1");
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_following("g1")),
+        Some(true)
+    );
+}
+
+#[gpui::test]
+fn an_unknown_gate_run_shows_the_plain_refusal(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let run = gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    let sent = h.sent();
+    let request = tail_requests(&sent, &run)
+        .pop()
+        .expect("the tab asks for its log");
+    h.click_on("tab-g1");
+    h.send(DaemonMessage::Error {
+        message: format!("unknown gate run: pid {} started {}", run.pid, run.started),
+        code: Some(protocol::error_codes::NOT_FOUND.to_owned()),
+        request_id: Some(request),
+    });
+    assert_eq!(
+        note(&mut h).as_deref(),
+        Some("This PC's daemon no longer knows this gate run, so its log cannot be followed.")
+    );
+}
+
+fn repaints(h: &mut Harness<'_>) -> usize {
+    h.root(|root, _| root.gates_repaints())
+}
+
+#[gpui::test]
+fn a_running_gate_tab_repaints_every_second_with_the_panel_shown(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _run) = shown_tab(cx, &dir);
+    // Every claim and wait of the state is over a minute old and no history
+    // has come, so the panel alone would repaint every 30 s.
+    h.click_on("activity-gates");
+    let before = repaints(&mut h);
+    h.advance(std::time::Duration::from_secs(1));
+    assert_eq!(
+        repaints(&mut h),
+        before + 1,
+        "the running gate's tab repaints every second"
+    );
+}
+
+#[gpui::test]
+fn switching_back_to_a_running_gate_tab_rearms_its_repaint(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = shown_tab(cx, &dir);
+    let other = TabEntry {
+        id: "g2".to_owned(),
+        name: "cargo fmt".to_owned(),
+        content: TabContent::Follow {
+            source: FollowSource::GateLog {
+                // No claim of the state has this pid: not running.
+                pid: run.pid + 1000,
+                started: run.started,
+            },
+            host: None,
+        },
+        created_at: Utc::now(),
+        picked_layout: None,
+    };
+    h.send(DaemonMessage::TabUpdated { tab: other });
+    h.click_on("tab-g2");
+    let away = repaints(&mut h);
+    h.advance(std::time::Duration::from_secs(2));
+    assert_eq!(repaints(&mut h), away, "no repaint while another tab shows");
+    h.click_on("tab-g1");
+    let back = repaints(&mut h);
+    h.advance(std::time::Duration::from_secs(1));
+    assert_eq!(
+        repaints(&mut h),
+        back + 1,
+        "back on the running gate's tab, with no GateState push, it repaints each second"
     );
 }

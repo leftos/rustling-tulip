@@ -5040,6 +5040,10 @@ impl RootView {
         self.drop_stale_plan_menu(window, cx);
         self.sync_dashboard_repaint(cx);
         self.arm_costs(cx);
+        // A gate log tab shown or opened repaints its running run and asks
+        // for its ended run's result.
+        self.arm_gates_repaint(cx);
+        self.arm_gates_history(cx);
         if self.sidebar.set_active_tab(self.tabs.active_id()) {
             self.save_ui();
         }
@@ -5746,7 +5750,10 @@ impl RootView {
             DaemonMessage::GateState { state } => {
                 let first = self.gate_state.is_none();
                 match state.as_deref() {
-                    Some(state) => self.gate_state = Some(state.clone()),
+                    Some(state) => {
+                        self.gates_ui.remember_claims(state);
+                        self.gate_state = Some(state.clone());
+                    }
                     None => self.forget_gate_state(),
                 }
                 // A gate log tab waits for This PC's first gate state before
