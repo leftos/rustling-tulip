@@ -1543,7 +1543,7 @@ impl RootView {
             .filter(|tab| tab.grid().is_some())
             .map(|tab| SubmenuLine::Choice {
                 selector: format!("{CONTAINER_LAUNCH_LAST_TAB_PREFIX}{}", tab.id),
-                label: self.sidebar.tab_display_name(tab),
+                label: self.sidebar.tab_display_name(tab, self.tabs.tabs()),
                 choice: ContainerLaunch::Placement(launch_last::Placement::Tab(tab.id.clone())),
             })
             .collect();

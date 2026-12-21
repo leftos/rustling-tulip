@@ -789,7 +789,7 @@ mod tests {
         );
         assert_eq!(
             ordered.hosts[0].groups[0].name,
-            model.tab_display_name(&own),
+            model.tab_display_name(&own, std::slice::from_ref(&own)),
             "the phone's heading is the desktop's pill"
         );
         assert_eq!(

@@ -239,13 +239,19 @@ fn tab_display_name_reads_repo_workspace_and_filed_shell() {
     );
     let unnamed = named_tab("t1", "Tab 2", &grid);
     assert_eq!(
-        model.tab_display_name(&unnamed),
+        model.tab_display_name(&unnamed, std::slice::from_ref(&unnamed)),
         "repo-a, repo-b, ws-one, r1, repo-c"
     );
     let renamed = named_tab("t1", "work", &grid);
-    assert_eq!(model.tab_display_name(&renamed), "work");
+    assert_eq!(
+        model.tab_display_name(&renamed, std::slice::from_ref(&renamed)),
+        "work"
+    );
     let empty = named_tab("t2", "Tab 3", &pane("p9", Some("s-shell-out")));
-    assert_eq!(model.tab_display_name(&empty), "Tab 3");
+    assert_eq!(
+        model.tab_display_name(&empty, std::slice::from_ref(&empty)),
+        "Tab 3"
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ use protocol::{
 };
 
 use super::host_slice::{HostSlice, LOCAL_HOST};
+use super::labels::display_label;
 use super::rows::Container;
 use super::ui_state::UiState;
 use crate::appearance::ThemeBase;
@@ -450,23 +451,73 @@ impl SidebarModel {
         self.slice(&session.host)?.session_group_name(&session.id)
     }
 
-    /// The name `tab` shows: its stored name, or for a tab nobody named the
-    /// repos and workspaces of its sessions in pane order
+    /// The name `tab` shows among the window's `tabs`: its entry in
+    /// [`Self::tab_display_names`], or its derived name
+    /// ([`Self::derived_tab_name`]) when `tabs` does not hold it.
+    #[must_use]
+    pub fn tab_display_name(&self, tab: &TabEntry, tabs: &[TabEntry]) -> String {
+        tabs.iter()
+            .position(|other| other.id == tab.id)
+            .and_then(|at| self.tab_display_names(tabs).into_iter().nth(at))
+            .unwrap_or_else(|| self.derived_tab_name(tab))
+    }
+
+    /// The names `tabs` show, in order: each one's derived name, with the
+    /// default-named tabs that share one told apart by their first session
+    /// ([`tab_name::disambiguate`]).
+    #[must_use]
+    pub fn tab_display_names(&self, tabs: &[TabEntry]) -> Vec<String> {
+        let derived: Vec<String> = tabs.iter().map(|tab| self.derived_tab_name(tab)).collect();
+        let hints: Vec<Option<String>> = tabs
+            .iter()
+            .zip(&derived)
+            .map(|(tab, name)| self.tab_hint(tab, name))
+            .collect();
+        let inputs: Vec<tab_name::TabTitleInput<'_>> = tabs
+            .iter()
+            .zip(derived.iter().zip(&hints))
+            .map(|(tab, (name, hint))| tab_name::TabTitleInput {
+                derived: name,
+                is_default: tab_name::is_default_tab_name(&tab.name),
+                hint: hint.as_deref(),
+            })
+            .collect();
+        tab_name::disambiguate(&inputs)
+    }
+
+    /// The name `tab` shows on its own: its stored name, or for a tab nobody
+    /// named the repos and workspaces of its sessions in pane order
     /// ([`tab_name::display_name`]).
     #[must_use]
-    pub fn tab_display_name(&self, tab: &TabEntry) -> String {
+    pub fn derived_tab_name(&self, tab: &TabEntry) -> String {
         if !tab_name::is_default_tab_name(&tab.name) {
             return tab.name.clone();
         }
-        let names: Vec<Option<String>> = tab
-            .grid()
-            .map(collect_panes)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|pane| pane.session.map(|id| SessionRef::new(pane.host, id)))
-            .map(|session| self.session_group_name(&session))
+        let names: Vec<Option<String>> = tab_sessions(tab)
+            .iter()
+            .map(|session| self.session_group_name(session))
             .collect();
         tab_name::display_name(&tab.name, names.iter().map(Option::as_deref))
+    }
+
+    /// What tells default-named `tab` apart from another of its `derived`
+    /// name: its first session's display label when that says something
+    /// else, else its first member's branch; `None` for a named tab.
+    fn tab_hint(&self, tab: &TabEntry, derived: &str) -> Option<String> {
+        if !tab_name::is_default_tab_name(&tab.name) {
+            return None;
+        }
+        let first = tab_sessions(tab).into_iter().next()?;
+        let session = self.session_on(&first.host, &first.id)?;
+        let label = display_label(session, self.label_agents(&first.host));
+        if let Some(hint) = tab_name::label_hint(&label, derived) {
+            return Some(hint.to_owned());
+        }
+        session
+            .members
+            .first()
+            .map(|member| member.branch.clone())
+            .filter(|branch| !branch.trim().is_empty())
     }
 
     /// `tabs` with each one's name replaced by the name it shows, for the
@@ -474,10 +525,21 @@ impl SidebarModel {
     #[must_use]
     pub fn shown_tabs(&self, tabs: &[TabEntry]) -> Vec<TabEntry> {
         tabs.iter()
-            .map(|tab| TabEntry {
-                name: self.tab_display_name(tab),
+            .zip(self.tab_display_names(tabs))
+            .map(|(tab, name)| TabEntry {
+                name,
                 ..tab.clone()
             })
             .collect()
     }
+}
+
+/// The sessions `tab`'s panes show, in pane order.
+fn tab_sessions(tab: &TabEntry) -> Vec<SessionRef> {
+    tab.grid()
+        .map(collect_panes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|pane| pane.session.map(|id| SessionRef::new(pane.host, id)))
+        .collect()
 }

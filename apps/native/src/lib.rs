@@ -4302,7 +4302,10 @@ impl RootView {
                 .iter()
                 .map(|tab| quick_jump::TabInput {
                     id: tab.id.clone(),
-                    label: crate::tab_bar::pill_label(tab, &self.sidebar.tab_display_name(tab)),
+                    label: crate::tab_bar::pill_label(
+                        tab,
+                        &self.sidebar.tab_display_name(tab, self.tabs.tabs()),
+                    ),
                     host_name: local_name.clone(),
                 })
                 .collect(),

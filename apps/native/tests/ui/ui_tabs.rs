@@ -1206,6 +1206,46 @@ fn unnamed_tab_of_two_repos() -> Fixture {
     }
 }
 
+/// Tabs `t1` and `t2`, both named `Tab`, each holding one session of
+/// repo `tc3d`: the first on branch `feat-a` under the daemon's label
+/// `tc3d: feat-a`, the second named `fix-login` by the user.
+fn two_unnamed_tabs_of_one_repo() -> Fixture {
+    let mut first = tab("t1", &pane("p1", Some("s1")));
+    "Tab".clone_into(&mut first.name);
+    let mut second = tab("t2", &pane("p2", Some("s2")));
+    "Tab".clone_into(&mut second.name);
+    Fixture {
+        sessions: vec![
+            session("s1")
+                .members(&[("tc3d", "feat-a", "C:/wt/a")])
+                .label("tc3d: feat-a")
+                .build(),
+            session("s2")
+                .in_repo("tc3d")
+                .user_label("fix-login")
+                .build(),
+        ],
+        tabs: vec![first, second],
+        ..Fixture::default()
+    }
+}
+
+#[gpui::test]
+fn unnamed_tabs_of_one_repo_are_told_apart_by_their_sessions(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &two_unnamed_tabs_of_one_repo());
+    assert_eq!(
+        h.root(|root, _| root.tab_pill_label("t1")).as_deref(),
+        Some("tc3d · feat-a"),
+        "the first reads its branch, its label being the repo name"
+    );
+    assert_eq!(
+        h.root(|root, _| root.tab_pill_label("t2")).as_deref(),
+        Some("tc3d · fix-login"),
+        "the second reads its session's user label"
+    );
+}
+
 #[gpui::test]
 fn an_unnamed_tab_shows_its_sessions_repo_names(cx: &mut TestAppContext) {
     let dir = TestDir::new();

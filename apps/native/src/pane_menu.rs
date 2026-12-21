@@ -328,7 +328,7 @@ impl RootView {
             .iter()
             .filter(|tab| tab.id != menu.tab_id && matches!(tab.content, TabContent::Grid { .. }))
             .map(|tab| {
-                let name = self.sidebar.tab_display_name(tab);
+                let name = self.sidebar.tab_display_name(tab, self.tabs.tabs());
                 Some(MenuRow {
                     selector: format!("empty-pane-move-{}", tab.id),
                     tip: Some(format!("Move this pane into \"{name}\"")),

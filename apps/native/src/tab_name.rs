@@ -42,9 +42,111 @@ pub fn display_name<'a>(
     }
 }
 
+/// One tab as [`disambiguate`] reads it: the title [`display_name`] gives it,
+/// whether its stored name is a default one, and a hint that tells it apart
+/// from another tab of the same title (its first session's label, else its
+/// first member's branch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabTitleInput<'a> {
+    pub derived: &'a str,
+    pub is_default: bool,
+    pub hint: Option<&'a str>,
+}
+
+/// The titles `titles` show, in order. A default-named tab whose derived
+/// title another default-named tab shares reads `{derived} · {hint}`, when
+/// its hint is not blank, differs from the derived title and no other such
+/// tab has the same one; colliding tabs that still read the same are
+/// numbered in tab order, the first kept and the next ` 2`, ` 3`, ….
+/// Every other tab keeps its derived title.
+#[must_use]
+pub fn disambiguate(titles: &[TabTitleInput<'_>]) -> Vec<String> {
+    let candidates: Vec<Option<String>> = titles
+        .iter()
+        .enumerate()
+        .map(|(at, title)| collides(titles, at, title).then(|| hinted(titles, at, title)))
+        .collect();
+    titles
+        .iter()
+        .zip(&candidates)
+        .enumerate()
+        .map(|(at, (title, candidate))| {
+            let Some(candidate) = candidate else {
+                return title.derived.to_owned();
+            };
+            let earlier = candidates
+                .iter()
+                .take(at)
+                .flatten()
+                .filter(|other| *other == candidate)
+                .count();
+            if earlier == 0 {
+                candidate.clone()
+            } else {
+                format!("{candidate} {}", earlier + 1)
+            }
+        })
+        .collect()
+}
+
+/// The default-named tabs of `titles` other than the one at `at` whose
+/// derived title is `title`'s.
+fn rivals<'s, 'a>(
+    titles: &'s [TabTitleInput<'a>],
+    at: usize,
+    title: &'s TabTitleInput<'a>,
+) -> impl Iterator<Item = &'s TabTitleInput<'a>> {
+    titles
+        .iter()
+        .enumerate()
+        .filter(move |(other_at, other)| {
+            *other_at != at && other.is_default && other.derived == title.derived
+        })
+        .map(|(_, other)| other)
+}
+
+/// Whether `title`, at `at` in `titles`, is a default-named tab another
+/// default-named tab shares its derived title with.
+fn collides(titles: &[TabTitleInput<'_>], at: usize, title: &TabTitleInput<'_>) -> bool {
+    title.is_default && rivals(titles, at, title).next().is_some()
+}
+
+/// `title`'s hint, trimmed, when it is not blank and is not its derived title.
+fn usable_hint<'a>(title: &TabTitleInput<'a>) -> Option<&'a str> {
+    title
+        .hint
+        .map(str::trim)
+        .filter(|hint| !hint.is_empty() && *hint != title.derived)
+}
+
+/// What colliding `title` reads before numbering: `{derived} · {hint}` when
+/// its hint is usable and no rival has the same one, else its derived title.
+fn hinted(titles: &[TabTitleInput<'_>], at: usize, title: &TabTitleInput<'_>) -> String {
+    let shared =
+        |hint: &str| rivals(titles, at, title).any(|other| usable_hint(other) == Some(hint));
+    match usable_hint(title).filter(|hint| !shared(hint)) {
+        Some(hint) => format!("{} · {hint}", title.derived),
+        None => title.derived.to_owned(),
+    }
+}
+
+/// What a session's display `label` adds to the derived title `derived` of
+/// its tab, trimmed: the rest after `{derived}: ` (the daemon labels a repo
+/// session `{repo}: {branch}`), else the label whole; `None` when that is
+/// blank or the label is the derived title.
+#[must_use]
+pub fn label_hint<'a>(label: &'a str, derived: &str) -> Option<&'a str> {
+    let hint = label
+        .strip_prefix(derived)
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(label)
+        .trim();
+    (!hint.is_empty() && hint != derived).then_some(hint)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{display_name, is_default_tab_name};
+    use super::{TabTitleInput, disambiguate, display_name, is_default_tab_name, label_hint};
 
     #[test]
     fn blank_tab_and_numbered_tab_are_default_names() {
@@ -95,5 +197,84 @@ mod tests {
     fn real_name_is_kept_whatever_the_sessions() {
         assert_eq!(display_name("work", [Some("repo-a")]), "work");
         assert_eq!(display_name("Tab 2 of 3", [Some("repo-a")]), "Tab 2 of 3");
+    }
+    fn tab<'a>(derived: &'a str, is_default: bool, hint: Option<&'a str>) -> TabTitleInput<'a> {
+        TabTitleInput {
+            derived,
+            is_default,
+            hint,
+        }
+    }
+
+    #[test]
+    fn colliding_default_tabs_are_told_apart() {
+        let cases: [(&str, Vec<TabTitleInput<'_>>, &[&str]); 8] = [
+            (
+                "distinct hints",
+                vec![
+                    tab("tc3d", true, Some("fix-login")),
+                    tab("tc3d", true, Some("main-work")),
+                ],
+                &["tc3d · fix-login", "tc3d · main-work"],
+            ),
+            (
+                "no hints",
+                vec![tab("tc3d", true, None), tab("tc3d", true, None)],
+                &["tc3d", "tc3d 2"],
+            ),
+            (
+                "three without hints",
+                vec![
+                    tab("tc3d", true, None),
+                    tab("tc3d", true, None),
+                    tab("tc3d", true, None),
+                ],
+                &["tc3d", "tc3d 2", "tc3d 3"],
+            ),
+            (
+                "equal hints",
+                vec![tab("tc3d", true, Some("x")), tab("tc3d", true, Some("x"))],
+                &["tc3d", "tc3d 2"],
+            ),
+            (
+                "a user-named tab of the same title",
+                vec![tab("tc3d", true, Some("x")), tab("tc3d", false, Some("y"))],
+                &["tc3d", "tc3d"],
+            ),
+            (
+                "a hint equal to the derived title",
+                vec![tab("tc3d", true, Some("tc3d")), tab("tc3d", true, None)],
+                &["tc3d", "tc3d 2"],
+            ),
+            (
+                "no collision",
+                vec![tab("tc3d", true, Some("x")), tab("other", true, Some("y"))],
+                &["tc3d", "other"],
+            ),
+            (
+                "a title that only starts the same",
+                vec![
+                    tab("tc3d", true, Some("x")),
+                    tab("tc3d, gate", true, Some("y")),
+                ],
+                &["tc3d", "tc3d, gate"],
+            ),
+        ];
+        for (case, titles, shown) in cases {
+            assert_eq!(disambiguate(&titles), shown, "{case}");
+        }
+    }
+    #[test]
+    fn tab_hint_takes_what_the_label_adds_to_the_title() {
+        let cases = [
+            ("tc3d: feat-a", Some("feat-a")),
+            ("tc3d: ", None),
+            ("tc3d", None),
+            ("fix-login", Some("fix-login")),
+            ("gate: x", Some("gate: x")),
+        ];
+        for (label, hint) in cases {
+            assert_eq!(label_hint(label, "tc3d"), hint, "{label:?}");
+        }
     }
 }

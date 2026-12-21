@@ -825,7 +825,7 @@ impl RootView {
     /// `tab`'s pill label: at most [`PILL_LABEL_MAX_WIDTH`] wide, ending in
     /// `…` when cut, the whole label in its tooltip.
     fn pill_label_element(&self, tab: &TabEntry) -> AnyElement {
-        let text = pill_label(tab, &self.sidebar.tab_display_name(tab));
+        let text = pill_label(tab, &self.sidebar.tab_display_name(tab, self.tabs.tabs()));
         let name = format!("tab-label-{}", tab.id);
         let shared = SharedString::from(text);
         div()
@@ -872,7 +872,8 @@ impl RootView {
     {
         let root = cx.entity().downgrade();
         let tab_id = tab.id.clone();
-        let label: SharedString = pill_label(tab, &self.sidebar.tab_display_name(tab)).into();
+        let label: SharedString =
+            pill_label(tab, &self.sidebar.tab_display_name(tab, self.tabs.tabs())).into();
         let badge = self.tab_badge(&tab.id);
         move |_, offset, _, cx| {
             let dragged = tab_id.clone();
@@ -930,7 +931,7 @@ impl RootView {
     pub fn tab_pill_label(&self, tab_id: &str) -> Option<String> {
         self.tabs
             .tab(tab_id)
-            .map(|tab| pill_label(tab, &self.sidebar.tab_display_name(tab)))
+            .map(|tab| pill_label(tab, &self.sidebar.tab_display_name(tab, self.tabs.tabs())))
     }
 
     /// Whether `tab_id`'s pill shows the no-drop state: a pane drag is under
@@ -1294,7 +1295,7 @@ impl RootView {
             return;
         };
         if let Some(snapshot) = self.tab_snapshot(&tab.id, None) {
-            let name = self.sidebar.tab_display_name(&tab);
+            let name = self.sidebar.tab_display_name(&tab, self.tabs.tabs());
             let message = match stopped {
                 Some(count) => undo::stopped_tab_message(&name, count),
                 None => undo::closed_tab_message(&name),
@@ -1309,7 +1310,7 @@ impl RootView {
         let Some(name) = self
             .tabs
             .tab(tab_id)
-            .map(|tab| self.sidebar.tab_display_name(tab))
+            .map(|tab| self.sidebar.tab_display_name(tab, self.tabs.tabs()))
         else {
             return;
         };

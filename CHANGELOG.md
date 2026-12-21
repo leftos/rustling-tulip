@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- Two unnamed tabs started on the same repo are now told apart by their session's branch or name, instead of both reading the repo name.
 - A failed host update's reason now reaches the device that asked even when its connection had quietly dropped, and the host takes a new update request right away.
 - A host update another device asks for while another update is already running now tells that device it was not applied, even with the app closed.
 - A host update asked for while you pair a device starts at once instead of counting down.

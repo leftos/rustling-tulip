@@ -2142,7 +2142,11 @@ impl RootView {
                 TabContent::Grid { .. } | TabContent::Diff { .. } | TabContent::Follow { .. }
                     if self.is_tab_popped(&tab.id) =>
                 {
-                    Self::popped_tab_card(tab, self.sidebar.tab_display_name(tab), cx)
+                    Self::popped_tab_card(
+                        tab,
+                        self.sidebar.tab_display_name(tab, self.tabs.tabs()),
+                        cx,
+                    )
                 }
                 TabContent::Diff { .. } => self.diff_tab_element(&tab.id).unwrap_or_else(|| {
                     muted_note(crate::fonts::ui_text_size(cx), DIFF_LOADING_TEXT, &t)
@@ -2613,7 +2617,7 @@ impl RootView {
             .whitespace_nowrap()
             .font_weight(crate::fonts::ui_weight(cx, FontWeight::SEMIBOLD))
             .text_color(gpui::rgb(t.text))
-            .child(self.sidebar.tab_display_name(tab))
+            .child(self.sidebar.tab_display_name(tab, self.tabs.tabs()))
             .into_any_element();
         let dock = Self::popout_tab_dock_back(tab_id, cx);
         let toolbar = popout_toolbar_row(&format!("tab-{tab_id}"), vec![title], vec![dock], cx);
@@ -3703,10 +3707,10 @@ impl RootView {
         let PopoutKey::Pane { tab_id, .. } = self.popouts.popped_key(pane_id)? else {
             return None;
         };
-        let name = self
-            .tabs
-            .tab(tab_id)
-            .map_or_else(|| tab_id.clone(), |tab| self.sidebar.tab_display_name(tab));
+        let name = self.tabs.tab(tab_id).map_or_else(
+            || tab_id.clone(),
+            |tab| self.sidebar.tab_display_name(tab, self.tabs.tabs()),
+        );
         Some(format!("in {name}"))
     }
 

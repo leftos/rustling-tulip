@@ -5552,7 +5552,7 @@ impl RootView {
         let name = self
             .tabs
             .active_tab()
-            .map(|tab| self.sidebar.tab_display_name(tab));
+            .map(|tab| self.sidebar.tab_display_name(tab, self.tabs.tabs()));
         compute_title(name.as_deref(), &self.sidebar.ui_state().title)
     }
 

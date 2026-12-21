@@ -781,7 +781,7 @@ impl RootView {
         self.tabs
             .tabs()
             .iter()
-            .map(|tab| json!({ "id": tab.id, "title": self.sidebar.tab_display_name(tab) }))
+            .map(|tab| json!({ "id": tab.id, "title": self.sidebar.tab_display_name(tab, self.tabs.tabs()) }))
             .collect()
     }
 
