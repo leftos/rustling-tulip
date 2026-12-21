@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use protocol::{PlanRepo, RepoEntry};
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 
 use super::board::{BoardCopy, Stamp, teams_in_use};
@@ -33,8 +33,6 @@ pub(super) struct Reader {
     pub(super) teams: Arc<PlanTeams>,
     pub(super) events: broadcast::Sender<StateEvent>,
     pub(super) clock: Clock,
-    /// Where each reply's rate limit goes, ahead of the read's result.
-    pub(super) waits: mpsc::UnboundedSender<RateWait>,
 }
 
 /// What the last good read under the same inputs left for the next one.
@@ -109,17 +107,8 @@ impl Cost {
     }
 }
 
-/// When Linear's rate limit allows the next request, as one reply said. It
-/// holds for the key alone, so it counts even when its read is stopped.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct RateWait {
-    /// Which key the reply limited.
-    pub(super) generation: u64,
-    pub(super) not_before: Instant,
-}
-
-/// The loan's transport, which sends the owner the wait each reply asks for
-/// as soon as the reply arrives.
+/// The loan's transport, which tells the Linear hub the wait each reply asks
+/// for, for the loan's key, as soon as the reply arrives.
 pub(super) struct Metered<'a> {
     pub(super) loan: &'a LinearLoan,
     pub(super) reader: &'a Reader,
@@ -133,22 +122,11 @@ impl LinearTransport for Metered<'_> {
     ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
         Box::pin(async move {
             let reply = self.loan.transport.post(key, body).await?;
-            self.report(&reply);
+            self.reader
+                .linear
+                .report_rate(self.loan.generation(), &reply);
             Ok(reply)
         })
-    }
-}
-
-impl Metered<'_> {
-    fn report(&self, reply: &LinearReply) {
-        let now_ms = u64::try_from(self.reader.clock.now().timestamp_millis()).unwrap_or(0);
-        if let Some(delay) = plan_board::reply_delay(reply, now_ms) {
-            // A gone owner starts no read that could wait.
-            let _ = self.reader.waits.send(RateWait {
-                generation: self.loan.generation(),
-                not_before: Instant::now() + delay,
-            });
-        }
     }
 }
 

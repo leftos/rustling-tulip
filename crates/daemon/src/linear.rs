@@ -19,6 +19,8 @@ use tracing::{debug, warn};
 
 use crate::user_env::{self, Secret};
 
+pub(crate) mod rate;
+
 /// Linear's GraphQL endpoint.
 pub(crate) const ENDPOINT: &str = "https://api.linear.app/graphql";
 /// The variable that points an `e2e-loopback-peers` build at a local Linear
@@ -102,6 +104,12 @@ impl LinearError {
     /// Whether Linear refused the key itself.
     pub(crate) fn is_rejected(&self) -> bool {
         matches!(self, Self::Rejected)
+    }
+
+    /// Whether no further request is to be made after it: Linear refused
+    /// the key, or its rate limit is used up.
+    pub(crate) fn stops_asking(&self) -> bool {
+        matches!(self, Self::Rejected | Self::RateLimited)
     }
 }
 
@@ -203,8 +211,13 @@ impl LinearReply {
         }
     }
 
-    /// The body of a 2xx reply, or the error for any other status.
+    /// The body of a 2xx reply, or the error for any other status. A rate
+    /// limit, an HTTP 429 or a `RATELIMITED` error whatever the status, is
+    /// [`LinearError::RateLimited`].
     pub(crate) fn into_json(self) -> Result<Value, LinearError> {
+        if !rate::is_refused(&self) && rate::is_rate_limited(&self) {
+            return Err(LinearError::RateLimited);
+        }
         if !(200..=299).contains(&self.status) {
             return Err(status_error(self.status));
         }
@@ -345,7 +358,11 @@ impl LinearCache {
 /// The Linear client: the key, the transport, the context and the cache.
 pub(crate) struct LinearClient {
     key: Option<Secret>,
+    /// What the client's own requests post through: [`Self::raw`], or what
+    /// [`Self::meter`] wrapped it in.
     transport: Arc<dyn LinearTransport>,
+    /// The transport as the client was made with it.
+    raw: Arc<dyn LinearTransport>,
     context: Option<FetchedContext>,
     cache: LinearCache,
 }
@@ -368,9 +385,11 @@ impl LinearClient {
     /// A client posting through `transport`; with no `key` it makes no
     /// request.
     pub(crate) fn new(key: Option<Secret>, transport: Box<dyn LinearTransport>) -> Self {
+        let raw: Arc<dyn LinearTransport> = Arc::from(transport);
         Self {
             key,
-            transport: Arc::from(transport),
+            transport: Arc::clone(&raw),
+            raw,
             context: None,
             cache: LinearCache::default(),
         }
@@ -386,9 +405,20 @@ impl LinearClient {
         self.key.as_ref()
     }
 
-    /// The transport, for a request made without the client's lock held.
+    /// The transport as the client was made with it, not the one
+    /// [`Self::meter`] wrapped, for a request made without the client's lock
+    /// held, which meters its own replies.
     pub(crate) fn transport(&self) -> Arc<dyn LinearTransport> {
-        Arc::clone(&self.transport)
+        Arc::clone(&self.raw)
+    }
+
+    /// Post the client's own requests through what `wrap` makes of the
+    /// transport the client was made with.
+    pub(crate) fn meter(
+        &mut self,
+        wrap: impl FnOnce(Arc<dyn LinearTransport>) -> Arc<dyn LinearTransport>,
+    ) {
+        self.transport = wrap(Arc::clone(&self.raw));
     }
 
     /// The team keys and `urlKey`, once fetched.
@@ -426,11 +456,12 @@ impl LinearClient {
     }
 
     /// Fetch `identifiers` in batches of at most 50, stamped `now`, and
-    /// cache them. A batch that fails marks its cached copies stale. The
-    /// outcome holds every issue fetched and every copy marked stale, and
-    /// the identifiers a batch Linear answered came back without; an
-    /// identifier in a failed batch is in none of them. Without a key this
-    /// does nothing.
+    /// cache them. A batch that fails marks its cached copies stale, and
+    /// after a refused key or a rate limit no further batch is asked, its
+    /// copies marked stale too. The outcome holds every issue fetched and
+    /// every copy marked stale, and the identifiers a batch Linear answered
+    /// came back without; an identifier in a failed batch is in none of
+    /// them. Without a key this does nothing.
     pub(crate) async fn fetch_issues(
         &mut self,
         identifiers: &[String],
@@ -440,13 +471,11 @@ impl LinearClient {
         let Some(key) = &self.key else {
             return outcome;
         };
+        let mut stopped = false;
         for batch in identifiers.chunks(BATCH_SIZE) {
-            if outcome
-                .failure
-                .as_ref()
-                .is_some_and(|failure| failure.rejected)
-            {
-                // Linear refused the key: no further batch is asked with it.
+            if stopped {
+                // Linear refused the key or its rate limit is used up: no
+                // further batch is asked.
                 outcome.issues.extend(self.cache.mark_stale(batch));
                 continue;
             }
@@ -469,6 +498,7 @@ impl LinearClient {
                         "linear: an issue batch failed; its cached copies are stale"
                     );
                     outcome.issues.extend(self.cache.mark_stale(batch));
+                    stopped = err.stops_asking();
                     outcome.failure = Some(Failure::of(&err));
                 }
             }
@@ -483,7 +513,8 @@ impl LinearClient {
 
     /// Fetch the issue counts of the releases `ids` names, in batches of at
     /// most 30. A release Linear answered without, or one in a failed batch,
-    /// has no counts in the outcome; a refused key asks no further batch.
+    /// has no counts in the outcome; a refused key or a rate limit asks no
+    /// further batch.
     /// Without a key this does nothing.
     pub(crate) async fn fetch_release_counts(&self, ids: &[String]) -> CountsOutcome {
         let mut outcome = CountsOutcome::default();
@@ -506,10 +537,8 @@ impl LinearClient {
                         releases = batch.len(),
                         "linear: a release counts batch failed; their last counts stay"
                     );
-                    let failure = Failure::of(&err);
-                    let rejected = failure.rejected;
-                    outcome.failure = Some(failure);
-                    if rejected {
+                    outcome.failure = Some(Failure::of(&err));
+                    if err.stops_asking() {
                         break;
                     }
                 }
@@ -1622,18 +1651,75 @@ mod tests {
             let err = reply.into_json().expect_err("a refused key errors");
             assert!(matches!(err, LinearError::Rejected), "{status}: {err:?}");
         }
-        for status in [429, 500] {
+        let err = limited_reply()
+            .into_json()
+            .expect_err("a rate limit errors");
+        assert!(matches!(err, LinearError::RateLimited), "429: {err:?}");
+        let reply = LinearReply {
+            status: 500,
+            body: Value::Null,
+            rate: RateHeaders::default(),
+        };
+        let err = reply.into_json().expect_err("a failed status errors");
+        assert!(matches!(err, LinearError::Status(500)), "500: {err:?}");
+    }
+
+    /// A bare 429 reply.
+    fn limited_reply() -> LinearReply {
+        LinearReply {
+            status: 429,
+            body: Value::Null,
+            rate: RateHeaders::default(),
+        }
+    }
+
+    #[test]
+    fn a_ratelimited_graphql_error_is_a_rate_limit() {
+        let body = json!({
+            "data": null,
+            "errors": [ { "message": "Rate limit exceeded", "extensions": { "code": "RATELIMITED" } } ]
+        });
+        for status in [200, 400] {
             let reply = LinearReply {
                 status,
-                body: Value::Null,
+                body: body.clone(),
                 rate: RateHeaders::default(),
             };
-            let err = reply.into_json().expect_err("a failed status errors");
-            assert!(
-                matches!(err, LinearError::Status(code) if code == status),
-                "{status}: {err:?}"
-            );
+            let err = reply.into_json().expect_err("a rate limit errors");
+            assert!(matches!(err, LinearError::RateLimited), "{status}: {err:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_batch_asks_no_further_batch() {
+        let asked: Vec<String> = (1..=51).map(|number| format!("RT-{number}")).collect();
+        let fake = Fake::with(Vec::new());
+        fake.push_reply(limited_reply());
+        let mut client = keyed(&fake);
+
+        let outcome = client.fetch_issues(&asked, t0()).await;
+
+        assert_eq!(fake.requests().len(), 1, "the second batch is not asked");
+        assert_eq!(
+            outcome.failure.map(|failure| failure.text).as_deref(),
+            Some("Linear's rate limit is used up")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_counts_batch_asks_no_further_batch() {
+        let asked: Vec<String> = (0..31).map(|index| format!("rel-{index}")).collect();
+        let fake = Fake::with(Vec::new());
+        fake.push_reply(limited_reply());
+        let client = keyed(&fake);
+
+        let outcome = client.fetch_release_counts(&asked).await;
+
+        assert_eq!(fake.requests().len(), 1, "the second batch is not asked");
+        assert_eq!(
+            outcome.failure.map(|failure| failure.text).as_deref(),
+            Some("Linear's rate limit is used up")
+        );
     }
 
     #[test]

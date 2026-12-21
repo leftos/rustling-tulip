@@ -17,8 +17,9 @@ use super::board::{
     BoardCopy, InferredTeams, SessionIndex, Stamp, board_of, feed_problem, index_sessions,
     problem_of, teams_in_use,
 };
-use super::pass::{Job, Outcome, PassEnd, Previous, RateWait, Reader};
+use super::pass::{Job, Outcome, PassEnd, Previous, Reader};
 use super::{Command, Sources};
+use crate::linear::rate::RateState;
 use crate::server::StateEvent;
 use crate::server::linear::LinearFeed;
 use crate::session::{SessionEvent, SessionRegistry};
@@ -57,8 +58,9 @@ enum Event {
     Sessions,
     /// Something the board does not show.
     Nothing,
-    /// A reply of a read, running or stopped, says how long to wait.
-    Wait(RateWait),
+    /// The Linear hub's rate-limit wait changed: a reply, of a read running
+    /// or stopped or of the hub's own request, says how long to wait.
+    Wait,
     Finished(Box<Result<PassEnd, JoinError>>),
     AskEnd(Box<AskEnd>),
     JoinDue,
@@ -71,7 +73,8 @@ pub(super) struct Owner {
     feed_changes: watch::Receiver<LinearFeed>,
     state_events: broadcast::Receiver<StateEvent>,
     session_events: broadcast::Receiver<SessionEvent>,
-    waits: mpsc::UnboundedReceiver<RateWait>,
+    /// The Linear hub's rate-limit wait.
+    waits: watch::Receiver<RateState>,
     state: Arc<AppState>,
     sessions: Arc<SessionRegistry>,
     reader: Reader,
@@ -119,11 +122,12 @@ impl Owner {
         let feed_changes = linear.feed();
         let state_events = events.subscribe();
         let session_events = sessions.subscribe();
+        let waits = linear.rate_changes();
         let feed = feed_changes.borrow().clone();
         let repos = state.with_persisted(|s| s.repos.clone());
         let stamp = Stamp::of(&feed, state.linear_teams(), &repos);
         let now = Instant::now();
-        let (waits_tx, waits) = mpsc::unbounded_channel();
+        let not_before = waits.borrow().of(feed.generation);
         Self {
             inbox,
             feed_changes,
@@ -137,7 +141,6 @@ impl Owner {
                 teams,
                 events,
                 clock,
-                waits: waits_tx,
             },
             watchers: BTreeMap::new(),
             feed,
@@ -150,7 +153,7 @@ impl Owner {
             running: None,
             next_at: now,
             why: "first watcher",
-            not_before: None,
+            not_before,
             index: SessionIndex::new(),
             joined_at: None,
             dirty_since: Some(now),
@@ -176,7 +179,7 @@ impl Owner {
             event = self.state_events.recv() => of_state(&event),
             event = self.session_events.recv() => of_session(&event),
             // Before the read's result and the next read, which it may hold.
-            wait = self.waits.recv() => wait.map(Event::Wait),
+            changed = self.waits.changed() => changed.ok().map(|()| Event::Wait),
             end = self.asks.finishes.recv() => end.map(|end| Event::AskEnd(Box::new(end))),
             ended = finished(&mut self.running) => Some(Event::Finished(Box::new(ended))),
             () = until(join_at) => Some(Event::JoinDue),
@@ -212,7 +215,7 @@ impl Owner {
                 self.dirty_since.get_or_insert_with(Instant::now);
                 return;
             }
-            Event::Wait(wait) => return self.hold(wait),
+            Event::Wait => return self.hold(),
             Event::Inputs => self.resync(),
             Event::Finished(ended) => self.finish(*ended),
             Event::AskEnd(end) => return self.finish_ask(*end),
@@ -223,11 +226,12 @@ impl Owner {
         self.push(false);
     }
 
-    /// Start no read before `wait` is over, unless its key is out of use.
-    fn hold(&mut self, wait: RateWait) {
-        if wait.generation == self.feed_changes.borrow().generation {
-            self.not_before = self.not_before.max(Some(wait.not_before));
-        }
+    /// Start no read before the Linear hub's wait is over, unless its key is
+    /// out of use.
+    fn hold(&mut self) {
+        let generation = self.feed_changes.borrow().generation;
+        let wait = self.waits.borrow_and_update().of(generation);
+        self.not_before = self.not_before.max(wait);
     }
 
     fn obey(&mut self, command: Command) {
@@ -328,7 +332,8 @@ impl Owner {
 
     /// Read the inputs again. A change outdates the running read and wants a
     /// new one, as does a problem that went away; a new key forgets what the
-    /// old one read, its error and its rate limit.
+    /// old one read, its error and its rate limit, keeping only a wait the
+    /// Linear hub already holds for the new key.
     fn resync(&mut self) {
         let feed = self.feed_changes.borrow().clone();
         self.repos = self.state.with_persisted(|s| s.repos.clone());
@@ -342,7 +347,7 @@ impl Owner {
         if new_key {
             self.copy = None;
             self.failure = None;
-            self.not_before = None;
+            self.not_before = self.waits.borrow().of(self.feed.generation);
             self.warned.clear();
             self.inferred.clear();
             self.asks.drop_copies();

@@ -1,9 +1,12 @@
 //! When a read starts, what it asks, and the boards sent around it.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::linear::RateHeaders;
-use crate::plan_hub::test_support::{Asked, Rig, finished, identifiers, issues, status};
+use crate::plan_hub::test_support::{Asked, Rig, finished, identifiers, issues, spent, status};
 
 const NONE: [&str; 0] = [];
 
@@ -205,4 +208,44 @@ async fn a_key_change_clears_the_rate_limit() {
     let call = rig.next_call(Asked::Teams).await;
     assert_eq!(call.at.as_secs(), 0);
     assert_eq!(call.key, "key-b");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_429_holds_the_plan_reads_too() {
+    let mut rig = Rig::new("plan-hub-limited", &[("r1", Some("RT"))]).await;
+    let linear = Arc::clone(&rig.hub.linear);
+    let events = rig.hub.state_events.clone();
+    let hover = tokio::spawn(async move { linear.request(&["RT-9".to_owned()], &events).await });
+    rig.next_call(Asked::Other)
+        .await
+        .answer(spent(status(429, Value::Null), rig.clock, 300));
+    assert!(hover.await.is_ok(), "the hub's request ends");
+
+    let mut viewer = rig.watch(1);
+    viewer.board().await;
+
+    let call = rig.next_call(Asked::Open).await;
+    assert_eq!(call.at.as_secs(), 300);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plan_429_holds_the_hubs_requests_too() {
+    let mut rig = Rig::new("plan-limits-hub", &[("r1", Some("RT"))]).await;
+    let mut viewer = rig.watch(1);
+    viewer.board().await;
+    rig.next_call(Asked::Open)
+        .await
+        .answer(spent(status(429, Value::Null), rig.clock, 300));
+    viewer.board().await;
+
+    let wanted = ["RT-9".to_owned()];
+    let request = rig.hub.linear.request(&wanted, &rig.hub.state_events);
+    let answer = tokio::time::timeout(Duration::from_secs(10), request).await;
+
+    assert_eq!(
+        answer.ok().flatten().map(|issues| issues.len()),
+        Some(0),
+        "the hub asks nothing during the wait, and has no copy to answer with"
+    );
+    rig.no_call();
 }

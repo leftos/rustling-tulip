@@ -34,6 +34,7 @@ use tracing::{debug, error, info, warn};
 
 use super::connection::ConnCtx;
 use super::{Hub, StateEvent};
+use crate::linear::rate::{RateSlot, RateState};
 use crate::linear::{
     Failure, LinearCache, LinearClient, LinearContextData, LinearError, LinearReply,
     LinearTransport, ReleaseCounts, ReqwestTransport, identifiers_in,
@@ -111,6 +112,37 @@ impl LinearTransport for NoTransport {
     ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
         Box::pin(async { Err(LinearError::Shape("no HTTP client".to_owned())) })
     }
+}
+
+/// A transport that holds in the rate slot the wait each reply asks for, as
+/// soon as the reply arrives: for the key of `generation`, or with none for
+/// the slot's key, which the service lock its caller holds keeps the one in
+/// use.
+struct Meter {
+    inner: Arc<dyn LinearTransport>,
+    rate: Arc<RateSlot>,
+    clock: Clock,
+    generation: Option<u64>,
+}
+
+impl LinearTransport for Meter {
+    fn post<'a>(
+        &'a self,
+        key: &'a Secret,
+        body: Value,
+    ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
+        Box::pin(async move {
+            let reply = self.inner.post(key, body).await?;
+            let generation = self.generation.unwrap_or_else(|| self.rate.generation());
+            self.rate.report(generation, &reply, epoch_ms(self.clock));
+            Ok(reply)
+        })
+    }
+}
+
+/// The time on `clock` in epoch milliseconds.
+fn epoch_ms(clock: Clock) -> u64 {
+    u64::try_from(clock.now().timestamp_millis()).unwrap_or(0)
 }
 
 /// Say at start which endpoint the daemon's Linear requests go to, unless it
@@ -273,6 +305,8 @@ struct Service {
     /// Raised each time the key in use changes, so a borrowed key's outcome is
     /// settled only against the key it was lent at.
     generation: u64,
+    /// Linear's rate-limit wait, shared with every reader of the hub's key.
+    rate: Arc<RateSlot>,
 }
 
 impl Service {
@@ -289,6 +323,7 @@ impl Service {
             rejections: Rejections::default(),
             last_error: None,
             generation: 0,
+            rate: Arc::new(RateSlot::new(0)),
         }
     }
 
@@ -299,10 +334,16 @@ impl Service {
             .is_some_and(|key| self.rejections.is_rejected(REJECTION_ID, key))
     }
 
-    /// Whether a request may be made: the switch is on and a key Linear has
-    /// not refused is in use.
+    /// Whether a request may be made: the switch is on, a key Linear has not
+    /// refused is in use and its rate limit does not hold it.
     fn usable(&self) -> bool {
-        self.enabled && self.client.key_configured() && !self.key_rejected()
+        self.enabled && self.client.key_configured() && !self.key_rejected() && !self.waiting()
+    }
+
+    /// Whether Linear's rate limit holds the key in use now.
+    fn waiting(&self) -> bool {
+        self.rate
+            .waiting(self.generation, tokio::time::Instant::now())
     }
 
     /// The key's state as clients are told it.
@@ -316,11 +357,12 @@ impl Service {
 
     /// Use `key`, chosen with `state`. A different key forgets what the old
     /// one was refused or answered without, so it is asked again, and raises
-    /// the generation.
+    /// the generation, dropping the old key's rate-limit wait.
     fn use_key(&mut self, (key, state): (Option<Secret>, LinearKeyState)) {
         if self.client.key().map(Secret::expose) != key.as_ref().map(Secret::expose) {
             self.forget_tries();
             self.generation += 1;
+            self.rate.renew(self.generation);
         }
         self.client.set_key(key);
         self.chosen = state;
@@ -512,10 +554,23 @@ pub(crate) struct LinearHub {
     /// scan and the 5-minute refresh ask for besides the sessions' titles
     /// and labels; the Dashboard alone writes it.
     dashboard: Mutex<BTreeSet<String>>,
+    /// Linear's rate-limit wait, the service's, read and written without the
+    /// service lock.
+    rate: Arc<RateSlot>,
 }
 
 impl LinearHub {
-    fn new(service: Service, clock: Clock, key_source: KeySource, offline: bool) -> Arc<Self> {
+    fn new(mut service: Service, clock: Clock, key_source: KeySource, offline: bool) -> Arc<Self> {
+        let rate = Arc::clone(&service.rate);
+        let meter = Arc::clone(&rate);
+        service.client.meter(move |inner| {
+            Arc::new(Meter {
+                inner,
+                rate: meter,
+                clock,
+                generation: None,
+            })
+        });
         let published = Published {
             context: WireContext::of(&service),
             status: WireStatus::of(&service),
@@ -532,12 +587,24 @@ impl LinearHub {
             key_source,
             offline,
             dashboard: Mutex::new(BTreeSet::new()),
+            rate,
         })
     }
 
     /// A receiver of the hub's feed, starting at its current value.
     pub(crate) fn feed(&self) -> watch::Receiver<LinearFeed> {
         self.feed.subscribe()
+    }
+
+    /// A receiver of Linear's rate-limit wait, starting at its current value.
+    pub(crate) fn rate_changes(&self) -> watch::Receiver<RateState> {
+        self.rate.subscribe()
+    }
+
+    /// Hold the wait `reply`, to a request made with the key of
+    /// `generation`, asks for; a wait of a key no longer in use is dropped.
+    pub(crate) fn report_rate(&self, generation: u64, reply: &LinearReply) {
+        self.rate.report(generation, reply, epoch_ms(self.clock));
     }
 
     /// The daemon's hub: the key saved in the secret store, else the one
@@ -926,10 +993,11 @@ impl LinearHub {
         let _ = out_tx.send(published.status.message());
     }
 
-    /// Check the key in use against Linear now, whatever the switch and the
-    /// context cache: the workspace it reaches, or the error to show. The
-    /// request runs with no lock held; its outcome is recorded only while
-    /// the same key is still in use, and broadcast on change.
+    /// Check the key in use against Linear now, whatever the switch, the
+    /// context cache and the rate-limit wait: the workspace it reaches, or the
+    /// error to show. The request runs with no lock held; a rate limit it
+    /// meets is held for its key, and its outcome is recorded only while the
+    /// same key is still in use, and broadcast on change.
     pub(crate) async fn test(
         &self,
         events: &broadcast::Sender<StateEvent>,
@@ -937,14 +1005,20 @@ impl LinearHub {
         if self.offline {
             return Err(OFFLINE_ERROR.to_owned());
         }
-        let (key, transport) = {
+        let (key, metered) = {
             let service = self.service.lock().await;
-            (service.client.key().map(copy), service.client.transport())
+            let metered = Meter {
+                inner: service.client.transport(),
+                rate: Arc::clone(&self.rate),
+                clock: self.clock,
+                generation: Some(service.generation),
+            };
+            (service.client.key().map(copy), metered)
         };
         let Some(key) = key else {
             return Err(NO_KEY_ERROR.to_owned());
         };
-        let result = crate::linear::test_key(transport.as_ref(), &key).await;
+        let result = crate::linear::test_key(&metered, &key).await;
         let mut service = self.service.lock().await;
         if service.client.key().map(Secret::expose) == Some(key.expose()) {
             match &result {
@@ -963,7 +1037,8 @@ impl LinearHub {
     }
 
     /// Answer a request for `identifiers`: the copies missing or older than a
-    /// minute are fetched. `None` when the fetch broadcast something, which
+    /// minute are fetched, unless Linear's rate limit holds the key, when
+    /// nothing is. `None` when the fetch broadcast something, which
     /// answers the requester too, and while the switch is off, when nothing
     /// is answered; else the cached copies it named, possibly none, for the
     /// requester alone.
@@ -2060,6 +2135,137 @@ mod tests {
         service.use_key(changed);
         assert!(service.usable(), "a different key may be used again");
         assert_eq!(service.key_state(), LinearKeyState::Stored);
+    }
+
+    /// A 429 whose requests are spent until `seconds` from now on `clock`.
+    fn limited(clock: Clock, seconds: i64) -> LinearReply {
+        let reset = clock.now().timestamp_millis() + seconds * 1000;
+        LinearReply {
+            status: 429,
+            body: Value::Null,
+            rate: crate::linear::RateHeaders {
+                requests_remaining: Some(0),
+                requests_reset_ms: u64::try_from(reset).ok(),
+                ..crate::linear::RateHeaders::default()
+            },
+        }
+    }
+
+    /// Insert a live session whose title names `identifier`.
+    fn titled(hub: &Hub, id: &str, identifier: &str) {
+        let mut record = idle_record(id);
+        record.terminal_title = Some(format!("{identifier} working"));
+        hub.sessions.insert(record);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limited_tick_asks_nothing_until_the_reset() {
+        let (hub, _scratch, fake) = keyed_hub("linear-tick-limited").await;
+        titled(&hub, "s1", "RT-1");
+        let wiring = Wiring::of(&hub);
+        // The tick's team keys meet the limit.
+        fake.push_reply(limited(hub.linear.clock, 120));
+        wiring.tick().await;
+        assert_eq!(
+            fake.requests().len(),
+            2,
+            "the tick asks no issue after the limit"
+        );
+        assert_eq!(
+            published_status(&hub).last_error.as_deref(),
+            Some("Linear's rate limit is used up")
+        );
+
+        tokio::time::advance(Duration::from_secs(60)).await;
+        wiring.tick().await;
+        assert_eq!(
+            fake.requests().len(),
+            2,
+            "a tick during the wait asks nothing"
+        );
+
+        tokio::time::advance(Duration::from_secs(70)).await;
+        fake.push(Ok(context_reply(&["RT"], "acme")));
+        fake.push(Ok(batch_reply(&ids(&["RT-1"]))));
+        wiring.tick().await;
+        assert_eq!(
+            asked(&fake),
+            [ids(&["RT-1"])],
+            "the tick after the reset asks"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limited_title_scan_is_asked_again_after_the_reset() {
+        let (hub, _scratch, fake) = keyed_hub("linear-scan-limited").await;
+        fake.push_reply(limited(hub.linear.clock, 120));
+        titled(&hub, "s1", "RT-1");
+        scan_once(&hub).await;
+        titled(&hub, "s2", "RT-2");
+        scan_once(&hub).await;
+        assert_eq!(
+            asked(&fake),
+            [ids(&["RT-1"])],
+            "a scan during the wait asks nothing"
+        );
+
+        tokio::time::advance(Duration::from_secs(130)).await;
+        fake.push(Ok(batch_reply(&ids(&["RT-2"]))));
+        scan_once(&hub).await;
+        assert_eq!(
+            asked(&fake),
+            [ids(&["RT-1"]), ids(&["RT-2"])],
+            "the skipped scan recorded nothing as tried"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hover_during_the_wait_fetches_nothing_and_answers_the_cached_copies() {
+        let (hub, _scratch, fake) = keyed_hub("linear-hover-limited").await;
+        fake.push(Ok(batch_reply(&ids(&["RT-1"]))));
+        let first = hub.linear.request(&ids(&["RT-1"]), &hub.state_events).await;
+        assert!(first.is_none(), "the fetch was broadcast");
+        tokio::time::advance(Duration::from_secs(120)).await;
+        fake.push_reply(limited(hub.linear.clock, 300));
+        hub.linear.request(&ids(&["RT-2"]), &hub.state_events).await;
+
+        let answer = hub
+            .linear
+            .request(&ids(&["RT-1"]), &hub.state_events)
+            .await
+            .expect("the cached copies answer the requester");
+
+        assert_eq!(identifiers_of(&answer), ids(&["RT-1"]));
+        assert_eq!(
+            asked(&fake),
+            [ids(&["RT-1"]), ids(&["RT-2"])],
+            "nothing is asked during the wait"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_change_clears_the_hub_wait() {
+        let (hub, _scratch, fake) = keyed_hub("linear-key-clears-wait").await;
+        fake.accept("lin_api_other");
+        fake.push_reply(limited(hub.linear.clock, 600));
+        hub.linear.request(&ids(&["RT-1"]), &hub.state_events).await;
+        hub.linear.request(&ids(&["RT-2"]), &hub.state_events).await;
+        assert_eq!(
+            asked(&fake),
+            [ids(&["RT-1"])],
+            "the wait holds the next request"
+        );
+
+        let other = Some(Secret::new("lin_api_other".to_owned()));
+        hub.linear.swap_key(other, &hub.state_events).await;
+        fake.push(Ok(batch_reply(&ids(&["RT-2"]))));
+        hub.linear.request(&ids(&["RT-2"]), &hub.state_events).await;
+
+        assert_eq!(
+            asked(&fake),
+            [ids(&["RT-1"]), ids(&["RT-2"])],
+            "the new key asks at once"
+        );
     }
 
     #[tokio::test(start_paused = true)]

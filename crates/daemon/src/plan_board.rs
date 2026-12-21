@@ -1,10 +1,9 @@
 //! The Plan tab's board read: Linear's paged query, its mapping into the
-//! board's wire types, the plan order, what a blocked issue waits on and the
-//! wait after a rate limit.
+//! board's wire types, the plan order and what a blocked issue waits on. The
+//! wait after a rate limit is [`crate::linear::rate`]'s.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use protocol::{
@@ -13,9 +12,13 @@ use protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub(crate) use crate::linear::rate::Usage;
+#[cfg(test)]
+use crate::linear::rate::next_delay;
+use crate::linear::rate::{is_rate_limited, is_refused};
 use crate::linear::{
-    LinearError, LinearReply, LinearTransport, RateHeaders, error_list, graphql_error,
-    is_authentication_error, priority_level, state_kind, status_error, take_data,
+    LinearError, LinearReply, LinearTransport, error_list, graphql_error, priority_level,
+    state_kind, status_error, take_data,
 };
 use crate::user_env::Secret;
 
@@ -25,14 +28,8 @@ pub(crate) mod detail;
 const PAGE_SIZE: u32 = 100;
 /// The most pages one read may fetch before it fails.
 const MAX_PAGES: u32 = 20;
-/// How long to wait between reads when the last reply did not limit them.
-const POLL_INTERVAL: Duration = Duration::from_secs(60);
-/// The longest wait after a rate limit or an exhausted limit.
-const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(3600);
 /// How far back the Done read looks: an ISO 8601 duration from now.
 const RECENTLY_COMPLETED: &str = "-P7D";
-/// The GraphQL error code Linear answers a rate limit with.
-const RATE_LIMITED_ERROR: &str = "RATELIMITED";
 /// The prefix of a blocked issue's note comment.
 const WAITING_PREFIX: &str = "Waiting:";
 /// The board's query: one page of issues with their project, parent, labels,
@@ -61,16 +58,6 @@ enum Scope {
     Open,
     Done,
     Backlog,
-}
-
-/// What one read used: the requests sent, what they cost together and what
-/// the last reply said about the rate limit.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Usage {
-    pub(crate) requests: u32,
-    pub(crate) complexity: u64,
-    pub(crate) last_rate: RateHeaders,
-    pub(crate) rate_limited: bool,
 }
 
 /// One scope's read: its issues in order, its projects in project order and
@@ -198,53 +185,6 @@ fn done_wins(open: &PlanIssue, done: &PlanIssue) -> bool {
     }
 }
 
-/// The delay before the next read when `reply`, on its own, limits it; see
-/// [`next_delay`].
-pub(crate) fn reply_delay(reply: &LinearReply, now_ms: u64) -> Option<Duration> {
-    let usage = Usage {
-        last_rate: reply.rate,
-        rate_limited: !is_refused(reply) && is_rate_limited(reply),
-        ..Usage::default()
-    };
-    next_delay(&usage, now_ms)
-}
-
-/// Whether Linear refused the key.
-fn is_refused(reply: &LinearReply) -> bool {
-    reply.status == 401 || reply.status == 403 || is_authentication_error(error_list(&reply.body))
-}
-
-/// Whether Linear refused the request for its rate limit.
-fn is_rate_limited(reply: &LinearReply) -> bool {
-    reply.status == 429 || is_rate_limited_error(error_list(&reply.body))
-}
-
-/// The delay before the next read when the last reply limited it: until the
-/// spent limit's reset, at least [`POLL_INTERVAL`] and at most
-/// [`MAX_RATE_LIMIT_WAIT`]; `None` when the last reply was not limited.
-pub(crate) fn next_delay(usage: &Usage, now_ms: u64) -> Option<Duration> {
-    let rate = usage.last_rate;
-    let requests_spent = rate.requests_remaining == Some(0);
-    let complexity_spent = rate.complexity_remaining == Some(0);
-    if !(requests_spent || complexity_spent || usage.rate_limited) {
-        return None;
-    }
-    let mut reset_ms: Option<u64> = None;
-    if requests_spent || (usage.rate_limited && !complexity_spent) {
-        reset_ms = reset_ms.max(rate.requests_reset_ms);
-    }
-    if complexity_spent {
-        reset_ms = reset_ms.max(rate.complexity_reset_ms);
-    }
-    let Some(reset_ms) = reset_ms else {
-        return Some(POLL_INTERVAL);
-    };
-    Some(
-        Duration::from_millis(reset_ms.saturating_sub(now_ms))
-            .clamp(POLL_INTERVAL, MAX_RATE_LIMIT_WAIT),
-    )
-}
-
 async fn read_scope(
     transport: &dyn LinearTransport,
     key: &Secret,
@@ -334,12 +274,6 @@ fn read_page(reply: LinearReply, usage: &mut Usage) -> Result<IssuePage, LinearE
         return Err(graphql_error(errors));
     }
     parse_page(&mut body)
-}
-
-fn is_rate_limited_error(errors: &[Value]) -> bool {
-    errors.iter().any(|error| {
-        error.pointer("/extensions/code").and_then(Value::as_str) == Some(RATE_LIMITED_ERROR)
-    })
 }
 
 fn parse_page(body: &mut Value) -> Result<IssuePage, LinearError> {
