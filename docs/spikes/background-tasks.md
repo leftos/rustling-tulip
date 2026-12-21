@@ -114,7 +114,7 @@ Turn 1 launched a background shell (`sleep 50`) and a background agent. Turn 2 r
 
 - Esc interrupts only the foreground turn. It fires nothing, as in HS.0, and the background shell and agent keep running with unchanged records.
 - After an interrupt there is no `Stop` until the next turn ends, so between the Esc and the next `Stop` the hooks give no fresh list.
-- `/exit` while the shell was still running produced no `SessionEnd` within 15 s (the driver then killed the process; the screen after `/exit` was not captured, presumably a confirm). `/exit` with nothing running (t5) fired `SessionEnd {"reason":"prompt_input_exit"}` at once, under the `/exit` input's own new `prompt_id`. Killing a task through the TUI's task manager was not tried.
+- `/exit` while the shell was still running produced no `SessionEnd` within 15 s (the driver then killed the process; the screen after `/exit` was not captured, presumably a confirm). `/exit` with nothing running (t5) fired `SessionEnd {"reason":"prompt_input_exit"}` at once, under the `/exit` input's own new `prompt_id`. On Claude Code 2.1.352 this holds only while a synchronous hook holds the exit open: an async-only `SessionEnd` hook never ran. Killing a task through the TUI's task manager was not tried.
 
 ## Signals
 

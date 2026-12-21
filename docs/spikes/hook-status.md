@@ -77,7 +77,7 @@ Async hooks complete out of order. r4a's log, in file order:
 1792168722477 repo PreToolUse
 ```
 
-The `PostToolUse` hook appended its line before the `PreToolUse` hook that started 114 ms earlier. In `-p` mode, the async `Stop` and `SessionEnd` hooks still ran before the process exited (r1, above).
+The `PostToolUse` hook appended its line before the `PreToolUse` hook that started 114 ms earlier. In `-p` mode, the async `Stop` and `SessionEnd` hooks still ran before the process exited (r1, above), but only because a synchronous hook held the exit open: on Claude Code 2.1.352, a `SessionEnd` with async hooks alone never ran.
 
 **For the design.** HS.3 and HS.5 stand. Ordering by a start-time header (`X-RT-Hook-Time`, HS.4) is needed, not just defensive.
 
