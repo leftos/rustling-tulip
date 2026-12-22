@@ -20,7 +20,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The chat's running-work strip counts subagents and shells again while Claude Code's file panel is open.
 - A chat on a backgrounded session's copy no longer jumps back to the original conversation's history after it has switched to the copy.
 - A shell running Claude now moves under the repo or workspace added for its folder, instead of keeping its own Shell header.
-- On Windows, stopping or parking a session also ends the commands its background copies were running, which Claude's own stop left behind.
+- Stopping or parking a session also ends the commands its background copies were running, which Claude's own stop left behind.
+- Stopping a dispatch run ends every command it started, including ones Windows' tree kill used to miss, and on macOS no longer ends only the run itself.
 - Checklist boxes in the Markdown viewer and the Plan detail sit level with their item's first line instead of a few pixels below it.
 - Repos with no colour of their own now each get a different one in the sidebar, the Plan tab and the Dashboard lanes, instead of all sharing the theme's.
 - On iPhone, the chat's Paste button keeps its label while the system paste control is hidden, such as behind a sheet or the pairing screen, instead of showing an empty box.

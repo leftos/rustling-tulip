@@ -38,7 +38,7 @@ crates/
   daemon-client/ - client-side daemon supervision shared by the clients
   dev-daemon/   - an isolated daemon under a `.tmp` folder for the live tests and the driver tools; never shipped
   load-clock/   - a load-adjusted clock, a deadline with a wall-time backstop and a stall watch for driver ceilings; never shipped
-  proc-tree/    - a proven descendant process tree, pinned by handle and ended top-down, for a stopped background copy's tasks; never shipped
+  proc-tree/    - a proven descendant process tree, pinned by handle (Windows) or checked by start time (Unix) and ended top-down, for a stopped background copy's tasks and a stopped dispatch run; never shipped
   tailnet/      - Tailscale CLI wrapper and the owner rule for tailnet peers
   update-core/  - the updater's release feed, download, verify and update lock, shared by the client and the daemon; no GPUI
   agents/api/   - the agent plugin trait and its context types

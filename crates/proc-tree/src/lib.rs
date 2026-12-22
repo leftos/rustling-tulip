@@ -1,22 +1,27 @@
 //! A process's descendant tree, selected only through links that prove
 //! descent: a parent link to a member with the child created no earlier than
-//! the parent, or a console host that is a member. On Windows the members are
-//! pinned with open handles and ended through them, so a reused pid is never
-//! touched.
+//! the parent, a console host that is a member, or a session a member leads.
+//! On Windows the members are pinned with open handles and ended through
+//! them, so a reused pid is never touched; on Unix each member is signalled
+//! by pid only while its start time is still the one recorded.
 
 /// One process as listed: its pid, its parent pid, an opaque creation stamp
-/// (the creation `FILETIME` on Windows), and its console host's pid, masked
-/// with `& !3` and set only where it was looked up.
+/// (the creation `FILETIME` on Windows, the start time in whole seconds
+/// since the epoch on Unix), its console host's pid, masked with `& !3` and
+/// set only where it was looked up (Windows), and its session id (Unix).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub pid: u32,
     pub parent: Option<u32>,
     pub created: u64,
     pub console_host: Option<u32>,
+    pub session: Option<u32>,
 }
 
 use std::collections::{HashMap, HashSet};
 
+#[cfg(unix)]
+pub mod unix;
 #[cfg(windows)]
 pub mod windows;
 
@@ -33,17 +38,55 @@ pub struct Counts {
 /// stamp it must still have to count (`None`: by pid alone).
 pub type Protected = (u32, Option<u64>);
 
+/// Whether a live process created at `created` is the one `stamp` names:
+/// the same creation `FILETIME`.
+#[cfg(windows)]
+#[must_use]
+pub fn stamp_matches(created: u64, stamp: u64) -> bool {
+    created == stamp
+}
+
+/// Whether a live process started at `created` is the one `stamp` names:
+/// `stamp` is no earlier than the start and at most two seconds after it
+/// (both in whole seconds since the epoch), since the start time read can
+/// fall a second low and a stamp written just after the start can cross
+/// into the next second.
+#[cfg(not(windows))]
+#[must_use]
+pub fn stamp_matches(created: u64, stamp: u64) -> bool {
+    created <= stamp && stamp - created <= 2
+}
+
+/// Whether a protected entry's `stamp` covers a process created at
+/// `created`: the same creation `FILETIME`.
+#[cfg(windows)]
+fn protects(created: u64, stamp: u64) -> bool {
+    created == stamp
+}
+
+/// Whether a protected entry's `stamp` covers a process started at
+/// `created`: no later than one second after the stamp, since a process
+/// that reused the pid always starts later than the one the stamp names.
+#[cfg(not(windows))]
+fn protects(created: u64, stamp: u64) -> bool {
+    created <= stamp.saturating_add(1)
+}
+
 /// The pids of `root`'s tree in `rows`, top down: `root` first and every
 /// member after the member it joined through.
 ///
 /// A row joins when its parent is a member and it was created no earlier than
 /// that parent, or when its console host is a member created no later than
-/// it; the expansion runs to a fixed point and never walks up from `root`.
+/// it; once those links reach a fixed point, a row also joins when its
+/// session id is the pid of a member that leads its own session and was
+/// created no later than it, and the two steps repeat until nothing joins.
+/// The expansion never walks up from `root`.
 /// Then pids 0, 4 and 1 and every row `protected` names (with its stamp,
 /// when one is given) leave with their whole member subtree and every member
-/// on the path from `root` down to them; `root` itself stays unless it is
-/// one of them, which leaves nothing. A `root` missing from `rows` gives
-/// an empty list.
+/// on the path from `root` down to them, and so does every row joined
+/// through a session that holds one of the rows that left; `root` itself
+/// stays unless it is fenced, which leaves nothing. A `root` missing from
+/// `rows` gives an empty list.
 #[must_use]
 pub fn select(rows: &[Row], root: u32, protected: &[Protected]) -> Vec<u32> {
     let Some(root_row) = rows.iter().find(|row| row.pid == root) else {
@@ -68,41 +111,126 @@ pub fn grow(rows: &[Row], members: &[Row], protected: &[Protected]) -> Vec<u32> 
     prune(&joined, protected)
 }
 
-/// Each row that joins `members` with the pid it joined through, in the
-/// order they joined.
-fn expand<'a>(rows: &'a [Row], members: &[Row]) -> Vec<(&'a Row, u32)> {
-    let mut created: HashMap<u32, u64> = members
-        .iter()
-        .map(|member| (member.pid, member.created))
-        .collect();
+/// The pids of `members` that stay, top down: the selection (see
+/// [`select`]) runs from `root`, with `protected`, over the rows of
+/// `seen` (the snapshot's listing), each replaced by the row of `fresh`
+/// (the latest listing) under its pid and joined by `fresh`'s other rows,
+/// and each member's own row (`root`'s and the rows every other member was
+/// selected by) in place of any listed under its pid. A member the
+/// selection leaves out (fenced, under a fenced row, or on the path to
+/// one) is released; one whose only link has exited since is still reached
+/// through `seen`.
+#[must_use]
+pub fn release(
+    members: &[Row],
+    seen: &[Row],
+    fresh: &[Row],
+    root: u32,
+    protected: &[Protected],
+) -> Vec<u32> {
+    let pids: HashSet<u32> = members.iter().map(|member| member.pid).collect();
+    let mut by_pid: HashMap<u32, Row> = HashMap::new();
+    for row in seen.iter().chain(fresh).chain(members) {
+        by_pid.insert(row.pid, *row);
+    }
+    let rows: Vec<Row> = by_pid.into_values().collect();
+    select(&rows, root, protected)
+        .into_iter()
+        .filter(|pid| pids.contains(pid))
+        .collect()
+}
+
+/// The link a row joined through.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Via {
+    Kin,
+    Session,
+}
+
+/// A row that joined, the pid it joined through, and how.
+struct Joined<'a> {
+    row: &'a Row,
+    through: u32,
+    via: Via,
+}
+
+/// The expansion's state: the members' creation stamps, those of the
+/// members that lead their own session, and the rows joined so far.
+struct Growth<'a> {
+    created: HashMap<u32, u64>,
+    leaders: HashMap<u32, u64>,
+    joined: Vec<Joined<'a>>,
+}
+
+impl<'a> Growth<'a> {
+    /// One pass over `candidates`, joining each that links to a member by
+    /// its parent or console host, or by its session when `sessions`;
+    /// whether any joined.
+    fn admit(&mut self, candidates: &[&'a Row], sessions: bool) -> bool {
+        let before = self.joined.len();
+        for &row in candidates {
+            if self.created.contains_key(&row.pid) {
+                continue;
+            }
+            let link = if sessions {
+                session_link(row, &self.leaders).map(|through| (through, Via::Session))
+            } else {
+                kin_link(row, &self.created).map(|through| (through, Via::Kin))
+            };
+            if let Some((through, via)) = link {
+                self.created.insert(row.pid, row.created);
+                if leads(row) {
+                    self.leaders.insert(row.pid, row.created);
+                }
+                self.joined.push(Joined { row, through, via });
+            }
+        }
+        self.joined.len() > before
+    }
+}
+
+/// Each row that joins `members`, in the order they joined: parent and
+/// console-host links to a fixed point, then one pass of session links,
+/// repeated until nothing joins.
+fn expand<'a>(rows: &'a [Row], members: &[Row]) -> Vec<Joined<'a>> {
+    let mut growth = Growth {
+        created: members
+            .iter()
+            .map(|member| (member.pid, member.created))
+            .collect(),
+        leaders: members
+            .iter()
+            .filter(|member| leads(member))
+            .map(|member| (member.pid, member.created))
+            .collect(),
+        joined: Vec::new(),
+    };
     let mut by_pid: HashMap<u32, &Row> = HashMap::new();
-    for row in rows.iter().filter(|row| !created.contains_key(&row.pid)) {
+    for row in rows
+        .iter()
+        .filter(|row| !growth.created.contains_key(&row.pid))
+    {
         by_pid.entry(row.pid).or_insert(row);
     }
     let mut candidates: Vec<&Row> = by_pid.into_values().collect();
     candidates.sort_unstable_by_key(|row| row.pid);
-    let mut joined = Vec::new();
     loop {
-        let before = joined.len();
-        for row in &candidates {
-            if created.contains_key(&row.pid) {
-                continue;
-            }
-            if let Some(via) = link(row, &created) {
-                created.insert(row.pid, row.created);
-                joined.push((*row, via));
-            }
-        }
-        if joined.len() == before {
-            return joined;
+        while growth.admit(&candidates, false) {}
+        if !growth.admit(&candidates, true) {
+            return growth.joined;
         }
     }
 }
 
-/// The member `row` joins through: its parent when that is a member created
-/// no later than `row`, else its console host when that is a member created
-/// no later than `row`.
-fn link(row: &Row, created: &HashMap<u32, u64>) -> Option<u32> {
+/// Whether `row` leads its own session.
+fn leads(row: &Row) -> bool {
+    row.session == Some(row.pid)
+}
+
+/// The member `row` joins through by kin: its parent when that is a member
+/// created no later than `row`, else its console host when that is a member
+/// created no later than `row`.
+fn kin_link(row: &Row, created: &HashMap<u32, u64>) -> Option<u32> {
     let older = |pid: &u32| created.get(pid).is_some_and(|&stamp| stamp <= row.created);
     if let Some(parent) = row.parent
         && older(&parent)
@@ -112,31 +240,38 @@ fn link(row: &Row, created: &HashMap<u32, u64>) -> Option<u32> {
     row.console_host.filter(older)
 }
 
-/// Whether `row` is fenced: pid 0, 4 or 1, or named in `protected` with no
-/// stamp or with its own creation stamp.
-fn fenced(row: &Row, protected: &[Protected]) -> bool {
-    matches!(row.pid, 0 | 1 | 4)
-        || protected
-            .iter()
-            .any(|&(pid, stamp)| pid == row.pid && stamp.is_none_or(|stamp| stamp == row.created))
+/// The member `row` joins through by its session: the session's leader
+/// when that is a member (`leaders`) created no later than `row`.
+fn session_link(row: &Row, leaders: &HashMap<u32, u64>) -> Option<u32> {
+    row.session
+        .filter(|leader| *leader != row.pid)
+        .filter(|leader| {
+            leaders
+                .get(leader)
+                .is_some_and(|&stamp| stamp <= row.created)
+        })
 }
 
-/// The pids of `joined` without its fenced rows, the rows joined through
-/// them, and the rows on the path down to them.
-fn prune(joined: &[(&Row, u32)], protected: &[Protected]) -> Vec<u32> {
+/// Whether `row` is fenced: pid 0, 4 or 1, or named in `protected` with no
+/// stamp or with a stamp that covers its creation (see [`protects`]).
+fn fenced(row: &Row, protected: &[Protected]) -> bool {
+    matches!(row.pid, 0 | 1 | 4)
+        || protected.iter().any(|&(pid, stamp)| {
+            pid == row.pid && stamp.is_none_or(|stamp| protects(row.created, stamp))
+        })
+}
+
+/// The pids of `joined` without the rows [`cuts`] gives and the rows on the
+/// path down to a fenced row.
+fn prune(joined: &[Joined<'_>], protected: &[Protected]) -> Vec<u32> {
     let via: HashMap<u32, u32> = joined
         .iter()
-        .map(|&(row, through)| (row.pid, through))
+        .map(|joined| (joined.row.pid, joined.through))
         .collect();
-    let mut cut: HashSet<u32> = HashSet::new();
-    for &(row, through) in joined {
-        if fenced(row, protected) || cut.contains(&through) {
-            cut.insert(row.pid);
-        }
-    }
+    let cut = cuts(joined, protected);
     let mut path: HashSet<u32> = HashSet::new();
-    for &(row, _) in joined.iter().filter(|&&(row, _)| fenced(row, protected)) {
-        let mut at = via.get(&row.pid).copied();
+    for fenced_row in joined.iter().filter(|joined| fenced(joined.row, protected)) {
+        let mut at = via.get(&fenced_row.row.pid).copied();
         while let Some(pid) = at.filter(|pid| via.contains_key(pid)) {
             if !path.insert(pid) {
                 break;
@@ -146,9 +281,58 @@ fn prune(joined: &[(&Row, u32)], protected: &[Protected]) -> Vec<u32> {
     }
     joined
         .iter()
-        .map(|&(row, _)| row.pid)
+        .map(|joined| joined.row.pid)
         .filter(|pid| !cut.contains(pid) && !path.contains(pid))
         .collect()
+}
+
+/// The rows of `joined` to leave out, to a fixed point whatever their
+/// order: each fenced row, each row joined through one left out, and each
+/// row joined through its session when that session holds a fenced row or
+/// one left out.
+fn cuts(joined: &[Joined<'_>], protected: &[Protected]) -> HashSet<u32> {
+    let mut cut: HashSet<u32> = HashSet::new();
+    loop {
+        let tainted = tainted_sessions(joined, &cut, protected);
+        let before = cut.len();
+        for joined in joined {
+            if left_out(joined, &cut, &tainted, protected) {
+                cut.insert(joined.row.pid);
+            }
+        }
+        if cut.len() == before {
+            return cut;
+        }
+    }
+}
+
+/// The sessions that hold a row of `joined` that is fenced or in `cut`.
+fn tainted_sessions(
+    joined: &[Joined<'_>],
+    cut: &HashSet<u32>,
+    protected: &[Protected],
+) -> HashSet<u32> {
+    joined
+        .iter()
+        .filter(|joined| cut.contains(&joined.row.pid) || fenced(joined.row, protected))
+        .filter_map(|joined| joined.row.session)
+        .collect()
+}
+
+/// Whether `joined` is left out: fenced, joined through a row in `cut`, or
+/// joined through its session when that session is `tainted`.
+fn left_out(
+    joined: &Joined<'_>,
+    cut: &HashSet<u32>,
+    tainted: &HashSet<u32>,
+    protected: &[Protected],
+) -> bool {
+    let in_tainted_session = joined.via == Via::Session
+        && joined
+            .row
+            .session
+            .is_some_and(|session| tainted.contains(&session));
+    fenced(joined.row, protected) || cut.contains(&joined.through) || in_tainted_session
 }
 
 #[cfg(test)]
@@ -161,6 +345,15 @@ mod tests {
             parent: Some(parent),
             created,
             console_host: None,
+            session: None,
+        }
+    }
+
+    /// A row in session `session`.
+    fn in_session(pid: u32, parent: u32, created: u64, session: u32) -> Row {
+        Row {
+            session: Some(session),
+            ..row(pid, parent, created)
         }
     }
 
@@ -264,7 +457,7 @@ mod tests {
     #[test]
     fn a_protected_entry_whose_stamp_differs_fences_nothing() {
         let rows = [row(10, 2, 100), row(11, 10, 110), row(12, 11, 120)];
-        assert_eq!(select(&rows, 10, &[(11, Some(111))]), [10, 11, 12]);
+        assert_eq!(select(&rows, 10, &[(11, Some(108))]), [10, 11, 12]);
     }
 
     #[test]
@@ -309,6 +502,169 @@ mod tests {
     fn an_unknown_root_gives_nothing() {
         let rows = [row(10, 2, 100), row(11, 10, 110)];
         assert_eq!(select(&rows, 42, &[]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_reparented_row_joins_through_a_member_that_leads_its_session() {
+        let rows = [
+            in_session(10, 2, 100, 10),
+            in_session(11, 10, 110, 10),
+            in_session(30, 1, 120, 10),
+            in_session(31, 30, 130, 10),
+            in_session(40, 1, 140, 40),
+        ];
+        assert_eq!(select(&rows, 10, &[]), [10, 11, 30, 31]);
+    }
+
+    #[test]
+    fn a_session_led_by_no_member_pulls_nothing_in() {
+        let rows = [
+            in_session(10, 2, 100, 5),
+            in_session(11, 10, 110, 5),
+            in_session(5, 1, 50, 5),
+            in_session(30, 1, 120, 5),
+        ];
+        assert_eq!(select(&rows, 10, &[]), [10, 11]);
+    }
+
+    #[test]
+    fn a_session_member_led_by_a_non_leader_member_does_not_join() {
+        let rows = [
+            in_session(10, 2, 100, 10),
+            in_session(11, 10, 110, 7),
+            in_session(30, 1, 120, 11),
+        ];
+        assert_eq!(select(&rows, 10, &[]), [10, 11]);
+    }
+
+    #[test]
+    fn a_session_member_older_than_its_leader_does_not_join() {
+        let rows = [in_session(10, 2, 100, 10), in_session(30, 1, 90, 10)];
+        assert_eq!(select(&rows, 10, &[]), [10]);
+    }
+
+    #[test]
+    fn a_member_that_leads_a_new_session_brings_that_session_in() {
+        let rows = [
+            in_session(10, 2, 100, 10),
+            in_session(11, 10, 110, 11),
+            in_session(30, 1, 120, 11),
+        ];
+        assert_eq!(select(&rows, 10, &[]), [10, 11, 30]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_stamp_matches_only_its_own_creation_time_on_windows() {
+        assert!(stamp_matches(120, 120));
+        assert!(!stamp_matches(120, 121));
+        assert!(!stamp_matches(121, 120));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_stamp_matches_a_start_up_to_two_seconds_before_it_on_unix() {
+        assert!(stamp_matches(120, 120));
+        assert!(stamp_matches(120, 121));
+        assert!(stamp_matches(120, 122));
+        assert!(!stamp_matches(120, 123));
+        assert!(!stamp_matches(121, 120));
+    }
+
+    #[test]
+    fn releasing_drops_a_fenced_member_with_its_subtree_and_its_path() {
+        let members = [
+            row(10, 2, 100),
+            row(11, 10, 110),
+            row(12, 11, 120),
+            row(13, 12, 130),
+            row(14, 10, 140),
+            row(15, 14, 150),
+        ];
+        assert_eq!(
+            release(&members, &[], &[], 10, &[(12, Some(120))]),
+            [10, 14, 15]
+        );
+        assert_eq!(
+            release(&members, &[], &[], 10, &[(12, Some(90))]),
+            [10, 11, 12, 13, 14, 15]
+        );
+    }
+
+    #[test]
+    fn releasing_drops_the_path_to_a_protected_process_started_after_the_snapshot() {
+        let members = [
+            row(10, 2, 100),
+            row(11, 10, 110),
+            row(12, 11, 120),
+            row(13, 10, 130),
+        ];
+        let listed = [row(12, 11, 120), row(20, 12, 200), row(30, 2, 300)];
+        assert_eq!(
+            release(&members, &[], &listed, 10, &[(20, Some(200))]),
+            [10, 13]
+        );
+    }
+
+    #[test]
+    fn releasing_keeps_a_member_whose_only_link_exited_after_the_snapshot() {
+        let members = [row(10, 2, 100), row(13, 11, 130)];
+        let fresh = [row(10, 2, 100), row(12, 11, 120), row(13, 11, 130)];
+        let seen = [
+            row(10, 2, 100),
+            row(11, 10, 110),
+            row(12, 11, 120),
+            row(13, 11, 130),
+        ];
+        assert_eq!(
+            release(&members, &seen, &fresh, 10, &[(12, None)]),
+            [10, 13]
+        );
+    }
+
+    #[test]
+    fn a_session_holding_protected_work_pulls_no_orphan_in() {
+        let rows = [
+            in_session(10, 2, 100, 10),
+            in_session(11, 10, 110, 10),
+            in_session(12, 11, 120, 10),
+            in_session(13, 12, 130, 10),
+            in_session(14, 1, 140, 10),
+        ];
+        let members = select(&rows, 10, &[(13, None)]);
+        assert!(!members.contains(&14), "{members:?}");
+        assert_eq!(members, [10]);
+    }
+
+    #[test]
+    fn a_child_listed_before_its_protected_parent_is_cut_whatever_the_order() {
+        let rows = [
+            in_session(10, 2, 100, 10),
+            in_session(900, 10, 110, 10),
+            in_session(5, 900, 120, 10),
+        ];
+        assert_eq!(select(&rows, 10, &[(900, None)]), [10]);
+    }
+
+    #[test]
+    fn an_orphan_on_a_console_host_under_a_protected_row_is_cut() {
+        let rows = [
+            row(10, 2, 100),
+            row(900, 10, 110),
+            row(901, 900, 120),
+            hosted(5, 99, 130, 901),
+            row(902, 10, 140),
+        ];
+        assert_eq!(select(&rows, 10, &[(900, None)]), [10, 902]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_protected_stamp_fences_any_start_up_to_one_second_after_it_on_unix() {
+        let rows = [row(10, 2, 100), row(11, 10, 110), row(12, 11, 120)];
+        assert_eq!(select(&rows, 10, &[(11, Some(115))]), [10]);
+        assert_eq!(select(&rows, 10, &[(11, Some(109))]), [10]);
+        assert_eq!(select(&rows, 10, &[(11, Some(108))]), [10, 11, 12]);
     }
 
     #[test]

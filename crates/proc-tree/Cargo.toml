@@ -6,11 +6,17 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Selects a process's proven descendant tree and ends it through pinned handles"
+description = "Selects a process's proven descendant tree and ends it without touching a reused pid"
 publish = false
 
 [lints]
 workspace = true
+
+# The process list with parents, start times and session ids (sysinfo and
+# `getsid`), and the per-pid signals of a kill.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 
 # The ToolHelp process list, `OpenProcess`, `GetProcessTimes`, `TerminateProcess`
 # and the waits, and `GetModuleHandleW` with `GetProcAddress` for the console host

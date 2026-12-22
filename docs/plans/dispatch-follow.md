@@ -135,8 +135,8 @@ A run with no `session_id`, or one matching no session, affects no session. A `/
 2. Open the guard (section 6) and keep it open. A failed guard: `ActionFailed "The run already ended"`.
 3. Mark the run `Stopping` and broadcast it.
 4. Write `<run_id>.stop`.
-5. Kill the tree: `taskkill /T /F /PID <child_pid>` with `CREATE_NO_WINDOW`, the same tree kill the tool uses on timeout (`gitops.kill_tree`). On Windows a process id is never reused while a handle to its process is open, so holding the guard's handle across `taskkill` closes the pid-reuse window. Off Windows the daemon kills the single matched process through the same `sysinfo` process object it checked, as the tool does.
-6. A failed `taskkill`: `ActionFailed` naming its exit status, and the run returns to its previous status. The marker stays; the tool removes it with the live file.
+5. Kill the tree through `proc-tree`, root included: a snapshot rooted at the child with the guard's creation time, every listed agent process but the root and the daemon itself protected, then a kill, a re-walk and a second kill. On Windows each member is pinned by a handle and ended through it, and an exec'd leaf whose parent has exited is reached through its console host (`taskkill /T` misses it); off Windows each member is signalled by pid only while its start time matches, and a reparented task is reached through a session the root leads.
+6. A kill that leaves a member while the run's own process still runs: `ActionFailed` ("N of the run's processes could not be ended", or "the run's process could not be read for its kill"), and the run returns to its previous status. The marker stays; the tool removes it with the live file.
 
 Killing `claude`'s tree, not the tool's, lets the Python process see the child exit, see the marker, record the run as `stopped` and skip its automatic resume, then remove its own live-run file. A bare kill of `claude` without the marker would get the run auto-resumed, since the tool resumes a run that exits with code 2 and a session id.
 
@@ -166,9 +166,9 @@ Invariants (each gets a test):
 
 - A reader never acts on half a live-run file: the tool replaces atomically, and the daemon retries a parse failure on the next event or scan rather than dropping the run.
 - `DispatchRunRemoved` is sent at most once per `run_id`; an update for a removed id is ignored until a new file appears.
-- The marker is written before the kill, so the tool can never see its child exit without the marker (order: guard, `Stopping`, `.stop`, `taskkill`).
+- The marker is written before the kill, so the tool can never see its child exit without the marker (order: guard, `Stopping`, `.stop`, kill).
 - Stop on a removed run or a failed guard answers `ActionFailed` and kills nothing; a second Stop while `Stopping` is a no-op.
-- The guard's process handle stays open from the creation-time compare until `taskkill` returns, so the pid cannot be reused in between (Windows). Off Windows a window between check and kill remains, as it does in `orphan.rs`'s session kill.
+- The guard's process handle stays open from the creation-time compare until the kill returns, so the pid cannot be reused in between (Windows). Off Windows a window between each start-time check and its signal remains, as it does in `orphan.rs`'s session kill.
 - The tailer replays from byte 0 on first sight, never emits a partial line, waits for a stream file that does not exist yet, and stops when its run is removed.
 - The daemon's deletion of a stale file and the tool's `unregister` may race; both tolerate a missing file.
 - The daemon never deletes a live-run file while its runner may be alive; a kept file protects its stop marker.

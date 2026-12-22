@@ -9,6 +9,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agent_api::ResolvedRows;
+#[cfg(unix)]
+use proc_tree::unix as run_tree;
+#[cfg(windows)]
+use proc_tree::windows as run_tree;
 use protocol::{ClientMessage, DaemonMessage, error_codes};
 use tracing::{info, warn};
 
@@ -123,14 +128,21 @@ fn stop_process(runs: &DispatchRuns, run_id: &str, target: StopTarget, marker: &
     if let Err(detail) = write_marker(marker) {
         return settle(runs, run_id, target.generation, Err(detail));
     }
-    let killed = kill_verdict(kill_tree(target.child_pid), || held.current_exit_code());
+    let counts = held
+        .created()
+        .and_then(|created| kill_tree(target.child_pid, created));
+    let killed = kill_verdict(counts, || {
+        held.current_exit_code()
+            .is_some_and(|code| code != guard::STILL_ACTIVE)
+    });
     drop(held);
     settle(runs, run_id, target.generation, killed)
 }
 
-/// Steps 2 to 6 off Windows: check the process again, then kill the single
-/// matched process through the `sysinfo` object that was checked. A window
-/// between the check and the kill remains, as for a session's kill.
+/// Steps 2 to 6 off Windows: check the process again, then kill its tree,
+/// root included, each member only while its start time is the one found.
+/// A window between each check and its signal remains, as for a session's
+/// kill.
 #[cfg(not(windows))]
 fn stop_process(runs: &DispatchRuns, run_id: &str, target: StopTarget, marker: &Path) -> Outcome {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -158,12 +170,18 @@ fn stop_process(runs: &DispatchRuns, run_id: &str, target: StopTarget, marker: &
     if let Err(detail) = write_marker(marker) {
         return settle(runs, run_id, target.generation, Err(detail));
     }
-    let killed = if process.kill() {
-        Ok(())
-    } else {
-        Err("the run's process could not be signalled".to_owned())
-    };
+    let killed = unix_verdict(kill_tree(target.child_pid, process.start_time()), &target);
     settle(runs, run_id, target.generation, killed)
+}
+
+/// Whether the kill stopped the run off Windows (see [`kill_verdict`]),
+/// the run's child read afresh as the process its file records.
+#[cfg(not(windows))]
+fn unix_verdict(counts: Option<proc_tree::Counts>, target: &StopTarget) -> Result<(), String> {
+    kill_verdict(counts, || {
+        guard::liveness(target.child_pid, target.child_start, target.started_at)
+            == guard::Liveness::Dead
+    })
 }
 
 /// Mark the run stopping; `None` when this Stop marked it and goes on, else
@@ -185,43 +203,67 @@ fn write_marker(marker: &Path) -> Result<(), String> {
     })
 }
 
-/// Kill the child's process tree with `taskkill`, the tree kill the dispatch
-/// tool uses on a timeout, and answer its exit status.
-#[cfg(windows)]
-fn kill_tree(pid: u32) -> Result<std::process::ExitStatus, String> {
-    use std::os::windows::process::CommandExt as _;
-    use std::process::{Command, Stdio};
-    Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
-        .status()
-        .map_err(|err| format!("taskkill could not start: {err}"))
+/// End the run's process tree, root included: the tree of `root` found
+/// while it runs as the process `root_stamp` names, sparing what
+/// [`protected`] names, ended; then the agents' processes read afresh, the
+/// tree grown by what joined its members since, those now spared dropped
+/// with all under them, and ended again, for any a dying parent started.
+/// `None` when `root` is no longer that process.
+fn kill_tree(root: u32, root_stamp: u64) -> Option<proc_tree::Counts> {
+    let mut tree = run_tree::snapshot(root, root_stamp, &protected(root))?;
+    let first = tree.kill(true);
+    let spared = protected(root);
+    tree.rewalk(&spared);
+    tree.release(&spared);
+    let second = tree.kill(true);
+    Some(proc_tree::Counts {
+        ended: first.ended + second.ended,
+        gone: first.gone,
+        failed: second.failed,
+    })
 }
 
-/// Whether `taskkill` stopped the run. A non-zero exit still counts as
-/// stopped when the child, read through the held guard by `child_exit`, has
-/// exited: `taskkill /T /F` fails when a tree member exits between its
-/// listing and its kill, while the tree is gone. A child still running, or
-/// one whose exit code cannot be read, is a failed kill.
-#[cfg(windows)]
+/// What a run's tree spares: every process an agent lists as running but
+/// `root`, each only while its creation time is the stamp it records (by
+/// pid alone when it records none), and this daemon.
+fn protected(root: u32) -> Vec<proc_tree::Protected> {
+    let rows = ResolvedRows::default();
+    agent_registry::all()
+        .iter()
+        .flat_map(|plugin| plugin.agent_processes(&rows))
+        .filter(|process| process.pid != root)
+        .map(|process| (process.pid, process.started))
+        .chain(std::iter::once((std::process::id(), None)))
+        .collect()
+}
+
+/// Whether the kill stopped the run: every member it found ended, or, when
+/// one could not be ended or no tree was found (`counts` `None`), the run's
+/// child has exited (`child_exited`, read through the held guard on
+/// Windows).
 fn kill_verdict(
-    taskkill: Result<std::process::ExitStatus, String>,
-    child_exit: impl FnOnce() -> Option<u32>,
+    counts: Option<proc_tree::Counts>,
+    child_exited: impl FnOnce() -> bool,
 ) -> Result<(), String> {
-    let status = taskkill?;
-    if status.success() {
+    if counts.is_some_and(|counts| counts.failed == 0) {
         return Ok(());
     }
-    match child_exit() {
-        Some(code) if code != guard::STILL_ACTIVE => {
-            info!(%status, code, "dispatch_runs: taskkill failed but the run's child has exited");
-            Ok(())
-        }
-        _ => Err(format!("taskkill exited with {status}")),
+    if child_exited() {
+        info!(
+            ?counts,
+            "dispatch_runs: the kill was not whole but the run's child has exited"
+        );
+        return Ok(());
     }
+    Err(counts.map_or_else(
+        || "the run's process could not be read for its kill".to_owned(),
+        |counts| {
+            format!(
+                "{} of the run's processes could not be ended",
+                counts.failed
+            )
+        },
+    ))
 }
 
 /// The outcome of a stop after the run was marked: a failed one clears the
@@ -322,6 +364,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_kill_that_left_a_member_is_a_stop_only_once_the_child_has_exited() {
+        let counts = |failed| {
+            Some(proc_tree::Counts {
+                ended: 2,
+                gone: 0,
+                failed,
+            })
+        };
+        assert_eq!(kill_verdict(counts(0), || false), Ok(()));
+        assert_eq!(kill_verdict(counts(1), || true), Ok(()));
+        assert_eq!(
+            kill_verdict(counts(1), || false),
+            Err("1 of the run's processes could not be ended".to_owned())
+        );
+        assert_eq!(kill_verdict(None, || true), Ok(()));
+        assert_eq!(
+            kill_verdict(None, || false),
+            Err("the run's process could not be read for its kill".to_owned())
+        );
+    }
+
     #[tokio::test]
     async fn second_stop_while_stopping_is_a_no_op() {
         let (hub, _scratch, runs, folder) = dispatch_hub("stop-second");
@@ -345,6 +409,174 @@ mod tests {
             runs.mark_stopping("run-s", generation),
             MarkStopping::AlreadyStopping
         );
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+        use crate::server::test_support::HANG_GUARD;
+        use chrono::Utc;
+        use std::time::Duration;
+
+        /// The duration the marker sleep is started with, which finds it.
+        const MARKER: &str = "24756";
+
+        /// The start time of `pid` when it runs and is no zombie.
+        fn start_time(pid: u32) -> Option<u64> {
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+            let mut sys = System::new();
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::new(),
+            );
+            sys.process(Pid::from_u32(pid))
+                .filter(|process| process.status() != ProcessStatus::Zombie)
+                .map(sysinfo::Process::start_time)
+        }
+
+        /// The marker sleep in session `root`.
+        fn marker_sleep(root: u32) -> Option<u32> {
+            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+            let mut sys = System::new();
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
+            );
+            sys.processes()
+                .iter()
+                .find(|(pid, process)| {
+                    let session = i32::try_from(pid.as_u32())
+                        // SAFETY: `getsid` only reads the pid; a missing
+                        // process returns -1.
+                        .map(|pid| unsafe { libc::getsid(pid) })
+                        .ok()
+                        .and_then(|sid| u32::try_from(sid).ok());
+                    session == Some(root)
+                        && process
+                            .cmd()
+                            .iter()
+                            .any(|arg| arg.to_string_lossy() == MARKER)
+                })
+                .map(|(pid, _)| pid.as_u32())
+        }
+
+        /// `sh` leading a session of its own, running a `sleep` beside the
+        /// marker sleep a subshell left behind. Dropping it sends SIGKILL to
+        /// the marker and the root only while their start times still match,
+        /// then reaps the root.
+        struct Rig {
+            child: std::process::Child,
+            root: (u32, u64),
+            marker: Option<(u32, u64)>,
+        }
+
+        impl Rig {
+            fn start() -> Self {
+                use std::os::unix::process::CommandExt as _;
+                use std::process::{Command, Stdio};
+                let mut command = Command::new("sh");
+                command
+                    .args(["-c", &format!("(sleep {MARKER} &); sleep 601")])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                // SAFETY: the closure runs in the forked child before exec
+                // and calls only `setsid`, which is async-signal-safe.
+                unsafe {
+                    command.pre_exec(|| {
+                        if libc::setsid() == -1 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let child = command.spawn().expect("sh starts");
+                let pid = child.id();
+                let start = start_time(pid).expect("the root's start time");
+                Self {
+                    child,
+                    root: (pid, start),
+                    marker: None,
+                }
+            }
+        }
+
+        impl Drop for Rig {
+            fn drop(&mut self) {
+                for (pid, start) in self.marker.into_iter().chain([self.root]) {
+                    if start_time(pid) == Some(start)
+                        && let Ok(pid) = i32::try_from(pid)
+                        && pid > 1
+                    {
+                        // SAFETY: `kill` only reads the pid and the signal
+                        // number; the start time matched just before.
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                    }
+                }
+                let _ = self.child.wait();
+            }
+        }
+
+        /// Wait until `done` holds, failing as hung at the guard.
+        async fn wait_until(what: &str, done: impl Fn() -> bool) {
+            let wait = async {
+                while !done() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            tokio::time::timeout(HANG_GUARD, wait)
+                .await
+                .unwrap_or_else(|_| unreachable!("hung waiting until {what}"));
+        }
+
+        #[test]
+        fn a_run_whose_child_exited_before_the_kill_counts_as_stopped() {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("sh starts");
+            let pid = child.id();
+            let started_at = Utc::now();
+            let _ = child.wait();
+            let target = StopTarget {
+                generation: 1,
+                child_pid: pid,
+                child_start: None,
+                started_at,
+                stopping: false,
+            };
+            assert_eq!(unix_verdict(None, &target), Ok(()));
+        }
+
+        #[tokio::test]
+        async fn stop_dispatch_run_ends_a_task_its_session_holds() {
+            let (hub, _scratch, runs, _folder) = dispatch_hub("stop-session-leaf");
+            let mut rig = Rig::start();
+            let root = rig.root.0;
+            wait_until("the marker sleep runs", || marker_sleep(root).is_some()).await;
+            let marker = marker_sleep(root).expect("the marker sleep is listed");
+            let marker_start = start_time(marker).expect("the marker's start time");
+            rig.marker = Some((marker, marker_start));
+            runs.list_for_test("run-u", root, None, Utc::now());
+            let dispatch = hub
+                .dispatch_runs
+                .clone()
+                .expect("the hub follows dispatch runs");
+
+            let reply = stop(&dispatch, "run-u", Some("req-7".to_owned())).await;
+            assert!(
+                reply.is_none(),
+                "a successful Stop sends no reply: {reply:?}"
+            );
+            wait_until("the marker sleep is gone", || {
+                start_time(marker) != Some(marker_start)
+            })
+            .await;
+        }
     }
 
     #[cfg(windows)]
@@ -470,6 +702,89 @@ mod tests {
             forwarder.abort();
         }
 
+        /// The ping `root`'s inner `cmd` left behind with `start /b`, found
+        /// by its marker `-w` value once its parent is no longer `root`.
+        fn marker_ping(root: u32, marker: &str) -> Option<u32> {
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+            let mut sys = System::new();
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
+            );
+            sys.processes()
+                .iter()
+                .find(|(_, process)| {
+                    process.parent() != Some(Pid::from_u32(root))
+                        && process
+                            .cmd()
+                            .iter()
+                            .any(|arg| arg.to_string_lossy() == marker)
+                })
+                .map(|(pid, _)| pid.as_u32())
+        }
+
+        /// A `cmd` root running a `ping` beside the marker ping its inner
+        /// `cmd` left on the root's console with `start /b`, whose parent
+        /// has exited. Dropping it ends the marker through a pinned handle
+        /// and the root's tree with `taskkill`.
+        struct LeafRig {
+            tree: Tree,
+            marker: Option<(u32, u64)>,
+        }
+
+        impl Drop for LeafRig {
+            fn drop(&mut self) {
+                if let Some((pid, created)) = self.marker
+                    && let Some(leaf) = proc_tree::windows::snapshot(pid, created, &[])
+                {
+                    let _ = leaf.kill(true);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn stop_dispatch_run_ends_a_leaf_whose_parent_has_exited() {
+            use std::os::windows::process::CommandExt as _;
+            let (hub, _scratch, runs, _folder) = dispatch_hub("stop-orphan-leaf");
+            let child = Command::new("cmd.exe")
+                .raw_arg(r#"/d /c "cmd /d /c start /b ping -n 600 -w 24755 127.0.0.1 >nul & ping -n 601 127.0.0.1 >nul""#)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(::windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+                .spawn()
+                .expect("cmd.exe starts");
+            let mut rig = LeafRig {
+                tree: Tree(child),
+                marker: None,
+            };
+            let root = rig.tree.pid();
+            let root_start = creation_filetime(root).expect("the root's start is read");
+            wait_until("the marker ping runs without its parent", || {
+                marker_ping(root, "24755").is_some()
+            })
+            .await;
+            let marker = marker_ping(root, "24755").expect("the marker ping is listed");
+            let marker_start = creation_filetime(marker).expect("the marker's start is read");
+            rig.marker = Some((marker, marker_start));
+            runs.list_for_test("run-l", root, Some(root_start), Utc::now());
+            let dispatch = hub
+                .dispatch_runs
+                .clone()
+                .expect("the hub follows dispatch runs");
+
+            let reply = stop(&dispatch, "run-l", Some("req-6".to_owned())).await;
+            assert!(
+                reply.is_none(),
+                "a successful Stop sends no reply: {reply:?}"
+            );
+            wait_until("the marker ping is gone", || {
+                liveness(marker, Some(marker_start), Utc::now()) == Liveness::Dead
+            })
+            .await;
+        }
+
         #[tokio::test]
         async fn stop_with_an_unwritable_marker_kills_nothing() {
             let (mut hub, scratch) = test_hub("stop-unwritable-marker");
@@ -510,33 +825,6 @@ mod tests {
                     .iter()
                     .all(|run| run.status != DispatchRunStatus::Stopping),
                 "the run is no longer stopping"
-            );
-        }
-
-        #[test]
-        fn taskkill_failure_with_a_dead_child_counts_as_stopped() {
-            use std::os::windows::process::ExitStatusExt as _;
-            use std::process::ExitStatus;
-            let failed = || Ok(ExitStatus::from_raw(128));
-            assert_eq!(kill_verdict(Ok(ExitStatus::from_raw(0)), || None), Ok(()));
-            assert_eq!(
-                kill_verdict(failed(), || Some(1)),
-                Ok(()),
-                "a non-zero exit with the child gone is a stop"
-            );
-            assert_eq!(
-                kill_verdict(failed(), || Some(guard::STILL_ACTIVE)),
-                Err("taskkill exited with exit code: 128".to_owned()),
-                "a non-zero exit with the child running is a failure"
-            );
-            assert_eq!(
-                kill_verdict(failed(), || None),
-                Err("taskkill exited with exit code: 128".to_owned()),
-                "a non-zero exit with the child unreadable is a failure"
-            );
-            assert_eq!(
-                kill_verdict(Err("taskkill could not start: x".to_owned()), || Some(1)),
-                Err("taskkill could not start: x".to_owned())
             );
         }
 

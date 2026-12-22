@@ -18,7 +18,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{s, w};
 
-use crate::{Counts, Protected, Row, grow, select};
+use crate::{Counts, Protected, Row, grow, release, select, stamp_matches};
 
 /// The rights a member is pinned with: its times, its end, and a wait on it.
 const PIN_ACCESS: PROCESS_ACCESS_RIGHTS = PROCESS_ACCESS_RIGHTS(
@@ -184,6 +184,10 @@ struct Pinned {
 pub struct Snapshot {
     root: u32,
     members: Vec<Pinned>,
+    /// Every process the snapshot listed.
+    seen: Vec<Row>,
+    /// Every process the last re-walk listed; empty before one.
+    listed: Vec<Row>,
 }
 
 /// The tree of `root` (see [`select`]) pinned with handles, or `None` when
@@ -197,7 +201,7 @@ pub struct Snapshot {
 #[must_use]
 pub fn snapshot(root: u32, root_created: u64, protected: &[Protected]) -> Option<Snapshot> {
     let handle = Handle::open(root, PIN_ACCESS)?;
-    if handle.created()? != root_created {
+    if !stamp_matches(handle.created()?, root_created) {
         return None;
     }
     let mut rows = list();
@@ -210,12 +214,15 @@ pub fn snapshot(root: u32, root_created: u64, protected: &[Protected]) -> Option
             parent: None,
             created: root_created,
             console_host: None,
+            session: None,
         });
     rows.retain(|other| other.pid != root);
     rows.push(row);
     let mut tree = Snapshot {
         root,
         members: vec![Pinned { row, handle }],
+        seen: rows.clone(),
+        listed: Vec::new(),
     };
     let pids = select(&rows, root, protected);
     tree.pin(&rows, pids.into_iter().filter(|&pid| pid != root));
@@ -232,12 +239,27 @@ impl Snapshot {
     /// Lists the processes again and pins every new one that joins a pinned
     /// member (see [`grow`]), pruned by `protected`; nothing is selected
     /// afresh from the root. The pinned members keep the rows they were
-    /// selected by, exited or not; none is dropped or pinned twice.
+    /// selected by, exited or not; none is dropped or pinned twice. The
+    /// listing is kept for [`Self::release`].
     pub fn rewalk(&mut self, protected: &[Protected]) {
         let rows = list();
         let members: Vec<Row> = self.members.iter().map(|member| member.row).collect();
         let pids = grow(&rows, &members, protected);
         self.pin(&rows, pids.into_iter());
+        self.listed = rows;
+    }
+
+    /// Unpins every member the selection from the root over the pinned
+    /// members, the snapshot's listing and the last re-walk's listing
+    /// leaves out with `protected`
+    /// (see [`release`]): fenced, under a fenced row, or on the path to one;
+    /// the root stays unless it is fenced itself.
+    pub fn release(&mut self, protected: &[Protected]) {
+        let rows: Vec<Row> = self.members.iter().map(|member| member.row).collect();
+        let kept: HashSet<u32> = release(&rows, &self.seen, &self.listed, self.root, protected)
+            .into_iter()
+            .collect();
+        self.members.retain(|member| kept.contains(&member.row.pid));
     }
 
     /// Waits up to `timeout` for the root to exit, answering whether it has.
@@ -312,6 +334,7 @@ fn list() -> Vec<Row> {
                 parent: query.and_then(|query| handle.parent(query)),
                 created,
                 console_host: None,
+                session: None,
             };
             Some((row, handle))
         })

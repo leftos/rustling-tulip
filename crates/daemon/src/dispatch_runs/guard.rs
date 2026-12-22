@@ -391,6 +391,12 @@ impl GuardedProcess {
     pub(crate) fn current_exit_code(&self) -> Option<u32> {
         self.exit_code()
     }
+
+    /// The held process's creation time as a FILETIME read as one `u64`;
+    /// `None` when it cannot be read.
+    pub(crate) fn created(&self) -> Option<u64> {
+        self.creation_filetime()
+    }
 }
 
 #[cfg(windows)]

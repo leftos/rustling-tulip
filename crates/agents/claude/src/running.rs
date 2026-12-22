@@ -12,8 +12,9 @@
 //!
 //! Every file that names a pid is also one of the agent processes the plugin
 //! lists, a background copy when its `kind` is `bg`, with its process's
-//! creation stamp when it records one as decimal text in `procStart` (the
-//! creation `FILETIME` on Windows).
+//! creation stamp: on Windows the creation `FILETIME` it records in
+//! `procStart`, elsewhere the whole seconds of the epoch milliseconds it
+//! records in `startedAt`, each as decimal text or a number.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,12 +32,38 @@ struct SessionFile {
     session_id: String,
     #[serde(default)]
     cwd: String,
-    /// `bg` for a background copy.
-    #[serde(default)]
+    /// `bg` for a background copy; `None` when absent or not text.
+    #[serde(default, deserialize_with = "text")]
     kind: Option<String>,
     /// The process's creation stamp; `None` when absent or not a number.
     #[serde(default, rename = "procStart", deserialize_with = "stamp")]
     proc_start: Option<u64>,
+    /// When the process started, in milliseconds since the epoch; `None`
+    /// when absent or not a number.
+    #[serde(default, rename = "startedAt", deserialize_with = "stamp")]
+    started_at: Option<u64>,
+}
+
+impl SessionFile {
+    /// The process's creation stamp: `procStart` on Windows, elsewhere
+    /// `startedAt` in whole seconds since the epoch.
+    fn started(&self) -> Option<u64> {
+        if cfg!(windows) {
+            self.proc_start
+        } else {
+            self.started_at.map(|millis| millis / 1000)
+        }
+    }
+}
+
+/// A string field; `None` for anything else, so a value in another form
+/// never fails the file.
+fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| match value {
+        serde_json::Value::String(text) => Some(text),
+        _ => None,
+    }))
 }
 
 /// A stamp written as decimal text or as a number; `None` for anything else,
@@ -55,12 +82,8 @@ pub(crate) fn running_conversations(rows: &ResolvedRows) -> Vec<RunningConversat
     claude_home(rows).map_or_else(Vec::new, |home| running_in(&home))
 }
 
-/// The agent processes listed under the Claude home `rows` give, on
-/// Windows; none elsewhere.
+/// The agent processes listed under the Claude home `rows` give.
 pub(crate) fn agent_processes(rows: &ResolvedRows) -> Vec<AgentProcess> {
-    if !cfg!(windows) {
-        return Vec::new();
-    }
     claude_home(rows).map_or_else(Vec::new, |home| processes_in(&home))
 }
 
@@ -82,7 +105,7 @@ fn processes_in(home: &Path) -> Vec<AgentProcess> {
         .map(|file| AgentProcess {
             pid: file.pid,
             background: file.kind.as_deref() == Some("bg"),
-            started: file.proc_start,
+            started: file.started(),
             conversation_id: file.session_id,
         })
         .collect();
@@ -188,6 +211,7 @@ mod tests {
         assert_eq!(running_in(&scratch.0), []);
     }
 
+    #[cfg(windows)]
     #[test]
     fn lists_a_background_file_with_its_creation_stamp() {
         let scratch = Scratch::new();
@@ -218,6 +242,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn an_interactive_file_is_listed_as_no_background_copy() {
         let scratch = Scratch::new();
@@ -273,6 +298,56 @@ mod tests {
             ]
         );
         assert_eq!(running_in(&scratch.0).len(), 2);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn lists_a_background_file_with_its_start_in_whole_seconds() {
+        let scratch = Scratch::new();
+        scratch.put(
+            "700.json",
+            r#"{"pid":700,"sessionId":"bg-copy-1","cwd":"/work","kind":"bg","procStart":"Mon Dec 21 16:40:10 2026","startedAt":1797745210755}"#,
+        );
+        scratch.put(
+            "600.json",
+            r#"{"pid":600,"sessionId":"bg-copy-2","cwd":"/work","kind":"bg","startedAt":"1797745210000"}"#,
+        );
+        assert_eq!(
+            processes_in(&scratch.0),
+            [
+                AgentProcess {
+                    pid: 600,
+                    conversation_id: "bg-copy-2".into(),
+                    background: true,
+                    started: Some(1_797_745_210),
+                },
+                AgentProcess {
+                    pid: 700,
+                    conversation_id: "bg-copy-1".into(),
+                    background: true,
+                    started: Some(1_797_745_210),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_kind_that_is_not_text_reads_as_none() {
+        let scratch = Scratch::new();
+        scratch.put(
+            "48.json",
+            r#"{"pid":48,"sessionId":"abc","cwd":"C:\\work","kind":7}"#,
+        );
+        assert_eq!(
+            processes_in(&scratch.0),
+            [AgentProcess {
+                pid: 48,
+                conversation_id: "abc".into(),
+                background: false,
+                started: None,
+            }]
+        );
+        assert_eq!(running_in(&scratch.0).len(), 1);
     }
 
     #[test]
