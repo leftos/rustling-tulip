@@ -75,7 +75,8 @@
 - [ ] RT-1457 Check rustling-tulipd's output and exit code when a script runs it on Windows
 - [ ] RT-1462 Keep session labels across auto-resume at daemon start
 - [ ] RT-1463 Report a send that never reached the agent from rustling-tulipd send
-- [ ] RT-2445 Measure whether stopping a background copy leaves its tasks' child processes running · release vNext
+- [ ] RT-2476 End a stopped headless session's task processes on Windows
+- [ ] RT-2479 Keep a protected process's orphans out of a copy's tree when they share a console
 
 ## Build, test and driver tooling
 
@@ -447,7 +448,6 @@
 - [ ] RT-1847 Show a plain Windows path, not the \?\ form, in TailFile and FetchFile refusal messages
 - [ ] RT-1854 Fetch an HTML page's media when the page is fetched by host path
 - [ ] RT-1855 Keep host-path copies apart from a repo named C, unc or root in the remote-files folder
-- [ ] RT-2426 Centre Markdown checklist boxes on their text line · release vNext
 
 ## Phone app
 
@@ -476,7 +476,6 @@
 - [ ] RT-2119 Phone: give the session header's Linear chip a finger-sized tap target
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
 - [ ] RT-2399 Tell apart two hosts that share a first label on the phone's Needs you card
-- [ ] RT-2419 Keep a phone Paste button's label when the system paste control is hidden · release vNext
 - [ ] RT-2468 Tell apart colliding unnamed tabs in the phone's Desktop tabs headings
 
 ## Dashboard, Gates and Linear
@@ -593,7 +592,7 @@
 - [ ] RT-1550 Reap the opener and browser processes the client starts on macOS and Linux
 - [ ] RT-1551 Read a leading // as a local path when building a page URL off Windows
 - [ ] RT-1672 Bind the viewer and font-size shortcuts to Cmd on macOS
-- [ ] RT-2467 Fix the macOS clippy items-after-test-module error in agent_version.rs
+- [ ] RT-2478 Catch a copy's task started after the snapshot on macOS, which the re-walk can miss
 
 ## Dictation
 
@@ -775,10 +774,6 @@
 - [ ] RT-2333 Prune the Dashboard's folder commits cache to the folders a pass lists
 - [ ] RT-2334 Keep a session's commit issues when its worktree folder is missing
 - [ ] RT-2358 Remove the dead This PC branches of the costs and dashboard target resets
-- [ ] RT-2437 Polish found by the v0.23.0-alpha smoke run · release vNext
-  - [ ] RT-2438 Give each repo its own colour in the Plan pills, card dots and Dashboard lane swatches · release vNext
-  - [ ] RT-2439 Scroll the Plan detail's Start and Answer form into view when it opens · release vNext
-  - [ ] RT-2441 Draw the phone composer's system Paste label at the size of its neighbours · release vNext
 - [ ] RT-2459 Accept a fork's fallback while the held copy's transcript does not exist yet
 - [ ] RT-2460 Keep a stale chat load from switching back across a /clear
 - [ ] RT-2461 Show a running script's live card while Claude Code's file panel is open
@@ -791,6 +786,7 @@
 - [ ] RT-2470 Tell a headless signal exit and a reconnect's owner stop apart in the Needs you mark
 - [ ] RT-2471 Count the dispatch run and perf menus as open menus
 - [ ] RT-2472 Keep the Plan detail's Start row still when the issue's answer is an error
+- [ ] RT-2477 Keep the phone Paste control's corner radius at the button's under its label scale
 
 ## Design files
 
