@@ -30,7 +30,7 @@ It is alpha software.
 - Open a repo's, workspace's or tab's menu from the keyboard with Shift+F10 or the Menu key.
 - Tabs and split panes: drag a pane or a sidebar session onto a pane to split, swap or move it, rearrange a tab into a grid, and undo a closed tab or a moved pane. Closing a tab with running sessions asks whether to keep them running or stop them.
 - A tab you haven't named is named after the repos and workspaces of its sessions.
-- The sidebar groups sessions by repo or by tab, in Comfortable or Compact rows, with session names smaller than the repo name that holds them, and can show every session under a repo, only the busy ones, or just a count. Repo, workspace and tab headers carry a colour stripe, a session's subagent and run rows take its colour, and the shown tab's top line splits into its sessions' colours.
+- The sidebar groups sessions by repo or by tab, in Comfortable or Compact rows, with session names smaller than the repo name that holds them, and can show every session under a repo, only the busy ones, or just a count. Repo, workspace and tab headers carry a colour stripe, a different one for each repo until you pick your own, a session's subagent and run rows take its colour, and the shown tab's top line splits into its sessions' colours.
 - Repos sort with the ones that need you on top, by latest activity, or in your own order, and an All / Active switch hides the repos and workspaces with nothing running.
 - Right-click a repo or workspace for a Spawn submenu: Last, each agent, Shell and your presets. The New session dialog picks its target from a list that narrows as you type, Claude's model (Fable included) and its effort level from Low to Max, and in Advanced takes your own command-line arguments, which Duplicate and Launch last repeat.
 - Pick each host's default shell for new sessions and shells, from the shells installed there (PowerShell, cmd, Git Bash, WSL, Nushell, fish, zsh or bash) or your own command. Claude sessions start inside it.
@@ -82,6 +82,7 @@ It is alpha software.
 ### Gates
 
 - On Windows, a Gates view on the activity rail shows this PC's gate slots, the runs holding them, waiting gates and the queue, and sets each pool's slot count. Each row shows its command's usual time beside its own.
+- Click a running gate to open its log in a tab that follows it as it grows and shows whether the run passed or failed.
 - It lists the last two hours' gated runs with how each ended, and the last seven days' most frequent passed commands. A footer pill counts busy slots and names a run that failed in the last ten minutes.
 
 ![The Gates view: the heavy, light and remote pools with their running commands and usual times, a held slot, the queue and recent runs, and the footer's Gates pill naming a failed run](docs/images/gates.png)
@@ -114,7 +115,7 @@ It is alpha software.
 - Without Tailscale, connect to another Windows PC over SSH: + Add host in the Connections picker, switched to SSH, takes an alias or user@host, and Test connection checks it first. SSH hosts are Windows PCs for now.
 - The installer puts its folder on your user PATH (and uninstall takes it off), so `rustling-tulipd` runs by name from a terminal or an SSH login.
 
-![The Connections picker with a saved SSH host and the Add an SSH host form after a passing Test connection](docs/images/connections-ssh.png)
+![The Connections picker with a saved tailnet host and the Add host form set to SSH after a passing Test connection](docs/images/connections-ssh.png)
 
 ![The source control panel beside the session panes: staged and unstaged changes by folder, stashes and history](docs/images/source-control.png)
 
@@ -137,7 +138,7 @@ It is alpha software.
 
 ### Windows and pop-outs
 
-- Pop a pane, a whole tab (a grid or a diff) or a session out into its own window, for a second monitor or a diff beside your work.
+- Pop a pane, a whole tab (a grid, a diff, or a followed file or gate log) or a session out into its own window, for a second monitor or a diff beside your work.
 - A popped pane or tab leaves a card in the main window with Focus window and Dock back. Dock back returns it to the main window.
 - Pop-out windows reopen where you left them the next time the app starts.
 
