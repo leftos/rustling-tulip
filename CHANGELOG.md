@@ -4,16 +4,32 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.3-alpha
+
+### Highlights
+
+- Clicking a running gate opens its log in a tab that follows it as it grows and shows whether the run passed or failed.
+- Stopping or parking a session also ends the commands its background copies were running.
+- Repos with no colour of their own each get a different one in the sidebar, the Plan tab and the Dashboard lanes.
+- A failed host update's reason reaches the device that asked, even when its connection had quietly dropped.
+
+### Added
+
+- Clicking a running gate in the Gates view opens its log in a tab that follows it and shows whether it passed or failed.
+- A tab that follows a file or a gate's log can pop out into its own window.
+
 ### Fixed
 
 - A session you stop or park while it waits on you no longer shows in Needs you as ended.
-- The Plan detail's Start button no longer moves under your click when the issue finishes loading, and the detail shows the project of an issue the board does not list.
+- The Plan detail's Start button no longer moves under your click when the issue finishes loading.
+- The Plan detail shows the project of an issue the board does not list.
 - Opening Start or Answer in the Plan detail now scrolls the form into view when the window is too short to show it.
 - The host header's tooltips no longer paint over a menu you open from the sidebar.
-- When Linear's rate limit is used up, issue links, hovers and the Plan tab all wait for its reset instead of asking again, and Linear's status says so.
-- Two unnamed tabs started on the same repo are now told apart by their session's branch or name, instead of both reading the repo name.
-- A failed host update's reason now reaches the device that asked even when its connection had quietly dropped, and the host takes a new update request right away.
-- A host update another device asks for while another update is already running now tells that device it was not applied, even with the app closed.
+- When Linear's rate limit is used up, issue links, hovers and the Plan tab wait for its reset, and Linear's status says so.
+- Two unnamed tabs started on the same repo are now told apart by their session's branch or name.
+- A failed host update's reason now reaches the device that asked even when its connection had quietly dropped.
+- A host takes a new update request right away after a failed update.
+- A device that asks for a host update while another is already running is now told it was not applied, even with the app closed.
 - A host update asked for while you pair a device starts at once instead of counting down.
 - After an update with no background service running, an old one started during the update is replaced by the new build's.
 - An app run as administrator no longer stops the background service during an update and then leaves none running.
@@ -21,15 +37,11 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A chat on a backgrounded session's copy no longer jumps back to the original conversation's history after it has switched to the copy.
 - A shell running Claude now moves under the repo or workspace added for its folder, instead of keeping its own Shell header.
 - Stopping or parking a session also ends the commands its background copies were running, which Claude's own stop left behind.
-- Stopping a dispatch run ends every command it started, including ones Windows' tree kill used to miss, and on macOS no longer ends only the run itself.
-- Checklist boxes in the Markdown viewer and the Plan detail sit level with their item's first line instead of a few pixels below it.
-- Repos with no colour of their own now each get a different one in the sidebar, the Plan tab and the Dashboard lanes, instead of all sharing the theme's.
-- On iPhone, the chat's Paste button keeps its label while the system paste control is hidden, such as behind a sheet or the pairing screen, instead of showing an empty box.
-- On iPhone, the system Paste buttons draw their label at the size of the buttons beside them, following the app's text size, instead of larger.
-
-### Changed
-
-- Clicking a running gate in the Gates view opens its log in a tab that follows it as it grows, shows whether it passed or failed, and can pop out into its own window.
+- Stopping a dispatch run ends every command it started, on Windows and macOS alike.
+- Checklist boxes in the Markdown viewer and the Plan detail sit level with their item's first line.
+- Repos with no colour of their own now each get a different one in the sidebar, the Plan tab and the Dashboard lanes.
+- On iPhone, the chat's Paste button keeps its label while the system paste control is hidden, such as behind a sheet.
+- On iPhone, the system Paste buttons draw their label at the size of the buttons beside them, following the app's text size.
 
 ## v0.23.2-alpha
 
