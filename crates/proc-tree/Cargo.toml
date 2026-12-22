@@ -1,0 +1,24 @@
+[package]
+name = "proc-tree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Selects a process's proven descendant tree and ends it through pinned handles"
+publish = false
+
+[lints]
+workspace = true
+
+# The ToolHelp process list, `OpenProcess`, `GetProcessTimes`, `TerminateProcess`
+# and the waits, and `GetModuleHandleW` with `GetProcAddress` for the console host
+# query `ntdll.dll` exports.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }

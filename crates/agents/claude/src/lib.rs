@@ -34,13 +34,13 @@ pub use scripts::ScriptBook;
 pub use transcripts::encode_project_dir;
 
 use agent_api::{
-    ActivityReader, ActivitySource, Agent, AgentError, AnswerRecipe, AnswerRefusal, CatalogContext,
-    CatalogEntry, ConversationPlan, ConversationQuery, DraftReading, EnvPlan, FoundConversation,
-    HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun, KeyLookup, LiveLine, ReadySignal,
-    RecoveredRun, Refusal, ResolvedRows, RunningConversation, ScreenRules, ScreenWork, SpawnCheck,
-    SpawnContext, SummarizerRequest, SummarizerSpec, TracerRun, TranscriptLineFacts,
-    UserHooksState, VersionProbe, ViewGoal, ViewReading, ViewStep, hook_vocabulary,
-    workspace_prelude,
+    ActivityReader, ActivitySource, Agent, AgentError, AgentProcess, AnswerRecipe, AnswerRefusal,
+    CatalogContext, CatalogEntry, ConversationPlan, ConversationQuery, DraftReading, EnvPlan,
+    FoundConversation, HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun, KeyLookup,
+    LiveLine, ReadySignal, RecoveredRun, Refusal, ResolvedRows, RunningConversation, ScreenRules,
+    ScreenWork, SpawnCheck, SpawnContext, SummarizerRequest, SummarizerSpec, TracerRun,
+    TranscriptLineFacts, UserHooksState, VersionProbe, ViewGoal, ViewReading, ViewStep,
+    hook_vocabulary, workspace_prelude,
 };
 use directories::UserDirs;
 use options::{ClaudeProvider, Effort, PermissionMode};
@@ -472,6 +472,13 @@ impl Agent for ClaudePlugin {
 
     fn running_conversations(&self, rows: &ResolvedRows) -> Vec<RunningConversation> {
         running::running_conversations(rows)
+    }
+
+    /// Every session file Claude Code keeps, background (`bg`) or not, with
+    /// its process's creation stamp when it records one, on Windows; none
+    /// elsewhere.
+    fn agent_processes(&self, rows: &ResolvedRows) -> Vec<AgentProcess> {
+        running::agent_processes(rows)
     }
 
     fn transcript_path(

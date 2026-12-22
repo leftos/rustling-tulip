@@ -1868,6 +1868,7 @@ dependencies = [
  "p256",
  "portable-pty",
  "proc-table",
+ "proc-tree",
  "protocol",
  "push-crypto",
  "rand 0.8.8",
@@ -6003,6 +6004,13 @@ source = "git+https://github.com/leftos/gate?rev=23eb753ff3f4509021fc1f564b7808a
 dependencies = [
  "jiff",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "proc-tree"
+version = "0.23.2-alpha"
+dependencies = [
+ "windows 0.61.3",
 ]
 
 [[package]]

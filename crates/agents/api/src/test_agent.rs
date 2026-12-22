@@ -2,8 +2,9 @@
 //! a plugin through it.
 
 use crate::{
-    Agent, ConversationPlan, ConversationQuery, EnvPlan, FoundConversation, HookReport, KeyLookup,
-    PendingUpdate, RecoveredRun, Refusal, ResolvedRows, SpawnCheck, SpawnContext,
+    Agent, AgentProcess, ConversationPlan, ConversationQuery, EnvPlan, FoundConversation,
+    HookReport, KeyLookup, PendingUpdate, RecoveredRun, Refusal, ResolvedRows, SpawnCheck,
+    SpawnContext,
 };
 use protocol::{
     AccentToken, AgentCaps, AgentDescriptor, AgentId, AgentTexts, Choice, ChoiceStyle, FieldKind,
@@ -106,7 +107,9 @@ type Script = HashMap<String, Vec<FoundConversation>>;
 /// one, and ignores the window. Clones share one script, so a test holding a
 /// clone can make a conversation appear while the daemon holds the agent.
 /// After [`TestAgent::set_panics`], `find_conversations` panics instead.
-/// It stops the background copies named with [`TestAgent::set_stoppable`].
+/// It stops the background copies named with [`TestAgent::set_stoppable`]
+/// and lists the agent processes set with
+/// [`TestAgent::set_background_process`] and [`TestAgent::set_agent_process`].
 /// Its interactive argv is its `mode` and `sandbox` options, its
 /// environment sets `TEST_MODE` to its `mode`, and it maps a hook body
 /// naming a `test_status` (see its `map_hook_event`).
@@ -116,6 +119,7 @@ pub struct TestAgent {
     script: Arc<Mutex<Script>>,
     panics: Arc<AtomicBool>,
     stoppable: Arc<Mutex<HashSet<String>>>,
+    processes: Arc<Mutex<Vec<AgentProcess>>>,
 }
 
 impl TestAgent {
@@ -147,6 +151,25 @@ impl TestAgent {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.to_string());
+    }
+
+    /// From now on, `agent_processes` also lists process `pid`, created
+    /// at `started`, as background copy `id`.
+    pub fn set_background_process(&self, id: &str, pid: u32, started: u64) {
+        self.set_agent_process(AgentProcess {
+            pid,
+            conversation_id: id.to_string(),
+            background: true,
+            started: Some(started),
+        });
+    }
+
+    /// From now on, `agent_processes` also lists `process`.
+    pub fn set_agent_process(&self, process: AgentProcess) {
+        self.processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(process);
     }
 
     fn script(&self) -> MutexGuard<'_, Script> {
@@ -259,6 +282,13 @@ impl Agent for TestAgent {
             .unwrap_or_else(PoisonError::into_inner)
             .contains(id)
             .then(|| vec!["stop".to_string(), id.to_string()])
+    }
+
+    fn agent_processes(&self, _rows: &ResolvedRows) -> Vec<AgentProcess> {
+        self.processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn find_conversations(&self, query: &ConversationQuery<'_>) -> Vec<FoundConversation> {

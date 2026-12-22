@@ -11,6 +11,7 @@ members = [
     "crates/update-core",
     "crates/load-clock",
     "crates/long-path",
+    "crates/proc-tree",
     "crates/agents/api",
     "crates/agents/claude",
     "crates/agents/claude/accounts",
@@ -68,6 +69,7 @@ agent-registry = { path = "crates/agents/registry" }
 dev-daemon = { path = "crates/dev-daemon" }
 load-clock = { path = "crates/load-clock" }
 long-path = { path = "crates/long-path" }
+proc-tree = { path = "crates/proc-tree" }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

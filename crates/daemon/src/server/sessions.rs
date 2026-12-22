@@ -271,6 +271,32 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> 
 /// take, their version probes included, for all of them together.
 const BACKGROUND_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A longer stop limit than [`BACKGROUND_STOP_TIMEOUT`] a test set, in
+/// milliseconds; zero when none was set.
+#[cfg(test)]
+static RAISED_STOP_TIMEOUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The limit on stopping the background copies of the sessions one call
+/// ends: [`BACKGROUND_STOP_TIMEOUT`], or in tests a longer one a test set.
+fn background_stop_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        let raised = RAISED_STOP_TIMEOUT_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if raised > 0 {
+            return Duration::from_millis(raised).max(BACKGROUND_STOP_TIMEOUT);
+        }
+    }
+    BACKGROUND_STOP_TIMEOUT
+}
+
+/// Raises the background stop limit to `limit` for the rest of this test
+/// process, so a loaded machine cannot outrun a stop that answers.
+#[cfg(test)]
+fn raise_stop_timeout(limit: Duration) {
+    let millis = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    RAISED_STOP_TIMEOUT_MS.fetch_max(millis, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// The background copy stops running now, by session. A Discard, a Resume
 /// and the daemon's exit wait for a session's before they act, each wait no
 /// longer than the stop's own limit; a stop leaves when it ends.
@@ -378,9 +404,9 @@ impl CopyStops {
         Self::wait_for(self.ends(None), Some(deadline)).await;
     }
 
-    /// Wait for every running stop, for at most [`BACKGROUND_STOP_TIMEOUT`].
+    /// Wait for every running stop, for at most [`background_stop_timeout`].
     pub(crate) async fn wait_running(&self) {
-        self.wait_all(tokio::time::Instant::now() + BACKGROUND_STOP_TIMEOUT)
+        self.wait_all(tokio::time::Instant::now() + background_stop_timeout())
             .await;
     }
 
@@ -424,7 +450,7 @@ pub(super) async fn shutdown_all(hub: &Hub) {
         .iter()
         .filter_map(|id| gather_copies(hub, id))
         .collect();
-    let deadline = tokio::time::Instant::now() + BACKGROUND_STOP_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + background_stop_timeout();
     Box::pin(async {
         tokio::join!(
             stop_background_copies(batches, deadline),
@@ -468,7 +494,7 @@ impl CopiesToStop {
 /// the caller, and the client it answers, never waits on the agent's program.
 fn spawn_background_stop(hub: &Hub, session_id: &str) {
     if let Some(batch) = gather_copies(hub, session_id) {
-        let deadline = tokio::time::Instant::now() + BACKGROUND_STOP_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + background_stop_timeout();
         let running = hub.copy_stops.start(session_id, deadline);
         tokio::spawn(async move {
             stop_background_copies(vec![batch], deadline).await;
@@ -498,7 +524,9 @@ async fn stop_background_copies(batches: Vec<CopiesToStop>, deadline: tokio::tim
 /// A plugin that asks a version and gets none stops nothing.
 async fn stop_session_copies(batch: CopiesToStop, deadline: tokio::time::Instant) {
     let session_id = batch.session_id.as_str();
-    let Ok(version) = version_for_stop(&batch, deadline).await else {
+    let (version, mut trees) =
+        tokio::join!(version_for_stop(&batch, deadline), CopyTrees::pin(&batch));
+    let Ok(version) = version else {
         warn!(
             %session_id,
             "could not read the agent's version; its background copies were not stopped"
@@ -528,14 +556,188 @@ async fn stop_session_copies(batch: CopiesToStop, deadline: tokio::time::Instant
             env_set: env_set.clone(),
             env_remove: Vec::new(),
         };
-        run_copy_stop(session_id, copy_id, spec, deadline)
+        let tree = trees.take(&copy_id);
+        stop_one_copy(&batch, copy_id, spec, tree, deadline)
     });
-    let confirmed = futures::future::join_all(runs)
+    let outcomes = futures::future::join_all(runs).await;
+    let confirmed = outcomes.iter().filter(|outcome| outcome.confirmed).count();
+    let ended: usize = outcomes.iter().map(|outcome| outcome.ended).sum();
+    let skipped: usize = outcomes.iter().map(|outcome| outcome.skipped).sum();
+    info!(
+        %session_id,
+        asked,
+        confirmed,
+        ended,
+        skipped,
+        "background copies stopped"
+    );
+}
+
+/// What stopping one copy did: whether its program confirmed the stop, how
+/// many of its tasks were ended, and how many were left running: one for a
+/// copy whose tasks were not ended (no proven tree, or an unconfirmed stop),
+/// else those that failed to end.
+struct CopyOutcome {
+    confirmed: bool,
+    ended: usize,
+    skipped: usize,
+}
+
+/// Run copy `copy_id`'s stop, then, once the program confirms it, end the
+/// copy's tasks in `tree` (see [`end_copy_tasks`]).
+async fn stop_one_copy(
+    batch: &CopiesToStop,
+    copy_id: String,
+    spec: PreCreateSpec,
+    tree: Option<CopyTree>,
+    deadline: tokio::time::Instant,
+) -> CopyOutcome {
+    let confirmed = run_copy_stop(&batch.session_id, copy_id.clone(), spec, deadline).await;
+    let (ended, skipped) = match tree {
+        Some(tree) if confirmed => end_copy_tasks(batch, copy_id, tree, deadline).await,
+        _ => (0, 1),
+    };
+    CopyOutcome {
+        confirmed,
+        ended,
+        skipped,
+    }
+}
+
+/// A copy's task tree, pinned while the copy runs (Windows).
+#[cfg(windows)]
+type CopyTree = proc_tree::windows::Snapshot;
+/// A copy's task tree; none is ever pinned off Windows.
+#[cfg(not(windows))]
+type CopyTree = std::convert::Infallible;
+
+/// The task trees of a batch's copies, pinned before their stops, by copy id.
+#[derive(Default)]
+struct CopyTrees(std::collections::HashMap<String, CopyTree>);
+
+impl CopyTrees {
+    /// The batch's copies' trees, pinned in a blocking task: each copy's root
+    /// is the one background process the plugin lists for its id, proven by
+    /// its creation stamp (see [`snapshot_copy`]).
+    #[cfg(windows)]
+    async fn pin(batch: &CopiesToStop) -> Self {
+        let plugin = batch.plugin;
+        let rows = batch.rows.clone();
+        let copies = batch.copies.clone();
+        tokio::task::spawn_blocking(move || {
+            let listed = plugin.agent_processes(&rows);
+            let trees = copies
+                .iter()
+                .filter_map(|copy_id| Some((copy_id.clone(), snapshot_copy(&listed, copy_id)?)))
+                .collect();
+            Self(trees)
+        })
         .await
-        .into_iter()
-        .filter(|stopped| *stopped)
-        .count();
-    info!(%session_id, asked, confirmed, "background copies stopped");
+        .unwrap_or_default()
+    }
+
+    /// No tree: off Windows a copy's tasks are left to its stop.
+    #[cfg(not(windows))]
+    fn pin(_batch: &CopiesToStop) -> std::future::Ready<Self> {
+        std::future::ready(Self::default())
+    }
+
+    /// Copy `copy_id`'s tree, when one was pinned.
+    fn take(&mut self, copy_id: &str) -> Option<CopyTree> {
+        self.0.remove(copy_id)
+    }
+}
+
+/// Copy `copy_id`'s task tree, pinned: its root is the single background
+/// process in `listed` whose conversation is `copy_id`, live with the
+/// creation stamp listed; the processes [`protected_for`] names are spared
+/// with all under them. `None` when no single background process is listed
+/// for the copy, it records no stamp, or it is not live with that stamp.
+#[cfg(windows)]
+fn snapshot_copy(listed: &[agent_api::AgentProcess], copy_id: &str) -> Option<CopyTree> {
+    let mut roots = listed.iter().filter(|process| is_copy(process, copy_id));
+    let root = roots.next()?;
+    if roots.next().is_some() {
+        return None;
+    }
+    let protected = protected_for(listed, copy_id);
+    proc_tree::windows::snapshot(root.pid, root.started?, &protected)
+}
+
+/// Whether `process` is copy `copy_id`'s own background process.
+#[cfg(windows)]
+fn is_copy(process: &agent_api::AgentProcess, copy_id: &str) -> bool {
+    process.background && process.conversation_id == copy_id
+}
+
+/// What a copy's tree spares: every process in `listed` but copy
+/// `copy_id`'s own, each only while its creation time is the stamp it
+/// records (by pid alone when it records none), and this daemon.
+#[cfg(windows)]
+fn protected_for(listed: &[agent_api::AgentProcess], copy_id: &str) -> Vec<proc_tree::Protected> {
+    listed
+        .iter()
+        .filter(|process| !is_copy(process, copy_id))
+        .map(|process| (process.pid, process.started))
+        .chain(std::iter::once((std::process::id(), None)))
+        .collect()
+}
+
+/// Ends the tasks of a copy whose stop was confirmed, never the copy itself,
+/// in a blocking task: waits for the copy to exit until `deadline`, then
+/// twice, the second time for any a dying parent started, reads the agent's
+/// processes afresh, adds to `tree` what joined its members since, sparing
+/// those [`protected_for`] names, and ends every member. Answers how many it ended and how many it
+/// failed to end; a copy still running at `deadline` is logged and its
+/// tasks ended all the same.
+#[cfg(windows)]
+async fn end_copy_tasks(
+    batch: &CopiesToStop,
+    copy_id: String,
+    mut tree: CopyTree,
+    deadline: tokio::time::Instant,
+) -> (usize, usize) {
+    let session_id = batch.session_id.as_str();
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let plugin = batch.plugin;
+    let rows = batch.rows.clone();
+    let id = copy_id.clone();
+    let ended = tokio::task::spawn_blocking(move || {
+        let exited = tree.wait_root(remaining);
+        tree.rewalk(&protected_for(&plugin.agent_processes(&rows), &id));
+        let first = tree.kill(false);
+        tree.rewalk(&protected_for(&plugin.agent_processes(&rows), &id));
+        let second = tree.kill(false);
+        (exited, first.ended + second.ended, second.failed)
+    })
+    .await;
+    match ended {
+        Ok((exited, ended, failed)) => {
+            if !exited {
+                warn!(
+                    %session_id,
+                    %copy_id,
+                    "the background copy still ran at the stop's limit; its tasks were ended without it"
+                );
+            }
+            (ended, failed)
+        }
+        Err(err) => {
+            warn!(%session_id, %copy_id, %err, "could not end the background copy's tasks");
+            (0, 1)
+        }
+    }
+}
+
+/// Never called: off Windows no tree is pinned.
+#[cfg(not(windows))]
+fn end_copy_tasks(
+    _batch: &CopiesToStop,
+    _copy_id: String,
+    tree: CopyTree,
+    _deadline: tokio::time::Instant,
+) -> std::future::Ready<(usize, usize)> {
+    match tree {}
 }
 
 /// The version the batch's program reports to the plugin's version probe,
@@ -4289,6 +4491,276 @@ mod tests {
         const BLOCKS: &str = ">\"{ran}\\%2\" echo %1\r\n:wait\r\nif exist \"{release}\" goto done\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:done\r\necho stopped %2";
         /// Says nothing and stays.
         const HANGS: &str = "ping -n 600 127.0.0.1 >nul";
+
+        /// Ends the process `{root}` names, then answers for the copy.
+        const ENDS_ROOT: &str = "taskkill /F /PID {root} >nul 2>&1\r\necho stopped %2";
+
+        /// A hub as [`stop_hub`] makes, with `{root}` in `body` naming
+        /// process `root`.
+        fn stop_hub_for_root(tag: &str, body: &str, root: u32) -> (Hub, ScratchDir) {
+            stop_hub(tag, &body.replace("{root}", &root.to_string()))
+        }
+
+        /// The stop limit the rig's tests run under: long enough that a
+        /// stop that answers is never cut off on a loaded machine.
+        const RIG_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+
+        /// How long a confirmed stop's tasks may take to exit once the stop
+        /// is over, well inside the test runner's own limit.
+        const TASKS_END_GUARD: Duration = Duration::from_secs(60);
+
+        /// A rig process held open from when it was found, so its pid is
+        /// never reused while held; it is waited on and ended only through
+        /// this handle.
+        struct Held {
+            pid: u32,
+            handle: windows::Win32::Foundation::HANDLE,
+        }
+
+        impl Held {
+            fn open(pid: u32) -> Option<Self> {
+                use windows::Win32::System::Threading::{
+                    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION,
+                    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                };
+                let access = PROCESS_ACCESS_RIGHTS(
+                    PROCESS_QUERY_LIMITED_INFORMATION.0
+                        | PROCESS_TERMINATE.0
+                        | PROCESS_SYNCHRONIZE.0,
+                );
+                // SAFETY: plain values in; the handle is owned here and closed
+                // once, on drop.
+                let handle = unsafe { OpenProcess(access, false, pid) }.ok()?;
+                Some(Self { pid, handle })
+            }
+
+            fn running(&self) -> bool {
+                use windows::Win32::Foundation::WAIT_OBJECT_0;
+                use windows::Win32::System::Threading::WaitForSingleObject;
+                // SAFETY: the handle is open with SYNCHRONIZE; a zero wait
+                // only reads the state.
+                (unsafe { WaitForSingleObject(self.handle, 0) }) != WAIT_OBJECT_0
+            }
+
+            fn end(&self) {
+                if self.running() {
+                    // SAFETY: the handle is open with PROCESS_TERMINATE and
+                    // holds the process found when it was opened.
+                    let _ = unsafe {
+                        windows::Win32::System::Threading::TerminateProcess(self.handle, 1)
+                    };
+                }
+            }
+        }
+
+        impl Drop for Held {
+            fn drop(&mut self) {
+                // SAFETY: the handle was opened here and is closed once.
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle) };
+            }
+        }
+
+        /// A copy's task tree: `cmd` (the root) running a `ping` beside the
+        /// marker ping its inner `cmd` left on the root's console with
+        /// `start /b`, whose parent has exited. Dropping it ends every
+        /// process it found through its handle and the root's tree by the
+        /// root's pid, which `child` keeps from reuse.
+        struct TaskRig {
+            child: std::process::Child,
+            root: u32,
+            created: u64,
+            marker: u32,
+            sibling: u32,
+            held: Vec<Held>,
+        }
+
+        impl TaskRig {
+            /// Starts the rig and waits, failing as hung after 60 s, until
+            /// its marker ping and the root's own ping run.
+            fn start() -> Self {
+                use std::os::windows::process::CommandExt as _;
+                use std::process::{Command, Stdio};
+                let child = Command::new("cmd.exe")
+                    .raw_arg(r#"/d /c "cmd /d /c start /b ping -n 600 -w 24453 127.0.0.1 >nul & ping -n 601 127.0.0.1 >nul""#)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+                    .spawn()
+                    .expect("cmd.exe starts");
+                let root = child.id();
+                let mut rig = Self {
+                    child,
+                    root,
+                    created: 0,
+                    marker: 0,
+                    sibling: 0,
+                    held: Vec::new(),
+                };
+                rig.created = crate::dispatch_runs::guard::creation_filetime(root)
+                    .expect("the root's creation time");
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                while !rig.find() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "hung: the rig's marker ping never ran within 60 s"
+                    );
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                rig
+            }
+
+            /// Finds the marker ping (not the root's child) and the root's own
+            /// ping among the root's tree, holding every member but the root.
+            fn find(&mut self) -> bool {
+                let Some(tree) = proc_tree::windows::snapshot(self.root, self.created, &[]) else {
+                    return false;
+                };
+                let mut system = sysinfo::System::new();
+                system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                let ping_parent = |pid: u32| {
+                    system
+                        .process(sysinfo::Pid::from_u32(pid))
+                        .filter(|process| process.name().eq_ignore_ascii_case("ping.exe"))
+                        .map(|process| process.parent().map(sysinfo::Pid::as_u32))
+                };
+                let members = tree.pids();
+                let root = Some(self.root);
+                let marker = members
+                    .iter()
+                    .copied()
+                    .find(|&pid| ping_parent(pid).is_some_and(|parent| parent != root));
+                let sibling = members
+                    .iter()
+                    .copied()
+                    .find(|&pid| ping_parent(pid) == Some(root));
+                let (Some(marker), Some(sibling)) = (marker, sibling) else {
+                    return false;
+                };
+                self.held = members
+                    .iter()
+                    .filter(|&&pid| pid != self.root)
+                    .filter_map(|&pid| Held::open(pid))
+                    .collect();
+                self.marker = marker;
+                self.sibling = sibling;
+                true
+            }
+
+            /// Whether process `pid` the rig holds still runs.
+            fn runs(&self, pid: u32) -> bool {
+                self.held
+                    .iter()
+                    .any(|held| held.pid == pid && held.running())
+            }
+
+            /// The processes the rig holds that still run.
+            fn running(&self) -> Vec<u32> {
+                self.held
+                    .iter()
+                    .filter(|held| held.running())
+                    .map(|held| held.pid)
+                    .collect()
+            }
+        }
+
+        impl Drop for TaskRig {
+            fn drop(&mut self) {
+                use std::os::windows::process::CommandExt as _;
+                use std::process::{Command, Stdio};
+                for held in &self.held {
+                    held.end();
+                }
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &self.root.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+                    .status();
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+
+        /// Stops session `s1` holding copy `copy-tree-1` with a program of
+        /// `body`, `{root}` naming the rig's root, and waits for the stop
+        /// to end.
+        async fn stop_rig_copy(rig: &TaskRig, tag: &str, body: &str) -> ScratchDir {
+            let (hub, scratch) = stop_hub_for_root(tag, body, rig.root);
+            let _one = insert_with_copies(&hub, "s1", &["copy-tree-1"]);
+            stop_session(&hub, "s1").await.expect("stop");
+            stop_over(&hub, "s1").await;
+            scratch
+        }
+
+        #[tokio::test]
+        async fn a_stopped_copy_leaves_none_of_its_tasks_running() {
+            raise_stop_timeout(RIG_STOP_TIMEOUT);
+            let rig = TaskRig::start();
+            STOP_AGENT.set_background_process("copy-tree-1", rig.root, rig.created);
+            let _scratch = stop_rig_copy(&rig, "copies-tree", ENDS_ROOT).await;
+            let ended = tokio::time::timeout(TASKS_END_GUARD, async {
+                while !rig.running().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            assert!(
+                ended.is_ok(),
+                "the copy's tasks still run: {:?} (marker {})",
+                rig.running(),
+                rig.marker
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unconfirmed_stop_ends_none_of_its_tasks() {
+            let rig = TaskRig::start();
+            STOP_AGENT.set_background_process("copy-tree-1", rig.root, rig.created);
+            let _scratch = stop_rig_copy(&rig, "copies-tree-hang", HANGS).await;
+            assert!(rig.runs(rig.marker), "the marker ping was ended");
+        }
+
+        #[tokio::test]
+        async fn a_copy_whose_start_time_differs_is_left_alone() {
+            raise_stop_timeout(RIG_STOP_TIMEOUT);
+            let rig = TaskRig::start();
+            STOP_AGENT.set_background_process("copy-tree-1", rig.root, rig.created + 1);
+            let _scratch = stop_rig_copy(&rig, "copies-tree-stamp", ENDS_ROOT).await;
+            assert!(rig.runs(rig.marker), "the marker ping was ended");
+        }
+
+        #[tokio::test]
+        async fn another_listed_background_process_is_spared() {
+            raise_stop_timeout(RIG_STOP_TIMEOUT);
+            let rig = TaskRig::start();
+            STOP_AGENT.set_background_process("copy-tree-1", rig.root, rig.created);
+            let sibling_created = crate::dispatch_runs::guard::creation_filetime(rig.sibling)
+                .expect("the sibling's creation time");
+            STOP_AGENT.set_background_process("copy-tree-other", rig.sibling, sibling_created);
+            let _scratch = stop_rig_copy(&rig, "copies-tree-spare", ENDS_ROOT).await;
+            assert!(rig.runs(rig.sibling), "the other listed process was ended");
+        }
+
+        #[tokio::test]
+        async fn an_interactive_agent_process_under_the_root_is_spared() {
+            raise_stop_timeout(RIG_STOP_TIMEOUT);
+            let rig = TaskRig::start();
+            STOP_AGENT.set_background_process("copy-tree-1", rig.root, rig.created);
+            let sibling_created = crate::dispatch_runs::guard::creation_filetime(rig.sibling)
+                .expect("the sibling's creation time");
+            STOP_AGENT.set_agent_process(agent_api::AgentProcess {
+                pid: rig.sibling,
+                conversation_id: "conversation-typed".to_owned(),
+                background: false,
+                started: Some(sibling_created),
+            });
+            let _scratch = stop_rig_copy(&rig, "copies-tree-typed", ENDS_ROOT).await;
+            assert!(
+                rig.runs(rig.sibling),
+                "the interactive agent process was ended"
+            );
+        }
 
         /// The ids the program was run to stop, sorted.
         fn ran(scratch: &ScratchDir) -> Vec<String> {

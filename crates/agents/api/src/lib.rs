@@ -431,6 +431,24 @@ pub struct FoundConversation {
     pub title: Option<String>,
 }
 
+/// One agent process the agent's own records list as running, background
+/// copy or not, with the conversation it holds and, when recorded, when it
+/// was created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentProcess {
+    /// The process id.
+    pub pid: u32,
+    /// The conversation the process holds; for a background copy, the id its
+    /// stop names.
+    pub conversation_id: String,
+    /// Whether the process is a background copy.
+    pub background: bool,
+    /// The creation stamp the records give, as the platform's process API
+    /// reports it (the creation `FILETIME` read as one number on Windows);
+    /// `None` when none is recorded.
+    pub started: Option<u64>,
+}
+
 /// One agent process the agent's own records say is running, with the
 /// conversation it holds and the folder it runs in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -897,6 +915,16 @@ pub trait Agent: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Every agent process the agent's own records list as running, under
+    /// the home `rows` give it, background copy or not: each one's process
+    /// id, conversation, kind and recorded creation stamp. The daemon ends a
+    /// stopped copy's tasks from the background one whose conversation is the
+    /// copy's id, sparing every other one listed. An agent that keeps no such
+    /// records lists none.
+    fn agent_processes(&self, _rows: &ResolvedRows) -> Vec<AgentProcess> {
+        Vec::new()
+    }
+
     /// The file the agent keeps conversation `conversation_id` in, for a
     /// session that ran in `folder` with resolved rows `rows`; `None` for an
     /// agent with no transcript to mirror, which then offers no chat.
@@ -1336,6 +1364,9 @@ pub trait AgentPlugin: Send + Sync {
     /// See [`Agent::running_conversations`].
     fn running_conversations(&self, rows: &ResolvedRows) -> Vec<RunningConversation>;
 
+    /// See [`Agent::agent_processes`].
+    fn agent_processes(&self, rows: &ResolvedRows) -> Vec<AgentProcess>;
+
     /// See [`Agent::transcript_path`].
     fn transcript_path(
         &self,
@@ -1646,6 +1677,10 @@ impl<A: Agent> AgentPlugin for A {
 
     fn running_conversations(&self, rows: &ResolvedRows) -> Vec<RunningConversation> {
         Agent::running_conversations(self, rows)
+    }
+
+    fn agent_processes(&self, rows: &ResolvedRows) -> Vec<AgentProcess> {
+        Agent::agent_processes(self, rows)
     }
 
     fn transcript_path(

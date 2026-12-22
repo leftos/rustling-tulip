@@ -164,6 +164,9 @@ libc = "0.2"
 apple-native-keyring-store = { version = "1.0.2", default-features = false, features = ["keychain"] }
 
 [target.'cfg(windows)'.dependencies]
+# A stopped background copy's task tree, pinned while the copy runs and ended
+# after its stop is confirmed.
+proc-tree = { workspace = true }
 # Windows Credential Manager as the `keyring-core` store. Default features off
 # drops its regex-backed credential search, which the daemon never uses: the
 # index file in the config dir is how it knows which ids exist.

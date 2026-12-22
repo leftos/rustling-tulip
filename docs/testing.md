@@ -278,6 +278,15 @@ A change to a Claude screen reader (the rule table in `crates/agents/claude/src/
 
 A vanilla capture is named `v…` or `claude--…` and a themed one `c…` (`crates/daemon/src/screen/fixtures/README.md`). A reader that keys on Claude Code's own dialog, footer or mode-line text still gets one themed capture, because ui-themes indents cards and wraps rules. A reader that keys on a mark only one look draws (`●` answers, `❯` user rows, `λ` script rows) needs a capture and a test for each look.
 
+## Driving a real `claude --bg`
+
+Measured notes for a run that starts a real background copy:
+
+- Pass `--strict-mcp-config` when running from inside a worktree, or the copy blocks on approving the `rt-driver` MCP server.
+- `claude -p` does not exit while a background task runs.
+- Never run `claude purge` on a path inside a worktree: it resolves to the main repo's project entry.
+- From Git Bash run `taskkill` with `MSYS_NO_PATHCONV=1`, or its `/` switches are rewritten as paths.
+
 ## iPhone Simulator on the Mac mini
 
 `tools/sim/sim.ps1` drives Xcode's iPhone Simulator on the Mac mini builder from this PC, for a run that needs the phone app on a real simulator: `setup` installs idb 1.7.8 into `~/.local` with no admin rights, `boot` starts a device, `open`, `shot`, `describe`, `tap`, `text`, `swipe` and `key` drive it, and `shutdown` stops it. Screenshots come back to this PC over scp, and no Simulator window opens on the Mac. See [tools/sim/README.md](../tools/sim/README.md).
