@@ -133,6 +133,11 @@ fn is_fresh(stored_at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(stored_at) < VERSION_CACHE_TTL
 }
 
+/// The cache, taken over from a holder that panicked.
+fn lock() -> MutexGuard<'static, HashMap<Vec<String>, CachedVersion>> {
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod freshness_tests {
     use super::*;
@@ -145,11 +150,6 @@ mod freshness_tests {
         assert!(!is_fresh(stored_at, at(600)), "600 s after: expired");
         assert!(!is_fresh(stored_at, at(601)), "601 s after: expired");
     }
-}
-
-/// The cache, taken over from a holder that panicked.
-fn lock() -> MutexGuard<'static, HashMap<Vec<String>, CachedVersion>> {
-    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(all(test, windows))]
