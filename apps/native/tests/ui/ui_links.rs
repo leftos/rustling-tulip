@@ -152,6 +152,24 @@ fn ctrl_click_on_a_scheme_less_web_address_opens_it_as_a_url(cx: &mut TestAppCon
     assert_eq!(asked, 0, "a web address fetches or stats no path");
 }
 
+#[gpui::test]
+fn ctrl_click_on_a_plain_text_file_uri_opens_its_file(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "my mocks/parts.html");
+    let slashed = file.to_string_lossy().replace('\\', "/");
+    let uri = format!(
+        "file:///{}",
+        slashed.trim_start_matches('/').replace(' ', "%20")
+    );
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.pty("s1", format!("open {uri} now").as_bytes());
+    let on = h.cell_center("p1", 10, 0);
+    h.hover(on, ctrl());
+    assert_eq!(h.hovered_link("p1"), Some(uri));
+    h.click(on, ctrl());
+    assert_eq!(h.opened(), [Opened::DefaultApp(file)]);
+}
+
 /// The Linear context of a host whose workspace `acme` has the teams `keys`.
 fn linear(keys: &[&str], key_configured: bool) -> DaemonMessage {
     DaemonMessage::LinearContext {

@@ -1,5 +1,5 @@
-//! The links a terminal grid holds: URLs, and file paths with an optional
-//! `:line:column` suffix.
+//! The links a terminal grid holds: URLs, and file paths, bare or as a
+//! `file://` URI, with an optional `:line:column` suffix.
 //!
 //! A row arrives as the text of its cells — the spacer cell behind a wide
 //! glyph left out, the blank cells past the row's text kept as spaces — with a
@@ -132,6 +132,10 @@ impl TerminalLink {
 
 static URL_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| compile(r#"(?i)(?-u:\b)https?://[^\s<>"'`{}|\\^]+"#));
+/// A `file://` URI in plain text; it never starts inside a longer scheme, such
+/// as `vscode-file://`, or inside another address, as in `a.com/x?u=file://`.
+static FILE_URI_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| compile(r#"(?i)(?:^|[^a-z0-9_+.\-=/?&#%])(file://[^\s<>"'`|]+)"#));
 static PATH_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     compile(
         r#"(^['"`]?|[\s(\[{<]['"`]?)((?:[A-Za-z]:[\\/]|\\\\[^\s\\/:*?"<>|]+[\\/][^\s\\/:*?"<>|]+[\\/]|\/|\.{1,2}[\\/]|[A-Za-z0-9_.-]+[\\/])[^\s<>"'`|]*)"#,
@@ -797,11 +801,16 @@ pub fn hyperlink_links(rows: &[TerminalRow], cols: usize) -> Vec<TerminalLink> {
 fn hyperlink_kind(uri: &str) -> Option<LinkKind> {
     if starts_with_ignore_case(uri, "http://") || starts_with_ignore_case(uri, "https://") {
         Some(LinkKind::Url)
-    } else if starts_with_ignore_case(uri, "file://") {
+    } else if is_file_uri(uri) {
         Some(LinkKind::Path)
     } else {
         None
     }
+}
+
+/// Whether `value` opens with the `file://` scheme.
+pub(crate) fn is_file_uri(value: &str) -> bool {
+    starts_with_ignore_case(value, "file://")
 }
 
 fn starts_with_ignore_case(value: &str, prefix: &str) -> bool {
@@ -816,14 +825,17 @@ fn starts_with_ignore_case(value: &str, prefix: &str) -> bool {
 ///
 /// A `localhost` host says the same machine; any other host is a UNC share,
 /// whose path takes backslashes.
-fn file_uri_path(uri: &str) -> String {
+pub(crate) fn file_uri_path(uri: &str) -> String {
     let rest = uri.get("file://".len()..).unwrap_or(uri);
+    // `file://C:/x` puts a drive where the host goes; it names no share.
+    if opens_with_root(rest) && !rest.starts_with('/') {
+        return percent_decode(rest);
+    }
     let (host, path) = match rest.find('/') {
         Some(slash) => (&rest[..slash], &rest[slash..]),
         None => ("", rest),
     };
-    // `file://C:/x` puts a drive where the host goes; it names no share.
-    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") && !is_bare_drive(host) {
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
         let path = percent_decode(path).replace('/', "\\");
         return format!("\\\\{host}{path}");
     }
@@ -838,7 +850,7 @@ fn strip_uri_root(path: &str) -> String {
         && bytes[0] == b'/'
         && bytes[1].is_ascii_alphabetic()
         && bytes[2] == b':'
-        && (bytes.len() == 3 || bytes[3] == b'/');
+        && (bytes.len() == 3 || matches!(bytes[3], b'/' | b'\\'));
     if drive_rooted {
         path.get(1..).unwrap_or(path).to_owned()
     } else {
@@ -1061,7 +1073,8 @@ fn opens_with_root(content: &str) -> bool {
 /// shell's own line end as a TUI breaking one path: `below` opens with a
 /// root, or its first word holds no path character and the row stops short
 /// of its wrap column. A URL across the break (the upper row's last word and
-/// the lower row's first, joined) is never one: a URL has no readings.
+/// the lower row's first, joined) is never one: a URL has no readings. A
+/// `file://` URI `below` opens with is a fresh path, as a root is.
 fn ambiguous_break(below: &TerminalRow, a: &Frame<'_>, b: &Frame<'_>, cols: usize) -> bool {
     let tail = a
         .content
@@ -1073,6 +1086,9 @@ fn ambiguous_break(below: &TerminalRow, a: &Frame<'_>, b: &Frame<'_>, cols: usiz
         .split(char::is_whitespace)
         .next()
         .unwrap_or_default();
+    if is_file_uri(word) {
+        return true;
+    }
     let joined = format!("{tail}{word}");
     if joined.contains("://") || web_address(&joined) {
         return false;
@@ -1304,6 +1320,12 @@ fn detect_segment_links(segments: &[Segment]) -> Vec<TerminalLink> {
         links.push(build_link(LinkKind::Url, start_index, &trimmed, segments));
     }
 
+    for link in file_uri_links(&text, &chars, &indices, segments) {
+        if !overlaps_existing_link(link.start_index, link.end_index, &links) {
+            links.push(link);
+        }
+    }
+
     for captures in PATH_PATTERN.captures_iter(&text) {
         let Some(path) = captures.get(2) else {
             continue;
@@ -1323,20 +1345,7 @@ fn detect_segment_links(segments: &[Segment]) -> Vec<TerminalLink> {
             links.push(web_link(start_index, &trimmed, segments));
             continue;
         }
-        // A path in matching quotes may be the whole quoted text, spaces and
-        // all, and an absolute one may run on over the words after it; text
-        // alone cannot tell either from prose.
-        let mut readings: Vec<String> = quoted_text(&chars, start_index)
-            .filter(|quoted| chars_len(quoted) > chars_len(&trimmed))
-            .into_iter()
-            .collect();
-        if is_absolute_path(&trimmed) {
-            for reading in spaced_readings(&chars, start_index, end_index) {
-                if !readings.contains(&reading) {
-                    readings.push(reading);
-                }
-            }
-        }
+        let readings = longer_readings(&chars, start_index, end_index, is_absolute_path(&trimmed));
         let mut link = build_link(LinkKind::Path, start_index, &trimmed, segments);
         link.spaced = readings
             .iter()
@@ -1366,6 +1375,72 @@ fn detect_segment_links(segments: &[Segment]) -> Vec<TerminalLink> {
     links.sort_by_key(|link| link.start_index);
     add_absolute_base_readings(&mut links);
     links
+}
+
+/// The longer readings of the path at characters `start..end` of `chars`: a
+/// path in matching quotes may be the whole quoted text, spaces and all, and an
+/// `absolute` one may run on over the words after it; text alone cannot tell
+/// either from prose.
+fn longer_readings(chars: &[char], start: usize, end: usize, absolute: bool) -> Vec<String> {
+    let mut readings: Vec<String> = quoted_text(chars, start)
+        .filter(|quoted| chars_len(quoted) > end - start)
+        .into_iter()
+        .collect();
+    if absolute {
+        for reading in spaced_readings(chars, start, end) {
+            if !readings.contains(&reading) {
+                readings.push(reading);
+            }
+        }
+    }
+    readings
+}
+
+/// Every `file://` URI written in `text`, the logical line `segments`
+/// assemble into, as a link to the path it names.
+fn file_uri_links(
+    text: &str,
+    chars: &[char],
+    indices: &CharIndices,
+    segments: &[Segment],
+) -> Vec<TerminalLink> {
+    FILE_URI_PATTERN
+        .captures_iter(text)
+        .filter_map(|captures| {
+            let found = captures.get(1)?;
+            let trimmed = trim_link_candidate(found.as_str());
+            let start_index = indices.at(found.start());
+            let end_index = start_index + chars_len(&trimmed);
+            let mut link = file_uri_link(start_index, &trimmed, segments)?;
+            link.spaced = longer_readings(chars, start_index, end_index, true)
+                .iter()
+                .filter_map(|reading| file_uri_link(start_index, reading, segments))
+                .collect();
+            Some(link)
+        })
+        .collect()
+}
+
+/// The link for `file://` URI `uri` at character `start_index`: its text as
+/// matched, each reading the path that reading of the URI names. A reading cut
+/// inside the scheme, or that names nothing under its root, is dropped, and
+/// `None` is a link left with no reading.
+fn file_uri_link(start_index: usize, uri: &str, segments: &[Segment]) -> Option<TerminalLink> {
+    let mut link = build_link(LinkKind::Path, start_index, uri, segments);
+    link.candidates
+        .retain(|candidate| is_file_uri(&candidate.path));
+    for candidate in &mut link.candidates {
+        candidate.path = file_uri_path(&candidate.path);
+    }
+    link.candidates
+        .retain(|candidate| names_a_file(&candidate.path));
+    link.target.clone_from(&link.candidates.first()?.path);
+    Some(link)
+}
+
+/// Whether `path` holds anything but separators.
+fn names_a_file(path: &str) -> bool {
+    !path.chars().all(is_path_separator)
 }
 
 /// The top-level domains a scheme-less `host.tld/...` token may end its host
@@ -1512,7 +1587,10 @@ fn spaced_readings(chars: &[char], start: usize, end: usize) -> Vec<String> {
 pub fn selection_link(text: &str, start: (i32, usize), end: (i32, usize)) -> Option<TerminalLink> {
     let text = selection_path_text(text)?;
     let position = split_path_position(&trim_reading(&text));
-    let path = trim_reading(&position.path);
+    let mut path = trim_reading(&position.path);
+    if is_file_uri(&path) {
+        path = Some(file_uri_path(&path)).filter(|path| names_a_file(path))?;
+    }
     if path.is_empty() {
         return None;
     }
@@ -1871,10 +1949,10 @@ pub(crate) struct TextLink {
 
 /// The links in plain `text`, in order: each web address when `urls` is
 /// set, and each path that names its own root: a POSIX path of two
-/// segments or more (`/a/b`), a drive path (`X:\a`, `X:/a`) or one from the
-/// current folder (`./a`, `../a`). A bare name, a relative `a/b`, a
-/// one-segment word such as `/compact` or `/tmp`, a home path (`~/a`, which
-/// nothing expands) and a network path are no link.
+/// segments or more (`/a/b`), a drive path (`X:\a`, `X:/a`), a `file://` URI
+/// naming either, or one from the current folder (`./a`, `../a`). A bare
+/// name, a relative `a/b`, a one-segment word such as `/compact` or `/tmp`, a
+/// home path (`~/a`, which nothing expands) and a network path are no link.
 pub(crate) fn text_links(text: &str, urls: bool) -> Vec<TextLink> {
     let mut web: Vec<TextLink> = Vec::new();
     for found in URL_PATTERN.find_iter(text) {
@@ -1886,7 +1964,11 @@ pub(crate) fn text_links(text: &str, urls: bool) -> Vec<TextLink> {
             });
         }
     }
-    let mut paths: Vec<TextLink> = Vec::new();
+    let mut paths = text_file_uris(text);
+    paths.retain(|link| {
+        !web.iter()
+            .any(|url| overlaps_any(std::slice::from_ref(&url.range), &link.range))
+    });
     for captures in PATH_PATTERN.captures_iter(text) {
         let Some(found) = captures.get(2) else {
             continue;
@@ -1906,6 +1988,22 @@ pub(crate) fn text_links(text: &str, urls: bool) -> Vec<TextLink> {
     links.extend(paths);
     links.sort_by_key(|link| link.range.start);
     links
+}
+
+/// Each `file://` URI in plain `text` that names a path [`is_rooted_path`]
+/// takes, so one naming a network share is no link.
+fn text_file_uris(text: &str) -> Vec<TextLink> {
+    FILE_URI_PATTERN
+        .captures_iter(text)
+        .filter_map(|captures| {
+            let found = captures.get(1)?;
+            let trimmed = trim_link_candidate(found.as_str());
+            is_rooted_path(&file_uri_path(&trimmed)).then(|| TextLink {
+                range: found.start()..found.start() + trimmed.len(),
+                kind: LinkKind::Path,
+            })
+        })
+        .collect()
 }
 
 /// Every Linear issue link in plain `text`, in order: each `linear.app` issue
@@ -2365,6 +2463,138 @@ mod tests {
             vec![candidate("C:/a b/x.rs", None, None)]
         );
         assert_eq!(links[1].target, "C:/x");
+    }
+
+    #[test]
+    fn a_plain_text_file_uri_is_a_path_link_to_its_file() {
+        for (uri, path) in [
+            (
+                "file:///X:/dev/airport-life/.tmp/mocks/c172/moving-parts.html",
+                "X:/dev/airport-life/.tmp/mocks/c172/moving-parts.html",
+            ),
+            ("FILE:///C:/a%20b/x.rs", "C:/a b/x.rs"),
+            (r"file:///C:\a\x.rs", r"C:\a\x.rs"),
+            ("file://localhost/C:/x.rs", "C:/x.rs"),
+            ("file://C:/a%20b/x.rs", "C:/a b/x.rs"),
+            (r"file://C:\a/x.rs", r"C:\a/x.rs"),
+            ("file:///home/u/x.rs", "/home/u/x.rs"),
+            ("file://server/share/x.rs", r"\\server\share\x.rs"),
+        ] {
+            for text in [
+                uri.to_owned(),
+                format!("open ({uri}), then"),
+                format!("at `{uri}`."),
+            ] {
+                let links = detect_links(&text);
+                assert_eq!(links.len(), 1, "{text}: {links:?}");
+                assert_eq!(links[0].kind, LinkKind::Path, "{text}");
+                assert_eq!(links[0].text, uri, "{text}");
+                assert_eq!(links[0].target, path, "{text}");
+                assert_eq!(links[0].candidates, [candidate(path, None, None)], "{text}");
+                assert!(!links[0].hyperlink, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_uri_keeps_its_position_and_its_fragment() {
+        let links = detect_links("at file:///X:/a%23b/x.rs:12:3 now");
+        assert_eq!(
+            links[0].candidates,
+            [candidate("X:/a#b/x.rs", Some(12), Some(3))]
+        );
+        let links = detect_links("open file:///X:/a%23b/x.html#q1 now");
+        assert_eq!(
+            links[0].candidates,
+            [
+                candidate("X:/a#b/x.html#q1", None, None),
+                cut("X:/a#b/x.html", "#q1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_uri_with_a_space_reads_on_over_the_words_after_it() {
+        let links = detect_links("open file:///X:/my docs/x.html");
+        assert_eq!(links[0].target, "X:/my");
+        assert_eq!(targets(&links[0].spaced), ["X:/my docs/x.html"]);
+        let links = detect_links(r#"open "file:///X:/my docs/x.html" now"#);
+        assert_eq!(targets(&links[0].spaced), ["X:/my docs/x.html"]);
+    }
+
+    #[test]
+    fn a_file_uri_wrapped_onto_the_next_row_is_one_link() {
+        let rows = [
+            row("file:///X:/dev/mocks", 20, false),
+            row("/parts.html", 20, true),
+        ];
+        let links = detect_row_links(&rows, 20);
+        assert_eq!(targets(&links), ["X:/dev/mocks/parts.html"]);
+        assert_eq!(links[0].segments.len(), 2, "{links:?}");
+    }
+
+    #[test]
+    fn a_file_uri_broken_inside_its_scheme_has_only_the_whole_reading() {
+        let rows = [
+            row("open the page at file:/", 23, false),
+            row("//X:/dev/x.html", 23, false),
+        ];
+        let links = detect_row_links(&rows, 23);
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(
+            links[0].candidates,
+            [candidate("X:/dev/x.html", None, None)]
+        );
+    }
+
+    #[test]
+    fn a_file_uri_under_a_full_row_is_its_own_link() {
+        let rows = [
+            row("Open the mock page here", 23, false),
+            row("file:///X:/a/page.html", 23, false),
+            row("file:///X:/b/page.html", 23, false),
+        ];
+        let links = detect_row_links(&rows, 23);
+        assert_eq!(targets(&links), ["X:/a/page.html", "X:/b/page.html"]);
+    }
+
+    #[test]
+    fn a_file_uri_that_names_no_file_or_sits_in_another_address_is_no_path_link() {
+        for text in [
+            "file://",
+            "file:///",
+            "file://.",
+            "see profile://x/y",
+            "vscode-file://vscode-app/c/x.js",
+        ] {
+            assert_eq!(detect_links(text), [], "{text}");
+            assert_eq!(super::text_links(text, true), [], "{text} in prose");
+        }
+        for (text, url) in [
+            (
+                "https://example.com/?u=file:///C:/x",
+                "https://example.com/?u=file:///C:/x",
+            ),
+            (
+                "example.com/open?u=file:///C:/x",
+                "https://example.com/open?u=file:///C:/x",
+            ),
+        ] {
+            let links = detect_links(text);
+            assert_eq!(links.len(), 1, "{links:?}");
+            assert_eq!(links[0].kind, LinkKind::Url, "{text}");
+            assert_eq!(links[0].target, url, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_selected_file_uri_reads_as_its_path() {
+        let link = super::selection_link("\"file:///X:/my docs/x.rs:4\"", (0, 0), (0, 27));
+        assert_eq!(
+            link.map(|link| link.candidates),
+            Some(vec![candidate("X:/my docs/x.rs", Some(4), None)])
+        );
+        assert_eq!(super::selection_link("file:///", (0, 0), (0, 7)), None);
     }
 
     #[test]
@@ -4353,6 +4583,19 @@ mod title_tests {
                 "{path} alone"
             );
         }
+    }
+
+    #[test]
+    fn text_links_find_a_file_uri_that_names_a_rooted_path() {
+        for uri in ["file:///X:/a%20b/x.html", "file:///home/u/x.rs"] {
+            let text = format!("Open {uri}, then look.");
+            assert_eq!(
+                text_links_in(&text, false),
+                [(uri, LinkKind::Path)],
+                "{uri}"
+            );
+        }
+        assert_eq!(text_links_in("see file://server/share/x", true), []);
     }
 
     #[test]
