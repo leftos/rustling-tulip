@@ -17,7 +17,7 @@
 - [ ] RT-2178 Feed the OSC title watcher and the login screen from the lossless output tap
 - [ ] RT-2232 Recapture cui screen fixtures for every surface since 2.1.307
 - [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
-- [ ] RT-2320 Split hook_status apply_report under the complexity limit
+- [ ] RT-2320 Split hook_status apply_report under the complexity limit · release vNext
 - [ ] RT-2458 Stop inferring a shell's folder from prompt-like agent output
 
 ## Updates and installer
@@ -75,12 +75,12 @@
 - [ ] RT-1457 Check rustling-tulipd's output and exit code when a script runs it on Windows
 - [ ] RT-1462 Keep session labels across auto-resume at daemon start
 - [ ] RT-1463 Report a send that never reached the agent from rustling-tulipd send
-- [ ] RT-2476 End a stopped headless session's task processes on Windows
-- [ ] RT-2479 Keep a protected process's orphans out of a copy's tree when they share a console
+- [ ] RT-2476 End a stopped headless session's task processes on Windows · release vNext
+- [ ] RT-2479 Keep a protected process's orphans out of a copy's tree when they share a console · release vNext
 
 ## Build, test and driver tooling
 
-- [ ] RT-2452 Split or map the oversized native app and daemon files agents re-read
+- [ ] RT-2452 Split or map the oversized native app and daemon files agents re-read · release vNext
 - [ ] RT-44 Find what holds tracer_protocol's incremental session directory
 - [ ] RT-70 Speed up the daemon's git-fixture tests with shared fixture templates
 - [ ] RT-128 Run fmt, clippy and the full suite in a Windows CI workflow
@@ -144,7 +144,8 @@
 - [ ] RT-2248 Re-read docs/DRIVING_CONVENTIONS.md against the 24 commits on its named native files
 - [ ] RT-2251 Re-read docs/tracer-abi.md against the tracer client changes
 - [ ] RT-2255 Split testflight.ps1 Read-SigningSet under the complexity limit
-- [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end
+- [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end · release vNext
+- [ ] RT-2482 Stop the gate from killing a TestFlight upload that waits on Apple
 
 ## Elevated daemon and security
 
@@ -476,7 +477,7 @@
 - [ ] RT-2119 Phone: give the session header's Linear chip a finger-sized tap target
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
 - [ ] RT-2399 Tell apart two hosts that share a first label on the phone's Needs you card
-- [ ] RT-2468 Tell apart colliding unnamed tabs in the phone's Desktop tabs headings
+- [ ] RT-2468 Tell apart colliding unnamed tabs in the phone's Desktop tabs headings · release vNext+1
 
 ## Dashboard, Gates and Linear
 
@@ -514,19 +515,19 @@
 - [ ] RT-2345 Redraw the need-you counts when the fleet becomes blocked or the accounts host changes
 - [ ] RT-2346 Show the taskbar need-you badge for a blocked fleet with no live terminal
 - [ ] RT-2347 Show a no-ff merge's commits in an in-place session's Recent work
-- [ ] RT-2348 Spread a usage rise over the hours since the previous reading in the Costs share
-- [ ] RT-2349 Name sessions that ended over a week ago in the Costs tab's 30-day By session list
-- [ ] RT-2350 Spread a usage rise over the hours since the previous reading in the Costs share
+- [ ] RT-2348 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext+1
+- [ ] RT-2349 Name sessions that ended over a week ago in the Costs tab's 30-day By session list · release vNext+1
+- [ ] RT-2350 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext+1
 - [ ] RT-2351 Tie a gate run in a current-layout session worktree to its repo
-- [ ] RT-2352 Keep the Costs tab's report on screen while its daemon reconnects
-- [ ] RT-2353 Swallow a refused GetCosts instead of toasting it every minute
-- [ ] RT-2355 Keep the Costs tab's Not matched row label whole beside the provider column
-- [ ] RT-2362 Ellipsize or fit the Costs tab's "Not matched to a repository" row name
-- [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts
-- [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive
-- [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix
-- [ ] RT-2453 Open a queued or recent gate run's log in the log tab
-- [ ] RT-2454 Show a remote host's gates and open their logs in the Gates view
+- [ ] RT-2352 Keep the Costs tab's report on screen while its daemon reconnects · release vNext+1
+- [ ] RT-2353 Swallow a refused GetCosts instead of toasting it every minute · release vNext+1
+- [ ] RT-2355 Keep the Costs tab's Not matched row label whole beside the provider column · release vNext+1
+- [ ] RT-2362 Ellipsize or fit the Costs tab's "Not matched to a repository" row name · release vNext+1
+- [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts · release vNext+1
+- [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive · release vNext+1
+- [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix · release vNext+1
+- [ ] RT-2453 Open a queued or recent gate run's log in the log tab · release vNext
+- [ ] RT-2454 Show a remote host's gates and open their logs in the Gates view · release vNext
 
 ## Repos, workspaces and worktrees
 
@@ -541,8 +542,8 @@
 - [ ] RT-1132 Treat an all-folder workspace like a folder in the spawn dialog and launch last, and stop fetching folder members
 - [ ] RT-1291 Take the worktree size walk off the connection's reader
 - [ ] RT-1711 Run the daemon's read-only git calls with --no-optional-locks
-- [ ] RT-2456 Follow a promoted shell's folder repo in Source control
-- [ ] RT-2457 Match folders under a repo registered at a drive root
+- [ ] RT-2456 Follow a promoted shell's folder repo in Source control · release vNext+1
+- [ ] RT-2457 Match folders under a repo registered at a drive root · release vNext+1
 
 ## Agents and subagents
 
@@ -592,7 +593,7 @@
 - [ ] RT-1550 Reap the opener and browser processes the client starts on macOS and Linux
 - [ ] RT-1551 Read a leading // as a local path when building a page URL off Windows
 - [ ] RT-1672 Bind the viewer and font-size shortcuts to Cmd on macOS
-- [ ] RT-2478 Catch a copy's task started after the snapshot on macOS, which the re-walk can miss
+- [ ] RT-2478 Catch a copy's task started after the snapshot on macOS, which the re-walk can miss · release vNext
 
 ## Dictation
 
@@ -774,19 +775,20 @@
 - [ ] RT-2333 Prune the Dashboard's folder commits cache to the folders a pass lists
 - [ ] RT-2334 Keep a session's commit issues when its worktree folder is missing
 - [ ] RT-2358 Remove the dead This PC branches of the costs and dashboard target resets
-- [ ] RT-2459 Accept a fork's fallback while the held copy's transcript does not exist yet
-- [ ] RT-2460 Keep a stale chat load from switching back across a /clear
-- [ ] RT-2461 Show a running script's live card while Claude Code's file panel is open
-- [ ] RT-2462 Never retire the ordinary profile's elevated daemon while the daemon binary is missing
-- [ ] RT-2463 Split ensure_running_in under the function size and complexity limits
-- [ ] RT-2464 Decide an update in progress again after the elevated re-check retires a daemon
-- [ ] RT-2465 Say a failed update lock, not another update, when apply-update cannot create the lock
-- [ ] RT-2466 Release the host update guard when the result has no request record to deliver to
-- [ ] RT-2469 Close the shared Linear rate-limit wait's lend, scan and batch gaps
-- [ ] RT-2470 Tell a headless signal exit and a reconnect's owner stop apart in the Needs you mark
-- [ ] RT-2471 Count the dispatch run and perf menus as open menus
-- [ ] RT-2472 Keep the Plan detail's Start row still when the issue's answer is an error
-- [ ] RT-2477 Keep the phone Paste control's corner radius at the button's under its label scale
+- [ ] RT-2459 Accept a fork's fallback while the held copy's transcript does not exist yet · release vNext
+- [ ] RT-2460 Keep a stale chat load from switching back across a /clear · release vNext
+- [ ] RT-2461 Show a running script's live card while Claude Code's file panel is open · release vNext
+- [ ] RT-2462 Never retire the ordinary profile's elevated daemon while the daemon binary is missing · release vNext
+- [ ] RT-2463 Split ensure_running_in under the function size and complexity limits · release vNext
+- [ ] RT-2464 Decide an update in progress again after the elevated re-check retires a daemon · release vNext
+- [ ] RT-2465 Say a failed update lock, not another update, when apply-update cannot create the lock · release vNext
+- [ ] RT-2466 Release the host update guard when the result has no request record to deliver to · release vNext
+- [ ] RT-2469 Close the shared Linear rate-limit wait's lend, scan and batch gaps · release vNext+1
+- [ ] RT-2470 Tell a headless signal exit and a reconnect's owner stop apart in the Needs you mark · release vNext+1
+- [ ] RT-2471 Count the dispatch run and perf menus as open menus · release vNext+1
+- [ ] RT-2472 Keep the Plan detail's Start row still when the issue's answer is an error · release vNext+1
+- [ ] RT-2477 Keep the phone Paste control's corner radius at the button's under its label scale · release vNext+1
+- [ ] RT-2481 Keep an encoded colon in a chat file:// link's name from reading as a line number
 
 ## Design files
 
