@@ -389,10 +389,18 @@ fn piece(span: &Span, range: Range<usize>, link: Option<LinkTarget>) -> Option<S
     })
 }
 
-/// What a link of `kind` found in plain text opens: a file at its path, or
-/// a web address that passes the URL check.
+/// What a link of `kind` found in plain text opens: a file at its path (a
+/// `file://` URI's without its `?query`), or a web address that passes the URL check.
 fn text_target(text: &str, kind: LinkKind) -> Option<LinkTarget> {
     match kind {
+        LinkKind::Path if links::is_file_uri(text) => {
+            let (uri, anchor) = split_fragment(text);
+            let uri = uri.split_once('?').map_or(uri, |(path, _)| path);
+            Some(LinkTarget::File {
+                path: PathBuf::from(links::file_uri_path(uri)),
+                anchor,
+            })
+        }
         LinkKind::Path => Some(LinkTarget::File {
             path: PathBuf::from(text),
             anchor: None,
@@ -2113,6 +2121,23 @@ mod tests {
             )]
         );
         assert_eq!(texts(spans), "The log is at /var/log/app.log, see it.");
+    }
+
+    #[test]
+    fn a_file_uri_in_prose_is_a_link_to_its_file() {
+        let doc = answer_doc("The mock: file:///X:/dev/a%20b/parts.html?view=2#wing, see it.");
+        let spans = spans_at(&doc.blocks, 0);
+        assert_eq!(
+            linked(spans),
+            [(
+                "file:///X:/dev/a%20b/parts.html?view=2#wing".to_owned(),
+                false,
+                LinkTarget::File {
+                    path: PathBuf::from("X:/dev/a b/parts.html"),
+                    anchor: Some("wing".to_owned()),
+                }
+            )]
+        );
     }
 
     #[test]

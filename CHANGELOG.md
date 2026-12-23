@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- A `file://` link printed as plain text in a terminal opens its file on Ctrl+click, and on a click in a chat answer.
+
 ## v0.23.3-alpha
 
 ### Highlights
