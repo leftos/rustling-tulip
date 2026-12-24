@@ -69,13 +69,17 @@ pub fn fake_claude_script() -> PathBuf {
         .join("index.mjs")
 }
 
-/// `<target>/<profile>/`: the test binary runs from its `deps/` subdir, and
-/// cargo puts the daemon and tracer binaries beside that.
+/// `<target>/<profile>/`, where cargo puts the daemon and tracer binaries: the
+/// nearest folder above the test binary that holds the daemon, else the test
+/// binary's own, for the launcher to say the daemon is not built.
 pub fn target_bin_dir() -> PathBuf {
     let exe = std::env::current_exe().expect("the test binary's path");
-    exe.parent()
-        .and_then(Path::parent)
-        .expect("the test binary lives in <target>/<profile>/deps")
+    let daemon = format!("rustling-tulipd{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.join(&daemon).is_file())
+        .or_else(|| exe.parent())
+        .expect("the test binary lives in a folder")
         .to_path_buf()
 }
 
