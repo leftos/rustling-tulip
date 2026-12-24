@@ -35,7 +35,7 @@ The goal is each release as soon as possible, through Release 2; this overrides 
 
 - **No questions to the owner:** no `AskUserQuestion`, no interview, no decision round put to the owner, branch verdicts included. Every open decision, behaviour and look included, is the orchestrator's: settle it from the docs and code, record it with **settle** `--by orchestrator`, and keep going. The owner polishes once the release is a working daily driver.
 
-  Two questions still go to the owner, as the user-level rules ask them: where a task asked for in the session goes (`plan-operations.md`, "Release fence"), and the next release's scope after a cut (the **release** operation).
+  Three questions still go to the owner: where a task asked for in the session goes (`plan-operations.md`, "Release fence"), whether to cut a release ("Releases" below), and the next release's scope after a cut (the **release** operation).
 
   The no-questions rule covers decisions only. A step that needs the owner's hands or presence (a click over RustDesk, an unlocked console, a sign-in, a hand-test a release waits on) is asked with `AskUserQuestion` the moment it is known, never left as a Blocked issue or a checkpoint line alone.
 
@@ -45,7 +45,9 @@ The goal is each release as soon as possible, through Release 2; this overrides 
 
 - **Per item:** the implementer's gates are `cargo fmt --all --check`, `cargo clippy` on the touched crates, and the item's own new or changed tests by name. No reached tests, no full suite, no load-burn, no `--slot critical`.
 - **Review:** one `code-review` pass per item. Only real bugs in the item's own change that block the item go back (one fix round). Every other real bug, a pre-existing one or a non-critical one in the change, gets an **add** in `Backlog` (`--kind bug`) and never holds the landing. Hardening, style, coverage wishes and behaviour not asked for are dropped. Nits ride the next change touching their file.
-- **Releases:** once a milestone set with the owner is complete (every item of `vHotfix`, or of `vNext`, Done), the orchestrator cuts and publishes its release by the `prepare-release` skill without asking, and never before every new feature has passed its agent-run smoke test in the real runtime (`prepare-release` Phase 5, a remote feature on a real second machine such as `builder@leftos-buildbox`). A release runs no installer hand test.
+- **Releases (owner ruling):** no release, hotfix included, is cut or published without the owner. Once a milestone set with the owner is complete (every item of `vHotfix`, or of `vNext`, Done), the orchestrator asks with `AskUserQuestion`: the owner runs `/prepare-release` themselves, approves this session running it, or holds. The question says what the release holds and what is still unproven (an owner hand check not done, an unreleased dependency).
+
+  Until the owner answers, nothing of the cut starts: no version bump, tag, signed release build, TestFlight upload for the release or GitHub release. An approval covers that one release. A cut also never comes before every new feature has passed its agent-run smoke test in the real runtime (`prepare-release` Phase 5, a remote feature on a real second machine such as `builder@leftos-buildbox`). A release runs no installer hand test.
 - **Full suite:** only at milestones: the end of a project, a push, a feature-branch merge and the release step. A red milestone run becomes the next item.
 - **Commits:** prek runs only hygiene and `cargo fmt --check` at commit; clippy runs at pre-push, so a commit is cheap and items commit often.
 - **Mocks:** only for a big visual choice (a new view or layout). Small looks are decided by the orchestrator from the existing palette and shown as a `native-shot` at landing.

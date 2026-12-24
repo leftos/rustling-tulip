@@ -1,6 +1,6 @@
 ---
 name: prepare-release
-description: Use when cutting a rustling-tulip release, when the owner invokes /prepare-release or a /nextup run finds every item of vNext (or vHotfix) Done. Walks scope, version, changelog, gates, feature smoke tests, README, the signed Windows, macOS and TestFlight builds, tag, GitHub release, the Linear cut and the next release's scope.
+description: Use when cutting a rustling-tulip release, when the owner invokes /prepare-release or approves a cut they were asked about. Never started on its own: a vNext (or vHotfix) with every item Done is a reason to ask the owner, not to cut. Walks scope, version, changelog, gates, feature smoke tests, README, the signed Windows, macOS and TestFlight builds, tag, GitHub release, the Linear cut and the next release's scope.
 ---
 
 Cut and publish a rustling-tulip release from the repo root. Walk the phases in order; each ends on its **Done when** line. A red anywhere stops the cut until its fix lands as an ordinary item, and the cut resumes at Phase 4 on the new head.
@@ -12,7 +12,7 @@ What a release publishes (the tag, the five assets and their names, the notes) a
 - `linear` is the command `~/.claude/docs/plan-operations.md` defines (`uv run --project ~/.claude/tools/linear python -m linear`).
 - Every bare cargo command runs through `pwsh -NoProfile -File tools/gate.ps1 run --log .tmp/release-<step>.log --timeout <n> --slot <heavy|light> -- <command>`, one gate call per step. An `rt.ps1` verb runs bare (`pwsh -NoProfile -File ./rt.ps1 <verb>`), since it gates its own steps (CLAUDE.md, "Common commands"). A verdict is read unpiped.
 - A commit message is written with Write to `.tmp/msg-<slug>.txt`, a file new to that commit, and committed in a later turn through the gate (`--slot light --timeout 1200`), naming its files in the pathspec.
-- **Who decides.** When the owner invoked the skill, the version (Phase 2) and the changelog audit (Phase 3) go to them with `AskUserQuestion`. Inside a `/nextup` run, which cuts without asking (the `rustling-tulip-nextup` profile, "Releases"), the orchestrator decides both by the same rules and names what decided them at its checkpoint. A step that needs the owner's hands (an Azure sign-in, the Mac mini, a feature leaving the release) is asked at once either way.
+- **Who decides.** The owner starts every release: they invoke this skill, or approve the cut when asked with `AskUserQuestion` (the `rustling-tulip-nextup` profile, "Releases"). Without one of the two for this release, stop here and ask. The version (Phase 2) and the changelog audit (Phase 3) go to them with `AskUserQuestion` too. A step that needs the owner's hands (an Azure sign-in, the Mac mini, a feature leaving the release) is asked at once either way.
 
 ## Phase 1: Scope
 
@@ -37,7 +37,7 @@ What a release publishes (the tag, the five assets and their names, the notes) a
    - Every bullet is one sentence of 25 words at most, in the app's own words, with no issue number, crate or type name.
    - Every Done issue in `vNext` with a user-visible change has its bullet.
 
-   Owner-invoked, show the folds and drops as a short list (drop, fold into which bullet, keep) and apply what they agree to.
+   Show the folds and drops as a short list (drop, fold into which bullet, keep) and apply what they agree to.
 3. **Mark what it breaks.** Run `git diff v<last> -- protocol-version.json crates/tracer-protocol` and read the commits for a session sidecar change. A `supported` range that drops a version the last release spoke, a tracer ABI bump, or anything else that ends live sessions across an update puts `<!-- breaks: sessions, protocol -->` (the words that apply) as the section's first line (`docs/release.md`, "Mark what a release breaks").
 4. **Highlights.** A section of more than four bullets opens with `### Highlights` before `### Added`: up to four bullets, biggest first, saying only what the bullets under it say.
 5. Rename `## Unreleased` to `## v<version>` and open a new empty `## Unreleased` above it.

@@ -26,4 +26,4 @@ Before publishing, check what changed since the last release: `git diff <last ta
 
 ## Cutting a release
 
-The `prepare-release` skill ([.claude/skills/prepare-release/SKILL.md](../.claude/skills/prepare-release/SKILL.md)) holds the steps, from the scope check to planning the next release. A person starts it as `/prepare-release`, and a `/nextup` run follows it once `vNext` is done.
+The `prepare-release` skill ([.claude/skills/prepare-release/SKILL.md](../.claude/skills/prepare-release/SKILL.md)) holds the steps, from the scope check to planning the next release. The owner starts every release, by invoking `/prepare-release` or by approving the cut when a session asks; a finished `vNext` never starts one by itself.
