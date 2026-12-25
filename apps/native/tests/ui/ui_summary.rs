@@ -193,7 +193,7 @@ fn drawn_now(h: &mut Harness<'_>, selector: &str) -> bool {
     h.cx.simulate_resize(gpui::size(px(width - 100.0), px(height)));
     let after = h.bounds(selector);
     h.cx.simulate_resize(gpui::size(px(width), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     after != before
 }
 

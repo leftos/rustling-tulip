@@ -79,8 +79,7 @@ impl SessionChat {
     pub(super) fn composer_text(&self, cx: &App) -> String {
         self.composer
             .as_ref()
-            .map(|composer| composer.input.read(cx).text().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|composer| composer.input.read(cx).text().to_owned())
     }
 
     /// Puts `text` in the composer, the caret at its end.
@@ -142,8 +141,7 @@ impl SessionChat {
     pub(super) fn card_box_text(&self, cx: &App) -> String {
         self.card_box
             .as_ref()
-            .map(|card_box| card_box.input.read(cx).text().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|card_box| card_box.input.read(cx).text().to_owned())
     }
 
     /// Puts `text` in the card box, the caret at its end.

@@ -684,7 +684,7 @@ pub fn resolve_link(
     let resolution = resolve_with(
         candidates,
         base_dirs,
-        || ui_dir.map(load_unc_hosts).unwrap_or_default(),
+        || ui_dir.map_or_default(load_unc_hosts),
         || opener.mapped_unc_hosts(),
         |reading| opener.existing(reading),
     );
@@ -709,7 +709,7 @@ pub fn resolve_link_choices(
     let resolution = resolve_choices_with(
         candidates,
         base_dirs,
-        || ui_dir.map(load_unc_hosts).unwrap_or_default(),
+        || ui_dir.map_or_default(load_unc_hosts),
         || opener.mapped_unc_hosts(),
         |reading| opener.existing(reading),
     );
@@ -754,7 +754,7 @@ pub fn first_existing_candidate(
         let readings = readings(&candidate.path, base_dirs);
         let refused = refused_host(
             readings.iter(),
-            || ui_dir.map(load_unc_hosts).unwrap_or_default(),
+            || ui_dir.map_or_default(load_unc_hosts),
             || opener.mapped_unc_hosts(),
         );
         refused.is_none()

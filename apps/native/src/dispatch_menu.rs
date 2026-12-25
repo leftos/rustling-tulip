@@ -159,8 +159,7 @@ impl RootView {
         };
         self.sidebar
             .run_on(&menu.host, &menu.run_id)
-            .map(|run| rows(run.status, menu.stop_armed))
-            .unwrap_or_default()
+            .map_or_default(|run| rows(run.status, menu.stop_armed))
     }
 
     /// Runs the open menu's `action` on its run. Stop arms on its first

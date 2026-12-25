@@ -125,7 +125,7 @@ fn answer_open(h: &mut Harness<'_>, id: &str, path: &Path) {
 
 /// Whether an element tagged `selector` was painted.
 fn drawn(h: &mut Harness<'_>, selector: &str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
     h.cx.debug_bounds(selector).is_some()
 }
@@ -574,7 +574,7 @@ const FOLDING_WIDTH: f32 = 700.0;
 /// Resizes the window to `width` px and lets the header measure itself.
 fn resize_to(h: &mut Harness<'_>, width: f32) {
     h.cx.simulate_resize(gpui::size(px(width), px(640.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The selectors of the header's four action buttons.
@@ -909,20 +909,20 @@ fn needles_shown<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
 
 /// Viewer tab `v1`'s find count; `None` while its find bar does not show.
 fn find_label(h: &mut Harness<'_>) -> Option<String> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.viewer_tab("v1").and_then(ViewerTab::find_label))
 }
 
 /// Whether viewer tab `v1`'s find field has the keyboard.
 fn find_focused(h: &mut Harness<'_>) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let root = h.root.clone();
     h.cx.update(|window, cx| root.read(cx).viewer_find_focused("v1", window, cx))
 }
 
 /// Whether viewer tab `v1`'s body has the keyboard.
 fn tab_focused(h: &mut Harness<'_>) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let root = h.root.clone();
     h.cx.update(|window, cx| root.read(cx).viewer_tab_focused("v1", window))
 }
@@ -1211,7 +1211,7 @@ fn scroll_to_row(h: &mut Harness<'_>, row: usize) {
 
 /// How far viewer tab `v1`'s lines are scrolled down, in px.
 fn scroll_top(h: &mut Harness<'_>) -> f32 {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| {
         let tab = root.viewer_tab("v1").expect("tab v1");
         -tab.scroll().0.borrow().base_handle.offset().y / px(1.0)
@@ -1220,7 +1220,7 @@ fn scroll_top(h: &mut Harness<'_>) -> f32 {
 
 /// Viewer tab `v1`'s line count.
 fn line_count(h: &mut Harness<'_>) -> Option<usize> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.viewer_tab("v1").map(ViewerTab::line_count))
 }
 

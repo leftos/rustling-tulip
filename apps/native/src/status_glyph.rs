@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, SharedString, Transformation, div, percentage, prelude::*,
-    px, svg,
+    Animation, AnimationExt, AnyElement, SharedString, Transformation, div, prelude::*, px, svg,
+    turns,
 };
 use protocol::{SessionMode, SessionStatus};
 
@@ -237,7 +237,7 @@ fn layer_view(layer: Layer, size: f32, id: String) -> AnyElement {
         icon.with_animation(
             SharedString::from(id),
             Animation::new(SPIN_PERIOD).repeat(),
-            |icon, delta| icon.with_transformation(Transformation::rotate(percentage(delta))),
+            |icon, delta| icon.with_transformation(Transformation::rotate(turns(delta))),
         )
         .into_any_element()
     } else {

@@ -41,7 +41,7 @@ fn two_hosts<'a>(
 /// Activates the window and lets the activation land.
 fn activate(h: &mut Harness<'_>) {
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -83,7 +83,7 @@ fn deactivating_the_window_reports_inactive(cx: &mut TestAppContext) {
     h.host(&saved_remote()).sent();
 
     h.cx.deactivate_window();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(reports(&h.sent()), vec![false]);
     assert_eq!(reports(&h.host(&saved_remote()).sent()), vec![false]);

@@ -1301,13 +1301,13 @@ fn a_popped_out_unnamed_tab_titles_its_window_with_the_shown_name(cx: &mut TestA
         tab_id: "t1".to_owned(),
     };
     h.root_update(move |root, window, cx| root.open_popout(key, window, cx));
-    let mut popout = h.popout_window();
+    let popout = h.popout_window();
     assert_eq!(popout.window_title().as_deref(), Some("repo-a, repo-b"));
 
     h.send(DaemonMessage::SessionRemoved {
         session_id: "s2".to_owned(),
     });
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert_eq!(
         popout.window_title().as_deref(),
         Some("repo-a"),
@@ -1382,7 +1382,7 @@ fn menu_rearrange_sends_rearrange_tab_with_aspect_cols(cx: &mut TestAppContext) 
     assert!(!h.in_model("tab-menu"), "the menu closes");
 
     h.cx.simulate_resize(size(px(420.0), px(1400.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.right_click_on("tab-t1");
     h.click_on("tab-menu-grid-auto");
     let tall = auto_aspect(&h.sent());

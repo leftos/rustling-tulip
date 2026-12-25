@@ -1586,7 +1586,7 @@ impl RootView {
         let shown = toast.clone();
         let mut address = None;
         let mut placed = false;
-        let opened = cx.open_window(toast_window_options(bounds, display), |window, cx| {
+        let opened = cx.open_window_sync(toast_window_options(bounds, display), |window, cx| {
             address = placer.address_of(window);
             placed = placer.show(address, rect);
             cx.new(|_| ToastView::new(root, shown))

@@ -161,7 +161,7 @@ mod tests {
             flexible,
         };
         let (_view, cx) = cx.add_window_view(|_, _| row);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         drawn_text(if flexible { LINE } else { TITLE })
     }
 

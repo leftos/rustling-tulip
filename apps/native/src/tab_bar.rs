@@ -128,16 +128,13 @@ impl RootView {
     /// The selectors of the open menu's rows.
     #[must_use]
     pub fn tab_menu_rows(&self) -> Vec<String> {
-        self.tab_menu
-            .as_ref()
-            .map(|menu| {
-                self.tab_menu_lines(menu)
-                    .iter()
-                    .filter_map(MenuLine::selector)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.tab_menu.as_ref().map_or_default(|menu| {
+            self.tab_menu_lines(menu)
+                .iter()
+                .filter_map(MenuLine::selector)
+                .map(str::to_owned)
+                .collect()
+        })
     }
 
     /// The text of the open menu's labels and rows, in order.
@@ -845,7 +842,7 @@ impl RootView {
     /// `None` when a pane is on This PC, the panes span hosts, or none
     /// shows a session.
     fn tab_host(&self, tab: &TabEntry) -> Option<HostLabel> {
-        let panes = tab.grid().map(collect_panes).unwrap_or_default();
+        let panes = tab.grid().map_or_default(collect_panes);
         let hosts = panes
             .iter()
             .filter_map(|pane| pane.session)

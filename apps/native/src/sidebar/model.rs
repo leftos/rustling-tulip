@@ -537,8 +537,7 @@ impl SidebarModel {
 /// The sessions `tab`'s panes show, in pane order.
 fn tab_sessions(tab: &TabEntry) -> Vec<SessionRef> {
     tab.grid()
-        .map(collect_panes)
-        .unwrap_or_default()
+        .map_or_default(collect_panes)
         .into_iter()
         .filter_map(|pane| pane.session.map(|id| SessionRef::new(pane.host, id)))
         .collect()

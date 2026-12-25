@@ -634,7 +634,8 @@ impl PhoneRoot {
                     if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                         return;
                     }
-                    let delta_y = f32::from(event.delta.pixel_delta(px(PAN_LINE)).y);
+                    let delta_y =
+                        f32::from(event.delta.pixel_delta(px(PAN_LINE), hitbox.bounds.size).y);
                     let consumed = this
                         .update(cx, |this, cx| {
                             let need = this.cursor_need(cx);

@@ -108,7 +108,7 @@ fn shown(h: &mut Harness<'_>, tab_id: &str) -> Option<Shown> {
 /// a viewer tab's body once, so bounds kept from an earlier frame cannot
 /// mislead here.
 fn drawn(h: &mut Harness<'_>, selector: &'static str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(selector).is_some()
 }
 

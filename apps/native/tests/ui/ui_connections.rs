@@ -982,7 +982,7 @@ fn the_update_button_waits_for_the_release_check(cx: &mut TestAppContext) {
     );
 
     h.updater().release_breaks();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let dialog = h
         .root(|root, _| root.host_update_dialog())
@@ -2160,7 +2160,7 @@ fn a_squeezed_detail_wraps_between_whole_pieces(cx: &mut TestAppContext) {
     h.cx.simulate_resize(gpui::size(px(500.0), px(601.0)));
 
     h.root_update(|root, _, cx| root.set_ui_text_size(4, cx));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         detail(&mut h, HOST).map(|detail| detail.line),

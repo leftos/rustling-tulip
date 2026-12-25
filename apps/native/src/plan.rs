@@ -241,7 +241,7 @@ impl PlanStore {
     /// The ids of the board's repos with no team key, in the board's order.
     #[must_use]
     pub fn without_team(&self) -> Vec<&str> {
-        self.board.as_ref().map(without_team).unwrap_or_default()
+        self.board.as_ref().map_or_default(without_team)
     }
 
     /// Whether `repo_id`'s team is one saved on the repo.

@@ -953,7 +953,7 @@ const WIDE: (f32, f32) = (2000.0, 600.0);
 
 fn resize(h: &mut Harness<'_>, (width, height): (f32, f32)) {
     h.cx.simulate_resize(size(px(width), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// `text`'s width, in px, shaped at the UI text size.
@@ -1478,7 +1478,7 @@ fn a_status_for_the_tree_refetches_and_keeps_the_scroll(cx: &mut TestAppContext)
             cx.notify();
         });
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let top = scroll_top(&mut h, &view);
     assert!(top > 0.0, "scrolled down");
 

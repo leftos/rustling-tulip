@@ -46,9 +46,6 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 # macOS; the version claude-accounts already uses.
 sha2 = "0.11.0"
 tracing = { workspace = true }
-# The NFC form of the config dir that Claude Code hashes for its Keychain
-# service name.
-unicode-normalization = "0.1.26"
 # The cells a row's characters take, to find the file panel's edge column.
 unicode-width = { workspace = true }
 uuid = { workspace = true }
@@ -59,9 +56,14 @@ zeroize = "1.9.0"
 agent-api = { workspace = true, features = ["test-support"] }
 # The runtime thread the account service is dropped on in its drop test.
 tokio = { workspace = true }
+# The Keychain service name's tests run on every system.
+unicode-normalization = "0.1.26"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The live process table the account engine checks a lease holder against on
 # macOS. The same version and features the daemon reads its process list with,
 # so the lockfile gains no second copy.
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
+# The NFC form of the config dir that Claude Code hashes for its Keychain
+# service name.
+unicode-normalization = "0.1.26"

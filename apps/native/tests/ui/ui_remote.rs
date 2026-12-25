@@ -225,7 +225,7 @@ fn quit_does_not_shut_down_remote_daemon(cx: &mut TestAppContext) {
     h.host(&remote_target()).commands();
 
     let closed = h.cx.simulate_close();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(closed, "the window closes at once");
     assert_eq!(h.quit_requests(), 1);

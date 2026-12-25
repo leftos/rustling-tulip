@@ -97,8 +97,7 @@ impl SpawnForm {
     /// shell.
     pub(crate) fn option_fields(&self) -> Vec<FieldView> {
         self.chosen_agent()
-            .map(|choice| choice.options.fields())
-            .unwrap_or_default()
+            .map_or_default(|choice| choice.options.fields())
     }
 
     /// The value the chosen agent's field `id` shows; `None` when no such

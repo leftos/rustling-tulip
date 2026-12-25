@@ -414,8 +414,7 @@ impl RootView {
         } = path;
         let first = candidates
             .first()
-            .map(|candidate| candidate.path.clone())
-            .unwrap_or_default();
+            .map_or_default(|candidate| candidate.path.clone());
         let choices = opening.at.is_some();
         let ui_dir = self.ui_dir.clone();
         let opener = Arc::clone(&self.opener);

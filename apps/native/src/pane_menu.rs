@@ -218,14 +218,12 @@ impl RootView {
 
     /// The selectors and labels of the open session menu's view rows.
     pub(crate) fn pane_view_menu_selectors_and_labels(&self) -> Vec<(&'static str, &'static str)> {
-        self.pane_view_menu_pane()
-            .map(|pane_id| {
-                pane_view_rows(self.pane_view(pane_id))
-                    .into_iter()
-                    .map(|(selector, label, _)| (selector, label))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.pane_view_menu_pane().map_or_default(|pane_id| {
+            pane_view_rows(self.pane_view(pane_id))
+                .into_iter()
+                .map(|(selector, label, _)| (selector, label))
+                .collect()
+        })
     }
 
     /// Why the open session menu's view row tagged `selector` is drawn
@@ -280,17 +278,13 @@ impl RootView {
     /// The selectors of the open empty-pane menu's rows.
     #[must_use]
     pub fn empty_pane_menu_rows(&self) -> Vec<String> {
-        self.pane_ui
-            .menu
-            .as_ref()
-            .map(|menu| {
-                self.empty_pane_menu_lines(menu)
-                    .into_iter()
-                    .flatten()
-                    .map(|row| row.selector)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.pane_ui.menu.as_ref().map_or_default(|menu| {
+            self.empty_pane_menu_lines(menu)
+                .into_iter()
+                .flatten()
+                .map(|row| row.selector)
+                .collect()
+        })
     }
 
     /// The rows of `menu`, `None` for a separator: the Move to submenu
@@ -397,16 +391,12 @@ impl RootView {
     /// The selectors of the open ⋯ menu's rows, in order.
     #[must_use]
     pub fn pane_overflow_menu_rows(&self, cx: &App) -> Vec<String> {
-        self.pane_ui
-            .overflow
-            .as_ref()
-            .map(|menu| {
-                self.pane_overflow_lines(menu, cx)
-                    .into_iter()
-                    .map(|row| row.selector)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.pane_ui.overflow.as_ref().map_or_default(|menu| {
+            self.pane_overflow_lines(menu, cx)
+                .into_iter()
+                .map(|row| row.selector)
+                .collect()
+        })
     }
 
     /// The rows of `menu`, in the order their buttons sit in the header:
@@ -833,13 +823,12 @@ impl RootView {
         self.tabs
             .tab(tab_id)
             .and_then(|tab| tab.grid())
-            .map(|grid| {
+            .map_or_default(|grid| {
                 collect_panes(grid)
                     .into_iter()
                     .map(|p| (p.id.to_owned(), p.session.map(str::to_owned)))
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// Drops what the daemon's tab list has outrun: the menu of a pane that

@@ -226,8 +226,7 @@ impl RootView {
     pub fn gates_pool_lines(&self) -> Vec<String> {
         self.gate_state
             .as_ref()
-            .map(gates::rows)
-            .unwrap_or_default()
+            .map_or_default(gates::rows)
             .into_iter()
             .filter_map(|row| match row {
                 GateRow::PoolHeader { text, .. } => Some(text),
@@ -1144,13 +1143,8 @@ impl RootView {
             .hover(move |style| style.bg(gpui::rgb(t.hover_bg)));
         let row = match state {
             GateSlotState::Busy => {
-                let short = command
-                    .as_deref()
-                    .map(protocol::short_command)
-                    .unwrap_or_default();
-                let held = started
-                    .map(|since| needs_you::waited(now, since))
-                    .unwrap_or_default();
+                let short = command.as_deref().map_or_default(protocol::short_command);
+                let held = started.map_or_default(|since| needs_you::waited(now, since));
                 let over = started
                     .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
                 let detail = [cwd.as_deref().map(gates::folder_label), last_line.clone()]
@@ -1493,9 +1487,8 @@ fn recent_row(
     };
     let short = protocol::short_command(&run.command);
     let held = gates::held_text(run.held_seconds);
-    let ago = gates::run_end(run)
-        .map(|end| format!("{} ago", needs_you::waited(now, end)))
-        .unwrap_or_default();
+    let ago =
+        gates::run_end(run).map_or_default(|end| format!("{} ago", needs_you::waited(now, end)));
     let line_one = div()
         .flex()
         .items_center()
@@ -1640,17 +1633,11 @@ fn queue_row(
     let short = ticket
         .command_line
         .as_deref()
-        .map(protocol::short_command)
-        .unwrap_or_default();
-    let folder = ticket
-        .cwd
-        .as_deref()
-        .map(gates::folder_label)
-        .unwrap_or_default();
+        .map_or_default(protocol::short_command);
+    let folder = ticket.cwd.as_deref().map_or_default(gates::folder_label);
     let waited = ticket
         .arrived
-        .map(|since| needs_you::waited(now, since))
-        .unwrap_or_default();
+        .map_or_default(|since| needs_you::waited(now, since));
     let over = ticket
         .arrived
         .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
@@ -1719,15 +1706,10 @@ fn wait_row(
 ) -> AnyElement {
     let selector = format!("gates-wait-{key}-{n}");
     let short = protocol::short_command(&gate.command_line);
-    let folder = gate
-        .cwd
-        .as_deref()
-        .map(gates::folder_label)
-        .unwrap_or_default();
+    let folder = gate.cwd.as_deref().map_or_default(gates::folder_label);
     let waited = gate
         .since
-        .map(|since| needs_you::waited(now, since))
-        .unwrap_or_default();
+        .map_or_default(|since| needs_you::waited(now, since));
     let over = gate
         .since
         .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));

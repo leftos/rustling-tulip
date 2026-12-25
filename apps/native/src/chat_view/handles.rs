@@ -19,7 +19,7 @@ use crate::chat_full_result::FullResults;
 use crate::chat_select::{Selection, TextPos, Units};
 use crate::driver_id::DriverId as _;
 use crate::fonts;
-use crate::text_select::{TextRegistry, align_shift};
+use crate::text_select::TextRegistry;
 use crate::ui_theme::UiTheme;
 
 /// How often the edge scroll's tick runs.
@@ -41,10 +41,7 @@ impl TextRegistry {
             .iter()
             .find(|text| text.entry == pos.entry && text.unit == pos.unit)?;
         let layout = &text.layout;
-        let at = layout.position_for_index(pos.byte)?;
-        // The middle of the caret's row picks the row whose offset it takes.
-        let row_y = at.y + layout.line_height() / 2.0;
-        let caret = point(at.x + align_shift(layout, text.align, row_y), at.y);
+        let caret = layout.position_for_index(pos.byte)?;
         if !viewport.is_none_or(|view| view.contains(&caret)) {
             return None;
         }

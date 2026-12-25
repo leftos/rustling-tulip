@@ -647,16 +647,13 @@ fn cross_tab_centre_drop_sends_swap_panes_with_undo(cx: &mut TestAppContext) {
     assert_eq!(undo_messages(&mut h), ["Swapped panes"]);
 
     let focus_panes: Vec<(String, Option<String>)> = h.root(|root, _| {
-        root.undo_entries()
-            .first()
-            .map(|entry| {
-                entry
-                    .snapshots
-                    .iter()
-                    .map(|snapshot| (snapshot.tab.id.clone(), snapshot.focus_pane.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        root.undo_entries().first().map_or_default(|entry| {
+            entry
+                .snapshots
+                .iter()
+                .map(|snapshot| (snapshot.tab.id.clone(), snapshot.focus_pane.clone()))
+                .collect()
+        })
     });
     assert_eq!(
         focus_panes,

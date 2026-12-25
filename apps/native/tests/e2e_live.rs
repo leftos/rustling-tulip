@@ -915,7 +915,7 @@ fn wait_chat(
 ) {
     let deadline = Instant::now() + HANG_GUARD;
     loop {
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
         let rows = h.root(|root, _| root.chat_rows(session_id));
         if done(&rows) {
             return;
@@ -1588,7 +1588,7 @@ fn live_a_relaunch_into_a_shorter_pane_sizes_the_pty_to_it(
     // The client quits, as a relaunch does: its window closes and every
     // sender to its network thread drops, so it sends nothing more.
     first.cx.update(|window, _| window.remove_window());
-    first.cx.run_until_parked();
+    first.cx.run_until_parked_with_frame();
     drop(first);
     drop(first_client);
 

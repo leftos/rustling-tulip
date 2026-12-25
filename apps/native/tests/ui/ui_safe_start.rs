@@ -85,7 +85,7 @@ fn toasts(h: &mut Harness<'_>) -> Vec<(String, Option<String>)> {
 /// Closes the window, which quits at once when no session is running.
 fn quit(h: &mut Harness<'_>) {
     let _ = h.cx.simulate_close();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 fn layout_copy_paths(dir: &TestDir) -> Vec<std::path::PathBuf> {
@@ -763,7 +763,7 @@ fn a_quit_through_the_exit_dialog_clears_the_run_marker(cx: &mut TestAppContext)
     let mut h = Harness::with(cx, &dir, &working_session());
     h.sent();
     let _ = h.cx.simulate_close();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(h.root(|root, _| root.exit_dialog_open()), "the close asks");
 
     h.click_on("exit-keep-running");
@@ -784,7 +784,7 @@ fn restart_to_update_clears_the_run_marker(cx: &mut TestAppContext) {
     let mut h = Harness::open_with_updater(cx, &dir, None, Arc::clone(&updater));
     h.load(&working_session());
     h.answer_scrollback("s1", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     h.click_on("footer-update");
 

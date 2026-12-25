@@ -848,7 +848,9 @@ impl PhoneRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta = event.delta.pixel_delta(window.line_height());
+        let delta = event
+            .delta
+            .pixel_delta(window.line_height(), handle.bounds().size);
         match event.touch_phase {
             TouchPhase::Started => {
                 sideways.set(false);
@@ -945,7 +947,12 @@ impl PhoneRoot {
     /// A pan over the tray: its sideways travel feeds the swipe; a vertical
     /// pan travels nothing sideways and scrolls the list as before.
     fn tray_scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let dx = f32::from(event.delta.pixel_delta(window.line_height()).x);
+        let dx = f32::from(
+            event
+                .delta
+                .pixel_delta(window.line_height(), window.viewport_size())
+                .x,
+        );
         let at = cx.background_executor().now();
         match event.touch_phase {
             TouchPhase::Started => self.tray.touch_started(dx, at),

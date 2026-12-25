@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn a_fake_camera_counts_captures_and_says_whether_it_is_there() {
         let jpeg = vec![0xFF, 0xD8, 0xFF, 1];
-        let camera = FakeCamera::new(true, Some((jpeg.clone(), ImageFormat::Jpeg)));
+        let camera = FakeCamera::new(true, Some((jpeg.clone(), ImageFormat::JPEG)));
         assert!(camera.available(), "a camera made available is there");
         assert_eq!(camera.captures(), 0, "nothing captured yet");
 
@@ -97,7 +97,7 @@ mod tests {
 
         assert_eq!(
             taken,
-            Some((jpeg, ImageFormat::Jpeg)),
+            Some((jpeg, ImageFormat::JPEG)),
             "the capture answers its photo"
         );
         assert_eq!(camera.captures(), 1, "the capture is counted");

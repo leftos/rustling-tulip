@@ -4162,7 +4162,7 @@ fn tab_walks_the_appearance_stops_and_shift_tab_walks_back(cx: &mut TestAppConte
 #[gpui::test]
 fn settings_appearance_draws_no_accent_or_background_row(cx: &mut TestAppContext) {
     let dir = TestDir::new();
-    let h = appearance_tab(cx, &dir);
+    let mut h = appearance_tab(cx, &dir);
     for row in [
         "appearance-accent-presets",
         "appearance-accent-hex",
@@ -4207,7 +4207,7 @@ fn settings_footer_stays_visible_on_a_short_window(cx: &mut TestAppContext) {
     let mut h = appearance_tab(cx, &dir);
     let height = 420.0;
     h.cx.simulate_resize(gpui::size(px(1000.0), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let close = h.bounds("settings-cancel");
     assert!(
         close.bottom() <= px(height),

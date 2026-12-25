@@ -14,7 +14,7 @@ use crate::support;
 
 use base64::Engine as _;
 use daemon_client::device_tokens::DeviceTokenStore as _;
-use gpui::{TestAppContext, px};
+use gpui::{TestAppContext, TestBackgroundExecutorExt as _, px};
 use protocol::{
     ClientMessage, DaemonMessage, DirEntry, FEATURE_HOST_BROWSE, FEATURE_HOST_PATHS, HostOsKind,
     PathKind,
@@ -76,7 +76,7 @@ fn phone_update<R>(
             .expect("the window's root is the phone's");
         phone.update(cx, change)
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     out
 }
 
@@ -603,7 +603,7 @@ fn stream_folder(h: &mut Harness<'_>, id: &str, resolved: &str, files: &[(&str, 
 fn settle_until(h: &mut Harness<'_>, what: &str, mut done: impl FnMut(&mut Harness<'_>) -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     loop {
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
         if done(h) {
             return;
         }
@@ -697,7 +697,7 @@ fn scroll_list_to_end(h: &mut Harness<'_>) {
             touch_phase: gpui::TouchPhase::Moved,
             source: gpui::ScrollSource::Pointer,
         });
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
     }
 }
 

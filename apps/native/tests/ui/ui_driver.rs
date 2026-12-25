@@ -58,7 +58,7 @@ fn focused_pane<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
 
 /// The reply to `method` with `params`, sent once the window has settled.
 fn call(h: &mut Harness<'_>, method: &str, params: Value) -> Reply {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let request = Request {
         id: 7,
         method: method.to_owned(),
@@ -67,7 +67,7 @@ fn call(h: &mut Harness<'_>, method: &str, params: Value) -> Reply {
     let root = h.root.clone();
     let reply =
         h.cx.update(|window, cx| handle(&request, &root, window, cx));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(reply.id, 7, "the reply answers the request's id");
     reply
 }
@@ -294,7 +294,7 @@ fn driver_key_ctrl_holds_control_without_typing(cx: &mut TestAppContext) {
     let on = h.cell_center("p1", 9, 0);
     let held = h.cx.update(|window, _| window.modifiers());
     h.cx.simulate_mouse_move(on, None, held);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.hovered_link("p1").as_deref(),
         Some("docs/notes.md"),
@@ -624,7 +624,7 @@ fn driver_pane_text_reads_the_panes_rows(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &two_repos());
     h.pty("s1", b"hello\r\nworld");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let read = result(&mut h, "pane_text", json!({"pane": "p1"}));
 
@@ -646,7 +646,7 @@ fn driver_pane_text_joins_soft_wrapped_rows(cx: &mut TestAppContext) {
     let mut h = Harness::with(cx, &dir, &two_repos());
     let line = format!("rt-wrap-{}-end", "x".repeat(300));
     h.pty("s1", line.as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let read = result(&mut h, "pane_text", json!({"pane": "p1"}));
 
@@ -943,7 +943,7 @@ mod endpoint {
         cancel.cancel();
 
         let mut answered = send(&calls, "action", json!({"name": "open_settings"}), &cancel);
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
 
         assert_eq!(answered.try_recv(), Ok(Some(cancelled())));
         assert!(
@@ -965,11 +965,11 @@ mod endpoint {
             json!({"until": {"state": "overlay", "equals": "settings"}, "timeout_ms": 60000}),
             &cancel,
         );
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
         assert_eq!(answered.try_recv(), Ok(None), "the wait is still polling");
 
         cancel.cancel();
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
 
         assert_eq!(answered.try_recv(), Ok(Some(cancelled())));
     }

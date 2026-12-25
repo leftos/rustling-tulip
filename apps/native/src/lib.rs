@@ -790,7 +790,7 @@ pub fn open_main_window(
         saved_window_state()
     };
     let (display_id, window_bounds) = window_placement(saved.as_ref(), cx);
-    let opened = cx.open_window(
+    let opened = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(window_bounds),
             display_id,
@@ -995,7 +995,7 @@ fn open_popout_now(root: &gpui::WeakEntity<RootView>, opening: PopoutOpening, cx
     let view_root = root.clone();
     let view_key = key.clone();
     let shown_title = title.clone();
-    let opened = cx.open_window(
+    let opened = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(bounds),
             window_min_size: Some(size(px(min_width.into()), px(min_height.into()))),
@@ -3342,13 +3342,12 @@ impl RootView {
         self.tabs
             .active_tab()
             .and_then(TabEntry::grid)
-            .map(|grid| {
+            .map_or_default(|grid| {
                 crate::tabs::collect_panes(grid)
                     .into_iter()
                     .map(|pane| pane.id.to_owned())
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// The tab whose name is being edited.
@@ -3707,8 +3706,7 @@ impl RootView {
     pub fn pane_shell_records(&self, pane_id: &str, cx: &App) -> Vec<ShellDot> {
         self.panes
             .get(pane_id)
-            .map(|slot| slot.view().read(cx).shell_dots())
-            .unwrap_or_default()
+            .map_or_default(|slot| slot.view().read(cx).shell_dots())
     }
 
     /// The finished command the gutter dot at `index` of pane `pane_id`
@@ -4347,8 +4345,7 @@ impl RootView {
                 label: b
                     .session_id
                     .as_deref()
-                    .map(|id| self.jump_label(&b.host, id))
-                    .unwrap_or_default(),
+                    .map_or_default(|id| self.jump_label(&b.host, id)),
                 host_name: self.host_name(&b.host),
                 tab_id: b.tab_id,
                 pane_id: b.pane_id,

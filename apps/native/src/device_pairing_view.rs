@@ -201,8 +201,7 @@ impl RootView {
     #[must_use]
     pub fn device_pairing_buttons(&self) -> Vec<&'static str> {
         self.device_pairing_model()
-            .map(|model| model.buttons().iter().map(|b| b.label()).collect())
-            .unwrap_or_default()
+            .map_or_default(|model| model.buttons().iter().map(|b| b.label()).collect())
     }
 
     /// The code field's text, while it shows.

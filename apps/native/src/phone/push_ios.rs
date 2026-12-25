@@ -2,7 +2,7 @@
 //! `UNUserNotificationCenter`, the APNs device token from `UIKit`'s remote
 //! notification registration, and the install's push keys in the Keychain.
 //!
-//! `gpui_ios`'s app delegate answers no remote-notification callback, so the
+//! `gpui_platform_ios`'s app delegate answers no remote-notification callback, so the
 //! first device token asked adds `didRegister...` and `didFailToRegister...`
 //! to its class at run time; each logs that `UIKit` called it. Every
 //! completion runs on a thread of the system's choosing and answers through a
@@ -57,7 +57,7 @@ use super::sweep::{self, Sweep};
 /// simulator's hands-off push check (`tools/ios/sim-notify.ps1`) passes it.
 pub const PUSH_PROVISIONAL_ARG: &str = "--push-provisional";
 
-/// The class `gpui_ios` registers as the app's delegate.
+/// The class `gpui_platform_ios` registers as the app's delegate.
 const DELEGATE_CLASS: &std::ffi::CStr = c"GPUIIosAppDelegate";
 
 /// The Keychain's `errSecItemNotFound`.
@@ -468,7 +468,7 @@ fn set_tap_delegate() -> Result<(), String> {
     Ok(())
 }
 
-/// Adds the two remote-notification callbacks to `gpui_ios`'s delegate class;
+/// Adds the two remote-notification callbacks to `gpui_platform_ios`'s delegate class;
 /// adding a method flushes the runtime's method caches, so `UIKit` finds them.
 ///
 /// # Errors
@@ -543,7 +543,7 @@ type Woken = extern "C-unwind" fn(
 static WAKE_HOOK: OnceLock<()> = OnceLock::new();
 
 /// Adds `application:didReceiveRemoteNotification:fetchCompletionHandler:`
-/// to `gpui_ios`'s delegate class, once. [`crate::phone::run`] calls it before
+/// to `gpui_platform_ios`'s delegate class, once. [`crate::phone::run`] calls it before
 /// the app starts, after the app has registered the delegate classes, so a
 /// background push that cold-launches the app finds it; `push_platform`'s call
 /// inside the launch callback is a second try for a run where the class was

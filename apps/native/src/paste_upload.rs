@@ -117,18 +117,20 @@ impl PendingUploads {
     }
 }
 
-/// The file extension an image of `format` is uploaded under.
-pub(crate) fn extension_of(format: ImageFormat) -> &'static str {
-    match format {
-        ImageFormat::Png => "png",
-        ImageFormat::Jpeg => "jpg",
-        ImageFormat::Webp => "webp",
-        ImageFormat::Gif => "gif",
-        ImageFormat::Svg => "svg",
-        ImageFormat::Bmp => "bmp",
-        ImageFormat::Tiff => "tiff",
-        ImageFormat::Ico => "ico",
-        ImageFormat::Pnm => "pnm",
+/// The file extension an image of `format` is uploaded under; `bin` for a
+/// format gpui does not name.
+pub(crate) fn extension_of(format: &ImageFormat) -> &'static str {
+    match format.mime_type() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        "image/tiff" => "tiff",
+        "image/ico" => "ico",
+        "image/x-portable-anymap" => "pnm",
+        _ => "bin",
     }
 }
 
@@ -666,16 +668,16 @@ mod tests {
     #[test]
     fn extension_of_each_image_format() {
         let cases = [
-            (ImageFormat::Png, "png"),
-            (ImageFormat::Jpeg, "jpg"),
-            (ImageFormat::Webp, "webp"),
-            (ImageFormat::Gif, "gif"),
-            (ImageFormat::Svg, "svg"),
-            (ImageFormat::Bmp, "bmp"),
-            (ImageFormat::Tiff, "tiff"),
+            (ImageFormat::PNG, "png"),
+            (ImageFormat::JPEG, "jpg"),
+            (ImageFormat::WEBP, "webp"),
+            (ImageFormat::GIF, "gif"),
+            (ImageFormat::SVG, "svg"),
+            (ImageFormat::BMP, "bmp"),
+            (ImageFormat::TIFF, "tiff"),
         ];
         for (format, extension) in cases {
-            assert_eq!(extension_of(format), extension, "{format:?}");
+            assert_eq!(extension_of(&format), extension, "{format:?}");
         }
     }
 }

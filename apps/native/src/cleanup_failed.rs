@@ -222,8 +222,7 @@ impl CleanupFailed {
                 .processes
                 .iter()
                 .find(|process| process.pid == pid)
-                .map(|process| process.name.clone())
-                .unwrap_or_default(),
+                .map_or_default(|process| process.name.clone()),
             Control::Ignore => "Ignore".to_owned(),
             Control::Retry => self.retry_label(),
         }

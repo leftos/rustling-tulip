@@ -450,8 +450,7 @@ impl RootView {
         let messages = self
             .recover
             .as_mut()
-            .map(|dialog| dialog.recover_messages(new_request_id, now))
-            .unwrap_or_default();
+            .map_or_default(|dialog| dialog.recover_messages(new_request_id, now));
         if messages.is_empty() {
             return;
         }
@@ -703,8 +702,7 @@ fn control_label(dialog: &RecoverDialog, control: &Control) -> String {
         Control::Conversation(id) => row(id).and_then(chosen_conversation).unwrap_or_default(),
         Control::RecoverAs(id) => row(id)
             .and_then(Row::chosen)
-            .map(|o| format!("Recover as: {}", o.label))
-            .unwrap_or_default(),
+            .map_or_default(|o| format!("Recover as: {}", o.label)),
         Control::OtherToggle => other_toggle_label(other_count(dialog), dialog.other_expanded()),
         Control::SelectAll => "Select all".to_owned(),
         Control::Cancel => "Cancel".to_owned(),

@@ -16,8 +16,8 @@ use crate::support;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use gpui::{
-    ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, FileDropEvent, Image,
-    ImageFormat, Modifiers, TestAppContext,
+    ClipboardEntry, ClipboardItem, ClipboardKind, ClipboardString, ExternalPaths, FileDropEvent,
+    Image, ImageFormat, Modifiers, Platform as _, TestAppContext,
 };
 use protocol::{
     ChatScreen, ClientMessage, ComposerState, DaemonMessage, FEATURE_UPLOAD_FILE, ImagePaste,
@@ -134,7 +134,7 @@ fn an_image_paste_into_a_remote_agent_uploads_it_and_pastes_the_returned_path(
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
-    h.set_clipboard_image(ImageFormat::Png, png.clone());
+    h.set_clipboard_image(ImageFormat::PNG, png.clone());
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     assert_eq!(upload.session_id, "b1");
@@ -163,7 +163,7 @@ fn an_image_paste_into_a_remote_agent_uploads_it_and_pastes_the_returned_path(
 fn a_returned_path_with_a_space_is_pasted_in_double_quotes(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     answer(
@@ -181,7 +181,7 @@ fn a_returned_path_with_a_space_is_pasted_in_double_quotes(cx: &mut TestAppConte
 fn the_path_is_pasted_into_the_pane_that_pasted_the_image(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     // Focus moves to This PC's pane before the host answers.
@@ -239,7 +239,7 @@ fn the_path_is_pasted_into_the_pane_that_pasted_the_image(cx: &mut TestAppContex
 fn a_jpeg_on_the_clipboard_uploads_under_its_own_extension(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.set_clipboard_image(ImageFormat::Jpeg, vec![0xFF, 0xD8, 0xFF]);
+    h.set_clipboard_image(ImageFormat::JPEG, vec![0xFF, 0xD8, 0xFF]);
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     assert_eq!(upload.name, "paste.jpg");
@@ -261,7 +261,7 @@ fn a_copied_bitmap_reported_as_bmp_pastes_a_png(cx: &mut TestAppContext) {
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     h.cx.update(|_, cx| rustling_tulip_native::set_bitmap_reader(cx, reads_a_png));
     let bmp = vec![b'B', b'M', 1, 2, 3];
-    h.set_clipboard_image(ImageFormat::Bmp, bmp.clone());
+    h.set_clipboard_image(ImageFormat::BMP, bmp.clone());
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     assert_eq!(upload.name, "paste.png");
@@ -274,7 +274,7 @@ fn a_bmp_the_reader_cannot_read_pastes_as_a_bmp(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     let bmp = vec![b'B', b'M', 1, 2, 3];
-    h.set_clipboard_image(ImageFormat::Bmp, bmp.clone());
+    h.set_clipboard_image(ImageFormat::BMP, bmp.clone());
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     assert_eq!(upload.name, "paste.bmp");
@@ -292,7 +292,7 @@ fn a_bmp_whose_reader_fails_pastes_as_a_bmp(cx: &mut TestAppContext) {
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     h.cx.update(|_, cx| rustling_tulip_native::set_bitmap_reader(cx, fails_to_read));
     let bmp = vec![b'B', b'M', 1, 2, 3];
-    h.set_clipboard_image(ImageFormat::Bmp, bmp.clone());
+    h.set_clipboard_image(ImageFormat::BMP, bmp.clone());
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     assert_eq!(upload.name, "paste.bmp");
@@ -303,7 +303,7 @@ fn a_bmp_whose_reader_fails_pastes_as_a_bmp(cx: &mut TestAppContext) {
 fn a_host_without_upload_file_toasts_that_it_cannot_receive_images(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[]);
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let sent = h.host(&support::saved_remote()).sent();
     assert!(
@@ -325,7 +325,7 @@ fn a_host_without_upload_file_toasts_that_it_cannot_receive_images(cx: &mut Test
 fn an_image_over_the_upload_cap_is_refused_with_a_toast(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.set_clipboard_image(ImageFormat::Png, vec![7; UPLOAD_MAX_BYTES + 1]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![7; UPLOAD_MAX_BYTES + 1]);
     h.keys("secondary-v");
     let sent = h.host(&support::saved_remote()).sent();
     assert!(uploads_in(&sent).is_empty(), "nothing is uploaded");
@@ -344,7 +344,7 @@ fn an_image_over_the_upload_cap_is_refused_with_a_toast(cx: &mut TestAppContext)
 fn an_error_reply_to_an_upload_toasts_its_message_and_pastes_nothing(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     let message = "the file is larger than the host takes";
@@ -386,7 +386,7 @@ fn a_remote_shell_with_an_image_still_gets_ctrl_v(cx: &mut TestAppContext) {
         shell,
         &[FEATURE_UPLOAD_FILE],
     );
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let sent = h.host(&support::saved_remote()).sent();
     assert!(
@@ -421,7 +421,7 @@ fn a_local_agent_with_an_image_still_gets_the_image_paste_key(cx: &mut TestAppCo
     let at = h.cell_center("p1", 0, 0);
     h.click(at, Modifiers::none());
     h.sent();
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let sent = h.sent();
     assert!(
@@ -439,7 +439,7 @@ fn a_local_agent_with_an_image_still_gets_the_image_paste_key(cx: &mut TestAppCo
 fn an_upload_whose_host_reconnects_is_forgotten(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_agent(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
 
@@ -757,7 +757,7 @@ fn an_image_pasted_in_the_chat_composer_uploads_and_inserts_its_path(cx: &mut Te
     let dir = TestDir::new();
     let mut h = remote_chat(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
-    h.set_clipboard_image(ImageFormat::Png, png.clone());
+    h.set_clipboard_image(ImageFormat::PNG, png.clone());
     h.keys("secondary-v");
     let upload = the_upload(&mut h);
     assert_eq!(upload.session_id, "b1");
@@ -786,7 +786,7 @@ fn an_image_pasted_in_the_chat_composer_uploads_and_inserts_its_path(cx: &mut Te
 fn a_local_chat_paste_also_uploads(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = local_chat(cx, &dir);
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let sent = h.sent();
     let [upload]: [Upload; 1] = uploads_in(&sent)
@@ -983,7 +983,7 @@ fn attach_uploads_the_picked_files(cx: &mut TestAppContext) {
 fn a_chat_paste_on_a_host_without_uploads_shows_the_toast(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_chat(cx, &dir, &[]);
-    h.set_clipboard_image(ImageFormat::Png, vec![1, 2, 3]);
+    h.set_clipboard_image(ImageFormat::PNG, vec![1, 2, 3]);
     h.keys("secondary-v");
     let sent = h.host(&support::saved_remote()).sent();
     assert!(
@@ -1034,12 +1034,15 @@ fn a_real_drop_on_a_chat_pane_uploads_to_the_composer(cx: &mut TestAppContext) {
 fn a_paste_with_text_and_an_image_pastes_the_text(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = remote_chat(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.cx.write_to_clipboard(ClipboardItem {
-        entries: vec![
-            ClipboardEntry::String(ClipboardString::new("some text".to_owned())),
-            ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3])),
-        ],
-    });
+    h.cx.platform().write_clipboard(
+        ClipboardKind::Standard,
+        ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new("some text".to_owned())),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::PNG, vec![1, 2, 3])),
+            ],
+        },
+    );
     h.keys("secondary-v");
     let sent = h.host(&support::saved_remote()).sent();
     assert!(

@@ -781,7 +781,7 @@ pub fn sole_remote_host(hosts: impl IntoIterator<Item = HostKey>) -> Option<Host
 pub fn tab_pills(tabs: &[TabEntry]) -> HashMap<SessionRef, TabPill> {
     let mut shown: HashMap<SessionRef, Vec<&TabEntry>> = HashMap::new();
     for tab in tabs {
-        for pane in tab.grid().map(collect_panes).unwrap_or_default() {
+        for pane in tab.grid().map_or_default(collect_panes) {
             if let Some(session) = pane.session {
                 shown
                     .entry(SessionRef::new(pane.host, session))
@@ -1506,8 +1506,8 @@ impl TabsModel {
     /// resolves to now.
     fn focus_after_update(&mut self, old: &TabEntry, new: &TabEntry) {
         let is_active = self.active.as_deref() == Some(new.id.as_str());
-        let old_panes = old.grid().map(collect_panes).unwrap_or_default();
-        let new_panes = new.grid().map(collect_panes).unwrap_or_default();
+        let old_panes = old.grid().map_or_default(collect_panes);
+        let new_panes = new.grid().map_or_default(collect_panes);
         if let Some(fresh) = new_panes
             .iter()
             .find(|p| !old_panes.iter().any(|o| o.id == p.id))

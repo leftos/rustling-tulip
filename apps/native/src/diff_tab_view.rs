@@ -1053,7 +1053,7 @@ mod tests {
             let landed = snapshot(tab, "s1", "fn a() {}\n", "fn b() {}\n");
             tab.land(landed, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let before = first_row(&tab, cx);
         assert!(!before.is_empty(), "the first texts are coloured");
 
@@ -1062,7 +1062,7 @@ mod tests {
             snapshot(tab, "s2", "let x = 1;\n", "let y = 2;\n");
             tab.highlight_texts(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             first_row(&tab, cx),
             before,
@@ -1070,7 +1070,7 @@ mod tests {
         );
 
         tab.update(cx, DiffTabView::rebuild);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let after = first_row(&tab, cx);
         assert!(!after.is_empty(), "the rebuild takes the landed colours");
         assert_ne!(after, before);

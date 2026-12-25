@@ -461,13 +461,12 @@ fn sessions_of(key: &PopoutKey, tabs: &[TabEntry]) -> Vec<SessionRef> {
             .iter()
             .find(|t| t.id == tab_id.as_str())
             .and_then(TabEntry::grid)
-            .map(|grid| {
+            .map_or_default(|grid| {
                 collect_panes(grid)
                     .iter()
                     .filter_map(pane_session)
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         PopoutKey::Session { session_id, .. } => {
             vec![SessionRef::new(key.host(), session_id.clone())]
         }

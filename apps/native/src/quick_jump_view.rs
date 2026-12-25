@@ -67,8 +67,7 @@ impl RootView {
     pub fn quick_jump_rows(&self) -> Vec<String> {
         self.quick_jump
             .as_ref()
-            .map(|state| state.core.filtered().map(row_text).collect())
-            .unwrap_or_default()
+            .map_or_default(|state| state.core.filtered().map(row_text).collect())
     }
 
     /// The highlighted row, as [`Self::quick_jump_rows`] reads it.

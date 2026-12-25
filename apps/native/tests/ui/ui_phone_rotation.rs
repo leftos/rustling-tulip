@@ -58,10 +58,10 @@ fn row(id: &str) -> String {
 fn on_terminal<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
     let mut h = open_phone(cx, dir);
     h.cx.simulate_resize(size(px(390.0), px(844.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on(&row("n"));
     h.host(&saved_remote()).pty("n", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h
 }
@@ -78,7 +78,7 @@ fn phone_update(
             .expect("the window's root is the phone's");
         phone.update(cx, drive);
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The insets a phone draws with a `keyboard`-tall on-screen keyboard up.
@@ -117,7 +117,7 @@ fn a_rotation_claims_the_new_size(cx: &mut TestAppContext) {
     let mut h = on_terminal(cx, &dir);
 
     h.cx.simulate_resize(size(px(844.0), px(390.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     let (claim, cols, rows) = first_resize(&sent, "n").expect("the rotation sends a resize");
@@ -131,7 +131,7 @@ fn a_resize_to_the_same_size_sends_nothing(cx: &mut TestAppContext) {
     let mut h = on_terminal(cx, &dir);
 
     h.cx.simulate_resize(size(px(390.0), px(844.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert_eq!(first_resize(&sent, "n"), None, "no resize: {sent:?}");

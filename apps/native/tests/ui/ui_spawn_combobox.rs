@@ -539,7 +539,7 @@ fn click_outside_target_list_does_not_scroll_dialog(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let field = h.bounds("spawn-target");
     assert!(
         field.top() < body.top(),

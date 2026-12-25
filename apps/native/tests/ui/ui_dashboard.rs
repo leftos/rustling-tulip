@@ -1746,6 +1746,8 @@ fn long_stuck_flags_stay_inside_the_now_cell(cx: &mut TestAppContext) {
     // Narrow enough that the Context column is the one drawn right after
     // Now, so its left edge is the Now cell's own right boundary.
     h.cx.simulate_resize(size(px(1200.0), px(1200.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
     assert!(
         !h.root(|root, _| root.dashboard_columns()).agents,
         "the Context column follows Now at this width"
@@ -1925,6 +1927,8 @@ fn the_now_cell_keeps_room_at_every_width(cx: &mut TestAppContext) {
         2600.0, 2000.0, 1800.0, 1600.0, 1450.0, 1300.0, 1150.0, 1000.0, 984.0, 900.0,
     ] {
         h.cx.simulate_resize(size(px(window), px(1200.0)));
+        // The view measures itself as it draws, then lays out to that width.
+        h.cx.run_until_parked_with_frame();
         let now = h.bounds("dashboard-row-w1-now").size.width / px(1.0);
         assert!(
             now >= 160.0,
@@ -1939,6 +1943,8 @@ fn now_is_twice_summary_and_a_stuck_flag_names_its_text(cx: &mut TestAppContext)
     let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
     show_dashboard(&mut h);
     h.cx.simulate_resize(size(px(1900.0), px(1200.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
     assert!(
         h.root(|root, _| root.dashboard_columns()).summary,
         "Summary is drawn at 1900 px"
@@ -1978,6 +1984,8 @@ fn heads_line_up_with_their_cells_at_every_width(cx: &mut TestAppContext) {
     let sub = "dashboard-sub-w1-subagent:1";
     for window in [2600.0, 1300.0, 1150.0, 1000.0, 900.0, 840.0] {
         h.cx.simulate_resize(size(px(window), px(1200.0)));
+        // The view measures itself as it draws, then lays out to that width.
+        h.cx.run_until_parked_with_frame();
         for (head, cell) in [
             ("dashboard-col-context", "dashboard-ctx-w1"),
             ("dashboard-col-run", "dashboard-row-w1-run"),
@@ -2615,9 +2623,11 @@ fn the_column_drops_at_narrow_widths(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &on_dashboard(vec![working("w1")]));
     h.cx.simulate_resize(size(px(1500.0), px(1200.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
     h.click_on("tab-d1");
     h.click_on("dashboard-view-by-status");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     send_tracks(
         &mut h,
         vec![stretch(
@@ -2637,6 +2647,8 @@ fn the_column_drops_at_narrow_widths(cx: &mut TestAppContext) {
     assert!(!drawn(&mut h, "dashboard-track-caption=w1"));
 
     h.cx.simulate_resize(size(px(2000.0), px(1200.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
     assert!(h.root(|root, _| root.dashboard_columns()).track);
     assert!(drawn(&mut h, "dashboard-track=w1"));
     assert!(drawn(&mut h, "dashboard-track-caption=w1"));
@@ -2807,6 +2819,8 @@ fn compact_at_1080p<'a>(
     let mut h = Harness::with(cx, dir, &fleet_fixture(fleet));
     show_compact(&mut h);
     h.cx.simulate_resize(size(px(1920.0), px(1080.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         compact_blocks(&mut h)
             .iter()
@@ -3243,6 +3257,8 @@ fn a_short_window_folds_idle_sessions_and_draws_nothing_below_the_view(cx: &mut 
             .build(),
     ]));
     h.cx.simulate_resize(size(px(1920.0), px(500.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
 
     let r1 = block_named(&mut h, "r1");
     assert_eq!(

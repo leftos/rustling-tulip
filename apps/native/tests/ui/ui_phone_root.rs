@@ -35,7 +35,7 @@ fn type_text(h: &mut Harness<'_>, text: &str) {
 /// symbols included.
 fn type_input(h: &mut Harness<'_>, text: &str) {
     h.cx.simulate_input(text);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The refusal the phone's add form shows, if any.
@@ -94,14 +94,14 @@ fn the_layout_follows_the_windows_size(cx: &mut TestAppContext) {
         "the harness opens a phone-shaped window, one pane wide"
     );
     h.cx.simulate_resize(gpui::size(px(1180.0), px(820.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         layout(&mut h),
         Some(PhoneLayout::TwoPane),
         "an iPad's landscape window fits two panes"
     );
     h.cx.simulate_resize(gpui::size(px(402.0), px(874.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         layout(&mut h),
         Some(PhoneLayout::Single),
@@ -431,7 +431,7 @@ fn the_pairing_scrim_covers_the_whole_phone(cx: &mut TestAppContext) {
             .expect("the window's root is the phone's");
         phone.update(cx, |phone, cx| phone.set_insets_override(Some(insets), cx));
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let window = h.cx.update(|window, _| window.viewport_size());
     let scrim = h.bounds("device-pairing-scrim");
@@ -483,7 +483,7 @@ fn the_phone_sends_no_local_open_tab_layout_or_presence_message(cx: &mut TestApp
     };
 
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     sent.extend(h.host(&saved_remote()).sent());
 
     let opened = h.opened_targets();
@@ -530,7 +530,7 @@ fn returning_to_the_foreground_redials_a_dropped_host(cx: &mut TestAppContext) {
     let opened = h.opened_targets();
 
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let commanded = h.host(&saved_remote()).commands();
     assert!(
         !commanded
@@ -545,7 +545,7 @@ fn returning_to_the_foreground_redials_a_dropped_host(cx: &mut TestAppContext) {
     );
 
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let restarts = h
         .host(&saved_remote())
         .commands()
@@ -599,7 +599,7 @@ fn a_phone_keeps_a_menu_open_while_a_host_sends_events(cx: &mut TestAppContext) 
         session: session("s1").build(),
         request_id: None,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.session_menu().map(str::to_owned)),
@@ -894,7 +894,7 @@ fn add_stays_above_the_keyboard_unscrolled(cx: &mut TestAppContext) {
     // An iPhone's own width, so the SSH key the form shows wraps to at
     // least three lines and the form is taller than the room it has.
     h.cx.simulate_resize(gpui::size(px(402.0), px(874.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on("phone-host-mode-ssh");
     let keyboard = px(336.0);
     let insets = keyboard_insets(keyboard);
@@ -905,7 +905,7 @@ fn add_stays_above_the_keyboard_unscrolled(cx: &mut TestAppContext) {
             .expect("the window's root is the phone's");
         phone.update(cx, |phone, cx| phone.set_insets_override(Some(insets), cx));
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let keyboard_top = h.cx.update(|window, _| window.viewport_size().height) - keyboard;
     assert!(

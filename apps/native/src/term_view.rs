@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -16,11 +15,11 @@ use base64::engine::general_purpose::STANDARD as B64;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle,
     DispatchPhase, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Font,
-    FontFeatures, FontStyle, FontWeight, HitboxBehavior, Hsla, KeyDownEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
-    ScrollEvent, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WindowId, anchored, canvas, deferred, div, fill, font, outline, point,
-    prelude::*, px, size,
+    FontFeatureTag, FontFeatures, FontStyle, FontWeight, HitboxBehavior, Hsla, KeyDownEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Rgba, ScrollEvent, SharedString, Size, StrikethroughStyle,
+    Subscription, Task, TextRun, UTF16Selection, UnderlineStyle, Window, WindowId, anchored,
+    canvas, deferred, div, fill, font, outline, point, prelude::*, px, size,
 };
 use protocol::{
     AgentDescriptor, ClientMessage, ImagePaste, SessionMode, SessionSnapshot, ShiftEnter,
@@ -2028,12 +2027,23 @@ impl TerminalPane {
         cx.notify();
     }
 
+    /// The size of the pane's grid at `line_height` a row: what a wheel set
+    /// to scroll one screen at a time moves by.
+    fn grid_extent(&self, line_height: Pixels) -> Size<Pixels> {
+        let grid = self.term.size();
+        let cell_width = self
+            .layout
+            .map_or(px(self.font.size), |(_, cell)| px(cell.width));
+        size(cell_width * grid.cols, line_height * grid.rows)
+    }
+
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.note_input();
         let line_height = self
             .layout
             .map_or(px(self.font.size * 1.2), |(_, cell)| px(cell.height));
-        self.scroll_accum += event.delta.pixel_delta(line_height).y / line_height;
+        let page = self.grid_extent(line_height);
+        self.scroll_accum += event.delta.pixel_delta(line_height, page).y / line_height;
         let lines = self.scroll_accum.trunc();
         if lines != 0.0 {
             self.scroll_accum -= lines;
@@ -2793,8 +2803,7 @@ impl TerminalPane {
             .cache
             .borrow_mut()
             .as_mut()
-            .map(|cached| cached.spaced_to_check(line, col))
-            .unwrap_or_default();
+            .map_or_default(|cached| cached.spaced_to_check(line, col));
         for mut check in checks {
             check.base_dirs.clone_from(&self.base_dirs);
             cx.emit(PaneEvent::CheckSpacedLink(check));
@@ -2915,8 +2924,7 @@ impl TerminalPane {
             let (links, rows) = self
                 .term
                 .link_window(line)
-                .map(|window| (window.links(&self.issues), window.row_texts()))
-                .unwrap_or_default();
+                .map_or_default(|window| (window.links(&self.issues), window.row_texts()));
             *cache = Some(CachedLinks::rebuilt(
                 key,
                 links,
@@ -3127,7 +3135,7 @@ static PASTES: AtomicU64 = AtomicU64::new(0);
 fn pasted_image(item: Option<&ClipboardItem>, cx: &App) -> Option<(String, Vec<u8>)> {
     // A bitmap goes to the app's own reader below, which sends it as a PNG
     // and keeps a `CF_DIBV5` alpha channel.
-    if let Some(image) = first_image(item, |format| format != gpui::ImageFormat::Bmp) {
+    if let Some(image) = first_image(item, |format| *format != gpui::ImageFormat::BMP) {
         return Some(named_paste(image));
     }
     match clipboard_image::bitmap_reader(cx)() {
@@ -3136,16 +3144,16 @@ fn pasted_image(item: Option<&ClipboardItem>, cx: &App) -> Option<(String, Vec<u
         Err(err) => tracing::warn!("reading the clipboard's bitmap failed: {err:#}"),
     }
     // What the reader cannot turn into a PNG goes up as the BMP it is.
-    first_image(item, |format| format == gpui::ImageFormat::Bmp).map(named_paste)
+    first_image(item, |format| *format == gpui::ImageFormat::BMP).map(named_paste)
 }
 
 /// The first of `item`'s entries that is a non-empty image `wanted` accepts.
 fn first_image(
     item: Option<&ClipboardItem>,
-    wanted: impl Fn(gpui::ImageFormat) -> bool,
+    wanted: impl Fn(&gpui::ImageFormat) -> bool,
 ) -> Option<&gpui::Image> {
     item?.entries().iter().find_map(|entry| match entry {
-        ClipboardEntry::Image(image) if !image.bytes.is_empty() && wanted(image.format) => {
+        ClipboardEntry::Image(image) if !image.bytes.is_empty() && wanted(&image.format) => {
             Some(image)
         }
         _ => None,
@@ -3156,7 +3164,7 @@ fn first_image(
 /// format.
 fn named_paste(image: &gpui::Image) -> (String, Vec<u8>) {
     (
-        format!("paste.{}", paste_upload::extension_of(image.format)),
+        format!("paste.{}", paste_upload::extension_of(&image.format)),
         image.bytes.clone(),
     )
 }
@@ -3686,6 +3694,12 @@ struct Metrics {
     font: Font,
 }
 
+/// The standard ligatures' font feature.
+const LIGA: FontFeatureTag = FontFeatureTag::expect_valid(*b"liga");
+
+/// The contextual ligatures' font feature.
+const CLIG: FontFeatureTag = FontFeatureTag::expect_valid(*b"clig");
+
 /// The font the terminal draws in: `family` at `weight`, with every ligature
 /// feature off. A ligature draws `->` as one substituted glyph, and the
 /// per-cell width lock then shifts every glyph after it one cell left. A
@@ -3693,11 +3707,7 @@ struct Metrics {
 pub(crate) fn terminal_font(family: SharedString, weight: u16) -> Font {
     Font {
         weight: FontWeight(f32::from(weight)),
-        features: FontFeatures(Arc::new(vec![
-            ("calt".into(), 0),
-            ("liga".into(), 0),
-            ("clig".into(), 0),
-        ])),
+        features: FontFeatures::new([(FontFeatureTag::CALT, 0), (LIGA, 0), (CLIG, 0)]),
         ..font(family)
     }
 }
@@ -4116,7 +4126,7 @@ mod tests {
             let sent = pane.send_input(b"x", cx);
             (sent, scrolled, pane.term.display_offset())
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(scrolled > 0, "the pane is scrolled back");
         assert_eq!(sent, None, "nothing is sent");
         assert_eq!(offset, scrolled, "the pane stays scrolled back");
@@ -4288,7 +4298,10 @@ mod tests {
             let font = terminal_font(gpui::SharedString::from("Cascadia Mono"), weight);
             let tags = font.features.tag_value_list();
             for tag in ["calt", "liga", "clig"] {
-                let value = tags.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
+                let value = tags
+                    .iter()
+                    .find(|(t, _)| t.as_ref() == tag)
+                    .map(|(_, v)| *v);
                 assert_eq!(value, Some(0), "{tag} off at weight {weight}, got {tags:?}");
             }
             assert_eq!(font.weight, gpui::FontWeight(f32::from(weight)));

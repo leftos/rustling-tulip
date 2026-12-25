@@ -261,7 +261,7 @@ fn the_header_says_reconnecting_while_its_host_is_down(cx: &mut TestAppContext) 
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(&saved_remote()).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("a"), "the page stays");
     assert_eq!(
@@ -298,7 +298,7 @@ fn a_long_title_keeps_back_on_one_line(cx: &mut TestAppContext) {
         .build();
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("a"), "the page stays");
     assert_eq!(
@@ -534,7 +534,7 @@ fn a_stale_chat_disables_send_with_a_reconnecting_note(cx: &mut TestAppContext) 
     let mut h = typed_composer(cx, &dir, "hello");
     h.host(&saved_remote()).sent();
     drop_and_redial(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(!send_enabled(&mut h), "a stale chat cannot send");
     assert_eq!(
@@ -727,7 +727,7 @@ fn a_back_gesture_starting_in_the_top_inset_returns_to_home(cx: &mut TestAppCont
             .expect("the window's root is the phone's");
         phone.update(cx, |phone, cx| phone.set_insets_override(Some(insets), cx));
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         h.bounds("phone-session").origin.y >= px(62.0),
         "the page sits under the inset"
@@ -758,7 +758,7 @@ fn the_page_shows_the_terminal_when_the_chat_stops_being_mirrored(cx: &mut TestA
         .build();
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("a"), "the page stays");
     assert!(drawn(&mut h, "phone-session-terminal"));
@@ -767,7 +767,7 @@ fn the_page_shows_the_terminal_when_the_chat_stops_being_mirrored(cx: &mut TestA
 
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions: listed() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         drawn(&mut h, "phone-session-chat"),
@@ -801,7 +801,7 @@ fn the_page_stays_while_its_host_is_disconnected(cx: &mut TestAppContext) {
     let _ = conn.on_closed("dropped".to_owned());
 
     h.host(&target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("a"), "the page stays");
     assert!(drawn(&mut h, "phone-session-label"));
@@ -922,7 +922,7 @@ fn drag_sheet(h: &mut Harness<'_>, dy: Pixels, steps: usize) {
         h.cx.simulate_event(pan(dy, TouchPhase::Moved));
     }
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Whether `selector` is drawn inside the sheet.
@@ -939,7 +939,7 @@ fn screen_shows_in(h: &mut Harness<'_>, composer: ComposerState, prompt: Option<
             session_id: "a".to_owned(),
             screen: ChatScreen { composer, prompt },
         });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The composer state of a full-screen overlay named `name`.
@@ -1514,7 +1514,7 @@ fn a_refused_answer_shows_its_reason(cx: &mut TestAppContext) {
         request_id,
         code: Some(CHAT_REFUSED.to_owned()),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.chat_card_refusal("a")).as_deref(),
@@ -1547,7 +1547,7 @@ fn pan_at(h: &mut Harness<'_>, at: gpui::Point<Pixels>, dy: Pixels, phase: Touch
         touch_phase: phase,
         source: ScrollSource::Touch,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// How far the phone's chat is scrolled from its top.
@@ -1634,7 +1634,7 @@ fn back_while_the_chat_loads_does_not_dismiss_a_prompt(cx: &mut TestAppContext) 
         request_id: request,
         catching_up: false,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         drawn(&mut h, "phone-prompt-sheet"),
@@ -1651,7 +1651,7 @@ fn the_page_closes_when_its_session_is_gone(cx: &mut TestAppContext) {
     let rest: Vec<SessionSnapshot> = listed().into_iter().skip(1).collect();
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions: rest });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h), None);
     assert!(drawn(&mut h, "phone-home"));
@@ -1774,7 +1774,7 @@ fn send_is_off_while_the_host_is_disconnected(cx: &mut TestAppContext) {
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(&target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(!send_enabled(&mut h), "no connection, no send");
     assert_eq!(composer_note(&mut h).as_deref(), Some("Not connected"));
@@ -1906,7 +1906,7 @@ fn paste_uploads_a_clipboard_image_that_holds_no_text(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
-    let board = fake_pasteboard(&mut h, Some((png.clone(), ImageFormat::Png)), false);
+    let board = fake_pasteboard(&mut h, Some((png.clone(), ImageFormat::PNG)), false);
 
     h.click_on("phone-composer-paste");
 
@@ -1931,7 +1931,7 @@ fn paste_uploads_a_clipboard_image_that_holds_no_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn paste_with_text_pastes_the_text_and_uploads_nothing(cx: &mut TestAppContext) {
-    for image in [None, Some((vec![1, 2, 3], ImageFormat::Png))] {
+    for image in [None, Some((vec![1, 2, 3], ImageFormat::PNG))] {
         let dir = TestDir::new();
         let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
         let had_image = image.is_some();
@@ -1961,7 +1961,7 @@ fn paste_with_text_pastes_the_text_and_uploads_nothing(cx: &mut TestAppContext) 
 fn paste_never_reads_the_image_on_a_host_without_upload_file(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_loaded_on(cx, &dir, &[]);
-    let board = fake_pasteboard(&mut h, Some((vec![1, 2, 3], ImageFormat::Png)), false);
+    let board = fake_pasteboard(&mut h, Some((vec![1, 2, 3], ImageFormat::PNG)), false);
 
     h.click_on("phone-composer-paste");
 
@@ -2020,7 +2020,7 @@ fn attach_photos_runs_the_photo_flow(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     let jpeg = vec![0xFF, 0xD8, 0xFF, 4, 5, 6];
-    let picker = fake_photos(&mut h, vec![(jpeg.clone(), ImageFormat::Jpeg)]);
+    let picker = fake_photos(&mut h, vec![(jpeg.clone(), ImageFormat::JPEG)]);
 
     h.click_on("phone-composer-photos");
     h.click_on("phone-attach-photos");
@@ -2148,7 +2148,7 @@ fn a_composer_quick_reply_is_disabled_while_the_host_is_disconnected(cx: &mut Te
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(&target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     assert!(
         !h.root(|root, _| root.chat_send_enabled("a", "continue")),
@@ -2169,7 +2169,7 @@ fn a_composer_quick_reply_is_disabled_while_the_host_is_disconnected(cx: &mut Te
     let mut host = h.host(&target);
     host.connect();
     host.send(DaemonMessage::Sessions { sessions: listed() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let request = loads_of(&h.host(&target).sent(), "a")
         .pop()
         .expect("the new connection loads the chat");
@@ -2221,7 +2221,7 @@ fn a_refused_composer_quick_reply_shows_the_reason(cx: &mut TestAppContext) {
         request_id: sent[0].1.clone(),
         code: Some(CHAT_REFUSED.to_owned()),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.chat_composer_error("a")).as_deref(),
@@ -2537,7 +2537,7 @@ fn the_dock_paste_reads_no_clipboard_where_the_paste_control_pastes(cx: &mut Tes
     let dir = TestDir::new();
     let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
-    let board = fake_pasteboard(&mut h, Some((png, ImageFormat::Png)), false);
+    let board = fake_pasteboard(&mut h, Some((png, ImageFormat::PNG)), false);
     h.set_clipboard("pasted text");
     h.cx.update(|window, cx| {
         let phone = window
@@ -2577,7 +2577,7 @@ fn the_composer_paste_shows_its_label_while_the_control_is_hidden(cx: &mut TestA
             cx.notify();
         });
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         drawn(&mut h, "phone-composer-paste-label"),
@@ -2594,7 +2594,7 @@ fn the_composer_paste_shows_its_label_while_the_control_is_hidden(cx: &mut TestA
             cx.notify();
         });
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         !drawn(&mut h, "phone-composer-paste-label"),
@@ -2623,7 +2623,7 @@ fn only_the_composer_paste_hides_its_label_under_the_paste_control(cx: &mut Test
             cx.notify();
         });
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         !drawn(&mut h, "phone-composer-paste-label"),
@@ -2853,9 +2853,8 @@ fn on_the_command_strip<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harnes
 /// Moves the test clock past the file search's debounce.
 fn past_debounce(h: &mut Harness<'_>) {
     let ms = u64::try_from(chat::FILE_SEARCH_DEBOUNCE.as_millis()).unwrap_or(u64::MAX);
-    h.cx.executor()
-        .advance_clock(Duration::from_millis(ms + 10));
-    h.cx.run_until_parked();
+    h.cx.advance_clock(Duration::from_millis(ms + 10));
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The query, limit and request id of each `SearchFiles` for session `a`
@@ -3425,7 +3424,7 @@ fn draw_insets(h: &mut Harness<'_>, insets: Option<WindowInsets>) {
             .expect("the window's root is the phone's");
         phone.update(cx, |phone, cx| phone.set_insets_override(insets, cx));
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -3910,7 +3909,7 @@ fn a_tap_on_a_tail_button_with_the_keyboard_up_opens_its_box_and_lowers_the_keyb
 /// Where the phone's chat maps window point `at` to, as (entry, unit,
 /// byte), once the frames in flight have drawn.
 fn hit(h: &mut Harness<'_>, at: Point<Pixels>) -> Option<(String, u32, usize)> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.phone_chat_hit(at))
 }
 
@@ -4087,7 +4086,7 @@ fn select(h: &mut Harness<'_>, session_id: &str, anchor: Pos, focus: Pos) {
 
 /// The (entry, unit, bytes) the phone chat's latest frame drew selected.
 fn painted_selection(h: &mut Harness<'_>) -> Vec<(String, u32, std::ops::Range<usize>)> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.phone_chat_painted_selection())
 }
 
@@ -4233,7 +4232,7 @@ fn on_bytes(
 
 /// The text session `a`'s phone chat selection copies.
 fn selected_text(h: &mut Harness<'_>) -> String {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.phone_chat_selected_text("a"))
 }
 
@@ -4417,7 +4416,7 @@ fn a_hold_with_a_small_move_keeps_the_word(cx: &mut TestAppContext) {
 /// The window points the phone chat's start and end selection handles aim
 /// at, once the frames in flight have drawn.
 fn handle_aims(h: &mut Harness<'_>) -> (Point<Pixels>, Point<Pixels>) {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.phone_chat_handle_aims())
         .expect("both handles are drawn")
 }
@@ -4870,7 +4869,7 @@ fn chat_loaded_on_a_phone<'a>(
 ) -> Harness<'a> {
     let h = chat_loaded(cx, dir, entries);
     h.cx.simulate_resize(gpui::size(px(390.0), px(874.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h
 }
 
@@ -4881,7 +4880,7 @@ fn copy_puts_the_selection_on_the_clipboard_and_clears_it(cx: &mut TestAppContex
     entries.push(answer_with("a1", "alpha bravo charlie"));
     let mut h = chat_loaded_on_a_phone(cx, &dir, entries);
     select(&mut h, "a", pos("a1", 0, 6), pos("a1", 0, 11));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         drawn(&mut h, "phone-chat-copy"),
         "Copy shows with the handles"
@@ -4896,7 +4895,7 @@ fn copy_puts_the_selection_on_the_clipboard_and_clears_it(cx: &mut TestAppContex
     assert!(copy.size.height >= touch_target(), "a touch target tall");
 
     h.tap_on("phone-chat-copy");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.clipboard().as_deref(), Some("bravo"));
     assert!(drawn(&mut h, COPIED_CHIP), "the copied chip shows");
@@ -4926,7 +4925,7 @@ fn copy_sits_below_the_end_when_the_start_is_at_the_top(cx: &mut TestAppContext)
     );
 
     select(&mut h, "a", pos("a1", 0, 6), pos("a1", 0, 11));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, "phone-chat-copy"), "Copy shows");
     let copy = h.bounds("phone-chat-copy");
@@ -5070,6 +5069,14 @@ fn an_empty_selection_has_no_copy(cx: &mut TestAppContext) {
 /// How long the specs hold a finger in a band: about eighteen ticks.
 const HELD: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// Lets [`HELD`] pass with a frame drawn every 15 ms, about one a tick, as a
+/// display draws them while a finger rests in a band.
+fn hold(h: &mut Harness<'_>) {
+    for _ in 0..20 {
+        h.advance(HELD / 20);
+    }
+}
+
 /// Session `a`'s page on a phone-sized window, its chat 40 user rows and
 /// then answers, panned up from its bottom so it can scroll either way.
 fn scrollable_chat<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
@@ -5116,7 +5123,7 @@ fn selected_in_the_middle<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harn
 /// `phone-chat-handle-{end}` and moves it `dy` down, past the tap slop, so
 /// it drags; the finger stays down. Where it took the handle.
 fn grab_handle(h: &mut Harness<'_>, end: &str, dy: Pixels) -> Point<Pixels> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let from = h.center(&format!("phone-chat-handle-{end}"));
     h.touch(TouchPhase::Started, from);
     h.touch(TouchPhase::Moved, point(from.x, from.y + dy));
@@ -5133,7 +5140,7 @@ fn dragging_the_end_handle_into_the_bottom_band_scrolls_and_follows(cx: &mut Tes
     h.touch(TouchPhase::Moved, band);
     let at_band = selected_text(&mut h);
 
-    h.advance(HELD);
+    hold(&mut h);
 
     let scrolled = chat_offset(&mut h).expect("the chat is drawn");
     assert!(
@@ -5151,7 +5158,7 @@ fn dragging_the_end_handle_into_the_bottom_band_scrolls_and_follows(cx: &mut Tes
     );
 
     h.touch(TouchPhase::Ended, band);
-    h.advance(HELD);
+    hold(&mut h);
 
     assert_eq!(
         chat_offset(&mut h),
@@ -5170,7 +5177,7 @@ fn dragging_the_start_handle_into_the_top_band_scrolls_up(cx: &mut TestAppContex
     h.touch(TouchPhase::Moved, band);
     let at_band = selected_text(&mut h);
 
-    h.advance(HELD);
+    hold(&mut h);
 
     let scrolled = chat_offset(&mut h).expect("the chat is drawn");
     assert!(
@@ -5188,7 +5195,7 @@ fn dragging_the_start_handle_into_the_top_band_scrolls_up(cx: &mut TestAppContex
     );
 
     h.touch(TouchPhase::Ended, band);
-    h.advance(HELD);
+    hold(&mut h);
 
     assert_eq!(
         chat_offset(&mut h),
@@ -5213,7 +5220,7 @@ fn a_hold_drag_into_the_bottom_band_scrolls(cx: &mut TestAppContext) {
     h.touch(TouchPhase::Moved, band);
     let at_band = selected_text(&mut h);
 
-    h.advance(HELD);
+    hold(&mut h);
 
     let scrolled = chat_offset(&mut h).expect("the chat is drawn");
     assert!(
@@ -5227,7 +5234,7 @@ fn a_hold_drag_into_the_bottom_band_scrolls(cx: &mut TestAppContext) {
     );
 
     h.touch(TouchPhase::Ended, band);
-    h.advance(HELD);
+    hold(&mut h);
 
     assert_eq!(
         chat_offset(&mut h),
@@ -5261,7 +5268,7 @@ fn a_handle_dragged_out_of_view_keeps_its_drag(cx: &mut TestAppContext) {
 
 /// How many times the phone's chat body has been built.
 fn chat_renders(h: &mut Harness<'_>) -> usize {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.phone_chat_renders())
 }
 
@@ -5280,7 +5287,7 @@ fn a_handle_held_in_the_band_at_the_chats_end_does_not_redraw(cx: &mut TestAppCo
     h.touch(TouchPhase::Moved, band);
     let renders = chat_renders(&mut h);
 
-    h.advance(HELD);
+    hold(&mut h);
 
     let redrawn = chat_renders(&mut h) - renders;
     assert!(
@@ -5297,7 +5304,7 @@ fn a_press_on_a_handle_in_the_band_does_not_scroll(cx: &mut TestAppContext) {
     let mut h = scrollable_chat(cx, &dir);
     let id = middle_row(&mut h);
     select(&mut h, "a", pos(&id, 0, 0), pos(&id, 0, 7));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     // Pan its row down until the end handle sits 20 px over the bottom.
     let rows = h.bounds("phone-chat");
     let knob = h.center("phone-chat-handle-end");
@@ -5310,7 +5317,7 @@ fn a_press_on_a_handle_in_the_band_does_not_scroll(cx: &mut TestAppContext) {
         TouchPhase::Moved,
     );
     pan_at(&mut h, at, px(0.0), TouchPhase::Ended);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let knob = h.center("phone-chat-handle-end");
     assert!(
         knob.y > rows.bottom() - px(48.0) && knob.y < rows.bottom(),
@@ -5319,7 +5326,7 @@ fn a_press_on_a_handle_in_the_band_does_not_scroll(cx: &mut TestAppContext) {
     let before = chat_offset(&mut h);
 
     h.touch(TouchPhase::Started, knob);
-    h.advance(HELD);
+    hold(&mut h);
 
     assert_eq!(chat_offset(&mut h), before, "a press holds still");
     assert_eq!(selected_text(&mut h), "message", "and moves no end");
@@ -5333,7 +5340,7 @@ fn a_finger_in_the_middle_does_not_scroll(cx: &mut TestAppContext) {
     let before = chat_offset(&mut h);
     let from = grab_handle(&mut h, "end", px(12.0));
 
-    h.advance(HELD);
+    hold(&mut h);
 
     assert_eq!(chat_offset(&mut h), before, "no scroll away from the edges");
     h.touch(TouchPhase::Ended, point(from.x, from.y + px(12.0)));
@@ -5431,7 +5438,7 @@ fn chat_loaded_offering_the_rest<'a>(
     h.host(&saved_remote())
         .send(chat_reply("a", request, entries));
     h.cx.simulate_resize(gpui::size(px(390.0), px(874.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h
 }
 
@@ -5492,7 +5499,7 @@ fn whole_result_shown<'a>(cx: &'a mut TestAppContext, dir: &TestDir, whole: &str
         truncated: false,
         request_id: requests.into_iter().flatten().next(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h
 }
 
@@ -5580,7 +5587,7 @@ fn attach_camera_uploads_the_photo_taken(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_loaded_on(cx, &dir, &[FEATURE_UPLOAD_FILE]);
     let jpeg = vec![0xFF, 0xD8, 0xFF, 7, 8, 9];
-    let camera = fake_camera(&mut h, true, Some((jpeg.clone(), ImageFormat::Jpeg)));
+    let camera = fake_camera(&mut h, true, Some((jpeg.clone(), ImageFormat::JPEG)));
 
     h.click_on("phone-composer-photos");
     h.click_on("phone-attach-camera");
@@ -5629,8 +5636,8 @@ fn attach_photos_uploads_each_picked_photo_in_order(cx: &mut TestAppContext) {
     let picker = fake_photos(
         &mut h,
         vec![
-            (first.clone(), ImageFormat::Jpeg),
-            (second.clone(), ImageFormat::Jpeg),
+            (first.clone(), ImageFormat::JPEG),
+            (second.clone(), ImageFormat::JPEG),
         ],
     );
 

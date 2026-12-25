@@ -736,11 +736,7 @@ impl RootView {
     fn gate_log_header(&self, tab_id: &str, key: RunKey, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         let offset = fonts::ui_text_size(cx);
-        let name = self
-            .tabs
-            .tab(tab_id)
-            .map(|tab| tab.name.clone())
-            .unwrap_or_default();
+        let name = self.tabs.tab(tab_id).map_or_default(|tab| tab.name.clone());
         let slot = self.gate_claim_seen(key).map(|seen| seen.slot.clone());
         let log = self.gate_run_log(key);
         let status = self.gate_tab_status(key);

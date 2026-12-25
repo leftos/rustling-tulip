@@ -455,7 +455,12 @@ impl PhoneRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+        let dy = f32::from(
+            event
+                .delta
+                .pixel_delta(window.line_height(), window.viewport_size())
+                .y,
+        );
         let at = cx.background_executor().now();
         let current = self.current_prompt(cx);
         let current = current.as_deref();

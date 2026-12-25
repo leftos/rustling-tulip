@@ -80,7 +80,7 @@ fn a_long_shown_name_ends_in_an_ellipsis(cx: &mut TestAppContext) {
     let mut fixture = Fixture::single(session("s1").in_repo(&name).build());
     "Tab".clone_into(&mut fixture.tabs[0].name);
     let mut h = Harness::with(cx, &dir, &fixture);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.tab_pill_label("t1")).as_deref(),
         Some(name.as_str()),
@@ -175,7 +175,7 @@ fn source_control_view_section_head_shows_repo_and_branch_on_two_lines(cx: &mut 
 fn stash_view_head_is_drawn_through_the_ellipsis_helper(cx: &mut TestAppContext) {
     let dir = probed();
     let h = sc_panel(cx, &dir);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     // "Stashes" fits any panel width the sidebar allows; see the bucket head.
     assert_eq!(
         drawn_text("sc-stashes-r1::-title").as_deref(),
@@ -267,7 +267,7 @@ fn history_view_more_row_ends_in_an_ellipsis(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.sent();
     h.click_on(&format!("sc-history-more-{BROWSED}"));
     let request_id = last_list_read(&mut h);
@@ -389,7 +389,7 @@ fn grid_view_pane_title_ends_in_an_ellipsis(cx: &mut TestAppContext) {
         &dir,
         &Fixture::single(session("s1").label(&title).build()),
     );
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized("pane-title-p1", &title);
 }
 
@@ -404,7 +404,7 @@ fn grid_view_branch_chip_ends_in_an_ellipsis(cx: &mut TestAppContext) {
     let mut fixture = Fixture::single(s1);
     fixture.repos = vec![repo("tulip", "D:/src/tulip")];
     let h = Harness::with(cx, &dir, &fixture);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized("pane-chip-p1-branch", &format!("tulip:{branch}"));
 }
 
@@ -493,7 +493,7 @@ fn sidebar_view_tab_pill_ends_in_an_ellipsis(cx: &mut TestAppContext) {
     let mut fixture = Fixture::single(session("s1").build());
     fixture.tabs = vec![tab(&name, &pane("p1", Some("s1")))];
     let h = Harness::with(cx, &dir, &fixture);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized("leaf-pill-s1", &format!("T:{name}"));
 }
 
@@ -507,7 +507,7 @@ fn sidebar_view_container_name_ends_in_an_ellipsis(cx: &mut TestAppContext) {
         ..Fixture::default()
     };
     let h = Harness::with(cx, &dir, &fixture);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized(&format!("container-repo:{id}-name"), &id);
 }
 
@@ -520,7 +520,7 @@ fn sidebar_view_leaf_label_ends_in_an_ellipsis(cx: &mut TestAppContext) {
         &dir,
         &Fixture::single(session("s1").label(&label).build()),
     );
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized("leaf-s1-label", &label);
 }
 
@@ -535,7 +535,7 @@ fn sidebar_view_leaf_subline_ends_in_an_ellipsis(cx: &mut TestAppContext) {
     );
     fixture.repos = vec![repo("r1", "D:/src/r1")];
     let h = Harness::with(cx, &dir, &fixture);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized("leaf-subline-s1-label", &branch);
 }
 
@@ -547,7 +547,7 @@ fn footer_status_ends_in_an_ellipsis(cx: &mut TestAppContext) {
     let missing = long("gone");
     let mut h = Harness::open_wanting(cx, &dir, Some(&missing));
     h.load(&Fixture::single(session("s1").build()));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized("footer-status", &format!("session {missing} not found"));
 }
 
@@ -556,7 +556,7 @@ fn footer_status_that_fits_is_drawn_whole(cx: &mut TestAppContext) {
     let dir = probed();
     let mut h = Harness::open_wanting(cx, &dir, Some("gone"));
     h.load(&Fixture::single(session("s1").build()));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         drawn_text("footer-status").as_deref(),
         Some("session gone not found")
@@ -577,7 +577,7 @@ fn quick_jump_view_primary_ends_in_an_ellipsis(cx: &mut TestAppContext) {
     h.sent();
     h.keys("ctrl-shift-p");
     h.cx.simulate_input("Name");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized("quick-jump-row-0-primary", &name);
 }
 
@@ -606,7 +606,7 @@ fn themes_view_theme_name_ends_in_an_ellipsis(cx: &mut TestAppContext) {
         h.root(|root, _| root.themes_modal_open()),
         "the dialog opens"
     );
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_ellipsized(&format!("themes-row-user-{id}-name"), &name);
 }
 
@@ -618,7 +618,7 @@ fn footer_status_is_empty_with_a_session_focused(cx: &mut TestAppContext) {
         &dir,
         &Fixture::single(session("s1").label("Short").build()),
     );
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let drawn = drawn_text("footer-status");
     assert!(
         drawn.as_deref().is_none_or(str::is_empty),

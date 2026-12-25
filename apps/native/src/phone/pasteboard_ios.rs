@@ -55,7 +55,7 @@ impl PhonePasteboard for IosPasteboard {
                 bytes = png.length(),
                 "phone: pasteboard image re-encoded as PNG"
             );
-            return Some(fitted(png.to_vec(), ImageFormat::Png));
+            return Some(fitted(png.to_vec(), ImageFormat::PNG));
         };
         let Some(data) = board.dataForPasteboardType(&NSString::from_str(kind)) else {
             tracing::info!(kind, "phone: the pasteboard's image type holds no data");
@@ -71,8 +71,8 @@ impl PhonePasteboard for IosPasteboard {
 /// as a `UIImage`.
 fn taken_as_is(source: ImageSource) -> Option<(&'static str, ImageFormat)> {
     match source {
-        ImageSource::Png => Some((PNG_TYPE, ImageFormat::Png)),
-        ImageSource::Jpeg => Some((JPEG_TYPE, ImageFormat::Jpeg)),
+        ImageSource::Png => Some((PNG_TYPE, ImageFormat::PNG)),
+        ImageSource::Jpeg => Some((JPEG_TYPE, ImageFormat::JPEG)),
         ImageSource::Other => None,
     }
 }

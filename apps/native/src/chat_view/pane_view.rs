@@ -83,8 +83,7 @@ impl RootView {
         self.chat
             .sessions
             .get(session_id)
-            .map(|chat| chat.log.entries().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|chat| chat.log.entries().cloned().collect())
     }
 
     /// The label the `chat-model` pill draws for session `session_id`'s

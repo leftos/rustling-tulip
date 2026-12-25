@@ -444,6 +444,8 @@ fn a_narrow_lane_row_drops_context_and_cost(cx: &mut TestAppContext) {
         "a wide lane row draws its context"
     );
     h.cx.simulate_resize(size(px(1000.0), px(1200.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
     assert!(
         !h.root(|root, _| root.dashboard_columns()).cost,
         "the view is narrower than the Cost column needs"

@@ -250,7 +250,7 @@ fn type_bytes_while_scrolled_back_snaps_to_the_bottom_and_repaints(cx: &mut Test
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         !visible_text(&mut h).contains("line 79"),
         "the pane is scrolled back: {:?}",
@@ -875,7 +875,7 @@ fn right_click_during_a_left_drag_does_not_paste(cx: &mut TestAppContext) {
     h.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     h.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     h.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.sent_input("s1");
     assert!(
         !sent.contains(&b'x'),
@@ -1221,7 +1221,7 @@ fn a_window_activating_first_click_on_a_mouse_mode_pane_only_focuses_it(cx: &mut
         button: MouseButton::Left,
         click_count: 1,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         h.sent_input("s1").is_empty(),
         "the click that brings the window forward reaches no program, whatever the setting"
@@ -1304,7 +1304,7 @@ fn a_press_that_brings_the_window_forward_only_focuses(cx: &mut TestAppContext) 
         button: MouseButton::Left,
         click_count: 1,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         h.sent_input("s1").is_empty(),
         "the press that brings the window forward reaches no program"
@@ -1338,7 +1338,7 @@ fn an_activating_right_click_neither_pastes_nor_reaches_the_program(cx: &mut Tes
         button: MouseButton::Right,
         click_count: 1,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         h.sent_input("s1").is_empty(),
         "the right press that brings the window forward neither pastes nor reaches the program"
@@ -1800,7 +1800,7 @@ fn a_window_resize_claims_the_size(cx: &mut TestAppContext) {
     h.sent();
 
     h.cx.simulate_resize(size(px(1600.0), px(900.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let claims = resize_claims(&h.sent(), "s1");
     assert!(
         !claims.is_empty() && claims.iter().all(|claim| *claim),
@@ -1818,7 +1818,7 @@ fn collapsing_the_sidebar_claims_the_panes_size(cx: &mut TestAppContext) {
     h.sent();
 
     h.keys("ctrl-b");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let claims = resize_claims(&h.sent(), "s1");
     assert!(
         !claims.is_empty() && claims.iter().all(|claim| *claim),
@@ -1832,13 +1832,13 @@ fn reopening_the_sidebar_claims_the_panes_size(cx: &mut TestAppContext) {
     let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));
     h.answer_scrollback("s1", b"");
     h.keys("ctrl-b");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     // Past the window in which a key or a pointer move would claim the size.
     h.advance(Duration::from_secs(6));
     h.sent();
 
     h.keys("ctrl-b");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let claims = resize_claims(&h.sent(), "s1");
     assert!(
         !claims.is_empty() && claims.iter().all(|claim| *claim),
@@ -1856,7 +1856,7 @@ fn a_rail_click_that_folds_the_sidebar_claims_the_panes_size(cx: &mut TestAppCon
 
     // The sessions panel is the active one at start, so a click folds it.
     h.click_on("activity-sessions");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.sent();
     let cols = resize_cols(&sent, "s1");
     let claims = resize_claims(&sent, "s1");
@@ -1879,12 +1879,12 @@ fn a_rail_click_that_reopens_the_sidebar_claims_the_panes_size(cx: &mut TestAppC
     h.sent();
 
     h.click_on("activity-sessions");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.advance(Duration::from_secs(6));
     let before = resize_cols(&h.sent(), "s1");
 
     h.click_on("activity-sessions");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.sent();
     let cols = resize_cols(&sent, "s1");
     let claims = resize_claims(&sent, "s1");
@@ -1908,7 +1908,7 @@ fn a_rail_click_that_only_switches_panels_does_not_claim(cx: &mut TestAppContext
 
     // Another panel keeps the sidebar's width, so no pane resizes.
     h.click_on("activity-needs-you");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let claims = resize_claims(&h.sent(), "s1");
     assert!(
         claims.iter().all(|claim| !claim),
@@ -1934,7 +1934,7 @@ fn showing_a_hidden_tab_does_not_claim(cx: &mut TestAppContext) {
         .expect("the first show sizes s2");
     h.click_on("tab-t1");
     h.cx.simulate_resize(size(px(1600.0), px(900.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.sent();
 
     h.click_on("tab-t2");
@@ -1954,7 +1954,7 @@ fn showing_a_hidden_tab_does_not_claim(cx: &mut TestAppContext) {
 /// Brings the main window to the front, its frames settled.
 fn activate(h: &mut Harness<'_>) {
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// `s1` and `s2` split in tab `t1` (panes `p1`, `p2`), and `s3` alone in
@@ -2076,7 +2076,7 @@ fn focus_gained_again_after_a_loss_claims_again(cx: &mut TestAppContext) {
     assert_eq!(resize_claims(&h.sent(), "s1"), [true]);
 
     h.cx.deactivate_window();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         resize_claims(&h.sent(), "s1"),
         Vec::<bool>::new(),
@@ -2099,7 +2099,7 @@ fn an_unfocused_window_never_claims(cx: &mut TestAppContext) {
     h.click_on("tab-t2");
     h.answer_scrollback("s3", b"");
     h.click_on("tab-t1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.sent();
     for id in ["s1", "s2", "s3"] {
         assert_sized_unclaimed(&sent, id, "a window never focused claims nothing");
@@ -2280,7 +2280,7 @@ fn losing_focus_drops_a_pending_focus_claim(cx: &mut TestAppContext) {
     h.sent();
 
     h.cx.deactivate_window();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     remote_lists(&mut h, &["b1", "b2"]);
     h.host(&saved_remote()).answer_scrollback("b1", b"");
     assert_sized_unclaimed(
@@ -2951,7 +2951,7 @@ fn a_rebound_pane_does_not_claim_with_the_previous_sessions_input(cx: &mut TestA
 fn set_app_font(h: &mut Harness<'_>, font: FontSettings) {
     let root = h.root.clone();
     h.cx.update(|_, cx| root.update(cx, |root, cx| root.set_app_font(font, cx)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -3317,7 +3317,7 @@ fn typing_while_the_host_is_reconnecting_toasts_input_not_sent(cx: &mut TestAppC
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let scrolled = pane_text(&mut h, "p2");
     assert!(
         !scrolled.contains("line 79"),

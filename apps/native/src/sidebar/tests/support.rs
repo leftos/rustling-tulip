@@ -115,8 +115,7 @@ pub(super) fn leaf_ids<'a>(containers: &'a [Container], key: &str) -> Vec<&'a st
     containers
         .iter()
         .find(|c| c.key == key)
-        .map(|c| c.leaves.iter().map(|l| l.id.as_str()).collect())
-        .unwrap_or_default()
+        .map_or_default(|c| c.leaves.iter().map(|l| l.id.as_str()).collect())
 }
 
 pub(super) struct TestDir(pub(super) PathBuf);
@@ -392,13 +391,12 @@ pub(super) fn leaf_hosts(containers: &[Container], key: &str) -> Vec<(String, Ho
     containers
         .iter()
         .find(|c| c.key == key)
-        .map(|c| {
+        .map_or_default(|c| {
             c.leaves
                 .iter()
                 .map(|l| (l.id.clone(), l.host.clone()))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// The tailnet host the host-group tests save.
@@ -413,8 +411,7 @@ pub(super) fn leaf_kinds(containers: &[Container], key: &str) -> Vec<(String, Le
     containers
         .iter()
         .find(|c| c.key == key)
-        .map(|c| c.leaves.iter().map(|l| (l.id.clone(), l.kind)).collect())
-        .unwrap_or_default()
+        .map_or_default(|c| c.leaves.iter().map(|l| (l.id.clone(), l.kind)).collect())
 }
 
 pub(super) fn kinds(list: &[(&str, LeafKind)]) -> Vec<(String, LeafKind)> {
@@ -462,13 +459,12 @@ pub(super) fn nesting(containers: &[Container], key: &str) -> Vec<(String, u8, O
     containers
         .iter()
         .find(|c| c.key == key)
-        .map(|c| {
+        .map_or_default(|c| {
             c.leaves
                 .iter()
                 .map(|l| (l.id.clone(), l.depth, l.host_session.clone()))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(super) fn row(id: &str, depth: u8, host: Option<&str>) -> (String, u8, Option<String>) {

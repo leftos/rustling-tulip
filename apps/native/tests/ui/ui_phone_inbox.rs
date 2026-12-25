@@ -125,9 +125,9 @@ fn open_phone<'a>(cx: &'a mut TestAppContext, dir: &TestDir, features: &[&str]) 
 /// The app goes to the background and comes back to the foreground.
 fn foreground(h: &mut Harness<'_>) {
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Reads the phone's root.
@@ -250,7 +250,7 @@ fn pick_and_load(h: &mut Harness<'_>, id: &str) -> Vec<ClientMessage> {
     });
     assert_eq!(shown.as_deref(), Some(id), "the pick opens the session");
     answer_loads(h, id);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent()
 }
 
@@ -348,7 +348,7 @@ fn picking_a_session_not_loaded_opens_it_then_uploads(cx: &mut TestAppContext) {
             });
         }
     }
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert_eq!(
@@ -612,7 +612,7 @@ fn a_refused_chat_load_gives_up_and_keeps_the_items(cx: &mut TestAppContext) {
             });
         }
     }
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         toasts(&mut h),
@@ -638,7 +638,7 @@ fn a_share_waiting_at_start_raises_the_sheet_once_sessions_arrive(cx: &mut TestA
     share_file(&dir, "f1", "notes.txt", b"hello");
 
     let mut h = open_phone(cx, &dir, &[FEATURE_UPLOAD_FILE]);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let mut rows = sheet_rows(&mut h).expect("the sheet opens once the host lists sessions");
     rows.sort();
@@ -682,7 +682,7 @@ fn no_share_sheet_over_a_pending_question(cx: &mut TestAppContext) {
                 prompt: Some(question),
             },
         });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(drawn(&mut h, "phone-prompt-sheet"), "the question is up");
     share_file(&dir, "f1", "notes.txt", b"hello");
 
@@ -705,7 +705,7 @@ fn a_share_row_names_its_repo(cx: &mut TestAppContext) {
                 .build(),
         ],
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     share_file(&dir, "f1", "notes.txt", b"hello");
 
     foreground(&mut h);
@@ -735,7 +735,7 @@ fn a_share_row_names_its_workspace(cx: &mut TestAppContext) {
                 .build(),
         ],
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     share_file(&dir, "f1", "notes.txt", b"hello");
 
     foreground(&mut h);
@@ -762,7 +762,7 @@ fn a_share_row_whose_repo_repeats_its_title_has_no_detail(cx: &mut TestAppContex
                 .build(),
         ],
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     share_file(&dir, "f1", "notes.txt", b"hello");
 
     foreground(&mut h);

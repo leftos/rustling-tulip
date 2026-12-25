@@ -32,9 +32,9 @@ const READ_EVERY: Duration = Duration::from_hours(6);
 /// Sends the phone to the background and brings it back.
 fn return_to_the_foreground(h: &mut Harness<'_>) {
     h.cx.simulate_visibility_change(WindowVisibility::Hidden);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.simulate_visibility_change(WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Times the phone's release feed on a wall clock the spec moves, starting
@@ -307,7 +307,7 @@ fn no_badge_until_the_feed_answers(cx: &mut TestAppContext) {
     let unbadged = h.bounds(&card).size.height;
 
     h.updater().release_newest();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, &behind_badge(REMOTE)), "the answer shows it");
     assert_eq!(
@@ -391,7 +391,7 @@ fn drop_connection(h: &mut Harness<'_>, target: &Target) {
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A back gesture in `phase` from the Update host page's leading edge.
@@ -542,7 +542,7 @@ fn the_update_button_waits_for_the_release_check(cx: &mut TestAppContext) {
     assert_eq!(asked(&mut h), Vec::<String>::new());
 
     h.updater().release_breaks();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let page = update_page(&mut h).expect("the page is open");
     assert!(page.confirm_enabled);
@@ -1179,7 +1179,7 @@ fn a_notification_tap_closes_the_update_page_and_opens_the_session(cx: &mut Test
     assert!(drawn(&mut h, "phone-host-update"));
 
     platform.tap(REMOTE, "b1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(update_page(&mut h).is_none(), "the update page closes");
     assert!(!drawn(&mut h, "phone-host-update"));

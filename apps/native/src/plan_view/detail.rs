@@ -302,10 +302,7 @@ impl RootView {
                             .children(form)
                             .children(ui.error().map(|words| error_line(words, t)))
                             .when(loading, |body| body.child(loading_line(t)))
-                            .children(
-                                held.map(|held| self.sections(held, scene, cx))
-                                    .unwrap_or_default(),
-                            ),
+                            .children(held.map_or_default(|held| self.sections(held, scene, cx))),
                     ),
             )
             .child(self.plan_ui.detail_scroll.overlay())

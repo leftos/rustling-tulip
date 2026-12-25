@@ -140,7 +140,7 @@ fn tab_leaves<'a>(
     let mut local: Vec<&'a SessionSnapshot> = Vec::new();
     let mut remote: Vec<Leaf> = Vec::new();
     let mut runs: Vec<Leaf> = Vec::new();
-    for pane in tab.grid().map(collect_panes).unwrap_or_default() {
+    for pane in tab.grid().map_or_default(collect_panes) {
         let Some(host) = hosts.iter().find(|h| *h.host == pane.host) else {
             continue;
         };

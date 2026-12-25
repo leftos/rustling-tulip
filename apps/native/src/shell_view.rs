@@ -160,8 +160,7 @@ impl RootView {
         let folder = self
             .quick_shell_default(&host)
             .filter(|_| form.offers_default())
-            .map(str::to_owned)
-            .unwrap_or_default();
+            .map_or_default(str::to_owned);
         let folder_input = cx.new(|cx| TextInput::new(folder, placeholder, cx));
         let subscriptions = Self::watch_shell_field(&folder_input, window, cx);
         self.renaming = None;

@@ -85,7 +85,7 @@ fn viewer_opens(h: &mut Harness<'_>) -> Vec<PathBuf> {
 
 /// Whether an element tagged `selector` was painted.
 fn drawn(h: &mut Harness<'_>, selector: &str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
     h.cx.debug_bounds(selector).is_some()
 }
@@ -637,7 +637,7 @@ fn wheel(h: &mut Harness<'_>, at: Point<Pixels>, by: f32) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// `count` numbered lines of output.
@@ -1072,14 +1072,14 @@ fn a_popouts_pick_menu_opens_in_the_popout(cx: &mut TestAppContext) {
         OpenOutcome::Opened
     );
     h.pty("s2", b"wrote src/lib.rs");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let root = h.root.clone();
     let mut popout = h.popout_window();
     let at = popout
         .update(|_, cx| root.read(cx).pane_cell_center("p2", 9, 0, cx))
         .expect("p2 is laid out in the pop-out");
     popout.simulate_click(at, ctrl());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         popout.debug_bounds("link-menu").is_some(),
         "the pop-out, where the click was, draws the pick menu"
@@ -1598,7 +1598,7 @@ fn a_path_with_spaces_underlines_and_opens_whole(cx: &mut TestAppContext) {
         .expect("the path's Visual folder is on screen");
     let on = h.cell_center("p1", col, row);
     h.hover(on, ctrl());
-    h.cx.run_until_parked(); // the existence check
+    h.cx.run_until_parked_with_frame(); // the existence check
     assert_eq!(
         h.hovered_link("p1"),
         Some(shown),
@@ -1625,7 +1625,7 @@ fn a_file_name_with_spaces_underlines_and_opens_whole(cx: &mut TestAppContext) {
     let (row, col) = find_on_grid(&mut h, "Draft");
     let on = h.cell_center("p1", col, row);
     h.hover(on, ctrl());
-    h.cx.run_until_parked(); // the existence check
+    h.cx.run_until_parked_with_frame(); // the existence check
     assert_eq!(
         h.hovered_link("p1"),
         Some(shown),
@@ -1701,13 +1701,13 @@ fn a_hover_on_the_prose_still_widens_the_file_name_later(cx: &mut TestAppContext
     let (row, col) = find_on_grid(&mut h, "speech");
     let on_prose = h.cell_center("p1", col, row);
     h.hover(on_prose, ctrl());
-    h.cx.run_until_parked(); // the existence check
+    h.cx.run_until_parked_with_frame(); // the existence check
     assert_eq!(h.hovered_link("p1"), None, "the prose is not underlined");
 
     let (row, col) = find_on_grid(&mut h, "Draft");
     let on = h.cell_center("p1", col, row);
     h.hover(on, ctrl());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.hovered_link("p1"),
         Some(shown),
@@ -1797,7 +1797,7 @@ fn ctrl_hover_on_a_selection_inside_a_link_underlines_the_link(cx: &mut TestAppC
     let (row, col) = find_on_grid(&mut h, "a.rs");
     let on = h.cell_center("p1", col + 1, row);
     h.hover(on, ctrl());
-    h.cx.run_until_parked(); // the existence check
+    h.cx.run_until_parked_with_frame(); // the existence check
     assert_eq!(
         h.hovered_link("p1").as_deref(),
         Some("src/a.rs:12"),
@@ -1835,13 +1835,13 @@ fn prose_after_a_path_stays_split_when_no_spaced_file_exists(cx: &mut TestAppCon
     let (row, col) = find_on_grid(&mut h, " and then");
     let on_prose = h.cell_center("p1", col + 2, row);
     h.hover(on_prose, ctrl());
-    h.cx.run_until_parked(); // the existence check
+    h.cx.run_until_parked_with_frame(); // the existence check
     assert_eq!(h.hovered_link("p1"), None, "the prose is not underlined");
 
     let (row, col) = find_on_grid(&mut h, "foo.txt");
     let on_first = h.cell_center("p1", col, row);
     h.hover(on_first, ctrl());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(h.hovered_link("p1"), Some(shown), "the path alone");
     h.pick_link(on_first);
 
@@ -1920,7 +1920,7 @@ fn widen_survives_new_output_elsewhere_on_screen(cx: &mut TestAppContext) {
     assert_eq!(h.hovered_link("p1"), Some(shown.clone()));
 
     h.pty("s1", b"\r\n\r\nmore output");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.hovered_link("p1"),
         Some(shown),
@@ -2361,7 +2361,7 @@ fn link_menu_keys_act_only_in_its_window(cx: &mut TestAppContext) {
     let mut h = pane_popped(cx, &dir);
     h.pty("s1", b"wrote docs/notes.md");
     h.pty("s2", b"wrote docs/notes.md");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     // The main window opens a menu of its own, which holds its keyboard.
     let in_main = h.cell_center("p1", 9, 0);
@@ -2396,7 +2396,7 @@ fn ctrl_shift_click_in_the_main_window_opens_the_menu_there_beside_a_popout(
     h.pty("s1", b"wrote docs/notes.md");
     // The pop-out draws last, as it does after its own terminal's output.
     h.pty("s2", b"wrote docs/notes.md");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let in_main = h.cell_center("p1", 9, 0);
     h.click(in_main, ctrl_shift());
@@ -2409,7 +2409,7 @@ fn ctrl_shift_click_in_the_main_window_opens_the_menu_there_beside_a_popout(
         "the main window, where the click was, draws it"
     );
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         popout.debug_bounds("link-menu").is_none(),
         "the pop-out draws no copy of it"
@@ -2424,7 +2424,7 @@ fn an_open_from_a_popout_finishes_in_the_main_window_after_the_popout_closes(
     let file = write_file(dir.path(), "tools/run.bat");
     let mut h = pane_popped(cx, &dir);
     h.pty("s2", b"run tools/run.bat");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let root = h.root.clone();
     let mut popout = h.popout_window();
@@ -2698,7 +2698,7 @@ fn the_desktop_chat_does_not_link_an_issue_identifier(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_in(cx, &dir, dir.path(), false, "See RT-12 for it.");
     h.send(linear(&["RT"], true));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         click_until_opened(&mut h, "chat-row-p1-a1"),

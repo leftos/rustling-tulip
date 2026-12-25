@@ -110,7 +110,7 @@ fn note(h: &mut Harness<'_>) -> Option<String> {
 
 /// Whether an element tagged `selector` was painted.
 fn drawn(h: &mut Harness<'_>, selector: &'static str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(selector).is_some()
 }
 
@@ -382,7 +382,7 @@ fn scrolling_up_shows_follow_and_follow_resumes(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.follow_tab_following("g1")),
         Some(false)

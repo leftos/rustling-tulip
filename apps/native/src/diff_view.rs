@@ -497,7 +497,10 @@ impl DiffView {
     /// it into a vertical scroll.
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let line_height = px(self.metrics.as_ref().map_or(16.0, |m| m.line_height));
-        let delta = event.delta.pixel_delta(line_height);
+        let delta = event.delta.pixel_delta(
+            line_height,
+            self.scroll.0.borrow().base_handle.bounds().size,
+        );
         let sideways_only = delta.y == px(0.0);
         let shift = event.modifiers.shift;
         let dx = if shift && delta.x == px(0.0) {

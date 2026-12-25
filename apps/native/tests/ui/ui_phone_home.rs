@@ -150,7 +150,7 @@ fn drop_connection(h: &mut Harness<'_>, target: &Target) {
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// `target`'s connection dialling, as it is when the phone redials it on
@@ -160,7 +160,7 @@ fn dialling(h: &mut Harness<'_>, target: &Target) {
     conn.on_connecting();
     conn.on_socket_open(8787);
     h.host(target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 fn row_bounds(h: &mut Harness<'_>, targets: &[Target]) -> Vec<Bounds<Pixels>> {
@@ -222,7 +222,7 @@ fn rows_do_not_move_when_a_session_starts_needing_you(cx: &mut TestAppContext) {
         session: session_c(true),
         request_id: None,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         row_bounds(&mut h, &[saved_remote()]),
@@ -335,7 +335,7 @@ fn a_shown_session_the_host_removes_returns_to_home(cx: &mut TestAppContext) {
     h.host(&saved_remote()).send(DaemonMessage::Sessions {
         sessions: remaining,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h), None, "the gone session is no longer shown");
     assert!(drawn(&mut h, "phone-home"), "Home shows again");
@@ -441,7 +441,7 @@ fn a_failed_redial_of_a_host_holding_sessions_says_offline(cx: &mut TestAppConte
     conn.on_connecting();
     let _ = conn.on_closed("no route to host".to_owned());
     h.host(&den()).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         drawn(&mut h, &header_word(&den(), "Offline")),
@@ -479,7 +479,7 @@ fn home_marks_rows_refreshing_until_the_fresh_list(cx: &mut TestAppContext) {
 
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         drawn(&mut h, &remote_line) && drawn(&mut h, &den_line),
         "the rows are the ones from before the foreground until the hosts list again"
@@ -511,7 +511,7 @@ fn refreshing_rows_stay_put_when_the_host_drops(cx: &mut TestAppContext) {
 
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(drawn(&mut h, &den_line), "both hosts wait for their lists");
     let before = row_bounds(&mut h, &hosts);
 
@@ -544,7 +544,7 @@ fn no_refreshing_line_for_a_host_without_rows(cx: &mut TestAppContext) {
     open_host(&mut h, &saved_remote());
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         drawn(&mut h, &remote_line),
         "a host with rows waits for its list"
@@ -701,7 +701,7 @@ fn send_waits(h: &mut Harness<'_>, mut waits: Vec<SessionSnapshot>) {
         .collect();
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A phone whose host has `waits` waiting, the messages sent so far read.
@@ -718,7 +718,7 @@ fn waiting_phone<'a>(
 
 /// The tray header's text, as Home draws it now.
 fn header(h: &mut Harness<'_>) -> Option<String> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.update(|window, cx| {
         window
             .root::<PhoneRoot>()
@@ -771,7 +771,7 @@ fn flick(h: &mut Harness<'_>, dx: Pixels) {
     h.advance(gap);
     h.cx.simulate_event(pan(dx * 0.5, TouchPhase::Moved));
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -796,7 +796,7 @@ fn a_sideways_swipe_does_not_scroll_the_list(cx: &mut TestAppContext) {
     );
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let last = row(&saved_remote(), &fillers[29]);
     assert!(
         h.bounds(&last).bottom() > h.bounds("phone-home").bottom(),
@@ -860,7 +860,7 @@ fn swipe(h: &mut Harness<'_>, dx: Pixels, steps: usize) {
         h.cx.simulate_event(pan(dx, TouchPhase::Moved));
     }
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A finger's vertical pan up over `selector`: `moves` movements of `dy`
@@ -1023,7 +1023,7 @@ fn a_needs_you_option_stays_inside_its_box(cx: &mut TestAppContext) {
         )],
     );
     h.cx.simulate_resize(gpui::size(px(1180.0), px(820.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         drawn(&mut h, "phone-tray-choice-desc-1"),
@@ -1143,7 +1143,7 @@ fn long_card_over_a_long_list<'a>(
     );
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let last = row(&saved_remote(), &fillers[29]);
     (h, last)
 }
@@ -1247,7 +1247,7 @@ fn a_pan_that_turns_sideways_still_swipes_to_the_next_card(cx: &mut TestAppConte
     h.cx.simulate_event(event(0.0, -40.0, TouchPhase::Moved));
     h.cx.simulate_event(event(-f32::from(width) * 0.5, 0.0, TouchPhase::Moved));
     h.cx.simulate_event(event(0.0, 0.0, TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         header(&mut h).as_deref(),
@@ -1291,7 +1291,7 @@ fn a_refused_answer_shows_on_its_card(cx: &mut TestAppContext) {
         request_id: Some(request_id),
         code: None,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, "phone-tray-error"), "the refusal shows");
     assert_eq!(refusal(&mut h).as_deref(), Some("the prompt changed"));
@@ -1488,7 +1488,7 @@ fn a_vertical_pan_still_scrolls_the_list(cx: &mut TestAppContext) {
     );
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let target = row(&saved_remote(), "a");
     let before = h.bounds(&target);
     let start = h.center(&target);
@@ -1554,7 +1554,7 @@ fn resume_discards_a_parked_original_once_the_new_session_is_up(cx: &mut TestApp
             .build(),
         request_id: Some(request_id),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert!(
@@ -1604,7 +1604,7 @@ fn a_refused_resume_shows_in_the_sheet(cx: &mut TestAppContext) {
         request_id: Some(request_id),
         code: None,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, "phone-sheet-error"), "the refusal shows");
     assert_eq!(
@@ -1653,7 +1653,7 @@ fn a_reopened_sheet_sends_no_second_resume(cx: &mut TestAppContext) {
             .build(),
         request_id: Some(request_id),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert!(
@@ -1939,7 +1939,7 @@ fn sorting_a_to_z_reorders_the_list_and_saves_the_choice(cx: &mut TestAppContext
                 ContainerRef::Repo("r1".to_owned()),
             ],
         });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let remote = saved_remote();
     assert!(
         row_top(&mut h, &remote, "b") < row_top(&mut h, &remote, "a"),
@@ -2001,7 +2001,7 @@ fn the_needs_you_switch_keeps_the_sort_sheet_open_and_saves(cx: &mut TestAppCont
             session_c(true),
         ],
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     h.click_on("phone-home-sort");
     assert!(
@@ -2124,7 +2124,7 @@ fn desktop_tabs_asks_a_host_listing_host_layouts_and_groups_its_rows_by_tab(
     assert_eq!(saved_ui(&dir)["phone_order"], "desktop_tabs");
 
     h.host(&remote).send(host_layouts(&request_id));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         !drawn(&mut h, &layout_note(&remote)),
@@ -2189,7 +2189,7 @@ fn desktop_tabs_order_holds_through_a_reconnect(cx: &mut TestAppContext) {
         })
         .expect("the phone asks for the host's layout");
     h.host(&remote).send(host_layouts(&request_id));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_layout_order_holds(&mut h, &remote, "the reply");
 
     drop_connection(&mut h, &remote);
@@ -2200,12 +2200,12 @@ fn desktop_tabs_order_holds_through_a_reconnect(cx: &mut TestAppContext) {
 
     h.host(&remote)
         .connect_with_features(&[FEATURE_HOST_LAYOUTS]);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_layout_order_holds(&mut h, &remote, "the new Welcome");
 
     h.host(&remote)
         .send(DaemonMessage::Sessions { sessions: listed() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_layout_order_holds(&mut h, &remote, "the fresh list");
 }
 
@@ -2220,8 +2220,7 @@ fn group_names(h: &mut Harness<'_>) -> Vec<String> {
         window
             .root::<PhoneRoot>()
             .flatten()
-            .map(|phone| phone.read(cx).home_group_names(cx))
-            .unwrap_or_default()
+            .map_or_default(|phone| phone.read(cx).home_group_names(cx))
     })
 }
 
@@ -2265,7 +2264,7 @@ fn desktop_tabs_rows_show_their_repo_and_an_unnamed_tab_its_automatic_name(
     h.tokens().set(REMOTE, "t1").expect("seed a token");
     let remote = saved_remote();
     open_host_with(&mut h, &remote, &[FEATURE_HOST_LAYOUTS]);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     for id in ["a", "b", "c"] {
         assert!(
@@ -2285,7 +2284,7 @@ fn desktop_tabs_rows_show_their_repo_and_an_unnamed_tab_its_automatic_name(
         })
         .expect("the phone asks for the host's layout");
     h.host(&remote).send(unnamed_tab_layouts(&request_id));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         group_names(&mut h),
@@ -2312,7 +2311,7 @@ fn pinned_selector(target: &Target) -> String {
 
 /// The tag of the host whose header Home pins over its list now.
 fn pinned(h: &mut Harness<'_>) -> Option<String> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.update(|window, cx| {
         window
             .root::<PhoneRoot>()
@@ -2341,7 +2340,7 @@ fn two_long_hosts<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> 
         );
         h.host(&target).send(DaemonMessage::Sessions { sessions });
     }
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h
 }
 
@@ -2364,7 +2363,7 @@ fn scroll_list_at(h: &mut Harness<'_>, at: Point<Pixels>, dy: Pixels) {
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Started));
     h.cx.simulate_event(pan(-dy, TouchPhase::Moved));
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -2541,7 +2540,7 @@ fn a_tray_appearing_without_a_scroll_re_checks_the_pin(cx: &mut TestAppContext) 
             .map(|id| session(id).in_repo("r1").status("idle").build()),
     );
     h.host(&first).send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let list_top = h.bounds("phone-home").top();
     let tray_height = h.bounds("phone-tray").size.height;
@@ -2574,7 +2573,7 @@ fn a_list_that_shrinks_under_its_offset_drops_the_stale_pin(cx: &mut TestAppCont
         h.host(&target)
             .send(DaemonMessage::Sessions { sessions: listed() });
     }
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         pinned(&mut h),

@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use chrono::Utc;
 use gpui::{
     App, AppContext as _, EntityId, InputHandler, Modifiers, MouseButton, MouseDownEvent, Pixels,
-    Point, TestAppContext, VisualContext as _, VisualTestContext, Window, WindowId, point, px,
+    Point, TestAppContext, VisualTestContext, Window, WindowContext as _, WindowId, point, px,
     size,
 };
 use protocol::{
@@ -224,7 +224,7 @@ fn app_shortcuts_do_nothing_in_a_popout(cx: &mut TestAppContext) {
 
     let mut popout = h.popout_window();
     popout.simulate_keystrokes("ctrl-tab");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.active_tab_id().map(str::to_owned))
@@ -260,7 +260,7 @@ fn main_window_close_closes_the_popouts(cx: &mut TestAppContext) {
     assert_eq!(h.window_count(), 2);
 
     assert!(h.cx.simulate_close(), "nothing to ask about: it may close");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.quit_requests(), 1);
     assert_eq!(h.window_count(), 1, "the pop-out window closed first");
@@ -315,12 +315,12 @@ fn a_popouts_focus_gain_claims_its_panes(cx: &mut TestAppContext) {
     let mut h = split_attached(cx, &dir);
     pop_out(&mut h, "t1", "p1");
     let mut popout = h.popout_window();
-    popout.run_until_parked();
-    h.cx.run_until_parked();
+    popout.run_until_parked_with_frame();
+    h.cx.run_until_parked_with_frame();
     // The move's own claim, at the pop-out's size.
     h.sent();
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.sent();
     assert_eq!(
         resize_claims(&sent, "s1"),
@@ -334,7 +334,7 @@ fn a_popouts_focus_gain_claims_its_panes(cx: &mut TestAppContext) {
     );
 
     popout.update(|window, _| window.activate_window());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let sent = h.sent();
     assert_eq!(
         resize_claims(&sent, "s1"),
@@ -355,7 +355,7 @@ fn a_popouts_creation_focus_claims_only_its_own_panes(cx: &mut TestAppContext) {
     pop_out(&mut h, "t1", "p1");
     let mut popout = h.popout_window();
     popout.update(|window, _| window.activate_window());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let sent = h.sent();
     assert!(
         claims_size(&sent, "s1"),
@@ -383,7 +383,7 @@ fn a_moved_popped_pane_draws_in_one_window(cx: &mut TestAppContext) {
     });
 
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         popout.debug_bounds("popout-pane-gone").is_none(),
         "the pop-out still draws p1's terminal"
@@ -421,7 +421,7 @@ fn moved_to_another_tab_popped_pane_keeps_its_popout(cx: &mut TestAppContext) {
     assert_eq!(h.window_count(), 2, "the pop-out window stays open");
     assert_eq!(h.root(|root, _| root.popout_count()), 1);
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(popout.debug_bounds("popout-pane-gone").is_none());
     assert_eq!(popout.window_title().as_deref(), Some("s1"));
     h.sent();
@@ -479,7 +479,7 @@ fn a_resync_that_moved_a_popped_pane_keeps_its_popout(cx: &mut TestAppContext) {
     assert!(h.root(|root, _| root.is_popped_out("t2", "p1")));
     assert_eq!(h.window_count(), 2, "the pop-out window stays open");
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(popout.debug_bounds("popout-pane-gone").is_none());
     h.sent();
     popout.simulate_keystrokes("c");
@@ -510,7 +510,7 @@ fn popped_pane_off_the_active_tab_drives_its_size(cx: &mut TestAppContext) {
     h.sent();
 
     popout.simulate_resize(size(px(900.0), px(600.0)));
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     let sent = h.sent();
     assert!(
@@ -598,7 +598,7 @@ fn popout_input<R>(
             .expect("the pane has a terminal");
         drive(&mut handler, window, cx)
     });
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     result
 }
 
@@ -624,7 +624,7 @@ fn blur_in_the_popout_drops_marked_text(cx: &mut TestAppContext) {
     assert_eq!(popout_marked_text(&h, &mut popout).as_deref(), Some("´"));
 
     popout.update(Window::blur);
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     assert_eq!(
         popout_marked_text(&h, &mut popout),
@@ -639,14 +639,14 @@ fn popout_title_follows_a_rename(cx: &mut TestAppContext) {
     let fixture = Fixture::single(session("s1").user_label("Build").build());
     let mut h = Harness::with(cx, &dir, &fixture);
     pop_out(&mut h, "t1", "p1");
-    let mut popout = h.popout_window();
+    let popout = h.popout_window();
     assert_eq!(popout.window_title().as_deref(), Some("Build"));
 
     h.send(DaemonMessage::SessionUpdated {
         session: session("s1").user_label("Deploy").build(),
         request_id: None,
     });
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     assert_eq!(
         popout.window_title().as_deref(),
@@ -729,8 +729,8 @@ fn a_drop_on_a_popped_card_changes_nothing(cx: &mut TestAppContext) {
         "a drop on the card asks the daemon for nothing: {sent:?}"
     );
     assert!(popped(&mut h), "the pop-out stays open");
-    let mut popout = h.popout_window();
-    popout.run_until_parked();
+    let popout = h.popout_window();
+    popout.run_until_parked_with_frame();
     assert_eq!(
         popout.window_title().as_deref(),
         Some("s1"),
@@ -783,7 +783,7 @@ fn header_takes_a_right_click(h: &mut Harness<'_>, at: Point<Pixels>) -> bool {
 
 /// Whether `window` is the active window.
 fn is_active(window: &mut VisualTestContext) -> bool {
-    window.run_until_parked();
+    window.run_until_parked_with_frame();
     window.update(|window, _| window.is_window_active())
 }
 
@@ -978,7 +978,7 @@ fn moved_popped_pane_keeps_its_popout(cx: &mut TestAppContext) {
     assert!(popped(&mut h), "the pop-out stays open");
     assert_eq!(h.window_count(), 2);
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         popout.debug_bounds("popout-pane-gone").is_none(),
         "the pop-out still draws the pane's terminal"
@@ -1098,7 +1098,7 @@ fn assert_popout_kept_p1(
     );
     let sent = h.sent();
     assert!(!detached(&sent, "s1"), "s1 stays attached: {sent:?}");
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(popout.debug_bounds("popout-pane-gone").is_none());
     assert!(
         focused_in_popout(h, popout, "p1"),
@@ -1174,7 +1174,7 @@ fn a_popped_pane_extracted_to_a_new_tab_keeps_its_terminal_and_focus(cx: &mut Te
 
 /// Whether `selector` is drawn in the pop-out window.
 fn drawn_in_popout(popout: &mut VisualTestContext, selector: &'static str) -> bool {
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     popout.debug_bounds(selector).is_some()
 }
 
@@ -1182,7 +1182,7 @@ fn drawn_in_popout(popout: &mut VisualTestContext, selector: &'static str) -> bo
 /// headers' buttons beside their names.
 fn widen_popout(popout: &mut VisualTestContext) {
     popout.simulate_resize(size(px(1800.0), px(720.0)));
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -1213,12 +1213,12 @@ fn a_tab_popout_at_its_default_size_moves_header_buttons_into_the_overflow_menu(
 
 /// Presses `selector` in the pop-out window.
 fn click_in_popout(popout: &mut VisualTestContext, selector: &'static str) {
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let bounds = popout
         .debug_bounds(selector)
         .expect("the control is drawn in the pop-out");
     popout.simulate_click(bounds.center(), Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -1295,7 +1295,7 @@ fn popout_dock_back_closes_the_window(cx: &mut TestAppContext) {
     let mut popout = h.popout_window();
     h.sent();
 
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let dock = popout
         .debug_bounds("popout-dock-p1")
         .expect("Dock back is drawn in the pop-out");
@@ -1397,8 +1397,8 @@ fn resume_in_a_popout_keeps_the_window(cx: &mut TestAppContext) {
 
     assert_eq!(h.window_count(), 2, "the pop-out window stays open");
     assert!(h.root(|root, _| root.is_popped_out("t1", "p1")));
-    let mut popout = h.popout_window();
-    popout.run_until_parked();
+    let popout = h.popout_window();
+    popout.run_until_parked_with_frame();
     assert_eq!(popout.window_title().as_deref(), Some("s1b"));
 }
 
@@ -1414,7 +1414,7 @@ fn new_session_from_a_popout_overlay_docks_and_opens_the_dialog_in_the_main_wind
         request_id: None,
     });
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let button = popout
         .debug_bounds("exited-new-session-p1")
         .expect("the overlay's New session is drawn in the pop-out");
@@ -1545,7 +1545,7 @@ fn end_s1_turn(h: &mut Harness<'_>) {
 
 /// Whether `window` is the active window, its frames settled.
 fn window_active(window: &mut VisualTestContext) -> bool {
-    window.run_until_parked();
+    window.run_until_parked_with_frame();
     window.update(|window, _| window.is_window_active())
 }
 
@@ -1730,7 +1730,7 @@ fn a_pane_in_two_tabs_for_one_fold_draws_no_gone_frame(cx: &mut TestAppContext) 
     });
 
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         popout.debug_bounds("popout-pane-gone").is_none(),
         "the pop-out still draws p1's terminal"
@@ -1764,13 +1764,13 @@ fn pop_out_session(h: &mut Harness<'_>, id: &str) -> OpenOutcome {
 /// Clicks the pop-out window at `at`.
 fn click_in_popout_at(popout: &mut VisualTestContext, at: Point<Pixels>) {
     popout.simulate_click(at, Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 }
 
 /// Presses `selector` in the pop-out window with no release, as a press
 /// that closes its own window must be sent.
 fn press_in_popout(popout: &mut VisualTestContext, selector: &'static str) {
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let bounds = popout
         .debug_bounds(selector)
         .expect("the control is drawn in the pop-out");
@@ -1810,7 +1810,7 @@ fn session_popout_loads_scrollback_and_takes_keys(cx: &mut TestAppContext) {
     );
     h.answer_scrollback("s2", b"earlier output");
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         h.grid_text(S2_SLOT)
             .iter()
@@ -2001,7 +2001,7 @@ fn restart_from_a_session_popout_reopens_in_it(cx: &mut TestAppContext) {
     );
     assert_eq!(h.window_count(), 2, "one pop-out window, the same one");
     assert_eq!(h.root(|root, _| root.popout_count()), 1);
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert_eq!(popout.window_title().as_deref(), Some("s2b"));
     assert_eq!(
         h.scrollback_requests("s2b").len(),
@@ -2055,7 +2055,7 @@ fn restart_from_the_sidebar_reopens_in_the_sessions_popout(cx: &mut TestAppConte
     );
     assert_eq!(h.window_count(), 2, "one pop-out window, the same one");
     assert_eq!(h.root(|root, _| root.popout_count()), 1);
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert_eq!(popout.window_title().as_deref(), Some("s2b"));
     h.answer_scrollback("s2b", b"");
     h.send(DaemonMessage::SessionRemoved {
@@ -2103,14 +2103,14 @@ fn in_popout<R>(
 ) -> R {
     let root = h.root.clone();
     let out = popout.update(|window, cx| root.update(cx, |root, cx| change(root, window, cx)));
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     out
 }
 
 /// Whether `selector` was ever drawn in the main window. gpui never clears
 /// a selector's bounds, so this only says "never" for a selector new to it.
 fn ever_drawn_in_main(h: &mut Harness<'_>, selector: &str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(named(selector)).is_some()
 }
 
@@ -2122,12 +2122,12 @@ fn named(selector: &str) -> &'static str {
 
 /// Presses `selector` in the pop-out window, a selector built at run time.
 fn click_in_popout_named(popout: &mut VisualTestContext, selector: &str) {
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let bounds = popout
         .debug_bounds(named(selector))
         .expect("the control is drawn in the pop-out");
     popout.simulate_click(bounds.center(), Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 }
 
 /// A shell command's prompt, typed command, output and exit marks.
@@ -2275,7 +2275,7 @@ fn toast_shows_in_the_focused_window(cx: &mut TestAppContext) {
     click_in_popout_named(&mut popout, "popout-toolbar-p1");
     let first = h.root_update(|root, _, cx| root.push_toast_spec(sticky_toast("first"), cx));
     let first_close = format!("toast-close-{first}");
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         popout.debug_bounds(named(&first_close)).is_some(),
         "a toast raised after a press in the pop-out shows there"
@@ -2368,7 +2368,7 @@ fn delete_worktree_confirm_from_a_popout_menu_takes_the_main_windows_keys(cx: &m
         "the delete-worktree confirm opens"
     );
     assert!(
-        window_active(h.cx),
+        window_active(&mut h.cx),
         "the main window, which draws the confirm, comes to the front"
     );
     h.cx.simulate_keystrokes("escape");
@@ -2405,7 +2405,7 @@ fn opening_a_menu_in_main_hands_the_popouts_keys_back(cx: &mut TestAppContext) {
         !h.root(|root, _| root.menu_labels()).is_empty(),
         "the menu opened in the main window"
     );
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         focused_in_popout(&h, &mut popout, "p1"),
         "the pop-out's terminal has its window's keyboard back"
@@ -2437,7 +2437,7 @@ fn an_overlay_in_a_popout_does_not_block_the_main_window(cx: &mut TestAppContext
     });
     assert!(h.root(|root, _| root.pane_close_open()));
     h.cx.update(|window, _| window.activate_window());
-    assert!(window_active(h.cx), "the main window has the keyboard");
+    assert!(window_active(&mut h.cx), "the main window has the keyboard");
     h.notified();
 
     h.send(DaemonMessage::Attention {
@@ -2601,8 +2601,8 @@ fn a_divider_drag_in_a_tab_popout_does_not_highlight_the_main_window(cx: &mut Te
     let mut h = Harness::with(cx, &dir, &split_tabs());
     pop_out_tab(&mut h, "t1");
     let mut popout = h.popout_window();
-    let (main, there) = (window_id(h.cx), window_id(&mut popout));
-    popout.run_until_parked();
+    let (main, there) = (window_id(&mut h.cx), window_id(&mut popout));
+    popout.run_until_parked_with_frame();
     let divider = popout
         .debug_bounds("divider-t1-[]")
         .expect("the divider is drawn in the pop-out")
@@ -2615,7 +2615,7 @@ fn a_divider_drag_in_a_tab_popout_does_not_highlight_the_main_window(cx: &mut Te
         MouseButton::Left,
         Modifiers::none(),
     );
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     let lit = |h: &mut Harness<'_>, window: WindowId| {
         h.root(move |root, _| root.divider_highlighted("t1", &[], window))
@@ -2634,7 +2634,7 @@ fn a_divider_drag_in_a_tab_popout_does_not_highlight_the_main_window(cx: &mut Te
         MouseButton::Left,
         Modifiers::none(),
     );
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let sent = h.sent();
     assert!(
         sent.iter().any(|msg| matches!(
@@ -2683,14 +2683,14 @@ fn spawn_is_disabled_in_a_tab_popout(cx: &mut TestAppContext) {
         "Shell here spawns nothing: {sent:?}"
     );
 
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let header = popout
         .debug_bounds("pane-header-p2")
         .expect("the empty pane's header is drawn")
         .center();
     popout.simulate_mouse_down(header, MouseButton::Right, Modifiers::none());
     popout.simulate_mouse_up(header, MouseButton::Right, Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let rows = h.root(|root, _| root.empty_pane_menu_rows());
     assert!(
         rows.contains(&"empty-pane-close".to_owned())
@@ -2811,7 +2811,7 @@ fn popout_point(
     fx: f32,
     fy: f32,
 ) -> Point<Pixels> {
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let bounds = popout
         .debug_bounds(selector)
         .expect("the element is drawn in the pop-out");
@@ -2844,11 +2844,11 @@ fn a_pane_dragged_inside_a_tab_popout_moves_within_that_tab(cx: &mut TestAppCont
         MouseButton::Left,
         Modifiers::none(),
     );
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     popout.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     popout.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     let sent = h.sent();
     let moves: Vec<_> = sent
@@ -3081,7 +3081,7 @@ fn a_popped_tab_panes_are_sized_from_the_popout(cx: &mut TestAppContext) {
     h.sent();
 
     popout.simulate_resize(size(px(900.0), px(600.0)));
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     let sent = h.sent();
     for session in ["s1", "s2"] {
@@ -3094,7 +3094,7 @@ fn a_popped_tab_panes_are_sized_from_the_popout(cx: &mut TestAppContext) {
     h.click_on("tab-t1");
     h.sent();
     h.cx.simulate_resize(size(px(700.0), px(500.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.sent();
     assert!(
         !sent.iter().any(|msg| matches!(
@@ -3236,7 +3236,7 @@ fn split_in_a_tab_popout_focuses_the_new_pane(cx: &mut TestAppContext) {
             ),
         ),
     });
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     assert!(
         focused_in_popout(&h, &mut popout, "p4"),
@@ -3259,7 +3259,7 @@ fn split_in_a_tab_popout_focuses_the_new_pane(cx: &mut TestAppContext) {
             ),
         ),
     });
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     assert!(
         focused_in_popout(&h, &mut popout, "p5"),
@@ -3281,7 +3281,7 @@ fn a_main_window_dialog_from_a_tab_popout_keeps_the_tab_popped(cx: &mut TestAppC
     let mut popout = h.popout_window();
 
     press_in_popout(&mut popout, "exited-new-session-p1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.window_count(), 2, "the tab stays in its pop-out");
     assert!(tab_popped(&mut h, "t1"));
@@ -3318,7 +3318,7 @@ fn dock_back_focuses_the_tab_pane_in_the_main_window(cx: &mut TestAppContext) {
     pop_out_tab(&mut h, "t1");
     let mut popout = h.popout_window();
     press_in_popout(&mut popout, "popout-tab-dock-t1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(h.window_count(), 1);
     assert!(
         focused_in_main(&mut h, "p2"),
@@ -3339,8 +3339,8 @@ fn closing_a_tab_popout_mid_drag_sends_its_ratio(cx: &mut TestAppContext) {
     let mut h = Harness::with(cx, &dir, &split_tabs());
     pop_out_tab(&mut h, "t1");
     let mut popout = h.popout_window();
-    let (main, there) = (window_id(h.cx), window_id(&mut popout));
-    popout.run_until_parked();
+    let (main, there) = (window_id(&mut h.cx), window_id(&mut popout));
+    popout.run_until_parked_with_frame();
     let divider = popout
         .debug_bounds("divider-t1-[]")
         .expect("the divider is drawn in the pop-out")
@@ -3351,7 +3351,7 @@ fn closing_a_tab_popout_mid_drag_sends_its_ratio(cx: &mut TestAppContext) {
         MouseButton::Left,
         Modifiers::none(),
     );
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let lit = |h: &mut Harness<'_>, window: WindowId| {
         h.root(move |root, _| root.divider_highlighted("t1", &[], window))
     };
@@ -3624,7 +3624,7 @@ fn docking_a_diff_tab_back_keeps_its_view(cx: &mut TestAppContext) {
     h.sent();
 
     press_in_popout(&mut popout, "popout-tab-dock-d1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.window_count(),
@@ -3792,7 +3792,7 @@ fn closing_an_overlay_in_a_diff_popout_hands_the_diff_its_keyboard(cx: &mut Test
         "the dialog has the keyboard"
     );
     popout.simulate_keystrokes("escape");
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     assert!(!h.root(|root, _| root.pane_close_open()));
     assert!(
@@ -3905,7 +3905,7 @@ fn quitting_keeps_the_saved_popouts(cx: &mut TestAppContext) {
     pop_out(&mut h, "t1", "p1");
 
     assert!(h.cx.simulate_close(), "nothing to ask about: it may close");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.quit_requests(), 1);
     assert_eq!(h.window_count(), 1, "the pop-out closed with the app");
@@ -4116,7 +4116,7 @@ fn closing_all_windows_keeps_the_saved_popouts(cx: &mut TestAppContext) {
     assert!(h.close_popout());
     assert!(h.close_popout());
     assert!(h.cx.simulate_close(), "nothing to ask about: it may close");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.quit_requests(), 1);
     assert_eq!(
@@ -4137,7 +4137,7 @@ fn a_closed_popout_stays_forgotten_once_saved(cx: &mut TestAppContext) {
     assert_eq!(saved_ui(&dir)["popouts"], json!([]));
 
     assert!(h.cx.simulate_close(), "nothing to ask about: it may close");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.quit_requests(), 1);
     assert_eq!(
@@ -4265,7 +4265,7 @@ fn a_pane_popout_over_a_remote_session_is_titled_by_it(cx: &mut TestAppContext) 
 
     assert_eq!(pop_out(&mut h, "t1", "p2"), OpenOutcome::Opened);
 
-    let mut popout = h.popout_window();
+    let popout = h.popout_window();
     assert_eq!(
         popout.window_title().as_deref(),
         Some("b1"),
@@ -4418,8 +4418,8 @@ fn a_remote_resume_in_a_popout_keeps_the_window(cx: &mut TestAppContext) {
 
     assert_eq!(h.window_count(), 2, "the pop-out window stays open");
     assert!(h.root(|root, _| root.is_popped_out("t2", "p3")));
-    let mut popout = h.popout_window();
-    popout.run_until_parked();
+    let popout = h.popout_window();
+    popout.run_until_parked_with_frame();
     assert_eq!(popout.window_title().as_deref(), Some("b3"));
 }
 
@@ -4565,11 +4565,11 @@ fn a_pruned_pane_closes_its_popout(cx: &mut TestAppContext) {
 
 /// The open window titled `title`.
 fn window_titled(h: &mut Harness<'_>, title: &str) -> VisualTestContext {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.windows()
         .into_iter()
         .map(|window| VisualTestContext::from_window(window, &h.cx.cx))
-        .find_map(|mut window| (window.window_title().as_deref() == Some(title)).then_some(window))
+        .find_map(|window| (window.window_title().as_deref() == Some(title)).then_some(window))
         .expect("a window with the title is open")
 }
 
@@ -4784,7 +4784,7 @@ fn presence_reads_the_main_window_while_a_popout_drew_last(cx: &mut TestAppConte
     let mut popout = h.popout_window();
     popout.update(Window::blur);
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(!is_active(&mut popout), "the main window is in front");
 
     end_s1_turn(&mut h);
@@ -4793,7 +4793,7 @@ fn presence_reads_the_main_window_while_a_popout_drew_last(cx: &mut TestAppConte
     // current window when the recheck runs.
     let _ = h.root(|root, _| root.popout_count());
     popout.simulate_resize(size(px(1200.0), px(760.0)));
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     h.advance(std::time::Duration::from_secs(10));
 
@@ -4846,7 +4846,7 @@ fn p2_popped_of_three<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<
 fn popout_draws_last(h: &mut Harness<'_>) {
     let popout = h.popout_window();
     popout.simulate_resize(size(px(1000.0), px(700.0)));
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -4956,7 +4956,7 @@ fn esc_in_a_popout_session_rename_leaves_the_main_windows_keyboard_alone(cx: &mu
         .center();
     popout.simulate_mouse_down(header, MouseButton::Right, Modifiers::none());
     popout.simulate_mouse_up(header, MouseButton::Right, Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let rename = popout
         .debug_bounds("menu-rename")
         .expect("the pop-out draws the menu")
@@ -4965,10 +4965,10 @@ fn esc_in_a_popout_session_rename_leaves_the_main_windows_keyboard_alone(cx: &mu
     popout.simulate_input("work");
     // The main window draws last.
     h.cx.update(|window, _| window.refresh());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     popout.simulate_keystrokes("escape");
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.session_menu().map(str::to_owned))
             .as_deref(),
@@ -5337,9 +5337,9 @@ fn the_appearance_editor_opened_from_a_popout_closes_on_esc_after_the_popout_clo
         .center();
     popout.simulate_mouse_down(header, MouseButton::Right, Modifiers::none());
     popout.simulate_mouse_up(header, MouseButton::Right, Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     click_in_popout(&mut popout, "session-menu-appearance");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         appearance_title(&mut h).as_deref(),
         Some("Session appearance"),
@@ -5448,13 +5448,13 @@ fn an_activating_click_on_a_card_in_a_popout_sends_no_answer(cx: &mut TestAppCon
         "the press that brings the pop-out forward sends no answer"
     );
 
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let at = popout
         .debug_bounds("chat-card-1")
         .expect("the card is still drawn in the pop-out")
         .center();
     popout.simulate_click(at, Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert_eq!(
         chat_answers(&mut h),
         [ChatAnswerKind::Option { number: 1 }],

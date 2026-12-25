@@ -557,7 +557,7 @@ fn save_notifications(dir: &TestDir, notifications: &serde_json::Value) {
 /// when the owner clicks into it.
 fn focus_window(h: &mut Harness<'_>) {
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         h.cx.update(|window, _| window.is_window_active()),
         "the window is focused"
@@ -648,7 +648,7 @@ fn a_session_on_screen_is_notified_once_the_window_is_inactive(cx: &mut TestAppC
     let mut h = two_tabs(cx, &dir);
     focus_window(&mut h);
     h.cx.deactivate_window();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         !h.cx.update(|window, _| window.is_window_active()),
         "the window lost the focus"
@@ -723,7 +723,7 @@ fn notifications_tab_shows_windows_state(cx: &mut TestAppContext) {
     h.set_notify_state(NotifyState::Blocked);
     h.keys("ctrl-,");
     h.click_on("settings-tab-notifications");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.notifications_state_line()),
         "Windows notifications: blocked by Windows"
@@ -733,7 +733,7 @@ fn notifications_tab_shows_windows_state(cx: &mut TestAppContext) {
     h.set_notify_state(NotifyState::On);
     h.click_on("settings-tab-general");
     h.click_on("settings-tab-notifications");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.notifications_state_line()),
         "Windows notifications: on",
@@ -1491,7 +1491,7 @@ fn choose_sound(h: &mut Harness<'_>, field: &str, option: &str) {
     h.click_on(field);
     h.scroll_into_view("settings-sound-list", option);
     h.click_on(option);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Which row's sound list is open.
@@ -1816,7 +1816,7 @@ fn up_and_down_stop_at_the_ends_of_the_sound_list(cx: &mut TestAppContext) {
     h.keys("enter");
     h.keys("down ".repeat(20).trim_end());
     h.keys("enter");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on("settings-apply");
     assert_eq!(
         saved_ui(&dir)["notifications"]["needs_you_sound"],
@@ -1846,7 +1846,7 @@ fn a_short_window_keeps_the_whole_sound_list_on_screen(cx: &mut TestAppContext) 
     let chosen = dir.path().join("ding.wav");
     h.set_picked_file(chosen.to_str());
     h.click_on(CUSTOM_OPTION);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on("settings-apply");
     assert_eq!(
         saved_ui(&dir)["notifications"]["needs_you_sound"],
@@ -2160,7 +2160,7 @@ fn an_app_style_account_toast_has_no_go_to_pane_and_survives_a_sessions_list(
     assert_eq!(h.root(|root, _| root.shown_toasts()), up);
     assert_eq!(h.window_count(), 2, "the toast has a window of its own");
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     assert!(
         toast.debug_bounds("toast-card").is_some(),
         "the card is drawn"

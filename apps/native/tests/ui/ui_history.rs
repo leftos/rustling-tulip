@@ -178,7 +178,7 @@ fn scroll_list_to_end(h: &mut Harness<'_>, id: &str) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 fn saved_ui(dir: &TestDir) -> serde_json::Value {

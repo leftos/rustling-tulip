@@ -47,7 +47,7 @@ fn themes_focus(h: &mut Harness<'_>) -> Option<&'static str> {
 
 /// Whether the last frame drew what `selector` tags.
 fn shown(h: &mut Harness<'_>, selector: &'static str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(selector).is_some()
 }
 
@@ -600,7 +600,7 @@ fn a_window_close_with_the_modal_open_leaves_no_orphan(cx: &mut TestAppContext) 
     h.answer_scrollback("s1", b"");
 
     assert!(!h.cx.simulate_close(), "the exit dialog asks first");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(h.root(|root, _| root.exit_dialog_open()));
     h.keys("escape");
 
@@ -742,7 +742,7 @@ fn export_copies_the_theme_then_saves_it_where_asked(cx: &mut TestAppContext) {
     h.set_saved_file(Some(&out));
 
     h.click_on("themes-export");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let (name, theme, _) = copied_theme(&mut h);
     assert_eq!((name.as_str(), theme), ("Dracula", DRACULA));
@@ -776,7 +776,7 @@ fn cancelling_the_save_keeps_the_clipboard_and_writes_nothing(cx: &mut TestAppCo
     h.set_saved_file(None);
 
     h.click_on("themes-export");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.save_asks().len(), 1, "the save picker was asked");
     assert_eq!(
@@ -799,7 +799,7 @@ fn export_in_the_editor_takes_the_working_theme_under_the_typed_name(cx: &mut Te
     h.set_saved_file(Some(&out));
 
     h.click_on("themes-export");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let working = h.root(|root, _| root.themes_editor().expect("the editor is open").working);
     let (name, theme, base) = copied_theme(&mut h);
@@ -848,7 +848,7 @@ fn import_adds_the_theme_under_yours_with_the_cursor_on_it(cx: &mut TestAppConte
     pick_theme_file(&mut h, &dir, "night-export.json", text.as_bytes());
 
     h.click_on("themes-import");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(h.file_filters(), [theme_filter()]);
     assert_eq!(cursor_row(&mut h), ("Night".to_owned(), true));
@@ -869,7 +869,7 @@ fn an_imported_name_that_is_taken_gets_the_copy_suffix(cx: &mut TestAppContext) 
     pick_theme_file(&mut h, &dir, "nord-export.json", text.as_bytes());
 
     h.click_on("themes-import");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(cursor_row(&mut h), ("Nord copy".to_owned(), true));
     assert!(dir.path().join(THEMES_DIR).join("nord-copy.json").exists());
@@ -882,7 +882,7 @@ fn an_oversized_or_malformed_file_is_refused(cx: &mut TestAppContext) {
     pick_theme_file(&mut h, &dir, "big.json", &vec![b' '; MAX_THEME_BYTES + 1]);
 
     h.click_on("themes-import");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         modal_error(&mut h).as_deref(),
@@ -893,7 +893,7 @@ fn an_oversized_or_malformed_file_is_refused(cx: &mut TestAppContext) {
 
     pick_theme_file(&mut h, &dir, "bad.json", b"{");
     h.click_on("themes-import");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let error = modal_error(&mut h).expect("the error row shows");
     assert!(

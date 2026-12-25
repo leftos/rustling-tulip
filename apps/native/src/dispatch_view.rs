@@ -84,10 +84,7 @@ pub(crate) fn run_header(shown: &RunShown<'_>) -> Option<RunHeader> {
         RunShown::Ended(run) => (run, true),
         RunShown::Gone => return None,
     };
-    let tier = run
-        .tier
-        .map(|tier| format!(" · tier {tier}"))
-        .unwrap_or_default();
+    let tier = run.tier.map_or_default(|tier| format!(" · tier {tier}"));
     let status = if ended {
         "ended"
     } else {
@@ -1559,8 +1556,7 @@ impl RootView {
                     .sessions_of(host)
                     .iter()
                     .find(|s| s.id == *session_id)
-                    .map(open::base_dirs)
-                    .unwrap_or_default();
+                    .map_or_default(open::base_dirs);
                 (dirs, Some(session_id.clone()))
             }
             TranscriptKey::Run(run_id) | TranscriptKey::RunSubagent { run_id, .. } => {
@@ -1747,8 +1743,7 @@ impl RootView {
         select
             .selection
             .as_ref()
-            .map(|selection| chat_select::selected_text(&units, selection))
-            .unwrap_or_default()
+            .map_or_default(|selection| chat_select::selected_text(&units, selection))
     }
 
     /// The stats line pane `pane_id` draws for the run it follows.

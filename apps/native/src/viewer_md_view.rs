@@ -16,7 +16,7 @@ use std::time::Instant;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontStyle, FontWeight,
     HighlightStyle, Hsla, InteractiveText, ListOffset, ListState, Modifiers, SharedString,
-    StrikethroughStyle, StyledText, TextAlign, UnderlineStyle, Window, div, list, prelude::*, px,
+    StrikethroughStyle, StyledText, UnderlineStyle, Window, div, list, prelude::*, px,
 };
 
 use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
@@ -412,10 +412,7 @@ pub(crate) fn link_ranges(spans: &[Span], route: LinkRoute) -> Vec<(Range<usize>
 /// The folder of the file at `path`; a viewer tab's path is absolute, so it
 /// always has one.
 fn file_dir(path: &str) -> PathBuf {
-    Path::new(path)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default()
+    Path::new(path).parent().map_or_default(Path::to_path_buf)
 }
 
 /// One drawn row: how many quotes and list levels it sits in, the room
@@ -1010,19 +1007,18 @@ impl Painter {
         self
     }
 
-    /// Part `part` of row `ix`, `text`, aligned by `align` and styled with
-    /// `highlights`, through the painter's selection drawing when it has
-    /// one.
+    /// Part `part` of row `ix`, `text`, styled with `highlights`, through the
+    /// painter's selection drawing when it has one.
     fn styled(
         &self,
-        (ix, part, align): (usize, usize, TextAlign),
+        (ix, part): (usize, usize),
         text: String,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
     ) -> StyledText {
         match &self.select {
             Some((entry, select)) => {
                 let source = UnitSource::AnswerRow { row: ix, part };
-                select.text((entry, source), align, text.into(), highlights)
+                select.text((entry, source), text.into(), highlights)
             }
             None => StyledText::new(text).with_highlights(highlights),
         }
@@ -1042,8 +1038,8 @@ impl Painter {
             RowKind::Heading { level, spans } => div()
                 .text_size(ui_px_at(self.offset, heading_size(*level)))
                 .font_weight(FontWeight::BOLD)
-                .child(self.inline(spans, ix, 0, TextAlign::Left)),
-            RowKind::Text(spans) => div().child(self.inline(spans, ix, 0, TextAlign::Left)),
+                .child(self.inline(spans, ix, 0)),
+            RowKind::Text(spans) => div().child(self.inline(spans, ix, 0)),
             RowKind::Item { marker, spans } => self.item(marker, spans, ix),
             RowKind::CodeLine {
                 text,
@@ -1065,7 +1061,7 @@ impl Painter {
                 .text_color(gpui::rgb(t.subtle))
                 .child(match &self.select {
                     Some(_) => self
-                        .styled((ix, 0, TextAlign::Left), text.clone(), Vec::new())
+                        .styled((ix, 0), text.clone(), Vec::new())
                         .into_any_element(),
                     None => text.clone().into_any_element(),
                 }),
@@ -1073,9 +1069,8 @@ impl Painter {
     }
 
     /// Inline spans as one text with a highlight per span; `part` tells the
-    /// cells of one table row apart, and `align` is how its element aligns
-    /// it.
-    fn inline(&self, spans: &[Span], ix: usize, part: usize, align: TextAlign) -> AnyElement {
+    /// cells of one table row apart.
+    fn inline(&self, spans: &[Span], ix: usize, part: usize) -> AnyElement {
         let t = &self.theme;
         let (text, ranges) = inline_text(spans);
         let links = link_ranges(spans, self.route);
@@ -1089,7 +1084,7 @@ impl Painter {
             "md-text-{}-{ix}-{part}",
             self.tab_id
         )));
-        let text = InteractiveText::new(id, self.styled((ix, part, align), text, highlights));
+        let text = InteractiveText::new(id, self.styled((ix, part), text, highlights));
         if links.is_empty() {
             return text.into_any_element();
         }
@@ -1138,7 +1133,7 @@ impl Painter {
                     .flex_1()
                     .min_w(px(0.0))
                     .driver_id(move || text)
-                    .child(self.inline(spans, ix, 0, TextAlign::Left)),
+                    .child(self.inline(spans, ix, 0)),
             )
     }
 
@@ -1168,9 +1163,7 @@ impl Painter {
     ) -> Div {
         let t = &self.theme;
         let line_height = (self.mono_size * LINE_HEIGHT_RATIO).round();
-        let highlights = spans
-            .map(|spans| line_highlights(text, spans, &self.colors))
-            .unwrap_or_default();
+        let highlights = spans.map_or_default(|spans| line_highlights(text, spans, &self.colors));
         div()
             .px(px(CODE_PAD))
             .bg(gpui::rgb(t.sunken))
@@ -1186,7 +1179,7 @@ impl Painter {
                 div()
                     .h(px(line_height))
                     .whitespace_nowrap()
-                    .child(self.styled((ix, 0, TextAlign::Left), text.to_owned(), highlights)),
+                    .child(self.styled((ix, 0), text.to_owned(), highlights)),
             )
     }
 
@@ -1205,21 +1198,16 @@ impl Painter {
             .iter()
             .enumerate()
             .map(|(index, cell)| {
-                let align = match aligns.get(index).copied().unwrap_or(Align::None) {
-                    Align::Center => TextAlign::Center,
-                    Align::Right => TextAlign::Right,
-                    Align::None | Align::Left => TextAlign::Left,
-                };
                 let cell_box = div()
                     .flex_1()
                     .min_w(px(0.0))
                     .px(px(CELL_PAD_X))
                     .py(px(CELL_PAD_Y))
-                    .child(self.inline(cell, ix, index, align));
-                match align {
-                    TextAlign::Center => cell_box.text_center(),
-                    TextAlign::Right => cell_box.text_right(),
-                    TextAlign::Left => cell_box,
+                    .child(self.inline(cell, ix, index));
+                match aligns.get(index).copied().unwrap_or(Align::None) {
+                    Align::Center => cell_box.text_center(),
+                    Align::Right => cell_box.text_right(),
+                    Align::None | Align::Left => cell_box,
                 }
             })
             .collect();

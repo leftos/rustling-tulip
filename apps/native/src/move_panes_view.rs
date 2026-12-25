@@ -64,15 +64,13 @@ impl RootView {
             Control::Pane(index) => model
                 .panes()
                 .get(index)
-                .map(|(_, label)| label.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(_, label)| label.clone()),
             Control::Layout(layout) => layout.label().to_owned(),
             Control::Shape(cols) => model
                 .shapes(self.pane_area_aspect())
                 .into_iter()
                 .find(|(c, _)| *c == cols)
-                .map(|(_, label)| label)
-                .unwrap_or_default(),
+                .map_or_default(|(_, label)| label),
             Control::Name => NAME_LABEL.to_owned(),
             Control::Cancel => "Cancel".to_owned(),
             Control::Confirm => model.confirm_label(),
@@ -91,18 +89,15 @@ impl RootView {
         let Some(tab) = self.tabs.tab(tab_id) else {
             return;
         };
-        let panes: Vec<(String, String)> = tab
-            .grid()
-            .map(|grid| {
-                collect_panes(grid)
-                    .into_iter()
-                    .filter_map(|pane| {
-                        pane.session
-                            .map(|session| (pane.id.to_owned(), self.session_label(session)))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let panes: Vec<(String, String)> = tab.grid().map_or_default(|grid| {
+            collect_panes(grid)
+                .into_iter()
+                .filter_map(|pane| {
+                    pane.session
+                        .map(|session| (pane.id.to_owned(), self.session_label(session)))
+                })
+                .collect()
+        });
         let model = MovePanes::new(
             tab_id,
             &self.sidebar.tab_display_name(tab, self.tabs.tabs()),

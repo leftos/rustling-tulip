@@ -132,7 +132,7 @@ fn the_log_stops_following_once_scrolled_up(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.dispatch_view_following("f2")),
@@ -209,7 +209,7 @@ fn a_new_run_on_the_same_pane_follows_from_the_bottom(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.dispatch_view_following("f2")),
         Some(false),

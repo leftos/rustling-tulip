@@ -242,7 +242,7 @@ fn a_branches_reply_reaches_the_open_form(cx: &mut gpui::TestAppContext) {
         phone.update(cx, PhoneRoot::open_spawn)
     });
     assert!(opened, "r1 is there to spawn into");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
 
     h.host(&saved_remote()).send(DaemonMessage::Branches {
@@ -344,7 +344,7 @@ fn opening_a_session_closes_the_form(cx: &mut TestAppContext) {
     open_form(&mut h);
 
     platform.tap(REMOTE, "s1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let shown = phone(&mut h, |phone, _| {
         phone.shown_session().map(|(_, id)| id.to_owned())
@@ -365,7 +365,7 @@ fn the_form_opens_on_the_shown_sessions_repo_in_two_panes(cx: &mut TestAppContex
         sessions: vec![session("s2").in_repo("r2").build()],
     });
     h.cx.simulate_resize(gpui::size(px(1180.0), px(820.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let wire = HostKey::of(&saved_remote())
         .wire()
         .expect("a tailnet host has a wire key")
@@ -908,7 +908,7 @@ fn no_prompt_sheet_over_the_spawn_page(cx: &mut TestAppContext) {
         sessions: vec![session("a").in_repo("r1").status("working").build()],
     });
     h.cx.simulate_resize(gpui::size(px(1180.0), px(820.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on(&format!("phone-home-row-{}::a", wire()));
     let request = h
         .host(&saved_remote())
@@ -967,7 +967,7 @@ fn no_prompt_sheet_over_the_spawn_page(cx: &mut TestAppContext) {
             prompt: Some(question),
         },
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(drawn(&mut h, "phone-prompt-sheet"), "the question is up");
 
     h.click_on("phone-spawn-open");
@@ -997,9 +997,9 @@ fn a_share_waits_under_the_spawn_page(cx: &mut TestAppContext) {
     std::fs::write(inbox.join("t1.json"), manifest.to_string()).expect("write the manifest");
     let foreground = |h: &mut Harness<'_>| {
         h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
         h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
     };
 
     foreground(&mut h);
@@ -1103,7 +1103,7 @@ fn drop_connection(h: &mut Harness<'_>, target: &Target) {
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The form open on `r1` with branch `feat` suggested, ready to send.
@@ -1132,7 +1132,7 @@ fn landed(h: &mut Harness<'_>, session_id: &str, id: &str) {
         session: session(session_id).in_repo("r1").build(),
         request_id: Some(id.to_owned()),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The host asks before switching `r1`'s dirty tree to the branch
@@ -1148,7 +1148,7 @@ fn asks_checkout(h: &mut Harness<'_>, request: &SpawnRequest) {
             dirty_count: 3,
             request_id: request.request_id.clone(),
         });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -1241,7 +1241,7 @@ fn submit_to_another_host_goes_to_that_host(cx: &mut TestAppContext) {
         session: session("n2").in_repo("r2").build(),
         request_id: Some(id),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let opened = phone(&mut h, |phone, _| {
         phone
             .shown_session()
@@ -1264,7 +1264,7 @@ fn a_refused_spawn_shows_the_text_and_can_be_retried(cx: &mut TestAppContext) {
         hint: None,
         request_id: Some(id),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, "phone-spawn-error"), "the refusal shows");
     assert_eq!(
@@ -1435,7 +1435,7 @@ fn an_open_session_cancels_this_pages_checkout_prompt(cx: &mut TestAppContext) {
     assert!(drawn(&mut h, "phone-spawn-checkout"));
 
     platform.tap(REMOTE, "s1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("s1"));
     assert!(!drawn(&mut h, "phone-spawn"), "the page closed");
@@ -1519,7 +1519,7 @@ fn no_linear_card_over_the_spawn_page(cx: &mut TestAppContext) {
         key_configured: true,
     });
     h.cx.simulate_resize(gpui::size(px(1180.0), px(820.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.tap_on("phone-home-row-chip-n");
     assert!(
         drawn(&mut h, "phone-linear-sheet"),
@@ -1530,7 +1530,7 @@ fn no_linear_card_over_the_spawn_page(cx: &mut TestAppContext) {
         let phone = window.root::<PhoneRoot>().flatten().expect("a phone root");
         phone.update(cx, PhoneRoot::open_spawn)
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(opened && drawn(&mut h, "phone-spawn"), "the page shows");
     assert!(
@@ -1593,7 +1593,7 @@ fn a_registry_close_cancels_the_shown_checkout_prompt(cx: &mut TestAppContext) {
 
     h.host(&saved_remote())
         .send(DaemonMessage::Repos { repos: Vec::new() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         !drawn(&mut h, "phone-spawn"),
@@ -1618,7 +1618,7 @@ fn a_second_tap_on_the_checkout_answers_nothing(cx: &mut TestAppContext) {
 
     h.cx.simulate_click(stash, gpui::Modifiers::none());
     h.cx.simulate_click(stash, gpui::Modifiers::none());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let resent = spawn_requests(&h.host(&saved_remote()).sent());
     assert_eq!(resent.len(), 1, "one resend: {resent:?}");

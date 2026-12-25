@@ -225,25 +225,20 @@ impl Rows {
             .spans
             .as_ref()
             .and_then(|spans| spans.get(index))
-            .map(|spans| {
+            .map_or_default(|spans| {
                 spans
                     .iter()
                     .filter(|(span, _)| fits(span))
                     .cloned()
                     .collect()
-            })
-            .unwrap_or_default();
-        let found: Vec<Range<usize>> = self
-            .matches
-            .as_deref()
-            .map(|matches| {
-                viewer_find::on_line(matches, index)
-                    .iter()
-                    .map(|found| found.range.clone())
-                    .filter(fits)
-                    .collect()
-            })
-            .unwrap_or_default();
+            });
+        let found: Vec<Range<usize>> = self.matches.as_deref().map_or_default(|matches| {
+            viewer_find::on_line(matches, index)
+                .iter()
+                .map(|found| found.range.clone())
+                .filter(fits)
+                .collect()
+        });
         let current = self
             .current
             .as_ref()

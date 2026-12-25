@@ -172,9 +172,7 @@ impl PresetWizard {
         let folder_path =
             source_repo_path.and_then(|repo| default_folder_path(&entry.prompt_sources, repo));
         let values = initial_values(&entry.variables);
-        let max_per_tab = default_cap(&entry)
-            .map(|cap| cap.to_string())
-            .unwrap_or_default();
+        let max_per_tab = default_cap(&entry).map_or_default(|cap| cap.to_string());
         Self {
             entry,
             target,
@@ -631,7 +629,7 @@ impl PresetWizard {
             _ => Vec::new(),
         };
         FileFilter {
-            name: variable.map(|v| v.label.clone()).unwrap_or_default(),
+            name: variable.map_or_default(|v| v.label.clone()),
             extensions,
         }
     }

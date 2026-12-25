@@ -1755,7 +1755,7 @@ mod driven {
         gpui_platform::application().run(move |cx: &mut App| {
             fonts::register_bundled(cx);
             let bounds = Bounds::centered(None, size(px(800.0), px(200.0)), cx);
-            let opened = cx.open_window(
+            let opened = cx.open_window_sync(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     focus: false,

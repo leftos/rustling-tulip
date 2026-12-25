@@ -420,7 +420,7 @@ fn a_notification_tap_under_settings_shows_its_session(cx: &mut TestAppContext) 
     h.click_on("phone-settings-row-notifications");
 
     platform.tap(REMOTE, "s1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown_session(&mut h).as_deref(), Some("s1"));
     assert!(drawn(&mut h, "phone-session"), "the session page shows");
@@ -449,7 +449,7 @@ fn settings_opens_at_its_top_after_closing_scrolled_down(cx: &mut TestAppContext
     );
 
     platform.tap(REMOTE, "s1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         shown_session(&mut h).as_deref(),
         Some("s1"),
@@ -536,7 +536,7 @@ fn add_on_the_hosts_page_stays_above_the_keyboard_unscrolled(cx: &mut TestAppCon
     let dir = TestDir::new();
     let mut h = open_phone(cx, &dir, Arc::new(FakePushPlatform::default()));
     h.cx.simulate_resize(gpui::size(px(402.0), px(874.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     open_hosts(&mut h);
     assert!(
         !drawn(&mut h, "phone-host-add"),
@@ -564,7 +564,7 @@ fn add_on_the_hosts_page_stays_above_the_keyboard_unscrolled(cx: &mut TestAppCon
             .expect("the window's root is the phone's");
         phone.update(cx, |phone, cx| phone.set_insets_override(Some(insets), cx));
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let keyboard_top = h.cx.update(|window, _| window.viewport_size().height) - keyboard;
     let add = h.bounds("phone-host-add");
@@ -884,7 +884,7 @@ fn a_notification_tap_that_cannot_open_closes_the_add_form(cx: &mut TestAppConte
     assert!(drawn(&mut h, "phone-host-name"), "the form shows");
 
     platform.tap(OTHER_HOST, "s1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         !drawn(&mut h, "phone-settings"),
         "the tap's note returns Home"

@@ -26,7 +26,7 @@ pub(super) fn open_window(
 ) -> Result<WindowHandle<RootView>> {
     let (width, height) = window_size;
     let bounds = Bounds::centered(None, size(px(width.into()), px(height.into())), cx);
-    cx.open_window(
+    cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // gpui activates any window it shows, so it opens hidden and

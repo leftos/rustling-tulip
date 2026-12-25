@@ -538,7 +538,7 @@ fn quitting_flushes_the_pending_tab_save(cx: &mut TestAppContext) {
         h.cx.simulate_close(),
         "nothing to ask about, so the window closes"
     );
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         saved(&dir)["tab_font_sizes"]["t1"].as_f64(),
@@ -564,7 +564,7 @@ fn quitting_with_settings_open_saves_the_saved_look(cx: &mut TestAppContext) {
         h.cx.simulate_close(),
         "nothing to ask about, so the window closes"
     );
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let saved = saved(&dir);
     assert_eq!(

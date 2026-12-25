@@ -828,8 +828,7 @@ impl PresetLaunches {
     pub fn session_ids(&self, key: &str) -> Vec<String> {
         job_id_of(key)
             .and_then(|job_id| self.jobs.get(job_id))
-            .map(|job| job.session_ids.clone())
-            .unwrap_or_default()
+            .map_or_default(|job| job.session_ids.clone())
     }
 
     /// The first tab of each tab-grouping job whose first tab is known and

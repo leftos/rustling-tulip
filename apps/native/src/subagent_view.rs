@@ -415,8 +415,7 @@ impl RootView {
     pub fn subagent_view_lines(&self, pane_id: &str) -> Vec<String> {
         self.pane_subagent(pane_id)
             .and_then(|key| self.transcripts.get(&key))
-            .map(log_lines)
-            .unwrap_or_default()
+            .map_or_default(log_lines)
     }
 
     /// The note pane `pane_id` draws under its header for the subagent it

@@ -506,7 +506,7 @@ fn make(mtm: MainThreadMarker, colors: PasteColors, spot: PasteSpot) -> Option<C
 fn root_view(mtm: MainThreadMarker) -> Option<Retained<UIView>> {
     #[expect(
         deprecated,
-        reason = "the app does not hold its window scene; gpui_ios opens one window"
+        reason = "the app does not hold its window scene; gpui_platform_ios opens one window"
     )]
     let windows = UIApplication::sharedApplication(mtm).windows();
     let window = windows
@@ -577,7 +577,7 @@ fn pasted(target: &PasteTarget, providers: &NSArray<NSItemProvider>) {
     load(&provider, load_as, move |bytes| {
         let session = session.clone();
         let image = match kind {
-            PasteKind::Image(ImageSource::Png) => Some(fitted(bytes, ImageFormat::Png)),
+            PasteKind::Image(ImageSource::Png) => Some(fitted(bytes, ImageFormat::PNG)),
             PasteKind::Image(_) => as_jpeg(bytes),
             _ => {
                 let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -761,7 +761,7 @@ fn apply(this: &mut PhoneRoot, pasted: Pasted, cx: &mut Context<PhoneRoot>) {
                 tracing::info!(session = %session, "phone: the host takes no uploads; the pasted image was dropped");
                 return;
             }
-            let name = pasted_name(format);
+            let name = pasted_name(&format);
             this.root.update(cx, |root, cx| {
                 root.on_chat_paste_image(&session, &name, &bytes, cx);
             });

@@ -121,7 +121,7 @@ pub fn run(register_delegates: impl FnOnce(), on_start: impl FnOnce(&mut App) + 
             let platform = push_platform(cx);
             let share = share_sheet();
             let root_share = Arc::clone(&share);
-            let opened = cx.open_window(WindowOptions::default(), |window, cx| {
+            let opened = cx.open_window_sync(WindowOptions::default(), |window, cx| {
                 let root = cx.new(|cx| RootView::with_transport(phone_deps(), window, cx));
                 cx.new(|cx| {
                     PhoneRoot::new(root, platform, window, cx)

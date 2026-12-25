@@ -256,7 +256,7 @@ fn rail_press_with_a_move_keeps_its_tooltip_hidden(cx: &mut TestAppContext) {
     h.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     h.cx.simulate_mouse_move(jitter, Some(MouseButton::Left), Modifiers::none());
     h.cx.simulate_mouse_up(jitter, MouseButton::Left, Modifiers::none());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         activity(&mut h),
         Activity::SourceControl,
@@ -287,7 +287,7 @@ fn rail_tip_returns_after_the_pointer_leaves_the_window(cx: &mut TestAppContext)
         pressed_button: None,
         modifiers: Modifiers::none(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         tip_after_rest(
             &mut h,

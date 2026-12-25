@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use gpui::{Modifiers, TestAppContext};
+use gpui::{Modifiers, TestAppContext, TestBackgroundExecutorExt as _};
 use protocol::{ClientMessage, DaemonMessage, PathKind, SessionSnapshot};
 use rustling_tulip_native::{
     Connection, NetEvent, ToastAction, ToastKind, ToastSpec, toast_action_selector,
@@ -355,7 +355,7 @@ fn stream_folder(h: &mut Harness<'_>, id: &str, files: &[(&str, &[u8])]) {
 fn settle_until(h: &mut Harness<'_>, what: &str, mut done: impl FnMut(&mut Harness<'_>) -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     loop {
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
         if done(h) {
             return;
         }
@@ -730,7 +730,7 @@ fn cancel_on_a_file_link_toast_sends_cancel_and_removes_the_toast(cx: &mut TestA
     let id = one_file_fetch(&mut h, "sub/docs/notes.md");
     let toast = toast_titled(&mut h, &title).expect("the link's toast shows");
     h.click_on(&toast_action_selector(toast, "cancel"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = fetch_messages(&mut h);
     assert!(
@@ -810,7 +810,7 @@ fn cancel_on_a_toast_with_no_fetch_dismisses_it(cx: &mut TestAppContext) {
     let toast = h.root_update(|root, _, cx| root.push_toast_spec(spec, cx));
 
     h.click_on(&toast_action_selector(toast, "cancel"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         h.root(|root, _| root.toasts().iter().all(|shown| shown.id != toast)),
@@ -877,7 +877,7 @@ fn closing_a_file_link_toast_keeps_it_closed_until_the_fetch_ends(cx: &mut TestA
     );
     let toast = toast_titled(&mut h, &title).expect("the file's toast shows");
     h.click_on(&format!("toast-close-{toast}"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(toast_titled(&mut h, &title), None, "the × closes the toast");
 
     h.host(&saved_remote())
@@ -1032,7 +1032,7 @@ fn cancel_on_the_folder_toast_sends_cancel_and_deletes_the_stage(cx: &mut TestAp
 
     let toast = toast_keyed(&mut h, &id).expect("the folder's toast shows");
     h.click_on(&toast_action_selector(toast, "cancel"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = fetch_messages(&mut h);
     assert!(
@@ -1086,7 +1086,7 @@ fn closing_the_folder_toast_keeps_its_progress_closed_until_the_fetch_ends(
     h.host(&saved_remote()).send(started(&id, &FILES));
     let toast = toast_keyed(&mut h, &id).expect("the folder's toast shows");
     h.click_on(&format!("toast-close-{toast}"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(toast_keyed(&mut h, &id), None, "the × closes the toast");
 
     let packed = chunks(&id, &archive(&FILES));
@@ -1172,8 +1172,8 @@ fn a_finishing_folder_toast_keeps_counting_after_the_last_chunk(cx: &mut TestApp
     settle_until(&mut h, "the folder to be unpacked in place", |_| {
         target.is_dir()
     });
-    h.cx.executor().advance_clock(Duration::from_millis(300));
-    h.cx.run_until_parked();
+    h.cx.advance_clock(Duration::from_millis(300));
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         keyed_detail_and_actions(&mut h, &id).and_then(|(detail, _)| detail),
@@ -1347,8 +1347,7 @@ fn actions_of(h: &mut Harness<'_>, title: &str) -> Vec<&'static str> {
         root.toasts()
             .iter()
             .find(|toast| toast.title == title)
-            .map(|toast| toast.actions.iter().map(|action| action.id).collect())
-            .unwrap_or_default()
+            .map_or_default(|toast| toast.actions.iter().map(|action| action.id).collect())
     })
 }
 
@@ -1433,7 +1432,7 @@ fn pressing_whole_folder_fetches_the_files_parent(cx: &mut TestAppContext) {
     let toast = toast_titled(&mut h, "Fetched notes.txt").expect("the done toast shows");
 
     h.click_on(&toast_action_selector(toast, "whole-folder"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let id = one_folder_fetch(&mut h, "docs");
     assert!(
@@ -1456,7 +1455,7 @@ fn pressing_whole_folder_on_a_root_file_fetches_the_root(cx: &mut TestAppContext
     let toast = toast_titled(&mut h, "Fetched notes.txt").expect("the done toast shows");
 
     h.click_on(&toast_action_selector(toast, "whole-folder"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     one_folder_fetch(&mut h, "");
     assert!(
@@ -1476,7 +1475,7 @@ fn whole_folder_on_a_disconnected_host_says_offline_not_too_old(cx: &mut TestApp
     let toast = toast_titled(&mut h, "Fetched notes.txt").expect("the done toast still shows");
 
     h.click_on(&toast_action_selector(toast, "whole-folder"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         fetch_messages(&mut h).is_empty(),
@@ -1533,7 +1532,7 @@ fn a_fetched_folder_reveals_in_explorer(cx: &mut TestAppContext) {
     let toast = toast_keyed(&mut h, &id).expect("the folder's done toast shows");
 
     h.click_on(&toast_action_selector(toast, "reveal"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.opened(),
@@ -1776,7 +1775,7 @@ fn open_containing_folder_reveals_the_copy_when_the_folder_fetch_fails(cx: &mut 
         id: folder,
         error: "the folder has more than 20000 files".to_owned(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         shows(&mut h, "Couldn't fetch docs"),
@@ -1801,7 +1800,7 @@ fn open_containing_folder_reveals_nothing_when_the_folder_fetch_is_cancelled(
     let folder = contain_notes_folder(&mut h);
     let toast = toast_keyed(&mut h, &folder).expect("the folder's toast shows");
     h.click_on(&toast_action_selector(toast, "cancel"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = fetch_messages(&mut h);
     assert!(

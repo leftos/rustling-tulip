@@ -78,9 +78,7 @@ impl RootView {
         let look = RowLook {
             session_chat: true,
             max_width: self.chat_column_cap(),
-            finals: chat
-                .map(|chat| chat::final_replies(chat.log.entries()))
-                .unwrap_or_default(),
+            finals: chat.map_or_default(|chat| chat::final_replies(chat.log.entries())),
             ..self.row_look(pane_id, session_id, cx)
         };
         let (main, strip) = self.rows_and_strip(&look, cx);
@@ -408,8 +406,7 @@ impl RootView {
         let family = font.family.as_deref();
         let finals = self
             .pane_transcript(pane_id)
-            .map(|transcript| chat::final_replies(transcript.log.entries()))
-            .unwrap_or_default();
+            .map_or_default(|transcript| chat::final_replies(transcript.log.entries()));
         RowLook {
             pane_id,
             owner: RowOwner::Transcript(pane_id),

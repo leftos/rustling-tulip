@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -16,11 +17,12 @@ use chrono::{DateTime, Utc};
 use daemon_client::device_tokens::MemoryTokens;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{
-    App, AppContext as _, Bounds, DevicePixels, Entity, Font, FontId, FontMetrics, FontRun,
-    GlyphId, InputHandler, KeyDownEvent, Keystroke, LineLayout, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, NoopTextSystem, Pixels, PlatformTextSystem, Point,
-    RenderGlyphParams, ScrollDelta, ScrollEvent, Size, TestAppContext, TextRenderingMode,
-    TouchPhase, VisualTestContext, Window, WindowId, point, px,
+    App, AppContext as _, Bounds, ClipboardKind, DevicePixels, Entity, Font, FontId, FontMetrics,
+    FontRun, GlyphId, InputHandler, KeyDownEvent, Keystroke, LineLayout, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, NoopTextSystem, Pixels, Platform as _, PlatformTextSystem, Point,
+    RenderGlyphParams, ScrollDelta, ScrollEvent, Size, TestAppContext,
+    TestBackgroundExecutorExt as _, TextRenderingMode, TouchPhase, VisualTestContext, Window,
+    WindowId, point, px,
 };
 use protocol::{
     ClientMessage, DaemonMessage, GridNode, KeyState, PaneFollow, RepoEntry, SessionSnapshot,
@@ -157,24 +159,23 @@ pub fn with_listed_families(
         1,
         &[],
         0,
-        &mut |dispatcher, _| {
+        &mut |runtime, _| {
             let text_system = Arc::new(ListedFamilies {
                 families,
                 inner: NoopTextSystem,
             });
-            let mut cx =
-                TestAppContext::build_with_text_system(dispatcher.clone(), Some(name), text_system);
-            let _entity_refcounts = cx.app.borrow().ref_counts_drop_handle();
+            let mut cx = TestAppContext::builder()
+                .with_scheduler(runtime.scheduler().clone())
+                .with_text_system(text_system)
+                .build();
+            cx.update(|cx| cx.set_name(name));
             spec(&mut cx);
-            cx.run_until_parked();
-            cx.update(|cx| {
-                cx.background_executor().forbid_parking();
-                cx.quit();
-            });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
+            cx.background_executor().forbid_parking();
+            cx.quit();
+            cx.run_until_parked_with_frame();
             drop(cx);
-            dispatcher.drain_tasks();
-            drop(dispatcher);
+            runtime.finish();
         },
         None,
     );
@@ -1872,7 +1873,7 @@ pub fn show_log(h: &mut Harness<'_>, pane_id: &str) {
             root.set_pane_transcript_view(pane_id, TranscriptView::Log, cx);
         });
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The saved host [`REMOTE`] as launch dials it.
@@ -2028,7 +2029,9 @@ impl Fixture {
 
 /// The root view on a test window, connected to a fake daemon.
 pub struct Harness<'a> {
-    pub cx: &'a mut VisualTestContext,
+    pub cx: VisualTestContext,
+    /// The spec's context, held for as long as the harness.
+    app: PhantomData<&'a mut TestAppContext>,
     pub root: Entity<RootView>,
     events: UnboundedSender<NetEvent>,
     commands: UnboundedReceiver<NetCommand>,
@@ -3058,7 +3061,7 @@ impl<'h, 'a> HostHandle<'h, 'a> {
                 .unbounded_send(event)
                 .expect("the root view listens");
         });
-        self.harness.cx.run_until_parked();
+        self.harness.cx.run_until_parked_with_frame();
     }
 
     /// Delivers `events` on this host's connection back to back, then lets
@@ -3071,7 +3074,7 @@ impl<'h, 'a> HostHandle<'h, 'a> {
                     .expect("the root view listens");
             }
         });
-        self.harness.cx.run_until_parked();
+        self.harness.cx.run_until_parked_with_frame();
     }
 
     /// Delivers `msg` from this host's daemon and lets the view settle.
@@ -3230,7 +3233,7 @@ impl<'h, 'a> HostHandle<'h, 'a> {
     }
 
     fn drain(&mut self) {
-        self.harness.cx.run_until_parked();
+        self.harness.cx.run_until_parked_with_frame();
         self.wire(|host| {
             loop {
                 match host.commands.try_recv() {
@@ -3458,6 +3461,7 @@ impl<'a> Harness<'a> {
             cx.add_window_view(move |window, cx| RootView::with_transport(deps, window, cx));
         let mut harness = Self {
             cx,
+            app: PhantomData,
             root,
             events,
             commands,
@@ -3541,6 +3545,7 @@ impl<'a> Harness<'a> {
             cx.add_window_view(move |window, cx| RootView::with_transport(deps, window, cx));
         let mut harness = Self {
             cx,
+            app: PhantomData,
             root,
             events: unbounded().0,
             commands: unbounded().1,
@@ -3621,17 +3626,18 @@ impl<'a> Harness<'a> {
             updater: updater.clone(),
             shape: RootShape::Phone,
         };
-        let (phone, cx) = cx.add_window_view(move |window, cx| {
+        let (phone, mut cx) = cx.add_window_view(move |window, cx| {
             let root = cx.new(|cx| RootView::with_transport(deps, window, cx));
             PhoneRoot::new(root, platform, window, cx)
         });
         // A phone-shaped window, so a phone spec draws one pane at a time;
         // a two-pane spec resizes it.
         cx.simulate_resize(gpui::size(px(PHONE_WIDTH), px(PHONE_HEIGHT)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let root = cx.update(|_, cx| phone.read(cx).root().clone());
         let mut harness = Self {
             cx,
+            app: PhantomData,
             root,
             events: unbounded().0,
             commands: unbounded().1,
@@ -3723,7 +3729,7 @@ impl<'a> Harness<'a> {
     /// Everything the opener was asked to open, oldest first, once the view
     /// has settled.
     pub fn opened(&mut self) -> Vec<Opened> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.opener
             .opened
             .lock()
@@ -3751,7 +3757,7 @@ impl<'a> Harness<'a> {
             // The receiver is gone only when the view dropped the pick.
             answer.send(folder.map(PathBuf::from)).ok();
         }
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// How many times the folder picker was asked.
@@ -3806,7 +3812,7 @@ impl<'a> Harness<'a> {
     /// Every toast window the client showed, as the placer was given it,
     /// oldest first, once the view has settled.
     pub fn toasts_shown(&mut self) -> Vec<PhysicalRect> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.placer
             .shown
             .lock()
@@ -3817,7 +3823,7 @@ impl<'a> Harness<'a> {
     /// Every move of a toast window already shown, oldest first, once the
     /// view has settled.
     pub fn toasts_restacked(&mut self) -> Vec<PhysicalRect> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.placer
             .restacked
             .lock()
@@ -3828,7 +3834,7 @@ impl<'a> Harness<'a> {
     /// Every notification shown, as (title, body), oldest first, once the
     /// view has settled.
     pub fn notified(&mut self) -> Vec<(String, String)> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.notifier
             .shown
             .lock()
@@ -3839,7 +3845,7 @@ impl<'a> Harness<'a> {
     /// Whether each notification shown was raised silent, oldest first,
     /// in the order of [`Harness::notified`], once the view has settled.
     pub fn notified_silent(&mut self) -> Vec<bool> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.notifier
             .silent
             .lock()
@@ -3850,14 +3856,14 @@ impl<'a> Harness<'a> {
     /// Each overlay the client put on a taskbar button, with its window,
     /// oldest first, once the view has settled; `None` cleared it.
     pub fn taskbar_badges(&mut self) -> Vec<(WindowId, Option<BadgeOverlay>)> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.badge.shown.borrow().clone()
     }
 
     /// Where each sound the client played came from, oldest first, once the
     /// view has settled.
     pub fn sounds(&mut self) -> Vec<ClipSource> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.sounder
             .played
             .lock()
@@ -3868,22 +3874,22 @@ impl<'a> Harness<'a> {
     /// Every pairing toast the client raised, in order, once the view has
     /// settled.
     pub fn pairing_toasts(&mut self) -> Vec<PairingToast> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.notifier.pairing_toasts()
     }
 
     /// Presses the last pairing toast as [`NotifyRecorder::activate`] does,
     /// then lets the view settle.
     pub fn activate_pairing_toast(&mut self, arg: Option<&str>) {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.notifier.activate(arg);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// The launch argument each notification carried, oldest first, in the
     /// order of [`Harness::notified`], once the view has settled.
     pub fn notified_launches(&mut self) -> Vec<Option<String>> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.notifier
             .launches
             .lock()
@@ -3895,7 +3901,7 @@ impl<'a> Harness<'a> {
     /// press on it: its launch argument, parsed and handed to the window's
     /// toast actions, then the view settles.
     pub fn activate_os_toast(&mut self, index: usize) {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         let launch = self.notifier.launch(index);
         self.activate_toast_arg(launch.as_deref());
     }
@@ -3908,7 +3914,7 @@ impl<'a> Harness<'a> {
         };
         let sink = self.root(|root, _| root.pairing_sink());
         sink(action);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Reports `state` as Windows' toast setting from now on.
@@ -4070,7 +4076,7 @@ impl<'a> Harness<'a> {
         self.events
             .unbounded_send(event)
             .expect("the root view listens");
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Delivers every one of `events` before the view settles, as a burst
@@ -4081,7 +4087,7 @@ impl<'a> Harness<'a> {
                 .unbounded_send(event)
                 .expect("the root view listens");
         }
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Delivers `msg` from the daemon and lets the view settle.
@@ -4105,7 +4111,7 @@ impl<'a> Harness<'a> {
     /// Moves what the client sent into the outbox, noting the id of every
     /// `LoadScrollback` on the way.
     fn drain(&mut self) {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         while let Ok(command) = self.commands.try_recv() {
             let NetCommand::Send(msg) = command else {
                 self.outbox.commands.push(command);
@@ -4273,7 +4279,7 @@ impl<'a> Harness<'a> {
     /// window's latest frame, or (-1, -1) if it was not painted there.
     pub fn bounds(&mut self, selector: &str) -> Bounds<Pixels> {
         let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.cx
             .debug_bounds(selector)
             .unwrap_or_else(|| Bounds::new(point(px(-1.0), px(-1.0)), gpui::size(px(0.0), px(0.0))))
@@ -4287,7 +4293,7 @@ impl<'a> Harness<'a> {
         // The shelf's model is the entries it shows; the column they are
         // drawn into carries the selector, so this needs both.
         let shelf_drawn = selector != "undo-shelf" || {
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
             self.cx
                 .debug_bounds("undo-shelf")
                 .is_some_and(|bounds| bounds.origin.x >= px(0.0))
@@ -4397,7 +4403,7 @@ impl<'a> Harness<'a> {
 
     pub fn click(&mut self, at: Point<Pixels>, modifiers: Modifiers) {
         self.cx.simulate_click(at, modifiers);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Ctrl+clicks a path link at `at`, which opens it in its app (VS Code
@@ -4435,7 +4441,7 @@ impl<'a> Harness<'a> {
         let out = self
             .cx
             .update(|window, cx| root.update(cx, |root, cx| change(root, window, cx)));
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         out
     }
 
@@ -4449,7 +4455,7 @@ impl<'a> Harness<'a> {
     /// behind another app.
     pub fn activating_click_on(&mut self, selector: &str) {
         let at = self.center(selector);
-        activating_click_at(self.cx, at);
+        activating_click_at(&mut self.cx, at);
     }
 
     /// Finger 1 at `at` in `phase`, as a phone's platform reports a touch;
@@ -4461,8 +4467,9 @@ impl<'a> Harness<'a> {
             position: at,
             predicted_position: None,
             force: None,
+            timestamp: None,
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// A finger down and straight up on what `selector` tags: a tap.
@@ -4480,7 +4487,7 @@ impl<'a> Harness<'a> {
             start_position: at,
             progress: 0.0,
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// A finger held on what `selector` tags past the long-press time,
@@ -4530,7 +4537,7 @@ impl<'a> Harness<'a> {
                 touch_phase: TouchPhase::Moved,
                 source: gpui::ScrollSource::Pointer,
             });
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
         }
         let (outer, inner) = (self.bounds(container), self.bounds(selector));
         assert!(
@@ -4567,7 +4574,7 @@ impl<'a> Harness<'a> {
         self.cx
             .simulate_mouse_down(at, MouseButton::Right, modifiers);
         self.cx.simulate_mouse_up(at, MouseButton::Right, modifiers);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     pub fn double_click(&mut self, at: Point<Pixels>) {
@@ -4584,7 +4591,7 @@ impl<'a> Harness<'a> {
             button: MouseButton::Left,
             click_count: 2,
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// A left-button drag: press at `from` with `down`, move to `to`, and
@@ -4594,7 +4601,7 @@ impl<'a> Harness<'a> {
         self.cx.simulate_mouse_down(from, MouseButton::Left, down);
         self.cx.simulate_mouse_move(to, MouseButton::Left, up);
         self.cx.simulate_mouse_up(to, MouseButton::Left, up);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Starts a drag-and-drop gesture the way a hand does: a left press at
@@ -4609,21 +4616,21 @@ impl<'a> Harness<'a> {
             MouseButton::Left,
             Modifiers::none(),
         );
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Moves the mouse to `to` with the left button held, as a drag does.
     pub fn drag_to(&mut self, to: Point<Pixels>) {
         self.cx
             .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Releases the held left button at `at`, ending a drag there.
     pub fn release(&mut self, at: Point<Pixels>) {
         self.cx
             .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// A whole drag-and-drop: started at `from`, moved onto `to` and
@@ -4644,13 +4651,13 @@ impl<'a> Harness<'a> {
     pub fn hover(&mut self, at: Point<Pixels>, modifiers: Modifiers) {
         self.cx.simulate_modifiers_change(modifiers);
         self.cx.simulate_mouse_move(at, None, modifiers);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Changes the held modifiers without moving the mouse.
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.cx.simulate_modifiers_change(modifiers);
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// The text of the link `pane` underlines.
@@ -4667,7 +4674,7 @@ impl<'a> Harness<'a> {
     /// The lines of the Linear card `pane` shows, top to bottom; `None`
     /// while it shows none.
     pub fn linear_card(&mut self, pane: &str) -> Option<Vec<String>> {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.root(|root, cx| root.pane_linear_card(pane, cx))
     }
 
@@ -4683,7 +4690,7 @@ impl<'a> Harness<'a> {
             is_held: false,
             prefer_character_input: false,
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Dispatches `key` as the repeat of a key held down.
@@ -4693,7 +4700,7 @@ impl<'a> Harness<'a> {
             is_held: true,
             prefer_character_input: false,
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     /// Runs `drive` against pane `pane`'s text input the way the platform
@@ -4711,7 +4718,7 @@ impl<'a> Harness<'a> {
                 .expect("the pane has a terminal");
             drive(&mut handler, window, cx)
         });
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         result
     }
 
@@ -4752,27 +4759,32 @@ impl<'a> Harness<'a> {
     }
 
     pub fn clipboard(&mut self) -> Option<String> {
-        self.cx.read_from_clipboard().and_then(|item| item.text())
+        self.cx
+            .platform()
+            .read_clipboard(ClipboardKind::Standard)
+            .and_then(|item| item.text())
     }
 
     pub fn set_clipboard(&mut self, text: &str) {
-        self.cx
-            .write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+        self.cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(text.to_owned()),
+        );
     }
 
     /// Puts an image of `format` holding `bytes` on the clipboard, alone.
     pub fn set_clipboard_image(&mut self, format: gpui::ImageFormat, bytes: Vec<u8>) {
-        self.cx
-            .write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
-                format, bytes,
-            )));
+        self.cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes)),
+        );
     }
 
     /// Moves the terminals' clock and the executor's timers together.
     pub fn advance(&mut self, by: Duration) {
         self.clock.advance(by);
-        self.cx.executor().advance_clock(by);
-        self.cx.run_until_parked();
+        self.cx.advance_clock(by);
+        self.cx.run_until_parked_with_frame();
     }
 
     pub fn window_width(&mut self) -> f32 {
@@ -4787,14 +4799,14 @@ impl<'a> Harness<'a> {
 
     /// How many windows are open, the main one included.
     pub fn window_count(&mut self) -> usize {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         self.cx.windows().len()
     }
 
     /// The one open window other than the main one, as a test context of
     /// its own, to type into, read and close.
     pub fn popout_window(&mut self) -> VisualTestContext {
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         let main = self.cx.update(|window, _| window.window_handle());
         let popout = self
             .cx
@@ -4814,7 +4826,7 @@ impl<'a> Harness<'a> {
         if closed {
             popout.update(|window, _| window.remove_window());
         }
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
         closed
     }
 }
@@ -4836,13 +4848,13 @@ pub fn activating_click_at(view: &mut VisualTestContext, at: Point<Pixels>) {
         button: MouseButton::Left,
         click_count: 1,
     });
-    view.run_until_parked();
+    view.run_until_parked_with_frame();
 }
 
 /// [`activating_click_at`] on what `selector` tags in `view`'s window.
 pub fn activating_click_on(view: &mut VisualTestContext, selector: &str) {
     let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-    view.run_until_parked();
+    view.run_until_parked_with_frame();
     let bounds = view
         .debug_bounds(selector)
         .expect("the control is drawn in the window");

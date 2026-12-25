@@ -194,7 +194,7 @@ pub fn scaled_pixel_size(width: f64, height: f64, max_long: f64) -> (f64, f64) {
 /// The name a picked image of `format` uploads under, picked at `at`:
 /// `photo-{yyyyMMdd-HHmmss}.<ext>`.
 #[must_use]
-pub fn picked_name(at: NaiveDateTime, format: ImageFormat) -> String {
+pub fn picked_name(at: NaiveDateTime, format: &ImageFormat) -> String {
     format!(
         "photo-{}.{}",
         at.format("%Y%m%d-%H%M%S"),
@@ -294,7 +294,7 @@ mod tests {
             .and_then(|day| day.and_hms_opt(9, 5, 7))
             .expect("a valid time");
         assert_eq!(
-            picked_name(at, ImageFormat::Jpeg),
+            picked_name(at, &ImageFormat::JPEG),
             "photo-20261120-090507.jpg"
         );
     }

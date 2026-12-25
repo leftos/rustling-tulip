@@ -28,7 +28,7 @@ members = [
 [workspace.package]
 version = "0.23.3-alpha"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 license = "MIT"
 authors = ["leftos <leftos@gmail.com>"]
 repository = "https://github.com/leftos/rustling-tulip"
@@ -111,10 +111,5 @@ strip = false
 debug-assertions = true
 
 # gpui then calls the inspector macro, which its macros crate builds only with debug assertions on.
-[profile.test-release.package.gpui_macros]
+[profile.test-release.package.gpui-macros]
 debug-assertions = true
-
-[patch.crates-io]
-# Zed's own [patch.crates-io] does not reach a dependent, and gpui's scheduler needs these forks.
-async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
-calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }

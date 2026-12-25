@@ -1358,9 +1358,7 @@ pub(crate) fn drawer_linear(
 ) -> DrawerLinear {
     let tokens = facts.map_or_else(|| DASH.to_owned(), |facts| format_tokens(facts.tokens_in));
     let mut column = DrawerLinear {
-        worktrees: detail
-            .map(|detail| detail.worktrees.clone())
-            .unwrap_or_default(),
+        worktrees: detail.map_or_default(|detail| detail.worktrees.clone()),
         tokens: format!("Tokens {tokens}"),
         started: detail
             .and_then(|detail| detail.started_at)

@@ -105,7 +105,7 @@ fn anchor_popover(sheet: &UIActivityViewController, presenter: &UIViewController
 fn top_view_controller(mtm: MainThreadMarker) -> Option<Retained<UIViewController>> {
     #[expect(
         deprecated,
-        reason = "the app does not hold its window scene; gpui_ios opens one window"
+        reason = "the app does not hold its window scene; gpui_platform_ios opens one window"
     )]
     let windows = UIApplication::sharedApplication(mtm).windows();
     let window = windows

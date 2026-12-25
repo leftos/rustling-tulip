@@ -438,7 +438,7 @@ fn escape_is_ignored_where_designed(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = attached(cx, &dir, &fixture());
     assert!(!h.cx.simulate_close(), "the close asks first");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on("exit-stop-keep-worktrees");
     h.keys("escape");
     assert!(

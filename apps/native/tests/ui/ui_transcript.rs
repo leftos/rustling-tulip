@@ -499,7 +499,7 @@ fn on_text(
     (entry, unit): (&str, u32),
     bytes: std::ops::Range<usize>,
 ) -> (Point<Pixels>, usize) {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let bounds = h.bounds(row);
     let mut found = None;
     let mut y = bounds.top() + px(2.0);
@@ -524,7 +524,7 @@ fn on_text(
 
 /// The text pane `f2`'s transcript selection copies.
 fn selected(h: &mut Harness<'_>) -> String {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.transcript_selected_text("f2"))
 }
 
@@ -545,7 +545,7 @@ fn clicks(h: &mut Harness<'_>, at: Point<Pixels>, count: usize) {
             button: MouseButton::Left,
             click_count,
         });
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
     }
 }
 
@@ -806,7 +806,7 @@ fn write_file(root: &Path, rel: &str) -> PathBuf {
 
 /// Whether an element tagged `selector` was painted.
 fn drawn(h: &mut Harness<'_>, selector: &'static str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(selector).is_some()
 }
 
@@ -1511,7 +1511,7 @@ fn copy_leaves_out_the_glyphs_and_the_more_line(cx: &mut TestAppContext) {
         vec![tool("t1", "ls", Some(seven)), answer("a1", "hi")],
         Some(id),
     ));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let answer_row = h.bounds("transcript-answer-f2-a1");
     let call = h.bounds("transcript-call-f2-t1");
     // From past the answer's end back to the start of the call's line.
@@ -1549,7 +1549,7 @@ fn ctrl_hover_underlines_a_path_in_an_answer(cx: &mut TestAppContext) {
     let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
 
     h.hover(at, ctrl());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.transcript_drawn_underline("f2")),
@@ -1573,7 +1573,7 @@ fn ctrl_click_on_a_folded_cwd_opens_nothing(cx: &mut TestAppContext) {
     let (cwd, _) = on_line(&mut h, ("t1", 0), 6..7);
 
     h.hover(cwd, ctrl());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.transcript_drawn_underline("f2")),
         None,

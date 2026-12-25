@@ -63,7 +63,7 @@ fn phone_update<R>(
             .expect("the window's root is the phone's");
         phone.update(cx, change)
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     out
 }
 
@@ -82,7 +82,7 @@ fn toggle(h: &mut Harness<'_>) -> Option<&'static str> {
 /// Resizes the window to `width` by `height` points.
 fn resize(h: &mut Harness<'_>, width: f32, height: f32) {
     h.cx.simulate_resize(gpui::size(px(width), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Draws `insets` around the content, or the window's own when `None`.
@@ -383,7 +383,7 @@ fn no_prompt_sheet_over_the_full_screen_terminal(cx: &mut TestAppContext) {
         request_id: request.flatten(),
         catching_up: false,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on("phone-session-toggle");
     assert!(drawn(&mut h, "phone-session-terminal"));
 
@@ -399,7 +399,7 @@ fn no_prompt_sheet_over_the_full_screen_terminal(cx: &mut TestAppContext) {
                 prompt: Some(question()),
             },
         });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         !drawn(&mut h, "phone-prompt-sheet"),
@@ -491,8 +491,7 @@ fn a_turn_under_settings_keeps_the_focused_field(cx: &mut TestAppContext) {
 
     let saved = saved_ui(&dir)
         .get("phone_agent_replies")
-        .map(ToString::to_string)
-        .unwrap_or_default();
+        .map_or_default(ToString::to_string);
     assert!(
         saved.contains("\"min\""),
         "the key after the turn lands in the field: {saved}"
@@ -527,7 +526,7 @@ fn a_session_opened_on_its_side_shows_on_chat_in_the_panes(cx: &mut TestAppConte
     assert_full(&mut h);
 
     platform.tap(REMOTE, "b");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("b"));
     assert_panes_on_chat(&mut h);
@@ -570,7 +569,7 @@ fn the_tray_card_leaves_room_for_home_in_landscape(cx: &mut TestAppContext) {
     h.host(&saved_remote()).send(DaemonMessage::Sessions {
         sessions: waiting(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, "phone-tray-card"), "the card shows");
     let pane = h.bounds("phone-list-pane");
@@ -618,7 +617,7 @@ fn open_viewer(h: &mut Harness<'_>, dir: &TestDir) {
         .expect("make the copy's folder");
     std::fs::write(&path, "text\n").expect("write the copy");
     h.root_update(|root, _, cx| root.phone_file_saved(saved, cx));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -628,7 +627,7 @@ fn the_squeezed_landscape_card_keeps_open_whole(cx: &mut TestAppContext) {
     h.host(&saved_remote()).send(DaemonMessage::Sessions {
         sessions: waiting(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     set_insets(&mut h, Some(keyboard_insets(300.0)));
 
     let pane = h.bounds("phone-list-pane");
@@ -675,7 +674,7 @@ fn the_copied_chip_clears_the_landscape_terminals_text(cx: &mut TestAppContext) 
     h.click_on("phone-session-toggle");
     assert_full(&mut h);
     h.host(&saved_remote()).pty("a", b"hello world");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let pane = slot("a");
     let (from, to) = (
         cell_edge(&mut h, &pane, 0, -2.0),
@@ -716,7 +715,7 @@ fn the_copied_chip_keeps_its_place_under_a_viewer(cx: &mut TestAppContext) {
     h.click_on("phone-session-toggle");
     assert_full(&mut h);
     h.host(&saved_remote()).pty("a", b"hello world");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let pane = slot("a");
     let (from, to) = (
         cell_edge(&mut h, &pane, 0, -2.0),

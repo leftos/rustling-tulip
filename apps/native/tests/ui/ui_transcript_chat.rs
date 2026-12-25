@@ -137,14 +137,14 @@ fn t1_open(h: &mut Harness<'_>) -> bool {
 /// Whether an element tagged `selector` was painted.
 fn drawn(h: &mut Harness<'_>, selector: &str) -> bool {
     let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(selector).is_some()
 }
 
 /// Switches pane `f2` to Chat from its header.
 fn show_chat(h: &mut Harness<'_>) {
     h.click_on("transcript-chat-f2");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Switches pane `f2` to Chat and the global chat mode to Comfortable, so
@@ -164,7 +164,7 @@ fn on_text(
     (entry, unit): (&str, u32),
     bytes: std::ops::Range<usize>,
 ) -> (Point<Pixels>, usize) {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let bounds = h.bounds(row);
     let mut found = None;
     let mut y = bounds.top() + px(1.0);
@@ -204,13 +204,13 @@ fn clicks(h: &mut Harness<'_>, at: Point<Pixels>, count: usize) {
             button: MouseButton::Left,
             click_count,
         });
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
     }
 }
 
 /// The text pane `f2`'s transcript selection copies.
 fn selected(h: &mut Harness<'_>) -> String {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.transcript_selected_text("f2"))
 }
 
@@ -482,7 +482,7 @@ fn t1_card_open(h: &mut Harness<'_>) -> bool {
 /// The first point in call `t1`'s open Result that pane `f2` maps to a
 /// byte in `bytes` of the Result's text, with that byte.
 fn on_result(h: &mut Harness<'_>, bytes: std::ops::Range<usize>) -> (Point<Pixels>, usize) {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let bounds = h.bounds("chat-tool-result-section-t1");
     let mut found = None;
     let mut y = bounds.top() + px(1.0);

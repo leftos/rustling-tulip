@@ -302,7 +302,7 @@ fn fetch_tapped(h: &mut Harness<'_>, rel: &str, body: &[u8]) {
         data_b64: base64::engine::general_purpose::STANDARD.encode(body),
     });
     host.send(DaemonMessage::FileFetchDone { id });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The file fetches among `sent`, by the path each asked for.
@@ -513,7 +513,7 @@ fn a_notification_tap_closes_the_viewer_and_shows_the_session(cx: &mut TestAppCo
     assert!(drawn(&mut h, "phone-viewer"), "the viewer page shows");
 
     platform.tap(REMOTE, "s1");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, "phone-session"), "the session page shows");
     assert!(!drawn(&mut h, "phone-viewer"), "the viewer closed for it");
@@ -573,7 +573,7 @@ fn open_kept(h: &mut Harness<'_>, host_path: &str) {
             phone.open_kept(HostKey::of(&saved_remote()), host_path, cx);
         });
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// What the phone sent [`REMOTE`] since the last call.
@@ -915,7 +915,7 @@ fn pinch_zoom(h: &mut Harness<'_>, at: Point<Pixels>) {
             phase,
         });
     }
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A touch pan at `at` moving what is under it `dx` pixels right.
@@ -927,7 +927,7 @@ fn pan_right(h: &mut Harness<'_>, at: Point<Pixels>, dx: Pixels) {
         touch_phase: TouchPhase::Moved,
         source: ScrollSource::Touch,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A double tap at `at`, as the platform reports the second press of it.
@@ -939,7 +939,7 @@ fn double_tap(h: &mut Harness<'_>, at: Point<Pixels>) {
         click_count: 2,
         first_mouse: false,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A one-finger drag from `from` by `(dx, dy)` pixels, as the platform

@@ -1895,14 +1895,13 @@ impl RootView {
         self.tabs
             .active_tab()
             .and_then(TabEntry::grid)
-            .map(|grid| {
+            .map_or_default(|grid| {
                 tabs::collect_panes(grid)
                     .into_iter()
                     .filter(|pane| keep(pane))
                     .map(|pane| pane.id.to_owned())
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// Gives `tab_id`'s focus to `pane_id` and applies every pane's colours

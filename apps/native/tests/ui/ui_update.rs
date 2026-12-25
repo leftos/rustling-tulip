@@ -113,7 +113,7 @@ fn ready_update<'a>(
 ) -> Harness<'a> {
     updater.offer("0.99.0", &installer(dir));
     let mut h = opened(cx, dir, updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(footer(&mut h).as_deref(), Some("Update 0.99.0 ready"));
     h
 }
@@ -124,7 +124,7 @@ fn a_check_is_requested_right_after_launch(cx: &mut TestAppContext) {
     let updater = Arc::new(UpdaterRecorder::default());
     updater.offer("0.99.0", &installer(&dir));
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(updater.checks(), 1, "the check at launch");
     assert_eq!(footer(&mut h).as_deref(), Some("Update 0.99.0 ready"));
@@ -138,14 +138,14 @@ fn the_launch_check_runs_even_right_after_a_check(cx: &mut TestAppContext) {
     let updater = Arc::new(UpdaterRecorder::default());
     {
         let mut first = opened(cx, &dir, &updater);
-        first.cx.run_until_parked();
+        first.cx.run_until_parked_with_frame();
         press_in_settings(&mut first, "settings-general-check-now");
         assert_eq!(updater.checks(), 2, "the launch check, then Check now");
     }
 
     updater.offer("0.99.0", &installer(&dir));
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(updater.checks(), 3, "the relaunch checks at once");
     assert_eq!(footer(&mut h).as_deref(), Some("Update 0.99.0 ready"));
@@ -158,7 +158,7 @@ fn no_check_runs_at_launch_with_checks_off(cx: &mut TestAppContext) {
     let updater = Arc::new(UpdaterRecorder::default());
     updater.offer("0.99.0", &installer(&dir));
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(updater.checks(), 0, "no check while turned off");
     assert_eq!(footer(&mut h), None);
@@ -170,7 +170,7 @@ fn a_failed_launch_check_is_retried_after_five_minutes(cx: &mut TestAppContext) 
     let updater = Arc::new(UpdaterRecorder::default());
     updater.fail_checks("the network is not up yet");
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 1, "the check at launch");
     assert_eq!(
         settings_lines(&mut h)[1],
@@ -235,7 +235,7 @@ fn settings_offers_restart_to_update_once_an_update_is_ready(cx: &mut TestAppCon
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(footer(&mut h), None, "the launch check found nothing");
     h.commands();
 
@@ -263,7 +263,7 @@ fn settings_shows_no_restart_without_an_update(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     press_in_settings(&mut h, "settings-general-check-now");
 
@@ -314,7 +314,7 @@ fn checks_are_skipped_when_turned_off(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 1, "the check at launch found nothing");
 
     press_in_settings(&mut h, "settings-general-check-updates");
@@ -337,7 +337,7 @@ fn check_now_checks_even_when_turned_off(cx: &mut TestAppContext) {
     turned_off(&dir);
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 0);
 
     press_in_settings(&mut h, "settings-general-check-now");
@@ -412,7 +412,7 @@ fn installed_toast(h: &mut Harness<'_>) -> Toast {
 fn press_toast_whats_new(h: &mut Harness<'_>) {
     let id = installed_toast(h).id;
     h.click_on(&toast_action_selector(id, "whats-new"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 fn installed_over(from: Option<&str>, to: &str) -> LastResult {
@@ -426,13 +426,13 @@ fn installed_over(from: Option<&str>, to: &str) -> LastResult {
 
 /// Presses `selector` in the pop-out window.
 fn click_in_popout(popout: &mut VisualTestContext, selector: &str) {
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let name: &'static str = Box::leak(selector.to_owned().into_boxed_str());
     let bounds = popout
         .debug_bounds(name)
         .expect("the control is drawn in the pop-out");
     popout.simulate_click(bounds.center(), Modifiers::none());
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -471,7 +471,7 @@ fn whats_new_from_a_toast_in_a_popout_opens_in_the_main_window(cx: &mut TestAppC
         )
     });
     click_in_popout(&mut popout, &toast_action_selector(id, "whats-new"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(h.root(|root, _| root.whats_new_open()));
     assert!(
@@ -746,7 +746,7 @@ fn the_version_gives_way_to_the_update_notice(cx: &mut TestAppContext) {
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
     h.cx.simulate_resize(gpui::size(px(1200.0), px(700.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(footer(&mut h), None, "no update at launch");
     assert!(
         drawn(&mut h, &version_tag()),
@@ -813,7 +813,7 @@ fn right_clicking_the_version_opens_check_for_updates(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(!version_menu_open(&mut h), "no menu before the right-click");
 
     h.right_click_on(&version_tag());
@@ -836,11 +836,11 @@ fn check_for_updates_from_the_menu_runs_a_check_with_the_setting_off(cx: &mut Te
     turned_off(&dir);
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 0, "no check at launch while turned off");
 
     check_from_menu(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(updater.checks(), 1, "the menu ran a check");
 }
@@ -850,16 +850,16 @@ fn a_manual_check_with_no_update_says_up_to_date(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     check_from_menu(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 2, "the launch check, then the menu's");
     assert_eq!(toasts(&mut h), [(UP_TO_DATE.to_owned(), None)]);
     assert_eq!(toast_kinds(&mut h), [ToastKind::Info]);
 
     check_from_menu(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 3);
     assert_eq!(
         toasts(&mut h),
@@ -874,14 +874,14 @@ fn a_manual_check_that_fails_says_why(cx: &mut TestAppContext) {
     let updater = Arc::new(UpdaterRecorder::default());
     updater.fail_checks("the feed is down");
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(
         toasts(&mut h).is_empty(),
         "the failed launch check is silent"
     );
 
     check_from_menu(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         toasts(&mut h),
@@ -895,12 +895,12 @@ fn a_manual_check_that_finds_an_update_shows_the_offer_and_no_toast(cx: &mut Tes
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(footer(&mut h), None, "the launch check found nothing");
 
     updater.offer("0.99.0", &installer(&dir));
     check_from_menu(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(footer(&mut h).as_deref(), Some("Update 0.99.0 ready"));
     assert!(
@@ -916,12 +916,12 @@ fn an_automatic_check_shows_no_toast(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 1, "the check at launch");
     assert!(toasts(&mut h).is_empty(), "the launch check says nothing");
 
     check_from_menu(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(toasts(&mut h), [(UP_TO_DATE.to_owned(), None)]);
 
     h.advance(CHECK_EVERY);
@@ -938,16 +938,16 @@ fn a_click_during_a_check_in_flight_toasts_its_outcome(cx: &mut TestAppContext) 
     let updater = Arc::new(UpdaterRecorder::default());
     updater.hold_checks();
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 1, "the launch check is in flight");
 
     check_from_menu(&mut h);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 1, "the click joins the check in flight");
     assert!(toasts(&mut h).is_empty(), "nothing until the check ends");
 
     updater.release_checks();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(toasts(&mut h), [(UP_TO_DATE.to_owned(), None)]);
 }
@@ -1102,7 +1102,7 @@ fn cancel_sends_cancel_host_update_with_its_id(cx: &mut TestAppContext) {
         .expect("the countdown toast shows")
         .id;
     h.click_on(&toast_action_selector(id, HOST_UPDATE_CANCEL));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let cancels: Vec<String> = h
         .sent()
@@ -1332,7 +1332,7 @@ fn cancel_ends_the_self_update_countdown_and_sends_nothing(cx: &mut TestAppConte
         .expect("the countdown toast shows")
         .id;
     h.click_on(&toast_action_selector(id, CLIENT_UPDATE_CANCEL));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(self_update_toasts(&mut h), [], "the countdown goes");
     assert!(h.sent().is_empty(), "Cancel stays here");
@@ -1364,13 +1364,13 @@ fn the_self_update_countdown_checks_then_restarts(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(updater.checks(), 1, "the launch check found nothing");
 
     updater.offer("0.99.0", &installer(&dir));
     h.send(update_yourself("c1"));
     h.advance(Duration::from_secs(10));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(updater.checks(), 2, "the countdown runs its own check");
     assert_eq!(updater.installs().len(), 1, "the release it found starts");
@@ -1382,11 +1382,11 @@ fn the_self_update_says_already_newest_when_nothing_is_newer(cx: &mut TestAppCon
     let dir = TestDir::new();
     let updater = Arc::new(UpdaterRecorder::default());
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     h.send(update_yourself("c1"));
     h.advance(Duration::from_secs(10));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(updater.checks(), 2, "the countdown runs its own check");
     assert!(
@@ -1404,12 +1404,12 @@ fn a_dev_build_says_it_cant_update_itself(cx: &mut TestAppContext) {
     let updater = Arc::new(UpdaterRecorder::default());
     updater.set_inactive();
     let mut h = opened(cx, &dir, &updater);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let checks = updater.checks();
 
     h.send(update_yourself("c1"));
     h.advance(Duration::from_secs(10));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(updater.checks(), checks, "a dev build checks nothing");
     assert!(

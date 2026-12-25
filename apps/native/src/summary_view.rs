@@ -123,8 +123,7 @@ impl RootView {
         self.chat
             .summaries
             .get(session_id)
-            .map(|summary| summary.lines().to_vec())
-            .unwrap_or_default()
+            .map_or_default(|summary| summary.lines().to_vec())
     }
 
     /// Whether line `line_id` of session `session_id`'s summary is open.

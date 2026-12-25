@@ -593,7 +593,7 @@ fn dragging_the_sidebar_divider_moves_it_by_the_drag(cx: &mut TestAppContext) {
         MouseButton::Left,
         Modifiers::none(),
     );
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let first = h.bounds("sidebar-divider").origin.x / px(1.0) - x0;
     assert!(
         (first - 10.0).abs() <= slack,
@@ -603,7 +603,7 @@ fn dragging_the_sidebar_divider_moves_it_by_the_drag(cx: &mut TestAppContext) {
     let to = point(from.x + px(80.0), from.y);
     h.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
     h.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let moved = h.bounds("sidebar-divider").origin.x / px(1.0) - x0;
     assert!(
         (moved - 80.0).abs() <= slack,

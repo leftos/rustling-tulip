@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -18,7 +19,7 @@ use daemon_client::device_tokens::MemoryTokens;
 use dev_daemon::{DaemonSpec, IsolatedDaemon, TestShell, no_console};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui::{Modifiers, TestAppContext, px};
+use gpui::{Modifiers, TestAppContext, TestBackgroundExecutorExt as _, px};
 use protocol::{AgentId, ClientMessage, DaemonHandshake, DaemonMessage};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -1072,6 +1073,7 @@ impl<'a> Harness<'a> {
             cx.add_window_view(move |window, cx| RootView::with_transport(deps, window, cx));
         Self {
             cx,
+            app: PhantomData,
             root,
             events: unbounded().0,
             commands: unbounded().1,
@@ -1249,7 +1251,7 @@ impl Harness<'_> {
     ) {
         let deadline = Instant::now() + guard;
         loop {
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
             if done(self) {
                 return;
             }
@@ -1266,7 +1268,7 @@ impl Harness<'_> {
     pub fn wait_for_row(&mut self, pane: &str, what: &str, row: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + HANG_GUARD;
         loop {
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
             let root = self.root.clone();
             let rows = self
                 .cx

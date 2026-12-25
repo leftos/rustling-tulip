@@ -48,7 +48,7 @@ fn select_saved(dir: &TestDir, id: &str) {
 
 /// Whether the last frame drew what `selector` tags.
 fn shown(h: &mut Harness<'_>, selector: &'static str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(selector).is_some()
 }
 
@@ -604,7 +604,7 @@ fn key_up(h: &mut Harness<'_>, key: &'static str) {
     h.cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse(key).expect("a key"),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -679,7 +679,8 @@ fn an_unchanged_hex_leaves_the_editor_clean(cx: &mut TestAppContext) {
     h.click_on("themes-duplicate");
     cursor_to_token(&mut h, "danger");
 
-    h.keys("enter");
+    // A press with no release: `keys` would let Enter up before the repeat.
+    h.key_down(gpui::Keystroke::parse("enter").expect("a key"));
     h.held("enter");
     assert_eq!(
         focus(&mut h),

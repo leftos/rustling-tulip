@@ -1344,8 +1344,7 @@ impl RootView {
             .iter()
             .find(|agent| agent.tag == tag)
             .and_then(|descriptor| self.agent_page(&self.settings_host, &descriptor.id))
-            .map(|page| page.fields.into_iter().map(|view| view.id).collect())
-            .unwrap_or_default()
+            .map_or_default(|page| page.fields.into_iter().map(|view| view.id).collect())
     }
 
     /// The placeholder the input of text or model field `field` shows on
@@ -1576,8 +1575,7 @@ impl RootView {
     pub fn settings_search_text(&self, cx: &App) -> String {
         self.settings_search
             .as_ref()
-            .map(|search| search.input.read(cx).text().to_owned())
-            .unwrap_or_default()
+            .map_or_default(|search| search.input.read(cx).text().to_owned())
     }
 
     /// Every row the Settings tab list draws: while the search box holds a
@@ -2846,9 +2844,7 @@ impl RootView {
                 let view = shown.iter().flatten().find(|view| view.id == field.id);
                 TextSeed {
                     field: field.id.clone(),
-                    draft: view
-                        .map(|view| setting_text(&view.value))
-                        .unwrap_or_default(),
+                    draft: view.map_or_default(|view| setting_text(&view.value)),
                     placeholder: view.and_then(text_placeholder).unwrap_or_default(),
                 }
             })
@@ -7029,8 +7025,7 @@ impl RootView {
         self.settings_pending.shell_custom_picked.remove(host);
         let text = self
             .mirrors_of(host)
-            .map(|mirrors| mirrors.shell.saved_command())
-            .unwrap_or_default();
+            .map_or_default(|mirrors| mirrors.shell.saved_command());
         let Some(field) = self
             .settings_pending
             .shell_command
@@ -11752,8 +11747,7 @@ mod tests {
     fn waiting(hosts: &AgentTabs, host: &HostKey) -> Vec<String> {
         hosts
             .of(host)
-            .map(|tabs| tabs.applies.iter().map(|(id, _)| id.clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|tabs| tabs.applies.iter().map(|(id, _)| id.clone()).collect())
     }
 
     #[test]

@@ -612,12 +612,11 @@ impl RootView {
         costs::tiles(report, &self.costs_days(report))
             .into_iter()
             .map(|tile| {
-                let foot = tile.foot.map(|foot| foot.text).unwrap_or_default();
+                let foot = tile.foot.map_or_default(|foot| foot.text);
                 let label = tile.kind.label();
                 let dispatch = tile
                     .dispatch
-                    .map(|dispatch| format!("{dispatch} | "))
-                    .unwrap_or_default();
+                    .map_or_default(|dispatch| format!("{dispatch} | "));
                 format!(
                     "{label} | {} | {} | {dispatch}{} | {foot}",
                     tile.value, tile.share, tile.api
@@ -629,17 +628,13 @@ impl RootView {
     /// The By repository figure columns' headings.
     #[must_use]
     pub fn costs_repo_heads(&self) -> Vec<String> {
-        self.shown_report()
-            .map(costs::repo_heads)
-            .unwrap_or_default()
+        self.shown_report().map_or_default(costs::repo_heads)
     }
 
     /// The By day figure columns' headings.
     #[must_use]
     pub fn costs_day_heads(&self) -> Vec<String> {
-        self.shown_report()
-            .map(costs::day_heads)
-            .unwrap_or_default()
+        self.shown_report().map_or_default(costs::day_heads)
     }
 
     /// The Partly counted banner's sentence, while it shows.

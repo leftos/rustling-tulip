@@ -351,31 +351,23 @@ impl RootView {
     /// current mode, as plain data; none while it is not loaded.
     #[must_use]
     pub fn chat_display_rows(&self, session_id: &str) -> Vec<RowShape> {
-        self.chat
-            .sessions
-            .get(session_id)
-            .map(|chat| {
-                chat::display_rows(chat.log.entries(), self.sidebar.chat_mode())
-                    .iter()
-                    .map(DisplayRow::shape)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.chat.sessions.get(session_id).map_or_default(|chat| {
+            chat::display_rows(chat.log.entries(), self.sidebar.chat_mode())
+                .iter()
+                .map(DisplayRow::shape)
+                .collect()
+        })
     }
 
     /// The ids of the answers in session `session_id`'s chat that draw as
     /// their turn's final reply, in id order; none while it is not loaded.
     #[must_use]
     pub fn chat_final_replies(&self, session_id: &str) -> Vec<String> {
-        self.chat
-            .sessions
-            .get(session_id)
-            .map(|chat| {
-                chat::final_replies(chat.log.entries())
-                    .into_iter()
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.chat.sessions.get(session_id).map_or_default(|chat| {
+            chat::final_replies(chat.log.entries())
+                .into_iter()
+                .collect()
+        })
     }
 
     /// Whether the Compact run that starts at call `first_id` of session
@@ -518,8 +510,7 @@ impl RootView {
         answer_id: &str,
     ) -> Vec<(String, String)> {
         self.answer_doc(session_id, answer_id)
-            .map(MdDoc::stretchtext_links)
-            .unwrap_or_default()
+            .map_or_default(MdDoc::stretchtext_links)
     }
 
     /// The file links answer `answer_id` of session `session_id`'s desktop
@@ -532,8 +523,7 @@ impl RootView {
         answer_id: &str,
     ) -> Vec<(String, Option<String>)> {
         self.answer_doc(session_id, answer_id)
-            .map(MdDoc::file_links)
-            .unwrap_or_default()
+            .map_or_default(MdDoc::file_links)
     }
 
     /// Opens a file link tapped in session `session_id`'s phone chat as a

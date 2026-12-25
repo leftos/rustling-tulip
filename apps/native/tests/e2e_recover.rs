@@ -241,8 +241,7 @@ fn assert_running_tracer(pid: u32, binaries: &Path) {
     let image = image.expect("asserted just above");
     let name = image
         .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().to_ascii_lowercase());
     assert!(
         image.starts_with(binaries) && name.starts_with("rt-tracer"),
         "pid {pid} runs {}, not a tracer from {}",

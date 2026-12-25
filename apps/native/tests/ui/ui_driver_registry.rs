@@ -19,7 +19,7 @@ fn two_repos() -> Fixture {
 
 /// The registry's entry for `name` in the harness window's latest frame.
 fn entry(h: &mut Harness<'_>, name: &str) -> Option<Entry> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.update(|window, cx| registry::lookup(cx, window.window_handle().window_id(), name))
 }
 
@@ -143,7 +143,7 @@ fn a_menu_does_not_scroll_in_a_driver_build(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         registered(&mut h, "container-menu-spawn").bounds,

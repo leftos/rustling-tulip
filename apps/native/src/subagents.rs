@@ -237,8 +237,7 @@ mod tests {
         let at = sub.started_at.map(|at| at.with_timezone(&chrono::Local));
         format!(
             "Started: {}",
-            at.map(|at| at.format("%Y-%m-%d %H:%M").to_string())
-                .unwrap_or_default()
+            at.map_or_default(|at| at.format("%Y-%m-%d %H:%M").to_string())
         )
     }
 

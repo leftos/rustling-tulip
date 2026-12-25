@@ -991,12 +991,12 @@ fn team_menu_beside_a_popout<'a>(
 
 /// Presses the pop-out's button that starts a new session.
 fn press_new_session(h: &mut Harness<'_>, popout: &mut VisualTestContext) {
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let button = popout
         .debug_bounds("exited-new-session-p1")
         .expect("the pop-out offers a new session");
     popout.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -1141,7 +1141,7 @@ fn no_toasts(h: &mut Harness<'_>) -> bool {
 
 fn pane_focused(h: &mut Harness<'_>, pane_id: &str) -> bool {
     let root = h.root.clone();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.update(|window, cx| root.read(cx).pane_terminal_focused(pane_id, window, cx))
 }
 
@@ -1316,6 +1316,8 @@ fn a_narrow_tab_gives_the_pane_all_its_room_and_a_way_back(cx: &mut TestAppConte
     let (mut h, _) = detail_open(cx, &dir);
     assert!(!drawn(&mut h, "plan-detail-back"));
     h.cx.simulate_resize(size(px(1100.0), px(900.0)));
+    // The view measures itself as it draws, then lays out to that width.
+    h.cx.run_until_parked_with_frame();
     assert!(drawn(&mut h, "plan-detail-back"));
     assert!(!drawn(&mut h, "plan-board"));
     assert!(!drawn(&mut h, "plan-detail-divider"));

@@ -1966,23 +1966,20 @@ fn move_to_tab_undo_restores_both_tab_snapshots(cx: &mut TestAppContext) {
         .expect("an undo entry");
     assert_eq!(message, "Moved pane");
     let snapshots = h.root(|root, _| {
-        root.undo_entries()
-            .first()
-            .map(|entry| {
-                entry
-                    .snapshots
-                    .iter()
-                    .map(|snapshot| {
-                        (
-                            snapshot.tab.id.clone(),
-                            snapshot.index,
-                            snapshot.restore_active,
-                            snapshot.focus_pane.clone(),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+        root.undo_entries().first().map_or_default(|entry| {
+            entry
+                .snapshots
+                .iter()
+                .map(|snapshot| {
+                    (
+                        snapshot.tab.id.clone(),
+                        snapshot.index,
+                        snapshot.restore_active,
+                        snapshot.focus_pane.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
     });
     assert_eq!(
         snapshots,

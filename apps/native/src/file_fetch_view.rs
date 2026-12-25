@@ -388,18 +388,15 @@ impl RootView {
         let found =
             session.and_then(|id| self.sidebar.sessions_of(host).iter().find(|s| s.id == id));
         let cwd = found.and_then(|session| session.current_cwd.clone());
-        let mut readings = found
-            .map(|session| self.link_readings(host, &link.candidates, session))
-            .unwrap_or_default();
-        let own_roots = found
-            .map(|session| {
-                fetch_link::roots(
-                    &session.members,
-                    cwd.as_deref(),
-                    self.sidebar.repos_of(host),
-                )
-            })
-            .unwrap_or_default();
+        let mut readings =
+            found.map_or_default(|session| self.link_readings(host, &link.candidates, session));
+        let own_roots = found.map_or_default(|session| {
+            fetch_link::roots(
+                &session.members,
+                cwd.as_deref(),
+                self.sidebar.repos_of(host),
+            )
+        });
         let asks = found.is_some_and(|_| {
             self.conn_of(host)
                 .is_some_and(|conn| conn.supports(protocol::FEATURE_SESSION_FOLDERS))
@@ -1017,8 +1014,7 @@ impl RootView {
     ) {
         let name = readings
             .first()
-            .map(file_fetch::fetch_name)
-            .unwrap_or_default()
+            .map_or_default(file_fetch::fetch_name)
             .to_owned();
         let root_host = readings
             .iter()

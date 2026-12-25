@@ -86,7 +86,7 @@ impl PhonePasteboard for FakePasteboard {
 
 /// The name a pasted image of `format` uploads under: the desktop paste's,
 /// `paste.<ext>`.
-pub(super) fn pasted_name(format: ImageFormat) -> String {
+pub(super) fn pasted_name(format: &ImageFormat) -> String {
     format!("paste.{}", extension_of(format))
 }
 
@@ -541,8 +541,8 @@ mod tests {
 
     #[test]
     fn a_pasted_image_takes_the_desktop_paste_name() {
-        assert_eq!(pasted_name(ImageFormat::Png), "paste.png");
-        assert_eq!(pasted_name(ImageFormat::Jpeg), "paste.jpg");
+        assert_eq!(pasted_name(&ImageFormat::PNG), "paste.png");
+        assert_eq!(pasted_name(&ImageFormat::JPEG), "paste.jpg");
     }
 
     #[test]

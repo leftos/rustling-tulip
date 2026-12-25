@@ -895,7 +895,12 @@ impl PhoneRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+        let dy = f32::from(
+            event
+                .delta
+                .pixel_delta(window.line_height(), window.viewport_size())
+                .y,
+        );
         let at = cx.background_executor().now();
         let committed = self.root.update(cx, |root, _| {
             let drag = root.phone_card_drag();
@@ -1345,7 +1350,7 @@ impl PhoneRoot {
                 tracing::info!(session = %session_id, "phone: the pasteboard's image could not be read");
                 return;
             };
-            let name = pasteboard::pasted_name(format);
+            let name = pasteboard::pasted_name(&format);
             self.root.update(cx, |root, cx| {
                 root.on_chat_paste_image(&session_id, &name, &bytes, cx);
             });
@@ -1428,7 +1433,7 @@ impl PhoneRoot {
             let sent = this.update(cx, |this, cx| {
                 this.root.update(cx, |root, cx| {
                     for (bytes, format) in &picked {
-                        let name = photos::picked_name(now, *format);
+                        let name = photos::picked_name(now, format);
                         root.on_chat_paste_image(&session_id, &name, bytes, cx);
                     }
                 });
@@ -1453,7 +1458,7 @@ impl PhoneRoot {
                 tracing::info!(session = %session_id, "phone: no photo taken");
                 return;
             };
-            let name = photos::picked_name(chrono::Local::now().naive_local(), format);
+            let name = photos::picked_name(chrono::Local::now().naive_local(), &format);
             let sent = this.update(cx, |this, cx| {
                 this.root.update(cx, |root, cx| {
                     root.on_chat_paste_image(&session_id, &name, &bytes, cx);

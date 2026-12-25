@@ -304,8 +304,7 @@ impl SpawnForm {
                 .advanced
                 .env
                 .get(index)
-                .map(|row| row.value.clone())
-                .unwrap_or_default(),
+                .map_or_default(|row| row.value.clone()),
         }
     }
 

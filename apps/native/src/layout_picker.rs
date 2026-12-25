@@ -110,8 +110,7 @@ impl LayoutPicker {
         grid_shapes(self.count)
             .into_iter()
             .find(|shape| shape.cols == cols)
-            .map(|shape| shape.label)
-            .unwrap_or_default()
+            .map_or_default(|shape| shape.label)
     }
 
     /// The max-per-tab stepper's value: `all`, or the limit.

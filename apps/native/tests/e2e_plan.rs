@@ -380,9 +380,7 @@ fn a_session_on_an_issues_branch_joins_its_card(cx: &mut TestAppContext) {
     let board = wait_board(&mut h, &client, "a session on the Doing issue", |board| {
         issue_on(board, DOING).is_some_and(|issue| !issue.session_ids.is_empty())
     });
-    let sessions = issue_on(&board, DOING)
-        .map(|issue| issue.session_ids.clone())
-        .unwrap_or_default();
+    let sessions = issue_on(&board, DOING).map_or_default(|issue| issue.session_ids.clone());
     assert_eq!(sessions.len(), 1, "the one session: {sessions:?}");
     wait_drawn(&mut h, &format!("plan-session-{DOING}-{}", sessions[0]));
 

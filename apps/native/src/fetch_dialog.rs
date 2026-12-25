@@ -345,11 +345,8 @@ impl FetchForm {
         };
         let request = FetchRequest {
             host: host.clone(),
-            repo_id: root.as_ref().map(|r| r.repo_id.clone()).unwrap_or_default(),
-            repo_name: root
-                .as_ref()
-                .map(|r| r.repo_name.clone())
-                .unwrap_or_default(),
+            repo_id: root.as_ref().map_or_default(|r| r.repo_id.clone()),
+            repo_name: root.as_ref().map_or_default(|r| r.repo_name.clone()),
             worktree_path: root.as_ref().map(|r| r.path.clone()),
             host_path: root.is_none(),
             rel_path: target.rel_path,

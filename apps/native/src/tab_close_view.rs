@@ -74,8 +74,7 @@ impl RootView {
         let sessions = live_sessions_in(&tabs, &session_of, &host_open);
         let label = sessions
             .first()
-            .map(|session| self.session_label(&session.session_id))
-            .unwrap_or_default();
+            .map_or_default(|session| self.session_label(&session.session_id));
         (sessions, label)
     }
 

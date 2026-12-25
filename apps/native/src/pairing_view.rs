@@ -412,16 +412,14 @@ impl RootView {
     #[must_use]
     pub fn pairing_dialog_texts(&self) -> Vec<String> {
         self.pairing_dialog()
-            .map(|dialog| dialog_texts(&dialog, (self.now)()))
-            .unwrap_or_default()
+            .map_or_default(|dialog| dialog_texts(&dialog, (self.now)()))
     }
 
     /// The approval dialog's button labels, in order.
     #[must_use]
     pub fn pairing_dialog_buttons(&self) -> Vec<&'static str> {
         self.pairing_dialog()
-            .map(|dialog| dialog.buttons().to_vec())
-            .unwrap_or_default()
+            .map_or_default(|dialog| dialog.buttons().to_vec())
     }
 
     /// The modules a side of the dialog's QR code has, while it shows one.

@@ -1829,7 +1829,7 @@ fn quit_sends_shutdown_only_to_this_pc(cx: &mut TestAppContext) {
     h.host(&remote()).connect();
     h.sent();
     let closed = h.cx.simulate_close();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(!closed, "an active session keeps the window open");
     assert!(h.root(|root, _| root.exit_dialog_open()));
     h.commands();

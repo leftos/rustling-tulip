@@ -128,15 +128,13 @@ impl RootView {
             .unwrap_or(HostKey::Local);
         let session = self.sidebar.session_on(&host, &session_id);
         let cwd = session.and_then(|session| session.current_cwd.clone());
-        let roots = session
-            .map(|session| {
-                fetch_link::roots(
-                    &session.members,
-                    cwd.as_deref(),
-                    self.sidebar.repos_of(&host),
-                )
-            })
-            .unwrap_or_default();
+        let roots = session.map_or_default(|session| {
+            fetch_link::roots(
+                &session.members,
+                cwd.as_deref(),
+                self.sidebar.repos_of(&host),
+            )
+        });
         let form =
             FetchForm::new(roots, cwd.as_deref()).with_host_paths(self.host_serves_paths(&host));
         let path_input = cx.new(|cx| TextInput::new(String::new(), PLACEHOLDER, cx));

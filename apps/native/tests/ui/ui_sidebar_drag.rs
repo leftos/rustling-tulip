@@ -89,8 +89,7 @@ fn leaves(h: &mut Harness, key: &str) -> Vec<String> {
         root.sidebar_containers()
             .iter()
             .find(|c| c.key == key)
-            .map(|c| c.leaves.iter().map(|l| l.id.clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|c| c.leaves.iter().map(|l| l.id.clone()).collect())
     })
 }
 

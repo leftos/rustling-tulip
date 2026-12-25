@@ -75,7 +75,7 @@ fn phone_update<R>(
             .expect("the window's root is the phone's");
         phone.update(cx, change)
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     out
 }
 
@@ -95,7 +95,7 @@ fn open_note(h: &mut Harness<'_>) -> Option<String> {
 /// Resizes the window to `width` by `height` points.
 fn resize(h: &mut Harness<'_>, width: f32, height: f32) {
     h.cx.simulate_resize(gpui::size(px(width), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Draws `insets` (top, right, bottom, left) around the content.
@@ -330,7 +330,7 @@ fn a_notification_tap_selects_its_session(cx: &mut TestAppContext) {
     let mut h = ipad_with(cx, &dir, platform.clone());
 
     platform.tap(REMOTE, "e");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("e"));
     assert!(drawn(&mut h, "phone-session"));
@@ -345,7 +345,7 @@ fn a_notification_note_keeps_the_selection(cx: &mut TestAppContext) {
     h.click_on(&row("a"));
 
     platform.tap(REMOTE, "gone");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h).as_deref(), Some("a"), "the session stays");
     assert!(drawn(&mut h, "phone-session"));
@@ -492,7 +492,7 @@ fn pose_question(h: &mut Harness<'_>) {
             prompt: Some(question()),
         },
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The id of the first message among what the phone sent the saved host
@@ -662,7 +662,7 @@ fn settings_stay_over_the_viewer_when_two_panes_turn_to_one(cx: &mut TestAppCont
         .expect("make the copy's folder");
     std::fs::write(&path, "text\n").expect("write the copy");
     h.root_update(|root, _, cx| root.phone_file_saved(saved, cx));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     settings_on_top_after_the_turn(&mut h, "phone-viewer-back");
 }
@@ -675,7 +675,7 @@ fn drop_host(h: &mut Harness<'_>) {
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(&target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -763,7 +763,7 @@ fn the_list_pane_offers_the_sort_button_and_its_choice_applies(cx: &mut TestAppC
         ],
     });
     host.send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let pane = list_pane(&mut h);
     assert!(drawn(&mut h, "phone-home-sort"), "the sort button shows");
     assert!(
@@ -821,7 +821,7 @@ fn the_tray_card_keeps_its_height_on_the_ipad(cx: &mut TestAppContext) {
     h.host(&saved_remote()).send(DaemonMessage::Sessions {
         sessions: waiting(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(drawn(&mut h, "phone-tray-card"), "the card shows");
     assert_eq!(
@@ -937,7 +937,7 @@ fn a_tap_note_shows_in_the_session_pane_while_the_list_is_collapsed(cx: &mut Tes
     assert!(!drawn(&mut h, "phone-list-pane"), "the list is collapsed");
 
     platform.tap(REMOTE, "gone");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(shown(&mut h), Some("a".to_owned()), "the selection is kept");
     assert_eq!(
@@ -980,7 +980,7 @@ fn hiding_the_list_reclaims_the_terminal_size(cx: &mut TestAppContext) {
     h.click_on(&row("a"));
     h.click_on("phone-session-toggle");
     h.host(&saved_remote()).pty("a", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
 
     h.click_on("phone-list-toggle");
@@ -1068,7 +1068,7 @@ fn open_viewer(h: &mut Harness<'_>, dir: &TestDir) {
         .expect("make the copy's folder");
     std::fs::write(&path, "text\n").expect("write the copy");
     h.root_update(|root, _, cx| root.phone_file_saved(saved, cx));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]

@@ -63,7 +63,7 @@ fn wheel(h: &mut Harness<'_>, at: Point<Pixels>, lines: f32) {
         delta: ScrollDelta::Lines(point(0.0, lines)),
         ..ScrollEvent::default()
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -166,7 +166,7 @@ fn dot_follows_its_prompt_when_the_font_size_changes(cx: &mut TestAppContext) {
             );
         });
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let after = rows(&mut h, "p1");
     assert_eq!(after.len(), 1);

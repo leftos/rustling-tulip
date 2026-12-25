@@ -45,8 +45,7 @@ impl SpawnForm {
             OpenChoice::NewTab
         };
         let (agents, agent_settings) = host_in(&inputs.hosts, target.host())
-            .map(|h| (h.agents.clone(), h.agent_settings.clone()))
-            .unwrap_or_default();
+            .map_or_default(|h| (h.agents.clone(), h.agent_settings.clone()));
         let mut form = Self {
             hosts: inputs.hosts,
             target: target.clone(),
@@ -265,8 +264,7 @@ impl SpawnForm {
     /// target's defaults, as it would on a target change.
     pub(super) fn adopt_target_agents(&mut self) {
         let (agents, settings) = host_in(&self.hosts, self.target.host())
-            .map(|h| (h.agents.clone(), h.agent_settings.clone()))
-            .unwrap_or_default();
+            .map_or_default(|h| (h.agents.clone(), h.agent_settings.clone()));
         self.agents = agents;
         self.agent_settings = settings;
         if self.runtime.touched.agent {
@@ -586,8 +584,7 @@ impl SpawnForm {
             Target::Repo { id, .. } => vec![id.clone()],
             Target::Workspace { id, .. } => self
                 .workspace(id)
-                .map(|w| w.member_repo_ids.clone())
-                .unwrap_or_default(),
+                .map_or_default(|w| w.member_repo_ids.clone()),
         }
     }
 

@@ -48,7 +48,7 @@ fn terminal_focused(h: &mut Harness<'_>, pane_id: &str) -> bool {
 /// Types `text` into the focused query field.
 fn type_text(h: &mut Harness<'_>, text: &str) {
     h.cx.simulate_input(text);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Moves the highlight down to the first row that starts with `prefix`.
@@ -506,7 +506,7 @@ fn ctrl_shift_p_in_a_popout_does_not_open_over_settings(cx: &mut TestAppContext)
     let mut popout = h.popout_window();
 
     popout.simulate_keystrokes("ctrl-shift-p");
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     assert!(!open(&mut h), "no palette over Settings");
     assert!(h.root(|root, _| root.settings_open()), "Settings stays");
@@ -558,7 +558,7 @@ fn ctrl_shift_p_in_a_popout_opens_the_palette_in_the_main_window(cx: &mut TestAp
     let mut popout = h.popout_window();
 
     popout.simulate_keystrokes("ctrl-shift-p");
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
 
     assert!(open(&mut h), "the palette is open");
     let panel = h.bounds("quick-jump");

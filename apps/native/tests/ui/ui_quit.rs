@@ -62,7 +62,7 @@ fn lines(expected: &[&str]) -> Vec<String> {
 /// it may close.
 fn close(h: &mut Harness<'_>) -> bool {
     let closed = h.cx.simulate_close();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     closed
 }
 

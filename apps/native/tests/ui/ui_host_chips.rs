@@ -106,7 +106,7 @@ fn a_popped_out_remote_pane_shows_its_host(cx: &mut TestAppContext) {
         [box_chip()],
         "the pop-out header shows the host as the main header did"
     );
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     assert!(
         popout.debug_bounds("pane-chip-p2-host").is_some(),
         "the pop-out draws the chip"

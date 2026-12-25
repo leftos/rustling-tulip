@@ -66,7 +66,7 @@ fn showing<'a>(cx: &'a mut TestAppContext, dir: &TestDir, paths: &[&Path]) -> Ha
 
 /// Whether an element tagged `selector` was painted.
 fn drawn(h: &mut Harness<'_>, selector: &str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
     h.cx.debug_bounds(selector).is_some()
 }
@@ -201,7 +201,7 @@ fn the_toggle_leaves_other_open_tabs_alone(cx: &mut TestAppContext) {
     h.send(DaemonMessage::TabUpdated {
         tab: viewer_tab("v3", &third),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         mode(&mut h, "v3"),
         Some(MarkdownMode::Source),
@@ -333,7 +333,7 @@ fn a_markdown_link_with_a_line_opens_source_at_the_line(cx: &mut TestAppContext)
         id: id.clone(),
         tab_id: "v1".to_owned(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(mode(&mut h, "v1"), Some(MarkdownMode::Source));
     assert!(drawn(&mut h, "viewer-line-v1-60"), "the line is in view");
@@ -342,7 +342,7 @@ fn a_markdown_link_with_a_line_opens_source_at_the_line(cx: &mut TestAppContext)
     h.send(DaemonMessage::TabUpdated {
         tab: viewer_tab("v2", &other),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         mode(&mut h, "v2"),
         Some(MarkdownMode::Rendered),
@@ -403,7 +403,7 @@ fn canonical(path: &Path) -> PathBuf {
 
 /// The row at the top of viewer tab `tab_id`'s rendered Markdown.
 fn top_row(h: &mut Harness<'_>, tab_id: &str) -> Option<usize> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, _| root.viewer_markdown_top_row(tab_id))
 }
 
@@ -438,7 +438,7 @@ fn open_second_tab(h: &mut Harness<'_>, href: &str) -> PathBuf {
         id: id.clone(),
         tab_id: "v2".to_owned(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     PathBuf::from(path)
 }
 

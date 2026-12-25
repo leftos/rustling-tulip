@@ -88,7 +88,7 @@ fn click_with_count(h: &mut Harness<'_>, at: Point<Pixels>, count: usize) {
         button: MouseButton::Left,
         click_count: count,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The two click events a platform sends for a double-click: the count-1

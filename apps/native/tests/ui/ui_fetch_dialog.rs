@@ -461,7 +461,7 @@ fn a_dialog_fetch_on_a_host_that_sends_folders_shows_no_fetched_toast(cx: &mut T
     remote(&mut h).send(started(&id, 2));
     remote(&mut h).send(chunk(&id, 0, b"ok"));
     remote(&mut h).send(DaemonMessage::FileFetchDone { id: id.clone() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let saved = root.join(HOST).join("r1").join("src").join("a.rs");
     assert_eq!(fs::read(&saved).expect("the file is saved"), b"ok");

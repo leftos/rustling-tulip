@@ -98,7 +98,7 @@ fn terminal_on<'a>(
     h.click_on(&row("n"));
     h.host(&saved_remote())
         .pty("n", format!("{text}\r\n").as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     // A frame lays the grid out, so its cells have places.
     h.bounds("phone-session-terminal");
@@ -127,7 +127,7 @@ fn tap_cell(h: &mut Harness<'_>, col: usize, row: usize) {
 /// The lines of the card the phone's terminal holds; `None` while it holds
 /// none.
 fn card(h: &mut Harness<'_>) -> Option<Vec<String>> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, cx| {
         root.phone_terminal_view()
             .and_then(|view| view.read(cx).linear_card_lines())
@@ -297,7 +297,7 @@ fn card_filled<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
             "RT-12",
             "Phone card",
         )]));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h
 }
 
@@ -307,7 +307,7 @@ fn back(h: &mut Harness<'_>) {
     let at = point(page.origin.x + px(4.0), page.origin.y + px(200.0));
     h.back_gesture(BackGesturePhase::Started, at);
     h.back_gesture(BackGesturePhase::Committed, at);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A downward pan over the card sheet's handle: `steps` movements of `dy`,
@@ -326,7 +326,7 @@ fn drag_sheet(h: &mut Harness<'_>, dy: Pixels, steps: usize) {
         h.cx.simulate_event(pan(dy, TouchPhase::Moved));
     }
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -435,7 +435,7 @@ fn closing_the_terminal_takes_the_card_down(cx: &mut TestAppContext) {
     // As a turn upright closes the terminal; the next frame on the
     // Terminal page opens it afresh, as a turn back on its side does.
     h.root_update(|root, _, cx| root.close_phone_terminal(cx));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         drawn(&mut h, "phone-session-terminal"),
@@ -447,7 +447,7 @@ fn closing_the_terminal_takes_the_card_down(cx: &mut TestAppContext) {
 
 /// The phone terminal's rows as drawn.
 fn grid(h: &mut Harness<'_>) -> Vec<String> {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.root(|root, cx| {
         root.phone_terminal_view()
             .map(|view| view.read(cx).grid_text())
@@ -464,7 +464,7 @@ fn pan_at(h: &mut Harness<'_>, at: gpui::Point<Pixels>, dy: Pixels, phase: Touch
         touch_phase: phase,
         source: ScrollSource::Touch,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -555,7 +555,7 @@ fn chat_terminal<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
     });
     h.click_on("phone-session-toggle");
     h.host(&saved_remote()).pty("a", b"RT-12 now\r\n");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h.bounds("phone-session-terminal");
     h
@@ -704,7 +704,7 @@ fn chat_page<'a>(
         request_id: request.flatten(),
         catching_up: false,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h.bounds("phone-session-chat");
     h
@@ -749,7 +749,7 @@ fn tap_answer(h: &mut Harness<'_>, bytes: std::ops::Range<usize>) {
     let at = on_bytes(h, bytes);
     h.touch(TouchPhase::Started, at);
     h.touch(TouchPhase::Ended, at);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Runs `drive` on the window's phone root, then lets it settle.
@@ -764,7 +764,7 @@ fn phone_update(
             .expect("the window's root is the phone's");
         phone.update(cx, drive);
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -817,7 +817,7 @@ fn a_chat_issue_tap_with_linear_off_opens_the_link(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = chat_on(cx, &dir, "RT-12 now");
     h.host(&saved_remote()).send(linear_status(false));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     tap_answer(&mut h, 0..5);
 
@@ -917,7 +917,7 @@ fn titled_shell<'a>(
     });
     host.send(linear());
     h.click_on(&row("n"));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h
 }
@@ -1054,7 +1054,7 @@ fn back_over_home(h: &mut Harness<'_>) {
     let at = point(page.origin.x + px(4.0), page.origin.y + px(200.0));
     h.back_gesture(BackGesturePhase::Started, at);
     h.back_gesture(BackGesturePhase::Committed, at);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -1185,7 +1185,7 @@ fn the_home_card_sheet_clears_the_bottom_safe_area(cx: &mut TestAppContext) {
             .expect("the window's root is the phone's");
         phone.update(cx, |phone, cx| phone.set_insets_override(Some(insets), cx));
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     h.tap_on(&row_chip("n"));
     assert!(drawn(&mut h, SHEET), "the chip raises the card");
@@ -1223,7 +1223,7 @@ fn a_chat_identifier_links_once_the_linear_context_arrives(cx: &mut TestAppConte
     assert!(!drawn(&mut h, SHEET), "and no card rises");
 
     h.host(&saved_remote()).send(linear());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     tap_answer(&mut h, 0..5);
 

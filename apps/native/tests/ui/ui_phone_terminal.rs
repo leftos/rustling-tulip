@@ -180,10 +180,10 @@ fn draw_terminal(h: &mut Harness<'_>) {
         .root(|root, _| root.phone_terminal_view())
         .expect("the terminal is open");
     h.cx.update(|_, cx| {
-        cx.open_window(WindowOptions::default(), |_, _| pane)
+        cx.open_window_sync(WindowOptions::default(), |_, _| pane)
             .expect("a window for the terminal");
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Whether the first `Resize` for session `id` in `sent` claims, if any.
@@ -308,7 +308,7 @@ fn opening_before_the_first_list_still_claims(cx: &mut TestAppContext) {
 
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions: listed() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert_eq!(
@@ -380,7 +380,7 @@ fn a_tab_list_from_the_host_does_not_detach_it(cx: &mut TestAppContext) {
 
     h.host(&saved_remote())
         .send(DaemonMessage::Tabs { tabs: Vec::new() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert_eq!(detaches(&sent, "a"), 0, "no detach: {sent:?}");
@@ -428,7 +428,7 @@ fn the_phone_terminal_uses_the_phone_font(cx: &mut TestAppContext) {
 
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions: listed() });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         terminal_font_size(&mut h),
@@ -493,7 +493,7 @@ fn phone_update(
             .expect("the window's root is the phone's");
         phone.update(cx, drive);
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A phone showing session `id`'s page, tapped open from Home, everything
@@ -511,7 +511,7 @@ fn on_terminal<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
     let mut h = open_phone(cx, dir);
     h.click_on(&row("n"));
     h.host(&saved_remote()).pty("n", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h
 }
@@ -671,7 +671,7 @@ fn the_key_bar_arrows_send_cursor_keys(cx: &mut TestAppContext) {
     assert_eq!(h.host(&saved_remote()).sent_input("n"), b"\x1b[A");
 
     h.host(&saved_remote()).pty("n", b"\x1b[?1h");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h.click_on("phone-bar-up");
     assert_eq!(
@@ -732,7 +732,7 @@ fn scroll_bar_to(h: &mut Harness<'_>, selector: &str) {
             touch_phase: TouchPhase::Moved,
             source: gpui::ScrollSource::Pointer,
         });
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
     }
     let (outer, inner) = (h.bounds("phone-key-bar-scroll"), h.bounds(selector));
     assert!(
@@ -780,7 +780,7 @@ fn the_key_bar_at_rest_cuts_no_key(cx: &mut TestAppContext) {
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(5000.0), px(0.0))),
         ..Default::default()
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_no_key_is_cut(&mut h);
 }
 
@@ -936,7 +936,7 @@ fn the_bar_ctrl_c_key_interrupts_with_text_selected(cx: &mut TestAppContext) {
     // that clears any selection the drag had made.
     phone_width(&mut h);
     h.host(&saved_remote()).pty("n", b"hello world");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let slot = slot_id("n");
     let (from, to) = (
         cell_edge(&mut h, &slot, 0, -2.0),
@@ -980,7 +980,7 @@ fn a_terminal_selection_on_the_phone_reaches_the_clipboard(cx: &mut TestAppConte
     // that clears any selection the drag had made.
     phone_width(&mut h);
     h.host(&saved_remote()).pty("n", b"hello world");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let slot = slot_id("n");
     let (from, to) = (
         cell_edge(&mut h, &slot, 0, -2.0),
@@ -1070,7 +1070,7 @@ fn typing_while_the_host_is_reconnecting_shows_input_not_sent_on_the_phone(
 
     drop_host(&mut h);
     h.commit(&slot_id("n"), "x");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         h.host(&saved_remote()).sent_input("n").is_empty(),
@@ -1106,7 +1106,7 @@ fn ctrl_then_the_soft_keyboards_backspace_sends_ctrl_h_and_disarms(cx: &mut Test
             .expect("the phone's terminal has an input handler");
         handler.replace_text_in_range(Some(0..1), "", window, cx);
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.host(&saved_remote()).sent_input("n"),
@@ -1185,7 +1185,7 @@ fn on_terminal_saved<'a>(
     h.host(&saved_remote()).sent();
     h.click_on(&row("n"));
     h.host(&saved_remote()).pty("n", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h
 }
@@ -1312,7 +1312,7 @@ fn paste_sends_the_clipboard_text_bracketed_when_asked(cx: &mut TestAppContext) 
     let dir = TestDir::new();
     let mut h = on_terminal(cx, &dir);
     h.host(&saved_remote()).pty("n", b"\x1b[?2004h");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h.set_clipboard("ls -la");
 
@@ -1437,7 +1437,7 @@ fn opened_under<'a>(
     });
     h.click_on(&row("n"));
     h.host(&saved_remote()).pty("n", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.host(&saved_remote()).sent();
     (h, first_resize_rows(&sent, "n"))
 }
@@ -1481,7 +1481,7 @@ fn pan_terminal(h: &mut Harness<'_>, dy: Pixels) {
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Started));
     h.cx.simulate_event(pan(dy, TouchPhase::Moved));
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The text the phone's terminal for `n` shows.
@@ -1511,7 +1511,7 @@ fn the_cursor_row_shows_with_the_keyboard_up(cx: &mut TestAppContext) {
     assert!(shows_row(&mut h, 0), "a fresh screen's cursor row shows");
 
     h.host(&saved_remote()).pty("n", &numbered_lines(rows + 5));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(shows_row(&mut h, rows - 1), "the cursor's last row shows");
     assert!(!shows_row(&mut h, 0), "row 0 is under the keyboard's cover");
@@ -1523,7 +1523,7 @@ fn a_drag_over_the_terminal_pans_without_sending(cx: &mut TestAppContext) {
     let (mut h, rows) = opened_under(cx, &dir, px(336.0));
     let rows = usize::from(rows.expect("the page claims a size"));
     h.host(&saved_remote()).pty("n", &numbered_lines(rows + 20));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     let text = terminal_text(&mut h);
     assert!(!shows_row(&mut h, 0), "row 0 starts hidden");
@@ -1571,7 +1571,7 @@ fn the_output_above_the_prompt_shows_with_the_keyboard_up(cx: &mut TestAppContex
 
     h.host(&saved_remote())
         .pty("n", &numbered_lines(cursor_row));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(shows_row(&mut h, cursor_row), "the cursor's row shows");
     assert!(
@@ -1645,7 +1645,7 @@ fn opening_the_terminal_with_the_prompt_put_away_sends_one_size(
         request_id: request.flatten(),
         catching_up: false,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     drag_sheet(&mut h, px(60.0), 5);
     assert!(drawn(&mut h, "phone-prompt-show"), "Show prompt draws");
     h.host(&saved_remote()).sent();
@@ -1681,7 +1681,7 @@ fn quick_open_under_the_keyboard_keeps_the_keyboard_down_rows(cx: &mut TestAppCo
     draw_keyboard(&mut h, false);
     h.click_on(&row("n"));
     h.host(&saved_remote()).pty("n", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.host(&saved_remote()).sent();
     assert!(
         first_resize_rows(&sent, "n").is_some(),
@@ -1759,7 +1759,7 @@ fn drag_sheet(h: &mut Harness<'_>, dy: Pixels, steps: usize) {
         h.cx.simulate_event(pan(dy, TouchPhase::Moved));
     }
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Session `a` on its Terminal page with a pending question.
@@ -1800,7 +1800,7 @@ fn question_on_terminal<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harnes
                 prompt: Some(question_prompt("q1")),
             },
         });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h
 }
 
@@ -1917,10 +1917,10 @@ fn on_shell_terminal<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'
     );
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on(&row("s"));
     h.host(&saved_remote()).pty("s", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h
 }
@@ -2000,7 +2000,7 @@ fn a_tap_on_a_gutter_dot_leaves_the_keyboard_alone(cx: &mut TestAppContext) {
     let mut h = on_shell_terminal(cx, &dir);
     h.host(&saved_remote())
         .pty("s", finished_command("make", ";0").as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     draw_keyboard(&mut h, false);
     clear_keyboard_calls();
 
@@ -2021,7 +2021,7 @@ fn shell_sheet_up<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> 
     let mut h = on_shell_terminal(cx, dir);
     h.host(&saved_remote())
         .pty("s", finished_command("make", ";0").as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.tap_on(&format!("shell-dot-{}-0", slot_id("s")));
     h
 }
@@ -2111,7 +2111,7 @@ fn the_shell_sheet_rerun_is_inert_for_a_stopped_session(cx: &mut TestAppContext)
             .build(),
         request_id: None,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     assert!(
         !h.root(RootView::phone_shell_can_rerun),
@@ -2167,7 +2167,7 @@ fn the_shell_sheet_scrim_cancel_back_and_leaving_close_it(cx: &mut TestAppContex
 /// keyboard up over the home indicator's band.
 fn on_side_with_keyboard(h: &mut Harness<'_>, keyboard: f32) {
     h.cx.simulate_resize(gpui::size(px(874.0), px(402.0)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let insets = WindowInsets {
         safe_area: Edges {
             top: px(0.0),
@@ -2190,7 +2190,7 @@ fn the_shell_sheet_fits_a_phone_on_its_side_with_the_keyboard_up(cx: &mut TestAp
     let mut h = on_shell_terminal(cx, &dir);
     h.host(&saved_remote())
         .pty("s", finished_command("make", ";0").as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     on_side_with_keyboard(&mut h, 200.0);
 
     h.tap_on(&format!("shell-dot-{}-0", slot_id("s")));
@@ -2213,7 +2213,7 @@ fn the_shell_sheet_fits_a_phone_on_its_side_with_the_keyboard_up(cx: &mut TestAp
 /// TUI with clickable parts does.
 fn program_reports_the_mouse(h: &mut Harness<'_>) {
     h.host(&saved_remote()).pty("n", b"\x1b[?1000h\x1b[?1006h");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
 }
 
@@ -2390,7 +2390,7 @@ fn chat_on_paths_page<'a>(cx: &'a mut TestAppContext, dir: &TestDir, text: &str)
         request_id,
         catching_up: false,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     h
 }
@@ -2527,7 +2527,7 @@ fn terminal_output<'a>(mut h: Harness<'a>, lines: &[&str]) -> Harness<'a> {
         output
     });
     h.host(&saved_remote()).pty("n", output.as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
     // A frame lays the grid out, so its cells have places.
     h.bounds("phone-session-terminal");
@@ -2579,7 +2579,7 @@ fn answer_stat(h: &mut Harness<'_>, id: &str, kind: protocol::PathKind) {
         size: 5,
         modified: Some(1_700_000_000_000),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// The one stat the phone sent since the last call, about `path`, answered
@@ -2824,7 +2824,7 @@ fn a_tapped_path_outside_the_sessions_repos_says_why_on_the_phone(cx: &mut TestA
     let mut h = older_terminal_showing(cx, &dir, &["/elsewhere/notes.txt"]);
 
     tap_cell(&mut h, 3, 0);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert_eq!(fetches(&sent), Vec::<String>::new(), "nothing is fetched");
@@ -2856,7 +2856,7 @@ fn a_tapped_file_the_host_fails_to_send_says_why_on_the_phone(cx: &mut TestAppCo
             id: id.clone(),
             error: "reading the file: access denied".to_owned(),
         });
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
         sent = h.host(&saved_remote()).sent();
     }
     assert_eq!(
@@ -2904,7 +2904,7 @@ fn a_fetched_file_leaves_no_toast_on_the_phone(cx: &mut TestAppContext) {
             resolved_path: NOTES.to_owned(),
             size: 5,
         });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         toast_titles(&mut h),
         Vec::<String>::new(),
@@ -2918,7 +2918,7 @@ fn a_fetched_file_leaves_no_toast_on_the_phone(cx: &mut TestAppContext) {
     });
     h.host(&saved_remote())
         .send(DaemonMessage::FileFetchDone { id });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         toast_titles(&mut h),
         Vec::<String>::new(),
@@ -2932,7 +2932,7 @@ fn a_tap_on_a_host_too_old_for_folders_says_why_on_the_phone(cx: &mut TestAppCon
     let mut h = older_terminal_showing(cx, &dir, &[REPO_ROOT]);
 
     tap_cell(&mut h, 3, 0);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert_eq!(fetches(&sent), Vec::<String>::new(), "nothing is fetched");
@@ -2952,7 +2952,7 @@ fn a_tap_on_a_non_root_folder_of_a_host_too_old_for_folders_says_why_on_the_phon
     let mut h = older_terminal_showing(cx, &dir, &["src/"]);
 
     tap_cell(&mut h, 1, 0);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     let (id, path) = sent
@@ -2971,7 +2971,7 @@ fn a_tap_on_a_non_root_folder_of_a_host_too_old_for_folders_says_why_on_the_phon
         id,
         error: "C:/r1/src is a directory".to_owned(),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let note = format!(
         "{REMOTE} runs an older rustling-tulip that cannot send folders. Update it to fetch folders."
@@ -3000,7 +3000,7 @@ fn a_tapped_path_whose_stat_is_out_when_the_connection_closes_says_why_on_the_ph
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(&target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let note = format!("The connection to {REMOTE} closed.");
     assert_eq!(path_note(&mut h).as_deref(), Some(note.as_str()));
@@ -3015,7 +3015,7 @@ fn a_tapped_path_whose_folder_list_is_out_when_the_connection_closes_says_why_on
     let dir = TestDir::new();
     let mut h = folders_terminal_showing(cx, &dir, &["/elsewhere/notes.txt"]);
     tap_cell(&mut h, 3, 0);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let sent = h.host(&saved_remote()).sent();
     assert!(
         sent.iter()
@@ -3029,7 +3029,7 @@ fn a_tapped_path_whose_folder_list_is_out_when_the_connection_closes_says_why_on
     conn.on_socket_open(8787);
     let _ = conn.on_closed("dropped".to_owned());
     h.host(&target).event(NetEvent::State(conn));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let note = format!("The connection to {REMOTE} closed.");
     assert_eq!(path_note(&mut h).as_deref(), Some(note.as_str()));
@@ -3087,7 +3087,7 @@ fn a_tap_on_a_dot_in_an_exited_agent_sessions_shell_raises_its_sheet(cx: &mut Te
         .build();
     h.host(&saved_remote())
         .send(DaemonMessage::Sessions { sessions });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on(&row("a"));
     assert!(
         drawn(&mut h, "phone-session-terminal"),
@@ -3095,7 +3095,7 @@ fn a_tap_on_a_dot_in_an_exited_agent_sessions_shell_raises_its_sheet(cx: &mut Te
     );
     h.host(&saved_remote())
         .pty("a", finished_command("make", ";0").as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     h.tap_on(&format!("shell-dot-{}-0", slot_id("a")));
 
@@ -3123,11 +3123,11 @@ fn the_shell_sheet_closes_when_the_agent_runs_again(cx: &mut TestAppContext) {
     h.host(&saved_remote()).send(DaemonMessage::Sessions {
         sessions: listing_with("pwsh"),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on(&row("a"));
     h.host(&saved_remote())
         .pty("a", finished_command("make", ";0").as_bytes());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.tap_on(&format!("shell-dot-{}-0", slot_id("a")));
     assert!(drawn(&mut h, "phone-shell-sheet"), "the dot's sheet is up");
 
@@ -3135,7 +3135,7 @@ fn the_shell_sheet_closes_when_the_agent_runs_again(cx: &mut TestAppContext) {
     h.host(&saved_remote()).send(DaemonMessage::Sessions {
         sessions: listing_with("claude"),
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         !drawn(&mut h, "phone-shell-sheet"),

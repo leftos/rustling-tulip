@@ -120,10 +120,7 @@ impl ShareInbox {
             dir: ui_dir.map(|dir| inbox::inbox_dir(env.as_deref(), super::group_container(), dir)),
             sheet: None,
             pending: None,
-            last_used: last_used_path
-                .as_deref()
-                .map(LastUsed::load)
-                .unwrap_or_default(),
+            last_used: last_used_path.as_deref().map_or_default(LastUsed::load),
             last_used_path,
             waiting: false,
         }
@@ -391,7 +388,7 @@ impl PhoneRoot {
             pending_open: None,
             open_note: None,
             path_note: None,
-            fetched: fetched_path.as_deref().map(Index::read).unwrap_or_default(),
+            fetched: fetched_path.as_deref().map_or_default(Index::read),
             fetched_path,
             storage_error: None,
             viewer: None,

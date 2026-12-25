@@ -119,7 +119,7 @@ fn open(model: DiffModel, cx: &mut App) {
     let (width, height) = WINDOW_SIZE;
     let bounds = Bounds::centered(None, size(px(width.into()), px(height.into())), cx);
     let opened_at = Instant::now();
-    let opened = cx.open_window(
+    let opened = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             focus: !offscreen,

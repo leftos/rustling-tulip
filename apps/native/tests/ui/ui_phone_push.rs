@@ -80,7 +80,7 @@ fn open_note(h: &mut Harness<'_>) -> Option<String> {
 /// root take the tap.
 fn tap(platform: &FakePushPlatform, host: &str, session_id: &str, h: &mut Harness<'_>) {
     platform.tap(host, session_id);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 }
 
 /// A phone with [`REMOTE`] saved and paired, its push through `platform`.
@@ -291,7 +291,7 @@ fn a_return_to_the_foreground_waits_for_a_fresh_list(cx: &mut TestAppContext) {
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
     platform.set_delivered(vec![shown("n1", "s1", REMOTE)]);
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let sent = h.host(&saved_remote()).sent();
     assert!(
@@ -327,7 +327,7 @@ fn only_the_newest_sweep_acts(cx: &mut TestAppContext) {
     assert_eq!(delivered_asks(&platform), 2, "two sweeps are out");
 
     platform.release_delivered();
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(platform.removed(), vec![vec!["n1".to_owned()]]);
     assert_eq!(platform.badges(), vec![1], "the older sweep sets nothing");
@@ -1117,7 +1117,7 @@ fn a_tap_after_returning_to_the_foreground_waits_for_the_fresh_list(cx: &mut Tes
 
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     tap(&platform, REMOTE, "s1", &mut h);
     assert_eq!(
         shown_session(&mut h),
@@ -1221,7 +1221,7 @@ fn opening_a_sheet_clears_a_pending_open(cx: &mut TestAppContext) {
     h.host(&saved_remote()).send(remote_list("working", "s2"));
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
     h.cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     tap(&platform, REMOTE, "s1", &mut h);
     assert_eq!(
         shown_session(&mut h),

@@ -66,12 +66,12 @@ fn opened<'a>(
 
 /// Presses `selector` in `toast`'s window.
 fn press(toast: &mut VisualTestContext, selector: &'static str) {
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let bounds = toast
         .debug_bounds(selector)
         .expect("the control is drawn in the toast");
     toast.simulate_click(bounds.center(), Modifiers::none());
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -94,7 +94,7 @@ fn app_style_opens_a_toast_window_and_no_os_toast(cx: &mut TestAppContext) {
         "in the work area's bottom-right corner, 16 px in"
     );
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     for part in ["toast-card", "toast-go-to-pane", "toast-dismiss"] {
         assert!(toast.debug_bounds(part).is_some(), "{part} is drawn");
     }
@@ -262,14 +262,14 @@ fn a_click_on_a_needs_you_toasts_body_goes_to_its_pane(cx: &mut TestAppContext) 
     h.cx.deactivate_window();
     h.send(needs_you("s2"));
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let card = toast.debug_bounds("toast-card").expect("the card is drawn");
     // On the title, clear of every button.
     toast.simulate_click(
         point(card.origin.x + px(40.0), card.origin.y + px(18.0)),
         Modifiers::none(),
     );
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.active_tab_id().map(str::to_owned))
@@ -339,7 +339,7 @@ fn hovering_the_close_button_keeps_the_toast_held(cx: &mut TestAppContext) {
     let mut h = opened(cx, &dir, &sessions(&["s2"]), json!({}));
     finish(&mut h, "s2");
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let dismiss = toast.debug_bounds("toast-dismiss").expect("the × is drawn");
 
     toast.simulate_mouse_move(dismiss.center(), None, Modifiers::none());
@@ -372,7 +372,7 @@ fn hover_holds_the_countdown(cx: &mut TestAppContext) {
     let mut h = opened(cx, &dir, &sessions(&["s2"]), json!({}));
     finish(&mut h, "s2");
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let card = toast
         .debug_bounds("toast-card")
         .expect("the card is drawn in the toast");
@@ -592,7 +592,7 @@ fn raised_on_box<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
 }
 
 fn drawn(toast: &mut VisualTestContext, selector: &'static str) -> bool {
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     toast.debug_bounds(selector).is_some()
 }
 
@@ -725,7 +725,7 @@ fn a_long_answer_shows_whole_and_grows_the_toast(cx: &mut TestAppContext) {
         "the long answer's toast is taller: {shown:?}"
     );
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let card = toast.debug_bounds("toast-card").expect("the card is drawn");
     let answer = toast
         .debug_bounds("toast-answer-0")
@@ -764,7 +764,7 @@ fn an_answer_shows_its_description_under_its_label(cx: &mut TestAppContext) {
         "the described answer's toast is taller: {shown:?}"
     );
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let answer = toast
         .debug_bounds("toast-answer-0")
         .expect("the answer is drawn");
@@ -800,7 +800,7 @@ fn a_toast_with_a_wrapped_question_shows_its_title(cx: &mut TestAppContext) {
     });
     let mut h = raised(cx, &dir, long);
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
 
     let title = toast
         .debug_bounds("toast-title-s2")
@@ -895,7 +895,7 @@ fn a_sent_answer_draws_sent_and_a_second_press_sends_nothing(cx: &mut TestAppCon
     let dir = TestDir::new();
     let mut h = raised(cx, &dir, permission());
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let allow = toast
         .debug_bounds("toast-answer-0")
         .expect("Allow is drawn");
@@ -905,7 +905,7 @@ fn a_sent_answer_draws_sent_and_a_second_press_sends_nothing(cx: &mut TestAppCon
 
     assert!(drawn(&mut toast, "toast-sent"), "`Sent` takes their place");
     toast.simulate_click(allow.center(), Modifiers::none());
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     assert!(answers(h.sent()).is_empty(), "a second press sends nothing");
     assert_eq!(h.window_count(), 2, "the toast stays until the wait moves");
 }
@@ -948,7 +948,7 @@ fn type_in_box(toast: &mut VisualTestContext, text: &str) {
         })
         .collect();
     toast.simulate_keystrokes(&keys.join(" "));
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
 }
 
 #[cfg(windows)]
@@ -962,7 +962,7 @@ fn a_question_toast_sends_its_typed_answer(cx: &mut TestAppContext) {
 
     type_in_box(&mut toast, "use mul");
     toast.simulate_keystrokes("enter");
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
 
     let sent = answers(h.sent());
     assert_eq!(sent.len(), 1, "one answer: {sent:?}");
@@ -1020,7 +1020,7 @@ fn a_blank_toast_box_sends_nothing(cx: &mut TestAppContext) {
 
     type_in_box(&mut toast, "  ");
     toast.simulate_keystrokes("enter");
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     press(&mut toast, "toast-typed-send");
 
     assert!(answers(h.sent()).is_empty(), "a blank box sends nothing");
@@ -1036,7 +1036,7 @@ fn a_refused_typed_answer_keeps_its_text(cx: &mut TestAppContext) {
     let mut toast = h.popout_window();
     type_in_box(&mut toast, "not on main");
     toast.simulate_keystrokes("enter");
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let id = answers(h.sent())
         .pop()
         .and_then(|(_, _, _, request_id)| request_id)
@@ -1209,7 +1209,7 @@ fn focusing_the_session_closes_its_toast_under_the_skip_rule(cx: &mut TestAppCon
     assert_eq!(h.window_count(), 3, "raised with the window unfocused");
 
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.shown_toasts()),
         [("s2".to_owned(), "Needs you".to_owned())],
@@ -1415,7 +1415,7 @@ fn a_toast_answer_uses_its_own_hosts_wait(cx: &mut TestAppContext) {
 
     h.host(&den()).send(needs_you("b"));
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let first = toast
         .debug_bounds("toast-answer-0")
         .expect("the first choice is drawn");
@@ -1432,7 +1432,7 @@ fn a_toast_answer_uses_its_own_hosts_wait(cx: &mut TestAppContext) {
     );
 
     toast.simulate_click(first.center(), Modifiers::none());
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
 
     assert!(
         answers(h.host(&den()).sent()).is_empty(),

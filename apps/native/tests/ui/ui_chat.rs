@@ -200,7 +200,7 @@ fn drawn_now(h: &mut Harness<'_>, selector: &str) -> bool {
     h.cx.simulate_resize(gpui::size(px(width - 100.0), px(height)));
     let after = h.bounds(selector);
     h.cx.simulate_resize(gpui::size(px(width), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     after != before
 }
 
@@ -647,7 +647,7 @@ fn chat_at_width<'a>(cx: &'a mut TestAppContext, dir: &TestDir, width: f32) -> H
     ));
     let height = h.window_height();
     h.cx.simulate_resize(gpui::size(px(width), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h
 }
 
@@ -700,7 +700,7 @@ fn a_long_paste_leaves_the_rows_after_it_in_reach(cx: &mut TestAppContext) {
     let (mut h, id) = opened(cx, &dir);
     let height = h.window_height();
     h.cx.simulate_resize(gpui::size(px(1600.0), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let paste: String = (0..150)
         .map(|n| {
             format!(
@@ -737,7 +737,7 @@ fn a_long_paste_leaves_the_rows_after_it_in_reach(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     let column = h.bounds("chat-column-p1");
     let last = h.bounds("chat-row-p1-a2");
     assert!(
@@ -1315,7 +1315,7 @@ fn the_key_in_a_pop_out_switches_its_pane_and_never_reaches_the_terminal(cx: &mu
         "the popped terminal has the keys"
     );
     h.popout_window().simulate_keystrokes("ctrl-shift-m");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert!(shows_chat(&mut h), "the popped pane shows its chat");
     assert!(load_request(&h.sent()).is_some(), "the key sends LoadChat");
     assert!(h.sent_input("s1").is_empty(), "the terminal never saw it");
@@ -2892,8 +2892,8 @@ fn file_searching<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> 
 
 /// Moves the test clock on by `ms` and lets what it woke run.
 fn advance(h: &mut Harness<'_>, ms: u64) {
-    h.cx.executor().advance_clock(Duration::from_millis(ms));
-    h.cx.run_until_parked();
+    h.cx.advance_clock(Duration::from_millis(ms));
+    h.cx.run_until_parked_with_frame();
 }
 
 /// Moves the test clock past the file search's debounce.
@@ -4137,7 +4137,7 @@ fn quick_replies_stay_on_one_line_in_a_narrow_pane(cx: &mut TestAppContext) {
     let pane = h.bounds("pane-chat-p1").size.width / px(1.0);
     let (width, height) = (h.window_width(), h.window_height());
     h.cx.simulate_resize(gpui::size(px(width + NARROW - pane), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let pane = h.bounds("pane-chat-p1").size.width / px(1.0);
     assert!(
@@ -5071,7 +5071,7 @@ fn a_popped_out_chat_pane_shows_the_same_open_stretches(cx: &mut TestAppContext)
     toggle(&mut h, "a1", OUTER);
     pop_out_p1(&mut h);
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let open = popout
         .debug_bounds("chat-row-p1-a1")
         .expect("the pop-out draws the answer")
@@ -5079,7 +5079,7 @@ fn a_popped_out_chat_pane_shows_the_same_open_stretches(cx: &mut TestAppContext)
         .height;
     toggle(&mut h, "a1", OUTER);
     let mut popout = h.popout_window();
-    popout.run_until_parked();
+    popout.run_until_parked_with_frame();
     let closed = popout
         .debug_bounds("chat-row-p1-a1")
         .expect("the pop-out still draws the answer")
@@ -5875,7 +5875,7 @@ fn a_wheel_over_a_tail_box_leaves_the_chat_still(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.root(|root, _| root.chat_tail_following("s1", LOG)),
         Some(false),
@@ -5991,7 +5991,7 @@ fn an_armed_stop_hides_the_context_label_in_a_collapsed_header(cx: &mut TestAppC
     let wide = width_of(&mut h, "pane-frame-p1");
     let (window, height) = (h.window_width(), h.window_height());
     h.cx.simulate_resize(gpui::size(px(window - 2.0 * (wide - wanted)), px(height)));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     let card = width_of(&mut h, "pane-frame-p1");
     assert!(

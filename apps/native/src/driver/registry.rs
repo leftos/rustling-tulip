@@ -159,8 +159,7 @@ mod tests {
         cx.update(|cx| {
             let mut ids: Vec<WindowId> = cx
                 .try_global::<Registry>()
-                .map(|registry| registry.windows.keys().copied().collect())
-                .unwrap_or_default();
+                .map_or_default(|registry| registry.windows.keys().copied().collect());
             ids.sort();
             ids
         })
@@ -170,7 +169,7 @@ mod tests {
     fn a_closed_windows_frames_are_dropped(cx: &mut TestAppContext) {
         let main = cx.add_window(|_, _| Named);
         let popout = cx.add_window(|_, _| Named);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (main_id, popout_id) = (main.window_id(), popout.window_id());
         let mut both = vec![main_id, popout_id];
         both.sort();
@@ -184,7 +183,7 @@ mod tests {
         assert!(closed.is_ok(), "the pop-out closed: {closed:?}");
         let redrawn = main.update(cx, |_, window, _| window.refresh());
         assert!(redrawn.is_ok(), "the main window redraws: {redrawn:?}");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         assert_eq!(
             kept(cx),

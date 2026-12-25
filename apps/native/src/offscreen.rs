@@ -5,9 +5,8 @@ use gpui::{App, Window};
 
 /// When set to a non-empty value, the window opens cloaked and is never
 /// activated, so the smoke specs never cover or take focus from the user's
-/// work. This mode must never call `activate`: gpui's activate path sends a
-/// synthetic Alt through `SendInput` and calls `SetForegroundWindow`, which
-/// would reach the user's keyboard state and take their focus.
+/// work. This mode must never call `activate`: gpui's activate path calls
+/// `SetForegroundWindow`, which would take the user's focus.
 pub const OFFSCREEN_ENV: &str = "RUSTLING_TULIP_OFFSCREEN_WINDOW";
 
 /// Whether the environment asks for a cloaked window, read from
@@ -26,7 +25,11 @@ pub fn bring_to_front(window: &mut Window, cx: &mut App) {
         return;
     }
     window.activate_window();
-    cx.activate(true);
+    // On Windows this picks the app's active or topmost window itself, which
+    // can be a pop-out or the toast, and would bring that one forward.
+    if !cfg!(windows) {
+        cx.activate(true);
+    }
 }
 
 /// The exit code of a process whose window could not be cloaked.
@@ -47,6 +50,7 @@ pub const DRIVER_REFUSED_EXIT: i32 = 4;
 #[cfg(windows)]
 pub fn show_cloaked(window: &Window, size: (u16, u16)) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
     // `Window::window_handle` is gpui's own handle; the raw one is the trait's.
     let raw = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw());
     let address = match raw {
@@ -56,6 +60,7 @@ pub fn show_cloaked(window: &Window, size: (u16, u16)) {
             return;
         }
     };
+    keep_posted_pointer(HWND(std::ptr::with_exposed_provenance_mut(address)));
     // Moving and showing the window sends it messages that gpui handles at
     // once. Sent from here, inside gpui's own callback, they find its state
     // borrowed and are lost, so the window never learns its size. Sent from
@@ -66,6 +71,56 @@ pub fn show_cloaked(window: &Window, size: (u16, u16)) {
     if let Err(err) = spawned {
         tracing::error!("{OFFSCREEN_ENV}: starting the thread that shows the window: {err}");
     }
+}
+
+/// The id of the subclass [`keep_posted_pointer`] puts on a cloaked window.
+#[cfg(windows)]
+const POINTER_SUBCLASS_ID: usize = 0x5254_1278;
+
+/// Keeps a pointer the driver posted to the window in it. The real pointer is
+/// never over a cloaked window, so Windows answers each posted move with
+/// `WM_MOUSELEAVE`, on which gpui drops the hover the move began. Called on
+/// the thread that owns the window, as a subclass must be.
+#[cfg(windows)]
+fn keep_posted_pointer(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    // SAFETY: `hwnd` is this thread's live window, and the procedure carries
+    // no data and comes off at `WM_NCDESTROY`.
+    let set = unsafe { SetWindowSubclass(hwnd, Some(drop_mouse_leave), POINTER_SUBCLASS_ID, 0) };
+    if !set.as_bool() {
+        tracing::warn!(
+            "{OFFSCREEN_ENV}: a posted pointer will not stay in the window: {}",
+            windows::core::Error::from_win32()
+        );
+    }
+}
+
+/// The subclass procedure of [`keep_posted_pointer`]: drops
+/// `WM_MOUSELEAVE`, unhooks itself as the window goes, and passes every
+/// other message on.
+#[cfg(windows)]
+unsafe extern "system" fn drop_mouse_leave(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
+    /// `windows` lists it among the common controls' messages.
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    if msg == WM_MOUSELEAVE {
+        return LRESULT(0);
+    }
+    if msg == WM_NCDESTROY {
+        // SAFETY: the window is going, on its own thread.
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(drop_mouse_leave), POINTER_SUBCLASS_ID) };
+    }
+    // SAFETY: the arguments are the message this procedure was handed.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 /// The work of [`show_cloaked`] on the window whose handle is `address`.

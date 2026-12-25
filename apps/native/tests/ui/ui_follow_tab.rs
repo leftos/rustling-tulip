@@ -121,7 +121,7 @@ fn strings(lines: &[&str]) -> Vec<String> {
 
 /// Whether an element tagged `selector` was painted.
 fn drawn(h: &mut Harness<'_>, selector: &'static str) -> bool {
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.cx.debug_bounds(selector).is_some()
 }
 
@@ -434,6 +434,6 @@ fn the_first_followed_line_sits_below_the_header_border(cx: &mut TestAppContext)
         touch_phase: TouchPhase::Moved,
         source: ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     first_line_clears_the_header(&mut h);
 }

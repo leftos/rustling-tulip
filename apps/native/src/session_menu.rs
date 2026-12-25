@@ -4305,8 +4305,7 @@ impl RootView {
     pub fn shell_menu_rows(&self) -> Vec<String> {
         self.shell_menu
             .as_ref()
-            .map(|_| SHELL_MENU_ROWS.map(str::to_owned).to_vec())
-            .unwrap_or_default()
+            .map_or_default(|_| SHELL_MENU_ROWS.map(str::to_owned).to_vec())
     }
 
     /// The header row the gutter menu shows.

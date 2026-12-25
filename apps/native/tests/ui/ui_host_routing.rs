@@ -2535,12 +2535,12 @@ fn a_remote_toasts_go_to_pane_shows_its_own_host(cx: &mut TestAppContext) {
     assert_eq!(h.root(|root, _| root.active_pane_ids()), ["p0"]);
 
     let mut toast = h.popout_window();
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
     let go = toast
         .debug_bounds("toast-go-to-pane")
         .expect("the remote s1's toast offers Go to pane");
     toast.simulate_click(go.center(), Modifiers::none());
-    toast.run_until_parked();
+    toast.run_until_parked_with_frame();
 
     assert_eq!(
         h.root(|root, _| root.active_pane_ids()),

@@ -497,6 +497,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use gpui::TestForegroundExecutorExt as _;
+
     use super::{
         filter_spec, offscreen_file_picker, offscreen_folder_picker, offscreen_save_picker,
         start_folder_check, with_default_extension,

@@ -29,14 +29,6 @@ struct ThreeWidths {
     measured: Rc<Cell<bool>>,
 }
 
-impl IntoElement for ThreeWidths {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ThreeWidths {
     type RequestLayoutState = (AnyElement, LayoutId);
     type PrepaintState = ();
@@ -140,7 +132,7 @@ fn lay_out_three_times(text: &'static str) {
     gpui_platform::application().run(move |cx: &mut App| {
         let window_size = (800, 200);
         let bounds = Bounds::centered(None, size(px(800.0), px(200.0)), cx);
-        let opened = cx.open_window(
+        let opened = cx.open_window_sync(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: false,

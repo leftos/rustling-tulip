@@ -842,8 +842,8 @@ fn frames_until_still(h: &mut Harness<'_>, selector: &str) -> usize {
     let mut moved = 0;
     while moved < 400 {
         let top = h.bounds(selector).top();
-        h.cx.update(gpui::Window::simulate_next_frame);
-        h.cx.run_until_parked();
+        h.cx.update(gpui::Window::run_next_frame_callbacks);
+        h.cx.run_until_parked_with_frame();
         if h.bounds(selector).top() == top {
             break;
         }

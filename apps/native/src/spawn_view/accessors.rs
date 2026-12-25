@@ -350,8 +350,7 @@ impl RootView {
             agent_settings: self
                 .hosts
                 .get(host)
-                .map(|conn| conn.mirrors.agent_settings.clone())
-                .unwrap_or_default(),
+                .map_or_default(|conn| conn.mirrors.agent_settings.clone()),
             offline: self.is_remote_offline(host),
             extra_args: self
                 .conn_of(host)

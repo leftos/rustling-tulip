@@ -271,7 +271,7 @@ fn load(result: &PHPickerResult, at: usize, gathering: Arc<Gathering>) {
 /// re-encoded at [`SCALED_QUALITY`]; `None` when it cannot be read.
 pub(super) fn as_jpeg(bytes: Vec<u8>) -> Option<PastedImage> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some(fitted(bytes, ImageFormat::Jpeg));
+        return Some(fitted(bytes, ImageFormat::JPEG));
     }
     let image = UIImage::imageWithData(&NSData::with_bytes(&bytes));
     let Some(jpeg) = image.and_then(|image| image.jpeg_representation(SCALED_QUALITY)) else {
@@ -281,7 +281,7 @@ pub(super) fn as_jpeg(bytes: Vec<u8>) -> Option<PastedImage> {
         );
         return None;
     };
-    Some(fitted(jpeg.to_vec(), ImageFormat::Jpeg))
+    Some(fitted(jpeg.to_vec(), ImageFormat::JPEG))
 }
 
 /// `bytes` of `format` as they go up: as they are within the cap, else
@@ -292,7 +292,7 @@ pub(super) fn fitted(bytes: Vec<u8>, format: ImageFormat) -> PastedImage {
     match fit(bytes.len()) {
         Fit::AsIs => (bytes, format),
         Fit::Scale { long_side, quality } => match scaled(&bytes, long_side, quality) {
-            Some(jpeg) => (jpeg, ImageFormat::Jpeg),
+            Some(jpeg) => (jpeg, ImageFormat::JPEG),
             None => (bytes, format),
         },
     }
@@ -339,7 +339,7 @@ fn scaled(bytes: &[u8], long_side: u32, quality: f64) -> Option<Vec<u8>> {
 fn top_view_controller(mtm: MainThreadMarker) -> Option<Retained<UIViewController>> {
     #[expect(
         deprecated,
-        reason = "the app does not hold its window scene; gpui_ios opens one window"
+        reason = "the app does not hold its window scene; gpui_platform_ios opens one window"
     )]
     let windows = UIApplication::sharedApplication(mtm).windows();
     let window = windows

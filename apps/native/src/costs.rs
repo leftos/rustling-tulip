@@ -128,8 +128,7 @@ pub(crate) fn meta(report: &CostsReport, days: &Days) -> String {
         .sum();
     let since = days
         .since
-        .map(|since| format!(" · since {}", short_day(since.date())))
-        .unwrap_or_default();
+        .map_or_default(|since| format!(" · since {}", short_day(since.date())));
     format!(
         "Subscription share of {count} {noun} · {}/mo{since}",
         whole(monthly)

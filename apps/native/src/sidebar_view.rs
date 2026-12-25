@@ -3998,9 +3998,7 @@ impl RootView {
     /// orphan, abandoned or parked state. Empty when it is not listed.
     #[must_use]
     pub fn leaf_tags(&self, id: &str) -> Vec<(String, String)> {
-        self.listed_leaf(id)
-            .map(|leaf| leaf.tags())
-            .unwrap_or_default()
+        self.listed_leaf(id).map_or_default(|leaf| leaf.tags())
     }
 
     /// Leaf `id`'s hover text at the chosen density. `None` when it is not

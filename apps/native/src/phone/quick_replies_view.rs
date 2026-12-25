@@ -225,8 +225,7 @@ impl PhoneRoot {
         let groups = self.saved_groups(set, cx);
         let title = group
             .and_then(|group| groups.get(group))
-            .map(|group| group.title.clone())
-            .unwrap_or_default();
+            .map_or_default(|group| group.title.clone());
         let sub = SubPage::GroupTitle { set, group };
         self.reply_editor = Some(Self::make_editor(sub, title, TITLE_PLACEHOLDER, window, cx));
         self.push_editor(sub, cx);

@@ -157,7 +157,7 @@ fn taken(
         return;
     };
     tracing::info!(bytes = jpeg.length(), "phone: a photo was taken");
-    answer.send(Some(fitted(jpeg.to_vec(), ImageFormat::Jpeg)));
+    answer.send(Some(fitted(jpeg.to_vec(), ImageFormat::JPEG)));
 }
 
 /// The camera was dismissed without a photo: the capture is answered nothing.
@@ -173,7 +173,7 @@ fn cancelled(picker: &UIImagePickerController) {
 fn top_view_controller(mtm: MainThreadMarker) -> Option<Retained<UIViewController>> {
     #[expect(
         deprecated,
-        reason = "the app does not hold its window scene; gpui_ios opens one window"
+        reason = "the app does not hold its window scene; gpui_platform_ios opens one window"
     )]
     let windows = UIApplication::sharedApplication(mtm).windows();
     let window = windows

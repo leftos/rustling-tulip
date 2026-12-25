@@ -179,7 +179,7 @@ fn clipboard_image_entry(item: &ClipboardItem) -> Option<&Image> {
         })
     };
     images()
-        .find(|image| image.format != ImageFormat::Bmp)
+        .find(|image| image.format != ImageFormat::BMP)
         .or_else(|| images().next())
 }
 
@@ -188,7 +188,7 @@ fn clipboard_image_entry(item: &ClipboardItem) -> Option<&Image> {
 /// bitmap reader finds on the system clipboard, else as the BMP it is. A
 /// failed bitmap read is logged.
 fn image_upload(image: &Image, cx: &App) -> (String, Vec<u8>) {
-    if image.format == ImageFormat::Bmp {
+    if image.format == ImageFormat::BMP {
         match crate::clipboard_image::bitmap_reader(cx)() {
             Ok(Some(png)) => return ("paste.png".to_owned(), png),
             Ok(None) => {}
@@ -196,7 +196,7 @@ fn image_upload(image: &Image, cx: &App) -> (String, Vec<u8>) {
         }
     }
     (
-        format!("paste.{}", crate::paste_upload::extension_of(image.format)),
+        format!("paste.{}", crate::paste_upload::extension_of(&image.format)),
         image.bytes.clone(),
     )
 }
@@ -2589,14 +2589,6 @@ struct PrepaintState {
     hitbox: Option<Hitbox>,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// The runs of the displayed text: one, or three with the IME's marked text
 /// underlined.
 fn text_runs(run: TextRun, len: usize, marked: Option<&Range<usize>>) -> Vec<TextRun> {
@@ -2884,10 +2876,10 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        AppContext as _, Autocapitalize, ClipboardItem, Entity, EntityInputHandler as _,
-        IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Styled,
-        TestAppContext, TextInputAction, TextInputConfiguration, TextInputStateChange,
-        VisualTestContext, Window, div, point, px,
+        AppContext as _, Autocapitalize, ClipboardItem, ClipboardKind, Entity,
+        EntityInputHandler as _, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+        Platform as _, Render, Styled, TestAppContext, TextInputAction, TextInputConfiguration,
+        TextInputStateChange, VisualTestContext, Window, div, point, px,
     };
 
     use super::{
@@ -2907,7 +2899,8 @@ mod tests {
 
     #[gpui::test]
     fn a_control_paste_from_the_edit_bar_commits_the_composition_first(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "hello ");
+        let (input, mut cx) = open(cx, multi, "hello ");
+        let cx = &mut cx;
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 with_bar_open(input);
@@ -2926,7 +2919,8 @@ mod tests {
 
     #[gpui::test]
     fn an_empty_control_paste_from_the_edit_bar_keeps_the_selection(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "hello world");
+        let (input, mut cx) = open(cx, multi, "hello world");
+        let cx = &mut cx;
         cx.update(|_, cx| {
             input.update(cx, |input, cx| {
                 with_bar_open(input);
@@ -2945,7 +2939,8 @@ mod tests {
 
     #[gpui::test]
     fn a_control_paste_beginning_at_the_edit_bar_commits_and_closes_it(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "hello ");
+        let (input, mut cx) = open(cx, multi, "hello ");
+        let cx = &mut cx;
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 with_bar_open(input);
@@ -3097,19 +3092,19 @@ mod tests {
         use gpui::{ClipboardEntry, Image, ImageFormat};
 
         let of = |item: &ClipboardItem| {
-            clipboard_image_entry(item).map(|image| (image.format, image.bytes.clone()))
+            clipboard_image_entry(item).map(|image| (image.format.clone(), image.bytes.clone()))
         };
         assert_eq!(of(&ClipboardItem::new_string("hi".to_owned())), None);
         let mixed = ClipboardItem {
             entries: vec![
-                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, Vec::new())),
-                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, vec![b'B'])),
-                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1])),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::PNG, Vec::new())),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::BMP, vec![b'B'])),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::PNG, vec![1])),
             ],
         };
-        assert_eq!(of(&mixed), Some((ImageFormat::Png, vec![1])));
-        let bmp = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Bmp, vec![b'B']));
-        assert_eq!(of(&bmp), Some((ImageFormat::Bmp, vec![b'B'])));
+        assert_eq!(of(&mixed), Some((ImageFormat::PNG, vec![1])));
+        let bmp = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::BMP, vec![b'B']));
+        assert_eq!(of(&bmp), Some((ImageFormat::BMP, vec![b'B'])));
     }
 
     #[test]
@@ -3194,20 +3189,20 @@ mod tests {
 
     /// A focused, drawn input in its own window holding `text`, the cursor at
     /// its end.
-    fn open<'a>(
-        cx: &'a mut TestAppContext,
+    fn open(
+        cx: &mut TestAppContext,
         build: impl FnOnce(&mut gpui::Context<TextInput>) -> TextInput,
         text: &str,
-    ) -> (Entity<TextInput>, &'a mut VisualTestContext) {
+    ) -> (Entity<TextInput>, VisualTestContext) {
         cx.update(bind_keys);
-        let (input, cx) = cx.add_window_view(|_, cx| build(cx));
+        let (input, mut cx) = cx.add_window_view(|_, cx| build(cx));
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 input.set_text(text.to_owned(), cx);
                 input.focus_handle.focus(window, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (input, cx)
     }
 
@@ -3274,12 +3269,13 @@ mod tests {
 
     fn set_open(input: &Entity<TextInput>, open: bool, cx: &mut VisualTestContext) {
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_completion_open(open, cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn the_hook_is_off_unless_asked(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "");
+        let (input, mut cx) = open(cx, multi, "");
+        let cx = &mut cx;
         let seen = completion_events(&input, cx);
         let keys = events(&input, cx);
         cx.simulate_input("/co");
@@ -3299,7 +3295,8 @@ mod tests {
 
     #[gpui::test]
     fn keys_go_to_the_popup_only_while_it_is_open(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, with_triggers, "");
+        let (input, mut cx) = open(cx, with_triggers, "");
+        let cx = &mut cx;
         let seen = completion_events(&input, cx);
         let keys = events(&input, cx);
         cx.simulate_input("/c");
@@ -3352,7 +3349,8 @@ mod tests {
 
     #[gpui::test]
     fn accept_completion_is_ignored_during_ime_composition(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, with_triggers, "@s");
+        let (input, mut cx) = open(cx, with_triggers, "@s");
+        let cx = &mut cx;
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 input.replace_and_mark_text_in_range(None, "\u{ff4b}", None, window, cx);
@@ -3365,28 +3363,29 @@ mod tests {
         cx.update(|_, cx| {
             input.update(cx, |input, cx| input.accept_completion(&(0..2), "@src", cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(text_of(&input, cx), "@s\u{ff4b}", "the pick is ignored");
         assert_eq!(marked(&input, cx), Some(2..5), "the composition is kept");
     }
 
     #[gpui::test]
     fn no_token_event_fires_during_ime_composition(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, with_triggers, "");
+        let (input, mut cx) = open(cx, with_triggers, "");
+        let cx = &mut cx;
         let seen = completion_events(&input, cx);
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 input.replace_and_mark_text_in_range(None, "@s", None, window, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(seen.borrow().is_empty(), "nothing while the text is marked");
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 input.replace_text_in_range(None, "@sr", window, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             *seen.borrow(),
             [CompletionEvent::TokenChanged(Token {
@@ -3400,23 +3399,32 @@ mod tests {
 
     #[gpui::test]
     fn text_input_multi_line_paste_keeps_and_normalises_newlines(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "");
-        cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb\rc\nd".to_owned()));
+        let (input, mut cx) = open(cx, multi, "");
+        let cx = &mut cx;
+        cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string("a\r\nb\rc\nd".to_owned()),
+        );
         cx.simulate_keystrokes("secondary-v");
         assert_eq!(text_of(&input, cx), "a\nb\nc\nd");
     }
 
     #[gpui::test]
     fn text_input_single_line_paste_flattens_newlines(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "");
-        cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb\rc\nd".to_owned()));
+        let (input, mut cx) = open(cx, single, "");
+        let cx = &mut cx;
+        cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string("a\r\nb\rc\nd".to_owned()),
+        );
         cx.simulate_keystrokes("secondary-v");
         assert_eq!(text_of(&input, cx), "a b c d");
     }
 
     #[gpui::test]
     fn text_input_enter_inserts_a_newline_in_multi_line_mode(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "ab");
+        let (input, mut cx) = open(cx, multi, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.simulate_keystrokes("enter");
         assert_eq!(text_of(&input, cx), "ab\n");
@@ -3425,7 +3433,8 @@ mod tests {
 
     #[gpui::test]
     fn text_input_enter_submits_in_single_line_mode(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "ab");
+        let (input, mut cx) = open(cx, single, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.simulate_keystrokes("enter");
         assert_eq!(text_of(&input, cx), "ab");
@@ -3434,7 +3443,8 @@ mod tests {
 
     #[gpui::test]
     fn text_input_ctrl_enter_submits_in_multi_line_mode(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "ab");
+        let (input, mut cx) = open(cx, multi, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.simulate_keystrokes("ctrl-enter");
         assert_eq!(text_of(&input, cx), "ab", "Ctrl+Enter inserts nothing");
@@ -3448,7 +3458,8 @@ mod tests {
 
     #[gpui::test]
     fn a_lone_newline_from_the_platform_submits_a_single_line_input(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "ab");
+        let (input, mut cx) = open(cx, single, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.simulate_input("\n");
         assert_eq!(text_of(&input, cx), "ab", "Return inserts nothing");
@@ -3457,7 +3468,8 @@ mod tests {
 
     #[gpui::test]
     fn a_lone_newline_from_the_platform_breaks_a_multi_line_input(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "ab");
+        let (input, mut cx) = open(cx, multi, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.simulate_input("\n");
         assert_eq!(text_of(&input, cx), "ab\n");
@@ -3466,7 +3478,8 @@ mod tests {
 
     #[gpui::test]
     fn a_lone_carriage_return_from_the_platform_breaks_a_multi_line_input(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "ab");
+        let (input, mut cx) = open(cx, multi, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.simulate_input("\r");
         assert_eq!(text_of(&input, cx), "ab\n");
@@ -3475,7 +3488,8 @@ mod tests {
 
     #[gpui::test]
     fn a_crlf_from_the_platform_breaks_a_multi_line_input_once(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "ab");
+        let (input, mut cx) = open(cx, multi, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
@@ -3488,7 +3502,8 @@ mod tests {
 
     #[gpui::test]
     fn a_lone_carriage_return_submits_a_single_line_input(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "ab");
+        let (input, mut cx) = open(cx, single, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.simulate_input("\r");
         assert_eq!(text_of(&input, cx), "ab", "Return inserts nothing");
@@ -3497,7 +3512,8 @@ mod tests {
 
     #[gpui::test]
     fn a_platform_insert_holding_newlines_stays_text(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "");
+        let (input, mut cx) = open(cx, single, "");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
@@ -3510,9 +3526,13 @@ mod tests {
 
     #[gpui::test]
     fn a_pasted_newline_in_a_single_line_input_stays_text(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "");
+        let (input, mut cx) = open(cx, single, "");
+        let cx = &mut cx;
         let seen = events(&input, cx);
-        cx.write_to_clipboard(ClipboardItem::new_string("\n".to_owned()));
+        cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string("\n".to_owned()),
+        );
         cx.simulate_keystrokes("secondary-v");
         assert_eq!(text_of(&input, cx), " ");
         assert!(seen.borrow().is_empty(), "a paste is not Return");
@@ -3520,7 +3540,8 @@ mod tests {
 
     #[gpui::test]
     fn a_newline_during_a_composition_commits_it_and_submits(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "");
+        let (input, mut cx) = open(cx, single, "");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
@@ -3540,7 +3561,8 @@ mod tests {
 
     #[gpui::test]
     fn an_edit_bar_cut_during_a_composition_cuts_the_selected_word(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "hello ");
+        let (input, mut cx) = open(cx, multi, "hello ");
+        let cx = &mut cx;
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 input.replace_and_mark_text_in_range(None, "wor", None, window, cx);
@@ -3552,7 +3574,8 @@ mod tests {
         let marked = cx.update(|_, cx| input.read(cx).marked_range.clone());
         assert_eq!(marked, None, "the composition is committed");
         assert_eq!(
-            cx.read_from_clipboard()
+            cx.platform()
+                .read_clipboard(ClipboardKind::Standard)
                 .and_then(|item| item.text())
                 .as_deref(),
             Some("hello")
@@ -3561,7 +3584,8 @@ mod tests {
 
     #[gpui::test]
     fn a_ranged_newline_replacement_stays_text(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "ab");
+        let (input, mut cx) = open(cx, single, "ab");
+        let cx = &mut cx;
         let seen = events(&input, cx);
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
@@ -3577,7 +3601,8 @@ mod tests {
 
     #[gpui::test]
     fn a_composition_survives_a_replacement_before_it(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "ab");
+        let (input, mut cx) = open(cx, single, "ab");
+        let cx = &mut cx;
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
                 input.replace_and_mark_text_in_range(None, "か", None, window, cx);
@@ -3603,7 +3628,8 @@ mod tests {
 
     #[gpui::test]
     fn text_length_counts_utf16_units(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "a😀");
+        let (input, mut cx) = open(cx, single, "a😀");
+        let cx = &mut cx;
         let length = cx
             .update(|window, cx| input.update(cx, |input, cx| input.text_length_utf16(window, cx)));
         assert_eq!(length, Some(3), "the emoji is two UTF-16 units");
@@ -3611,7 +3637,8 @@ mod tests {
 
     #[gpui::test]
     fn a_read_only_input_accepts_no_text_input(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "ab");
+        let (input, mut cx) = open(cx, single, "ab");
+        let cx = &mut cx;
         let accepts = cx.update(|window, cx| {
             input.update(cx, |input, cx| input.accepts_text_input(window, cx))
         });
@@ -3625,7 +3652,8 @@ mod tests {
 
     #[gpui::test]
     fn the_keyboard_configuration_is_what_was_set(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "");
+        let (input, mut cx) = open(cx, single, "");
+        let cx = &mut cx;
         let default = cx.update(|window, cx| {
             input.update(cx, |input, cx| input.text_input_configuration(window, cx))
         });
@@ -3649,9 +3677,13 @@ mod tests {
 
     #[gpui::test]
     fn paste_clipboard_inserts_the_clipboard_text(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "");
+        let (input, mut cx) = open(cx, multi, "");
+        let cx = &mut cx;
         cx.update(|_, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string("pasted text".to_owned()));
+            cx.write_clipboard(
+                ClipboardKind::Standard,
+                ClipboardItem::new_string("pasted text".to_owned()),
+            );
         });
         cx.update(|window, cx| {
             input.update(cx, |input, cx| input.paste_clipboard(window, cx));
@@ -3664,7 +3696,8 @@ mod tests {
 
     #[gpui::test]
     fn text_input_up_and_down_keep_the_goal_column(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "abcd\nx\nabcd");
+        let (input, mut cx) = open(cx, multi, "abcd\nx\nabcd");
+        let cx = &mut cx;
         cx.simulate_keystrokes("up");
         assert_eq!(caret(&input, cx), (6, 6), "the short row's end");
         cx.simulate_keystrokes("up");
@@ -3681,7 +3714,8 @@ mod tests {
 
     #[gpui::test]
     fn text_input_home_and_end_go_to_the_row_boundaries(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "abcd\nefgh");
+        let (input, mut cx) = open(cx, multi, "abcd\nefgh");
+        let cx = &mut cx;
         cx.simulate_keystrokes("home");
         assert_eq!(caret(&input, cx), (5, 5));
         cx.simulate_keystrokes("end");
@@ -3694,7 +3728,8 @@ mod tests {
 
     #[gpui::test]
     fn text_input_single_line_newlines_stay_on_one_row(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "ab\ncd");
+        let (input, mut cx) = open(cx, single, "ab\ncd");
+        let cx = &mut cx;
         let rows = cx.update(|_, cx| input.read(cx).last_layout.as_ref().map(|l| l.rows.len()));
         assert_eq!(rows, Some(1), "a line break draws as a space");
         cx.simulate_keystrokes("home");
@@ -3706,17 +3741,19 @@ mod tests {
 
     #[gpui::test]
     fn text_input_multi_line_normalises_newlines_it_is_given(cx: &mut TestAppContext) {
-        let (built, vcx) = cx.add_window_view(|_, cx| TextInput::multi_line("x\r\ny", "", cx));
-        assert_eq!(text_of(&built, vcx), "x\ny");
-        assert_eq!(caret(&built, vcx), (0, 3), "all of it selected");
-        let (input, cx) = open(cx, multi, "a\r\nb\rc");
+        let (built, mut vcx) = cx.add_window_view(|_, cx| TextInput::multi_line("x\r\ny", "", cx));
+        assert_eq!(text_of(&built, &mut vcx), "x\ny");
+        assert_eq!(caret(&built, &mut vcx), (0, 3), "all of it selected");
+        let (input, mut cx) = open(cx, multi, "a\r\nb\rc");
+        let cx = &mut cx;
         assert_eq!(text_of(&input, cx), "a\nb\nc");
         assert_eq!(caret(&input, cx), (5, 5), "the cursor at the end");
     }
 
     #[gpui::test]
     fn text_input_read_only_drops_the_composition(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "ab");
+        let (input, mut cx) = open(cx, multi, "ab");
+        let cx = &mut cx;
         let changes = Rc::new(Cell::new(0));
         let counter = Rc::clone(&changes);
         cx.update(|window, cx| {
@@ -3730,7 +3767,7 @@ mod tests {
         });
         assert_eq!(text_of(&input, cx), "ab\u{304b}");
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_read_only(true, cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(text_of(&input, cx), "ab", "the half-composed text is gone");
         assert_eq!(caret(&input, cx), (2, 2));
         let marked = cx.update(|_, cx| input.read(cx).marked_range.clone());
@@ -3740,23 +3777,31 @@ mod tests {
 
     #[gpui::test]
     fn text_input_read_only_ignores_edits_but_copies(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, multi, "seed");
+        let (input, mut cx) = open(cx, multi, "seed");
+        let cx = &mut cx;
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_read_only(true, cx)));
-        cx.write_to_clipboard(ClipboardItem::new_string("zz".to_owned()));
+        cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string("zz".to_owned()),
+        );
         cx.simulate_input("x");
         cx.simulate_keystrokes("secondary-v backspace enter");
         assert_eq!(text_of(&input, cx), "seed");
         cx.simulate_keystrokes("secondary-a secondary-c");
         assert_eq!(caret(&input, cx), (0, 4), "select-all still selects");
-        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let copied = cx
+            .platform()
+            .read_clipboard(ClipboardKind::Standard)
+            .and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("seed"));
     }
 
     #[gpui::test]
     fn masked_input_draws_dots_and_blocks_copy(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "sk-é1");
+        let (input, mut cx) = open(cx, single, "sk-é1");
+        let cx = &mut cx;
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_masked(true, cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (shown, drawn_end) = cx.update(|_, cx| {
             let input = input.read(cx);
             let end = input.last_layout.as_ref().map(|layout| layout.rows[0].end);
@@ -3774,12 +3819,21 @@ mod tests {
         });
         assert_eq!(offsets, (12, 5, 6), "offsets follow the hidden text");
 
-        cx.write_to_clipboard(ClipboardItem::new_string("zz".to_owned()));
+        cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string("zz".to_owned()),
+        );
         cx.simulate_keystrokes("secondary-a secondary-c");
-        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let copied = cx
+            .platform()
+            .read_clipboard(ClipboardKind::Standard)
+            .and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("zz"), "copy leaves the clipboard");
         cx.simulate_keystrokes("secondary-x");
-        let cut = cx.read_from_clipboard().and_then(|item| item.text());
+        let cut = cx
+            .platform()
+            .read_clipboard(ClipboardKind::Standard)
+            .and_then(|item| item.text());
         assert_eq!(cut.as_deref(), Some("zz"), "cut leaves the clipboard");
         assert_eq!(text_of(&input, cx), "sk-é1", "and the text");
         cx.simulate_keystrokes("end left");
@@ -3788,17 +3842,21 @@ mod tests {
         assert_eq!(text_of(&input, cx), "sk-ézz1", "paste still inserts");
 
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_masked(false, cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let shown = cx.update(|_, cx| input.read(cx).shown().to_string());
         assert_eq!(shown, "sk-ézz1", "unmasked, the text shows");
         cx.simulate_keystrokes("secondary-a secondary-c");
-        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let copied = cx
+            .platform()
+            .read_clipboard(ClipboardKind::Standard)
+            .and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("sk-ézz1"), "and copies");
     }
 
     #[gpui::test]
     fn masked_input_hides_text_from_the_input_handler(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "sk-é1");
+        let (input, mut cx) = open(cx, single, "sk-é1");
+        let cx = &mut cx;
         let handler_text = |input: &Entity<TextInput>, cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 input.update(cx, |input, cx| {
@@ -3814,7 +3872,10 @@ mod tests {
         assert_eq!(text.as_deref(), Some("•••••"), "one dot a character");
         assert_eq!(actual, Some(0..5), "the range is the hidden text's");
         cx.simulate_input("x");
-        cx.write_to_clipboard(ClipboardItem::new_string("yz".to_owned()));
+        cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string("yz".to_owned()),
+        );
         cx.simulate_keystrokes("secondary-v backspace");
         assert_eq!(
             text_of(&input, cx),
@@ -3830,7 +3891,8 @@ mod tests {
 
     #[gpui::test]
     fn masked_text_for_range_keeps_the_utf16_length(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "a😀b");
+        let (input, mut cx) = open(cx, single, "a😀b");
+        let cx = &mut cx;
         let handler_text =
             |input: &Entity<TextInput>, cx: &mut VisualTestContext, range: Range<usize>| {
                 cx.update(|window, cx| {
@@ -3882,7 +3944,8 @@ mod tests {
             scale: f32,
         ) -> Option<(usize, Pixels)> {
             cx.update(bind_keys);
-            let (holder, cx) = cx.add_window_view(|_, cx| Holder(cx.new(build)));
+            let (holder, mut cx) = cx.add_window_view(|_, cx| Holder(cx.new(build)));
+            let cx = &mut cx;
             let input = cx.update(|_, cx| holder.read(cx).0.clone());
             cx.update(|window, cx| {
                 input.update(cx, |input, cx| {
@@ -3890,9 +3953,9 @@ mod tests {
                     input.focus_handle.focus(window, cx);
                 });
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.simulate_scale_factor_change(scale);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let line_height = cx.update(|window, _| window.line_height());
             let (height, scroll_y) = cx.update(|_, cx| {
                 let input = input.read(cx);
@@ -3952,7 +4015,8 @@ mod tests {
 
     #[gpui::test]
     fn text_input_set_text_is_silent_and_edits_emit_changed(cx: &mut TestAppContext) {
-        let (input, cx) = cx.add_window_view(|_, cx| TextInput::new("seed", "", cx));
+        let (input, mut cx) = cx.add_window_view(|_, cx| TextInput::new("seed", "", cx));
+        let cx = &mut cx;
         let changes = Rc::new(Cell::new(0));
         let counter = Rc::clone(&changes);
         cx.update(|_, cx| {
@@ -3963,7 +4027,7 @@ mod tests {
         });
 
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("wt/brave-fox", cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(changes.get(), 0, "set_text is the owner's, not the user's");
         let text = cx.update(|_, cx| input.read(cx).text().to_owned());
         assert_eq!(text, "wt/brave-fox");
@@ -3973,7 +4037,7 @@ mod tests {
                 input.replace_text_in_range(None, "!", window, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(changes.get(), 1, "typing is an edit");
         let text = cx.update(|_, cx| input.read(cx).text().to_owned());
         assert_eq!(text, "wt/brave-fox!", "set_text left the cursor at the end");
@@ -4068,7 +4132,8 @@ mod tests {
 
     #[gpui::test]
     fn the_platform_selection_is_what_its_next_edit_replaces(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "Word ");
+        let (input, mut cx) = open(cx, single, "Word ");
+        let cx = &mut cx;
         platform_select(&input, 3..5, cx);
         platform_replace(&input, None, ".", cx);
         assert_eq!(text_of(&input, cx), "Wor.");
@@ -4077,7 +4142,8 @@ mod tests {
 
     #[gpui::test]
     fn a_platform_delete_after_selecting_one_character_removes_it(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "Word ");
+        let (input, mut cx) = open(cx, single, "Word ");
+        let cx = &mut cx;
         platform_select(&input, 4..5, cx);
         platform_replace(&input, None, "", cx);
         assert_eq!(text_of(&input, cx), "Word");
@@ -4086,7 +4152,8 @@ mod tests {
 
     #[gpui::test]
     fn a_ranged_replace_before_the_caret_keeps_the_caret_after_it(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "teh x");
+        let (input, mut cx) = open(cx, single, "teh x");
+        let cx = &mut cx;
         platform_replace(&input, Some(0..3), "the", cx);
         assert_eq!(text_of(&input, cx), "the x");
         assert_eq!(caret(&input, cx), (5, 5));
@@ -4104,7 +4171,8 @@ mod tests {
 
     #[gpui::test]
     fn a_ranged_replace_around_the_caret_puts_it_after_the_replacement(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "abcd");
+        let (input, mut cx) = open(cx, single, "abcd");
+        let cx = &mut cx;
         cx.update(|_, cx| input.update(cx, |input, _| input.selected_range = 2..2));
         platform_replace(&input, Some(1..3), "XY", cx);
         assert_eq!(text_of(&input, cx), "aXYd");
@@ -4117,15 +4185,16 @@ mod tests {
     /// draws.
     #[gpui::test]
     fn an_app_set_text_reports_the_change_to_the_platform(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "draft");
-        cx.run_until_parked();
+        let (input, mut cx) = open(cx, single, "draft");
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let before = platform_changes(cx);
         assert_eq!(
             report_after(&input, cx, |input, _, cx| input.set_text("", cx)),
             PlatformReport::Content,
             "set_text marks the text stale"
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let after = platform_changes(cx);
         assert_eq!(
             &after[before.len()..],
@@ -4139,13 +4208,13 @@ mod tests {
         );
 
         cx.update(Window::blur);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let after_blur = platform_changes(cx);
         assert_eq!(
             report_after(&input, cx, |input, _, cx| input.set_text("sent", cx)),
             PlatformReport::Content
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let after = platform_changes(cx);
         assert_eq!(
             &after[after_blur.len()..],
@@ -4163,11 +4232,12 @@ mod tests {
     /// to the window, and nothing else.
     #[gpui::test]
     fn a_caret_move_reports_the_selection_to_the_platform(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "abc");
-        cx.run_until_parked();
+        let (input, mut cx) = open(cx, single, "abc");
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let before = platform_changes(cx);
         cx.update(|_, cx| input.update(cx, |input, cx| input.move_to(0, cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let after = platform_changes(cx);
         assert_eq!(
             &after[before.len()..],
@@ -4181,8 +4251,7 @@ mod tests {
     /// order. The read itself draws, so a pending mark lands in the record
     /// before the caller's baseline is taken.
     fn platform_changes(cx: &mut VisualTestContext) -> Vec<TextInputStateChange> {
-        let handle = cx.update(|window, _| window.window_handle());
-        cx.text_input_state_changes(handle)
+        cx.platform_window().text_input_state_changes()
     }
 
     /// The report the input holds for its next draw.
@@ -4207,7 +4276,8 @@ mod tests {
 
     #[gpui::test]
     fn a_ranged_replace_after_the_caret_leaves_the_caret(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "abc def");
+        let (input, mut cx) = open(cx, single, "abc def");
+        let cx = &mut cx;
         cx.update(|_, cx| input.update(cx, |input, _| input.selected_range = 1..1));
         platform_replace(&input, Some(4..7), "DEF", cx);
         assert_eq!(text_of(&input, cx), "abc DEF");
@@ -4216,8 +4286,12 @@ mod tests {
 
     #[gpui::test]
     fn an_app_paste_marks_the_platform_stale(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "a");
-        cx.write_to_clipboard(ClipboardItem::new_string("b".to_owned()));
+        let (input, mut cx) = open(cx, single, "a");
+        let cx = &mut cx;
+        cx.platform().write_clipboard(
+            ClipboardKind::Standard,
+            ClipboardItem::new_string("b".to_owned()),
+        );
         let report = report_after(&input, cx, TextInput::paste_clipboard);
         assert_eq!(text_of(&input, cx), "ab");
         assert_eq!(report, PlatformReport::Content);
@@ -4225,7 +4299,8 @@ mod tests {
 
     #[gpui::test]
     fn a_click_marks_the_platform_selection_stale(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "abc");
+        let (input, mut cx) = open(cx, single, "abc");
+        let cx = &mut cx;
         let click = MouseDownEvent {
             button: MouseButton::Left,
             position: point(px(0.), px(0.)),
@@ -4239,7 +4314,8 @@ mod tests {
 
     #[gpui::test]
     fn a_platform_edit_does_not_mark_the_platform_stale(cx: &mut TestAppContext) {
-        let (input, cx) = open(cx, single, "abc");
+        let (input, mut cx) = open(cx, single, "abc");
+        let cx = &mut cx;
         let report = report_after(&input, cx, |input, window, cx| {
             input.replace_text_in_range(None, "x", window, cx);
             input.set_selected_text_range(0..0, window, cx);
@@ -4249,7 +4325,7 @@ mod tests {
     }
 
     /// A new input seeded with `SEED`, all of it selected, never focused.
-    fn seeded(cx: &mut TestAppContext) -> (Entity<TextInput>, &mut VisualTestContext) {
+    fn seeded(cx: &mut TestAppContext) -> (Entity<TextInput>, VisualTestContext) {
         cx.add_window_view(|_, cx| TextInput::new(SEED, "", cx))
     }
 
@@ -4257,7 +4333,8 @@ mod tests {
 
     #[gpui::test]
     fn an_unfocused_input_paints_no_selection(cx: &mut TestAppContext) {
-        let (input, cx) = seeded(cx);
+        let (input, mut cx) = seeded(cx);
+        let cx = &mut cx;
         assert_eq!(
             cx.update(|_, cx| input.read(cx).painted_selection(false)),
             None
@@ -4266,7 +4343,8 @@ mod tests {
 
     #[gpui::test]
     fn a_focused_input_paints_its_selection(cx: &mut TestAppContext) {
-        let (input, cx) = seeded(cx);
+        let (input, mut cx) = seeded(cx);
+        let cx = &mut cx;
         assert_eq!(
             cx.update(|_, cx| input.read(cx).painted_selection(true)),
             Some(0..SEED.len())

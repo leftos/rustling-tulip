@@ -3500,9 +3500,8 @@ mod strip_tests {
             ],
             None,
         );
-        let tips: Vec<Option<String>> = shot
-            .map(|strip| strip.items.into_iter().map(|item| item.tooltip).collect())
-            .unwrap_or_default();
+        let tips: Vec<Option<String>> =
+            shot.map_or_default(|strip| strip.items.into_iter().map(|item| item.tooltip).collect());
         let tip = |text: &str| Some(text.to_owned());
         assert_eq!(
             tips,
@@ -3527,7 +3526,7 @@ mod strip_tests {
             ],
             Some(now() + minutes(4)),
         );
-        let items = shot.map(|strip| strip.items).unwrap_or_default();
+        let items = shot.map_or_default(|strip| strip.items);
         assert_eq!(items.len(), 4);
         assert!(items.iter().all(|item| !item.tappable));
     }

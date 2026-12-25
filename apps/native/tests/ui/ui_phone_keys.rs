@@ -226,7 +226,7 @@ fn scroll_bar_to(h: &mut Harness<'_>, selector: &str) {
             touch_phase: TouchPhase::Moved,
             source: gpui::ScrollSource::Pointer,
         });
-        h.cx.run_until_parked();
+        h.cx.run_until_parked_with_frame();
     }
 }
 
@@ -234,7 +234,7 @@ fn scroll_bar_to(h: &mut Harness<'_>, selector: &str) {
 fn on_terminal(h: &mut Harness<'_>) {
     h.click_on(&row("n"));
     h.host(&saved_remote()).pty("n", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.host(&saved_remote()).sent();
 }
 
@@ -260,7 +260,7 @@ fn dock_open(h: &mut Harness<'_>) {
         request_id: request.flatten(),
         catching_up: false,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.click_on("phone-composer-keys");
     h.host(&saved_remote()).sent();
 }
@@ -376,7 +376,7 @@ fn restore_asks_then_brings_back_the_default_grid(cx: &mut TestAppContext) {
 
     h.click_on(&row("n"));
     h.host(&saved_remote()).pty("n", b"");
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert!(
         drawn(&mut h, "phone-bar-esc"),
@@ -1236,8 +1236,8 @@ fn a_lifted_key_row_is_dimmed_and_its_slot_drawn(cx: &mut TestAppContext) {
 /// Delivers one frame to the window, as the platform's frame source would,
 /// then lets the views settle; how many next-frame callbacks it ran.
 fn next_frame(h: &mut Harness<'_>) -> usize {
-    let ran = h.cx.update(gpui::Window::simulate_next_frame);
-    h.cx.run_until_parked();
+    let ran = h.cx.update(gpui::Window::run_next_frame_callbacks);
+    h.cx.run_until_parked_with_frame();
     ran
 }
 
@@ -1319,7 +1319,7 @@ fn a_key_dragged_to_the_bottom_edge_scrolls_the_page(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,
     });
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     assert_eq!(
         h.bounds("phone-keys-list").top(),
         top,
@@ -1341,11 +1341,23 @@ fn the_page_stops_scrolling_when_the_finger_leaves_the_zone(cx: &mut TestAppCont
     for _ in 0..3 {
         next_frame(&mut h);
     }
-    let scrolled = h.bounds("phone-keys-list").top();
+    let middle = h.bounds("phone-settings-body").center();
+    // The move delivers the frame the held finger asked for before it leaves
+    // the zone, so the list's place is read after the move, with no frame.
+    h.cx.simulate_event(gpui::TouchEvent {
+        id: gpui::TouchId(1),
+        phase: TouchPhase::Moved,
+        position: middle,
+        predicted_position: None,
+        force: None,
+        timestamp: None,
+    });
+    let scrolled =
+        h.cx.debug_bounds("phone-keys-list")
+            .expect("the list is drawn")
+            .top();
     assert!(scrolled < list_top, "the bottom zone scrolls the page");
 
-    let middle = h.bounds("phone-settings-body").center();
-    h.touch(TouchPhase::Moved, middle);
     next_frame(&mut h);
     assert_eq!(
         h.bounds("phone-keys-list").top(),
@@ -1435,7 +1447,7 @@ fn a_sideways_swipe_on_the_preview_leaves_the_page_where_it_was(cx: &mut TestApp
     h.advance(gap);
     h.cx.simulate_event(pan(px(-60.0), TouchPhase::Moved));
     h.cx.simulate_event(pan(px(0.0), TouchPhase::Ended));
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
 
     assert_eq!(
         h.bounds("phone-keys-list").top(),
@@ -1462,12 +1474,11 @@ fn three_keys() -> Value {
 fn saved_ids(dir: &TestDir) -> Vec<String> {
     saved_ui(dir)["phone_keys"]
         .as_array()
-        .map(|keys| {
+        .map_or_default(|keys| {
             keys.iter()
                 .filter_map(|key| key["id"].as_str().map(str::to_owned))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[gpui::test]

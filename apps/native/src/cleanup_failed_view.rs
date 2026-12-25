@@ -73,8 +73,7 @@ impl RootView {
     pub fn cleanup_failed_ticked(&self) -> Vec<u32> {
         self.cleanup_failed
             .head()
-            .map(CleanupFailed::ticked_pids)
-            .unwrap_or_default()
+            .map_or_default(CleanupFailed::ticked_pids)
     }
 
     /// `host`'s `WorktreeCleanupFailed`: the failure is queued under that

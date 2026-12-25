@@ -396,7 +396,7 @@ fn the_first_connect_chooser_keeps_its_claim_rule_after_a_launch_focus_gain(
     let dir = TestDir::new();
     let mut h = Harness::open(cx, &dir);
     h.cx.update(|window, _| window.activate_window());
-    h.cx.run_until_parked();
+    h.cx.run_until_parked_with_frame();
     h.send(DaemonMessage::Sessions {
         sessions: vec![session("s1").build(), session("s2").build()],
     });

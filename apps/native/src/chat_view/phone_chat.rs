@@ -53,16 +53,12 @@ impl RootView {
     /// is not loaded.
     #[must_use]
     pub fn phone_chat_display_rows(&self, session_id: &str) -> Vec<RowShape> {
-        self.chat
-            .sessions
-            .get(session_id)
-            .map(|chat| {
-                chat::display_rows_folding(chat.log.entries(), ChatMode::Compact, PHONE_MIN_RUN)
-                    .iter()
-                    .map(DisplayRow::shape)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.chat.sessions.get(session_id).map_or_default(|chat| {
+            chat::display_rows_folding(chat.log.entries(), ChatMode::Compact, PHONE_MIN_RUN)
+                .iter()
+                .map(DisplayRow::shape)
+                .collect()
+        })
     }
 
     /// Spec hook: the position in the phone chat's selectable text that
@@ -483,7 +479,6 @@ impl RootView {
         chat.selection
             .as_ref()
             .and_then(|selection| clamped(&units, selection))
-            .map(|selection| chat_select::selected_text(&units, &selection))
-            .unwrap_or_default()
+            .map_or_default(|selection| chat_select::selected_text(&units, &selection))
     }
 }
