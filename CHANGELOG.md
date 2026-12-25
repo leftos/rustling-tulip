@@ -4,6 +4,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.6-alpha
+
 ### Fixed
 
 - Chat shows the short replies Claude writes between steps, which it used to hide behind "Thought for 0s".
