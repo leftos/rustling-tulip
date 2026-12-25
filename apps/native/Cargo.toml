@@ -64,9 +64,9 @@ chrono = { workspace = true }
 # dependencies are target-gated in its own manifest.
 rustling-tulip-ios-notify = { path = "../ios-notify" }
 
-gpui = { git = "https://github.com/leftos/gpui", rev = "9f5bde82f16ca75ec9c744b16b4c312ae54a5c90" }
+gpui = { git = "https://github.com/leftos/gpui", rev = "df791f8b58abcd0d64ff04249a3795a9a403652d" }
 # gpui 0.2.2 turned these on by default; without `font-kit` macOS draws no text.
-gpui_platform = { git = "https://github.com/leftos/gpui", rev = "9f5bde82f16ca75ec9c744b16b4c312ae54a5c90", features = [
+gpui_platform = { git = "https://github.com/leftos/gpui", rev = "df791f8b58abcd0d64ff04249a3795a9a403652d", features = [
     "font-kit",
     "wayland",
     "x11",
@@ -350,7 +350,7 @@ agent-api = { workspace = true, features = ["test-support"] }
 agent-registry = { workspace = true, features = ["test-support"] }
 # The live tier's isolated daemon, which `tests/support/live.rs` wraps.
 dev-daemon = { workspace = true }
-gpui = { git = "https://github.com/leftos/gpui", rev = "9f5bde82f16ca75ec9c744b16b4c312ae54a5c90", features = ["test-support"] }
+gpui = { git = "https://github.com/leftos/gpui", rev = "df791f8b58abcd0d64ff04249a3795a9a403652d", features = ["test-support"] }
 png = "0.18"
 # `test-util` enables the paused clock net.rs's tests run its deadlines on.
 tokio = { workspace = true, features = ["test-util"] }

@@ -19,7 +19,7 @@ workspace = true
 [dependencies]
 rustling-tulip-native = { path = "../native" }
 
-gpui = { git = "https://github.com/leftos/gpui", rev = "9f5bde82f16ca75ec9c744b16b4c312ae54a5c90" }
+gpui = { git = "https://github.com/leftos/gpui", rev = "df791f8b58abcd0d64ff04249a3795a9a403652d" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-gpui_platform_ios = { git = "https://github.com/leftos/gpui", rev = "9f5bde82f16ca75ec9c744b16b4c312ae54a5c90" }
+gpui_platform_ios = { git = "https://github.com/leftos/gpui", rev = "df791f8b58abcd0d64ff04249a3795a9a403652d" }

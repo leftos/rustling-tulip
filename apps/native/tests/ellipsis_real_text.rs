@@ -8,14 +8,16 @@
 //! and the `…`, then the whole column.
 #![cfg(windows)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, Element, ElementId,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Render, SharedString,
-    Style, StyledText, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    FontWeight, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Render,
+    SharedString, Style, StyledText, Window, WindowBounds, WindowOptions, canvas, div, prelude::*,
+    px, size,
 };
+use rustling_tulip_native::fonts;
 use rustling_tulip_native::offscreen::show_cloaked;
 
 /// The line the owner's Dashboard panicked on: `·` starts at byte 3, so a run
@@ -177,4 +179,120 @@ fn control_a_line_whose_short_run_ends_on_a_char_boundary() {
 #[ignore = "opens a window: run through rt.ps1 native-smoke"]
 fn a_label_starting_with_a_two_byte_character_shapes_on_a_char_boundary() {
     lay_out_three_times("Δοκιμή");
+}
+
+/// Labels the client draws in boxes sized by their own text, with their size
+/// and weight: kerning draws each narrower than the sum of its letters.
+const KERNED: [(&str, f32, FontWeight); 5] = [
+    ("TokyoNight", 12.5, FontWeight::NORMAL),
+    ("broken", 12.5, FontWeight::NORMAL),
+    ("HISTORY", 11.0, FontWeight::BOLD),
+    ("STASHES", 11.0, FontWeight::BOLD),
+    (
+        "Keys: Bind Ctrl+R to Recover, or keep it free for the terminal?",
+        12.0,
+        FontWeight::NORMAL,
+    ),
+];
+
+/// A box too narrow for any of [`KERNED`].
+const TOO_NARROW: f32 = 30.0;
+
+/// Draws each label twice, in a row with room to spare and in a box of
+/// [`TOO_NARROW`], and hands back what each drew.
+struct Labels {
+    drawn: Rc<RefCell<Vec<(String, String)>>>,
+}
+
+impl Render for Labels {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // What `ellipsis::truncating` builds.
+        let line = |text: StyledText| {
+            div()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .line_clamp(1)
+                .child(text)
+        };
+        let mut layouts = Vec::new();
+        let rows: Vec<_> = KERNED
+            .into_iter()
+            .map(|(label, size, weight)| {
+                let (roomy, narrow) = (StyledText::new(label), StyledText::new(label));
+                layouts.push((roomy.layout().clone(), narrow.layout().clone()));
+                div()
+                    .flex()
+                    .text_size(px(size))
+                    .font_weight(weight)
+                    .child(line(roomy))
+                    .child(line(narrow).flex_none().w(px(TOO_NARROW)))
+            })
+            .collect();
+        let drawn = self.drawn.clone();
+        div()
+            .w(px(700.0))
+            .font_family(fonts::DEFAULT_UI_FAMILY)
+            .children(rows)
+            .child(canvas(
+                |_, _, _| {},
+                move |_, (), _, _| {
+                    *drawn.borrow_mut() = layouts
+                        .iter()
+                        .map(|(roomy, narrow)| (roomy.text(), narrow.text()))
+                        .collect();
+                },
+            ))
+    }
+}
+
+/// A label in a box its own text sizes is drawn whole, however much its
+/// kerning saves; one in a box too narrow still ends in `…`.
+#[test]
+#[ignore = "opens a window: run through rt.ps1 native-smoke"]
+fn a_kerned_label_is_whole_in_the_box_its_text_sizes() {
+    let drawn = Rc::new(RefCell::new(Vec::new()));
+    let (seen, done) = (drawn.clone(), drawn.clone());
+    gpui_platform::application().run(move |cx: &mut App| {
+        fonts::register_bundled(cx);
+        let window_size = (800, 200);
+        let bounds = Bounds::centered(None, size(px(800.0), px(200.0)), cx);
+        let opened = cx.open_window_sync(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            move |window, cx| {
+                show_cloaked(window, window_size);
+                cx.new(|_| Labels { drawn })
+            },
+        );
+        assert!(opened.is_ok(), "opening the window: {:?}", opened.err());
+        cx.spawn(async move |cx| {
+            while done.borrow().is_empty() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    let drawn = seen.borrow();
+    let narrow_whole: Vec<_> = drawn
+        .iter()
+        .filter(|(_, narrow)| !narrow.ends_with('…'))
+        .collect();
+    assert!(
+        narrow_whole.is_empty(),
+        "too narrow, yet no ellipsis: {narrow_whole:?}"
+    );
+    let roomy: Vec<&str> = drawn.iter().map(|(roomy, _)| roomy.as_str()).collect();
+    assert_eq!(
+        roomy,
+        KERNED.map(|(label, _, _)| label),
+        "each label has room for itself"
+    );
 }
