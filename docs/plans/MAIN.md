@@ -21,7 +21,7 @@
 - [ ] RT-2178 Feed the OSC title watcher and the login screen from the lossless output tap
 - [ ] RT-2232 Recapture cui screen fixtures for every surface since 2.1.307
 - [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
-- [ ] RT-2320 Split hook_status apply_report under the complexity limit · release vNext
+- [ ] RT-2320 Split hook_status apply_report under the complexity limit · release vNext+1
 - [ ] RT-2458 Stop inferring a shell's folder from prompt-like agent output
 
 ## Updates and installer
@@ -84,7 +84,7 @@
 
 ## Build, test and driver tooling
 
-- [ ] RT-2452 Split or map the oversized native app and daemon files agents re-read · release vNext
+- [ ] RT-2452 Split or map the oversized native app and daemon files agents re-read · release vNext+1
 - [ ] RT-44 Find what holds tracer_protocol's incremental session directory
 - [ ] RT-70 Speed up the daemon's git-fixture tests with shared fixture templates
 - [ ] RT-128 Run fmt, clippy and the full suite in a Windows CI workflow
@@ -148,7 +148,7 @@
 - [ ] RT-2248 Re-read docs/DRIVING_CONVENTIONS.md against the 24 commits on its named native files
 - [ ] RT-2251 Re-read docs/tracer-abi.md against the tracer client changes
 - [ ] RT-2255 Split testflight.ps1 Read-SigningSet under the complexity limit
-- [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end · release vNext
+- [ ] RT-2356 Stop the dispatch-runs spawn test leaking a handle past its end · release vNext+1
 - [ ] RT-2482 Stop the gate from killing a TestFlight upload that waits on Apple
 - [ ] RT-2496 Make the settings-dashboard and summary screenshots reliable
 
@@ -268,7 +268,7 @@
 - [ ] RT-1762 Follow Markdown links and stretches in a popped-out pane window
 - [ ] RT-1929 Keep the daemon troubleshooting flyout on screen in a short window
 - [ ] RT-2322 Point architecture.md's native-shot view list at one source
-- [ ] RT-2498 Keep the main window above a restored pop-out at launch
+- [ ] RT-2498 Keep the main window above a restored pop-out at launch · release vNext
 
 ## Terminal, panes and links
 
@@ -417,7 +417,7 @@
 - [ ] RT-1318 Carry a dashboard answer's request in one struct instead of six parameters
 - [ ] RT-1661 Toast position picker: say it applies only to the app's own toasts, and show the chosen spot clearly
 - [ ] RT-1663 Keep the test toast from dropping or overlapping real toasts, and decide tall cards at middle spots
-- [ ] RT-2499 Give the command on the app's own permission toast a readable text colour
+- [ ] RT-2499 Give the command on the app's own permission toast a readable text colour · release vNext
 
 ## Files, fetch and viewers
 
@@ -523,17 +523,17 @@
 - [ ] RT-2345 Redraw the need-you counts when the fleet becomes blocked or the accounts host changes
 - [ ] RT-2346 Show the taskbar need-you badge for a blocked fleet with no live terminal
 - [ ] RT-2347 Show a no-ff merge's commits in an in-place session's Recent work
-- [ ] RT-2348 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext
-- [ ] RT-2349 Name sessions that ended over a week ago in the Costs tab's 30-day By session list · release vNext
-- [ ] RT-2350 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext
+- [ ] RT-2348 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext+1
+- [ ] RT-2349 Name sessions that ended over a week ago in the Costs tab's 30-day By session list · release vNext+1
+- [ ] RT-2350 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext+1
 - [ ] RT-2351 Tie a gate run in a current-layout session worktree to its repo
-- [ ] RT-2352 Keep the Costs tab's report on screen while its daemon reconnects · release vNext
-- [ ] RT-2353 Swallow a refused GetCosts instead of toasting it every minute · release vNext
-- [ ] RT-2355 Keep the Costs tab's Not matched row label whole beside the provider column · release vNext
-- [ ] RT-2362 Ellipsize or fit the Costs tab's "Not matched to a repository" row name · release vNext
-- [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts · release vNext
-- [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive · release vNext
-- [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix · release vNext
+- [ ] RT-2352 Keep the Costs tab's report on screen while its daemon reconnects · release vNext+1
+- [ ] RT-2353 Swallow a refused GetCosts instead of toasting it every minute · release vNext+1
+- [ ] RT-2355 Keep the Costs tab's Not matched row label whole beside the provider column · release vNext+1
+- [ ] RT-2362 Ellipsize or fit the Costs tab's "Not matched to a repository" row name · release vNext+1
+- [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts · release vNext+1
+- [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive · release vNext+1
+- [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix · release vNext+1
 - [ ] RT-2453 Open a queued or recent gate run's log in the log tab · release vNext
 - [ ] RT-2454 Show a remote host's gates and open their logs in the Gates view · release vNext
 
@@ -785,11 +785,11 @@
 - [ ] RT-2459 Accept a fork's fallback while the held copy's transcript does not exist yet · release vNext
 - [ ] RT-2460 Keep a stale chat load from switching back across a /clear · release vNext
 - [ ] RT-2461 Show a running script's live card while Claude Code's file panel is open · release vNext
-- [ ] RT-2462 Never retire the ordinary profile's elevated daemon while the daemon binary is missing · release vNext
-- [ ] RT-2463 Split ensure_running_in under the function size and complexity limits · release vNext
-- [ ] RT-2464 Decide an update in progress again after the elevated re-check retires a daemon · release vNext
-- [ ] RT-2465 Say a failed update lock, not another update, when apply-update cannot create the lock · release vNext
-- [ ] RT-2466 Release the host update guard when the result has no request record to deliver to · release vNext
+- [ ] RT-2462 Never retire the ordinary profile's elevated daemon while the daemon binary is missing · release vNext+1
+- [ ] RT-2463 Split ensure_running_in under the function size and complexity limits · release vNext+1
+- [ ] RT-2464 Decide an update in progress again after the elevated re-check retires a daemon · release vNext+1
+- [ ] RT-2465 Say a failed update lock, not another update, when apply-update cannot create the lock · release vNext+1
+- [ ] RT-2466 Release the host update guard when the result has no request record to deliver to · release vNext+1
 - [ ] RT-2469 Close the shared Linear rate-limit wait's lend, scan and batch gaps · release vNext
 - [ ] RT-2470 Tell a headless signal exit and a reconnect's owner stop apart in the Needs you mark · release vNext
 - [ ] RT-2471 Count the dispatch run and perf menus as open menus · release vNext
