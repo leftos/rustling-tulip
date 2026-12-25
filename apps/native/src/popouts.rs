@@ -939,6 +939,7 @@ mod tests {
             height: 500.0,
             maximized: true,
             display_uuid: Some("secondary".to_owned()),
+            frame: true,
         };
         let entries = vec![
             SavedPopout {

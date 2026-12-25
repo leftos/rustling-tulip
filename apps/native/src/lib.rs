@@ -857,9 +857,40 @@ fn window_placement(saved: Option<&WindowState>, cx: &App) -> (Option<DisplayId>
     placement(saved, WINDOW_SIZE, cx)
 }
 
+/// `saved` as the visible frame gpui opens a window at, by the measures of the
+/// monitor it opens on: the saved one when connected, else the primary. The
+/// saved rect is used as it is, logged at warn, when they cannot be read.
+#[cfg(windows)]
+fn framed_place(saved: &WindowState, displays: &[(DisplayId, String)], cx: &App) -> WindowState {
+    if saved.frame {
+        return saved.clone();
+    }
+    let measures = displays
+        .iter()
+        .find(|(_, uuid)| saved.display_uuid.as_ref() == Some(uuid))
+        .and_then(|(id, _)| cx.find_display(*id))
+        .or_else(|| cx.primary_display())
+        .context("no primary monitor")
+        .and_then(|display| window_state::frame_measures(display.as_ref()));
+    match measures {
+        Ok(measures) => window_state::to_frame(saved, &measures),
+        Err(err) => {
+            tracing::warn!("a saved window place is used without its frame: {err:#}");
+            saved.clone()
+        }
+    }
+}
+
+/// `saved` as it is: only Windows' saved places may need converting.
+#[cfg(not(windows))]
+fn framed_place(saved: &WindowState, _displays: &[(DisplayId, String)], _cx: &App) -> WindowState {
+    saved.clone()
+}
+
 /// The monitor and bounds a window opens with from `saved`: nothing saved
 /// opens `(width, height)` centred on the primary monitor.
-fn placement(
+#[must_use]
+pub fn placement(
     saved: Option<&WindowState>,
     (width, height): (u16, u16),
     cx: &App,
@@ -870,7 +901,8 @@ fn placement(
         .filter_map(|display| Some((display.id(), display.uuid().ok()?.to_string())))
         .collect();
     let default_size = size(px(width.into()), px(height.into()));
-    let restore = window_state::restore_options(saved, &displays, default_size);
+    let saved = saved.map(|saved| framed_place(saved, &displays, cx));
+    let restore = window_state::restore_options(saved.as_ref(), &displays, default_size);
     let bounds = match restore.rect {
         RestoreRect::Centered(size) => Bounds::centered(None, size, cx),
         RestoreRect::At(bounds) => bounds,

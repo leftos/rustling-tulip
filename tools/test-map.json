@@ -1905,6 +1905,12 @@
     },
     {
       "paths": [
+        "apps/native/tests/window_place.rs"
+      ],
+      "filter": "binary_id(rustling-tulip-native::window_place)"
+    },
+    {
+      "paths": [
         "apps/native/src/pane_header_fit.rs"
       ],
       "filter": "binary_id(rustling-tulip-native) & test(/^pane_header_fit::/)"

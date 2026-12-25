@@ -215,6 +215,71 @@ fn ui_file_written_by_v0_5_1_alpha_loads_with_every_set_value_kept() {
 }
 
 #[test]
+fn places_written_by_v0_5_1_alpha_load_unmarked_and_new_ones_save_marked() {
+    let dir = TestDir::new("v0-5-1-alpha-places");
+    let mut file = v0_5_1_alpha_ui_file();
+    file["window"] = json!({
+        "x": 100.0, "y": 110.0, "width": 1200.0, "height": 800.0,
+        "maximized": true, "display_uuid": "primary"
+    });
+    file["popouts"] = json!([{
+        "key": { "kind": "session", "session_id": "s1" },
+        "window": {
+            "x": 40.0, "y": 50.0, "width": 900.0, "height": 600.0,
+            "maximized": false, "display_uuid": null
+        }
+    }]);
+
+    let mut ui = load_released(&dir, &file);
+
+    let main = WindowState {
+        x: 100.0,
+        y: 110.0,
+        width: 1200.0,
+        height: 800.0,
+        maximized: true,
+        display_uuid: Some("primary".to_owned()),
+        frame: false,
+    };
+    let popout = SavedPopout {
+        key: PopoutKey::Session {
+            session_id: "s1".to_owned(),
+            host: None,
+        },
+        window: Some(WindowState {
+            x: 40.0,
+            y: 50.0,
+            width: 900.0,
+            height: 600.0,
+            maximized: false,
+            display_uuid: None,
+            frame: false,
+        }),
+    };
+    assert_eq!(ui.window, Some(main));
+    assert_eq!(ui.popouts, std::slice::from_ref(&popout));
+
+    let rect = gpui::Bounds {
+        origin: gpui::point(gpui::px(99.0), gpui::px(81.0)),
+        size: gpui::size(gpui::px(1202.0), gpui::px(832.0)),
+    };
+    ui.window = crate::window_state::to_window_state(gpui::WindowBounds::Windowed(rect), None);
+    save_ui_state(&dir.0, &ui).expect("save");
+    let back = load_ui_state(&dir.0);
+
+    assert_eq!(back.window, ui.window);
+    assert!(
+        back.window.is_some_and(|place| place.frame),
+        "a place saved now is marked"
+    );
+    assert_eq!(
+        back.popouts,
+        [popout],
+        "a pop-out not reopened stays unmarked"
+    );
+}
+
+#[test]
 fn ui_file_written_by_v0_5_2_alpha_keeps_its_update_check_choice() {
     let dir = TestDir::new("v0-5-2-alpha");
     let mut file = v0_5_1_alpha_ui_file();

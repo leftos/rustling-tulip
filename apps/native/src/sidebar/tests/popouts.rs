@@ -20,6 +20,7 @@ fn placed_at(x: f32) -> WindowState {
         height: 600.0,
         maximized: false,
         display_uuid: None,
+        frame: true,
     }
 }
 
@@ -103,6 +104,7 @@ fn ui_state_round_trips_its_popouts() {
                     height: 600.0,
                     maximized: false,
                     display_uuid: Some("secondary".to_owned()),
+                    frame: true,
                 }),
             },
             pane_popout("t1", "p1"),

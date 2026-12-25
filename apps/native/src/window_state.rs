@@ -1,7 +1,11 @@
 //! The main window's size, position and monitor: what `native-ui.json` keeps
 //! of them and how the window opens from it.
 
+#[cfg(windows)]
+use gpui::PlatformDisplay;
 use gpui::{Bounds, Pixels, Size, Window, WindowBounds, point, px, size};
+#[cfg(any(windows, test))]
+use gpui::{DevicePixels, Edges, Point};
 use serde::{Deserialize, Serialize};
 
 /// The main window's place as saved: its restore rect in logical pixels,
@@ -16,6 +20,135 @@ pub struct WindowState {
     /// The monitor's stable id; `None` when it could not be read.
     #[serde(default)]
     pub display_uuid: Option<String>,
+    /// Whether the rect is the window's visible frame. A place saved by
+    /// v0.23.4-alpha or earlier lacks it: on Windows that rect is the content
+    /// rect [`to_frame`] turns into the frame.
+    #[serde(default)]
+    pub frame: bool,
+}
+
+/// What [`to_frame`] needs to know of the monitor a window opens on.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameMeasures {
+    /// Device pixels per logical pixel.
+    pub scale: f32,
+    /// How far the window rect, invisible resize borders included, reaches
+    /// past the content on each side.
+    pub sides: Edges<DevicePixels>,
+    /// The work area's origin minus the monitor's: zero unless a taskbar is
+    /// at the top or the left.
+    pub work_offset: Point<DevicePixels>,
+}
+
+/// The visible border gpui counts as part of a window's frame, in device
+/// pixels.
+#[cfg(any(windows, test))]
+const VISIBLE_BORDER: i32 = 1;
+
+/// Where the window rect of the place `saved` was, as the visible frame.
+/// A place already marked as a frame is returned as it is.
+///
+/// An unmarked rect has the content's size, but its origin is the window
+/// rect's moved in by half the sides' sum on each axis, not by the left and
+/// top sides, and it is relative to the work area's origin.
+#[cfg(any(windows, test))]
+#[must_use]
+pub fn to_frame(saved: &WindowState, measures: &FrameMeasures) -> WindowState {
+    if saved.frame {
+        return saved.clone();
+    }
+    let content = Bounds {
+        origin: point(px(saved.x), px(saved.y)),
+        size: size(px(saved.width), px(saved.height)),
+    }
+    .to_device_pixels(measures.scale);
+    let Edges {
+        top: DevicePixels(top),
+        right: DevicePixels(right),
+        bottom: DevicePixels(bottom),
+        left: DevicePixels(left),
+    } = measures.sides;
+    let (width, height) = (left + right, top + bottom);
+    let outer_left = content.origin.x.0 - width / 2 + measures.work_offset.x.0;
+    let outer_top = content.origin.y.0 - height / 2 + measures.work_offset.y.0;
+    // The resize borders on the left, right and bottom are invisible but for
+    // the visible border; the title bar's top has none.
+    let hidden_left = left - VISIBLE_BORDER;
+    let hidden_right = right - VISIBLE_BORDER;
+    let hidden_bottom = bottom - VISIBLE_BORDER;
+    let frame = Bounds {
+        origin: point(
+            DevicePixels(outer_left + hidden_left),
+            DevicePixels(outer_top),
+        ),
+        size: size(
+            DevicePixels(content.size.width.0 + width - hidden_left - hidden_right),
+            DevicePixels(content.size.height.0 + height - hidden_bottom),
+        ),
+    }
+    .to_pixels(measures.scale);
+    WindowState {
+        x: f32::from(frame.origin.x),
+        y: f32::from(frame.origin.y),
+        width: f32::from(frame.size.width),
+        height: f32::from(frame.size.height),
+        maximized: saved.maximized,
+        display_uuid: saved.display_uuid.clone(),
+        frame: true,
+    }
+}
+
+/// The measures of `display` for a window as this app opens them: resizable,
+/// with the system's title bar.
+#[cfg(windows)]
+pub fn frame_measures(display: &dyn PlatformDisplay) -> anyhow::Result<FrameMeasures> {
+    use anyhow::Context as _;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::UI::HiDpi::{
+        AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    };
+
+    // gpui's display id on Windows is the monitor's handle.
+    let address = usize::try_from(u64::from(display.id())).context("a monitor's handle")?;
+    let monitor = HMONITOR(std::ptr::with_exposed_provenance_mut(address));
+    let (mut dpi, mut dpi_y) = (0u32, 0u32);
+    // SAFETY: both out parameters are locals this call writes; a handle that
+    // is no monitor's is refused with an error.
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut dpi_y) }
+        .context("reading the monitor's DPI")?;
+    anyhow::ensure!(dpi > 0, "the monitor reports a DPI of 0");
+
+    // The styles gpui creates such a window with.
+    let style =
+        WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_CAPTION | WS_CLIPSIBLINGS;
+    let ex_style = WS_EX_APPWINDOW | WS_EX_WINDOWEDGE;
+    let mut frame = RECT::default();
+    // SAFETY: the call only writes `frame`, a local.
+    unsafe { AdjustWindowRectExForDpi(&raw mut frame, style, false, ex_style, dpi) }
+        .context("reading the window frame's sides")?;
+
+    let scale = f32::from(u16::try_from(dpi).context("the monitor's DPI")?) / 96.0;
+    let work = display.visible_bounds().to_device_pixels(scale).origin;
+    let screen = display.bounds().to_device_pixels(scale).origin;
+    Ok(FrameMeasures {
+        scale,
+        sides: Edges {
+            top: DevicePixels(-frame.top),
+            right: DevicePixels(frame.right),
+            bottom: DevicePixels(frame.bottom),
+            left: DevicePixels(-frame.left),
+        },
+        work_offset: point(
+            DevicePixels(work.x.0 - screen.x.0),
+            DevicePixels(work.y.0 - screen.y.0),
+        ),
+    })
 }
 
 /// Where the window's rect comes from when it opens.
@@ -56,6 +189,7 @@ pub fn to_window_state(bounds: WindowBounds, display_uuid: Option<String>) -> Op
         height,
         maximized,
         display_uuid,
+        frame: true,
     })
 }
 
@@ -150,6 +284,7 @@ mod tests {
             height: 800.0,
             maximized,
             display_uuid: uuid.map(str::to_owned),
+            frame: true,
         }
     }
 
@@ -249,6 +384,104 @@ mod tests {
             to_window_state(WindowBounds::Windowed(negative), None),
             None
         );
+    }
+
+    /// An unmarked place holding `rect` (x, y, width, height).
+    fn unmarked([x, y, width, height]: [f32; 4]) -> WindowState {
+        WindowState {
+            x,
+            y,
+            width,
+            height,
+            maximized: false,
+            display_uuid: Some("primary".to_owned()),
+            frame: false,
+        }
+    }
+
+    /// The same place marked as a frame holding `rect`.
+    fn framed(rect: [f32; 4]) -> WindowState {
+        WindowState {
+            frame: true,
+            ..unmarked(rect)
+        }
+    }
+
+    fn sides(left: i32, top: i32, right: i32, bottom: i32) -> Edges<DevicePixels> {
+        Edges {
+            top: DevicePixels(top),
+            right: DevicePixels(right),
+            bottom: DevicePixels(bottom),
+            left: DevicePixels(left),
+        }
+    }
+
+    /// 96 dpi with the taskbar at the bottom.
+    fn plain_measures() -> FrameMeasures {
+        FrameMeasures {
+            scale: 1.0,
+            sides: sides(8, 31, 8, 8),
+            work_offset: point(DevicePixels(0), DevicePixels(0)),
+        }
+    }
+
+    #[test]
+    fn unmarked_place_becomes_the_frame_of_the_same_window_rect() {
+        // Window rect (92, 81)-(1308, 920), frame (99, 81)-(1301, 913).
+        let saved = unmarked([100.0, 100.0, 1200.0, 800.0]);
+        assert_eq!(
+            to_frame(&saved, &plain_measures()),
+            framed([99.0, 81.0, 1202.0, 832.0])
+        );
+    }
+
+    #[test]
+    fn unmarked_place_converts_in_device_pixels_at_scale_1_5() {
+        // Window rect (150, 150)-(1350, 1050) with sides 11, 46, 11, 11: the
+        // saved rect is moved in by 11 and 28 at the top left and by 11 and
+        // 29 at the bottom right, so (161, 178)-(1339, 1021); the frame is
+        // (160, 150)-(1340, 1040).
+        let saved = unmarked([161.0 / 1.5, 178.0 / 1.5, 1178.0 / 1.5, 843.0 / 1.5]);
+        let measures = FrameMeasures {
+            scale: 1.5,
+            sides: sides(11, 46, 11, 11),
+            ..plain_measures()
+        };
+        assert_eq!(
+            to_frame(&saved, &measures),
+            framed([160.0 / 1.5, 150.0 / 1.5, 1180.0 / 1.5, 890.0 / 1.5])
+        );
+    }
+
+    #[test]
+    fn taskbar_at_the_top_moves_the_frame_down_by_its_height() {
+        let saved = unmarked([100.0, 100.0, 1200.0, 800.0]);
+        let measures = FrameMeasures {
+            work_offset: point(DevicePixels(0), DevicePixels(48)),
+            ..plain_measures()
+        };
+        assert_eq!(
+            to_frame(&saved, &measures),
+            framed([99.0, 129.0, 1202.0, 832.0])
+        );
+    }
+
+    #[test]
+    fn marked_place_is_not_converted() {
+        let saved = framed([100.0, 100.0, 1200.0, 800.0]);
+        assert_eq!(to_frame(&saved, &plain_measures()), saved);
+    }
+
+    #[test]
+    fn saved_place_is_marked_as_a_frame() {
+        for bounds in [
+            WindowBounds::Windowed(saved_rect()),
+            WindowBounds::Maximized(saved_rect()),
+            WindowBounds::Fullscreen(saved_rect()),
+        ] {
+            let state = to_window_state(bounds, None).expect("a rect with an area is saved");
+            assert!(state.frame, "{bounds:?}");
+        }
     }
 
     #[test]
