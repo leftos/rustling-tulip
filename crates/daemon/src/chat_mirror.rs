@@ -2736,7 +2736,7 @@ impl ChatState {
                 self.marker_starts.push(id.clone());
             }
             let had_result = self.has_result(&id);
-            let replaces = self.upsert(id, &entry, facts.timestamp, &mut change.removed);
+            let replaces = self.upsert(id, &entry, facts, &mut change.removed);
             change
                 .removed
                 .extend(self.script_landed(&entry, had_result));
@@ -2776,23 +2776,24 @@ impl ChatState {
     }
 
     /// Put `entry` in place of the entry with `id`, returning that one's
-    /// place, or at the end with the time `at`; a new answer takes the place
-    /// of its live message, whose id goes to `removed`.
+    /// place, or at the end with the line's time; a new answer takes the
+    /// place of its live message, whose id goes to `removed`, unless the
+    /// line is an answer the agent never sent as live lines.
     fn upsert(
         &mut self,
         id: String,
         entry: &ChatEntry,
-        at: Option<DateTime<Utc>>,
+        facts: &TranscriptLineFacts,
         removed: &mut Vec<String>,
     ) -> Option<usize> {
         let replaces = self.index.get(&id).copied();
         if let Some(kept) = replaces.and_then(|place| self.entries.get_mut(place)) {
             kept.clone_from(entry);
         } else {
-            if matches!(entry, ChatEntry::Answer { .. }) {
+            if matches!(entry, ChatEntry::Answer { .. }) && !facts.unstreamed_answer {
                 removed.extend(self.answer_landed());
             }
-            self.times.entry(id).or_insert(at);
+            self.times.entry(id).or_insert(facts.timestamp);
             self.push(entry.clone());
         }
         replaces
@@ -2832,9 +2833,10 @@ impl ChatState {
             .collect()
     }
 
-    /// The transcript wrote the next answer of the current turn: the live
-    /// message that arrived in the same place of that turn leaves, and its
-    /// id is returned.
+    /// The transcript wrote the next streamed answer of the current turn:
+    /// the live message that arrived in the same place of that turn leaves,
+    /// and its id is returned. An answer the agent never sent as live lines
+    /// is not counted, so it never takes a live message's place.
     fn answer_landed(&mut self) -> Option<String> {
         let prompt = self.turn_prompt.clone()?;
         let count = self.answered.entry(prompt.clone()).or_default();
@@ -3395,6 +3397,23 @@ pub(crate) mod test_lines {
         .to_string()
     }
 
+    /// A narrated reply `uuid` at second `n`: one thinking block whose
+    /// signature names the `narration` kind.
+    pub(crate) fn narration(uuid: &str, n: usize, text: &str) -> String {
+        json!({
+            "type": "assistant", "uuid": uuid, "timestamp": stamp(n),
+            "message": {"id": format!("msg-{uuid}"), "role": "assistant", "type": "message",
+                "content": [{"type": "thinking", "thinking": text,
+                    "signature": NARRATION_SIGNATURE}]},
+        })
+        .to_string()
+    }
+
+    /// A thinking block signature whose decoded header names the `narration`
+    /// kind.
+    const NARRATION_SIGNATURE: &str =
+        "CAQSLwoRCCQYAjgBQgluYXJyYXRpb24SDGZha2VmYWtlZmFrZRoMZmFrZWZha2VmYWtl";
+
     /// A message typed mid-turn, `uuid`, written at second `n`.
     pub(crate) fn queued(uuid: &str, n: Option<usize>, text: &str) -> String {
         let mut record = json!({
@@ -3439,7 +3458,7 @@ pub(crate) mod test_lines {
     reason = "tests assert preconditions with expect; failure messages aid debugging"
 )]
 mod tests {
-    use super::test_lines::{answer, prompt, queued, rewound, stamp};
+    use super::test_lines::{answer, narration, prompt, queued, rewound, stamp};
     use super::*;
     use agent_api::LiveLine;
 
@@ -3535,6 +3554,44 @@ mod tests {
             "rows read the wrong result:\n{}",
             wrong.join("\n")
         );
+    }
+
+    #[test]
+    fn a_narrated_reply_leaves_the_turns_live_message_up() {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        chat.merge_live(placed("P1", "m1", 0, "one", Some(0)));
+        let change = apply(&mut chat, &narration("n-1", 2, "one, narrated"));
+        assert!(
+            change.removed.is_empty(),
+            "the narration takes no live line's place"
+        );
+        assert_eq!(ids(&chat.reply().0), ["u-1", "n-1", "live:m1"]);
+        let second = apply(&mut chat, &answer("a-1", 3, "one, in full"));
+        assert_eq!(second.removed, ["live:m1"]);
+        assert_eq!(ids(&chat.reply().0), ["u-1", "n-1", "a-1"]);
+    }
+
+    #[test]
+    fn a_live_message_after_a_narrated_reply_is_shown() {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        apply(&mut chat, &narration("n-1", 2, "one, narrated"));
+        chat.merge_live(placed("P1", "m1", 0, "one", Some(0)));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "n-1", "live:m1"]);
+        let change = apply(&mut chat, &answer("a-1", 3, "one, in full"));
+        assert_eq!(change.removed, ["live:m1"]);
+    }
+
+    #[test]
+    fn a_live_message_with_no_place_after_a_narrated_reply_pairs_with_its_answer() {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        apply(&mut chat, &narration("n-1", 2, "one, narrated"));
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "n-1", "live:m1"]);
+        let change = apply(&mut chat, &answer("a-1", 3, "one, in full"));
+        assert_eq!(change.removed, ["live:m1"]);
     }
 
     #[test]

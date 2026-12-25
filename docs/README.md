@@ -301,6 +301,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Machine stamp**: the `daemon-id.machine` file beside `daemon-id`, a SHA-256 of the machine identifier that lets a daemon replace an id copied from another machine (`docs/on-disk.md`).
 - **Media batch**: the relative media files (images, scripts, stylesheets and what they name) the native client fetches with a remote `.html` page before opening it, under the download root. See `docs/native-client.md` ("Fetched files").
 - **Mixed tab**: a native-client tab whose panes sit on more than one host (This PC and a remote host, or two remote hosts); the layout home holds it, each pane names its session as a (host, id) pair, and its pill shows no host chip (`docs/native-client.md` "Mixed tabs").
+- **Narration**: a reply Claude Code writes as a `thinking` block with readable text, marked `· summary` in its terminal; the chat shows it as an answer.
 - **Native client**: the GPUI + `alacritty_terminal` desktop client under `apps/native`; see `docs/native-client.md`.
 - **Need-you band**: the band atop the Dashboard's By repo view: the waiting sessions with their asks and the accounts card; see `docs/dashboard.md` ("By repo").
 - **Needs You**: the native client's rail panel listing every session waiting on the user, longest wait first; see `docs/native-client.md`.
