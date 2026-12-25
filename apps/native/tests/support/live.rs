@@ -1297,7 +1297,7 @@ impl Harness<'_> {
         for c in text.chars() {
             match c {
                 ' ' => self.keys("space"),
-                '\n' => self.keys("enter"),
+                '\n' | '\r' => self.keys("enter"),
                 c => self.keys(&c.to_string()),
             }
         }

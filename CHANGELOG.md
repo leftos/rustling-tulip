@@ -4,6 +4,18 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- On the phone, a flick no longer flings a list far faster than your finger moved.
+- On the phone, a list no longer jumps a few pixels as you start to drag it.
+- In a chat's tables, selections, underlines and link clicks line up with centred and right-aligned text.
+- Pressing a link, dragging off it and letting go no longer leaves it half-pressed for your next click.
+- On Windows, a link's tip and highlight in a terminal go away when the pointer leaves the window.
+
+### Changed
+
+- On Windows, the app draws only when something changes, not on every screen refresh.
+
 ## v0.23.4-alpha
 
 ### Added

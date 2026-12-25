@@ -214,7 +214,7 @@ The pointer methods (`click`, `drag`, `move`, `wheel`) post window messages to t
 
 Refuse what posting cannot deliver rather than send it wrong: gpui reads modifiers from `GetKeyState`, not the message, so a `move`, `drag` or `wheel` with `modifiers` is `refused`, and a `click` with `modifiers` is dispatched in-process through `Window::dispatch_event` instead (then a posted move to the same point keeps the platform's pointer position in step); `type_text` refuses control characters; and a request is checked whole before anything is posted, so a refusal sends nothing.
 
-Post like a real mouse: each press follows a posted move of its own, since gpui answers a move with `TrackMouseEvent` and gets `WM_MOUSELEAVE` at once because the real cursor is elsewhere, and hover-only UI therefore needs `action` `set_hover`.
+Post like a real mouse: each press follows a posted move of its own, and since Windows answers each posted move with `WM_MOUSELEAVE` (the real cursor is elsewhere), the cloaked window drops that message (`offscreen::keep_posted_pointer`) so the posted hover lasts.
 
 A double click is two posted clicks, each a move, a press and a release. Two separate clicks near each other should wait out the double-click time plus 50 ms, or a text box can read them as a double click (seen in another project); not met: nothing spaces separate `click` calls.
 Source: `apps/native/src/driver/pointer.rs`, `apps/native/src/driver/handlers.rs`, `docs/native-client.md` ("Driver endpoint", "Tests"); another project's posted-input code and a live incident; Windows docs for TrackMouseEvent, WM_MOUSELEAVE and CS_DBLCLKS. Seen: 0 here (seeded from yaat).
@@ -349,7 +349,7 @@ Source: `apps/native/src/driver_gate.rs`, `apps/native/src/offscreen.rs`, `apps/
 ### Put every activating or out-of-process UI path behind one seam, pinned by source tests
 <!-- rule: one-gate-source-pinned -->
 
-An app activates itself from many places, and the framework does too: gpui activates any window it shows, and its activate path sends a synthetic Alt through `SendInput` and calls `SetForegroundWindow`. One seam should decide every activation (the main window, pop-outs, a toast's "Go to pane", `cx.activate`), and a source-scanning test should fail on any raw activate call outside it; native pickers likewise go through one factory with a source test that no picker is built elsewhere.
+An app activates itself from many places, and the framework does too: gpui activates any window it shows, and its activate path calls `SetForegroundWindow`. One seam should decide every activation (the main window, pop-outs, a toast's "Go to pane", `cx.activate`), and a source-scanning test should fail on any raw activate call outside it; native pickers likewise go through one factory with a source test that no picker is built elsewhere.
 
 Not met: each site checks `offscreen::requested()` itself (the main window, pop-outs, `cx.activate`), the toast path calls `activate_window` relying on toasts being suppressed, and no source test pins it.
 Source: `apps/native/src/offscreen.rs`, `apps/native/src/lib.rs`, `apps/native/src/notify.rs`; another project's background-driving design, its source tests and a decompile of Avalonia. Seen: 0 here (seeded from yaat).
