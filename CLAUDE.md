@@ -202,7 +202,7 @@ Before every breaking bump, verify that `daemon_client::ensure_running` retires 
 
 Workspace `Cargo.toml` enforces clippy pedantic + denies on `unwrap_used`, `panic`, `dbg_macro`, `todo`, `print_*`, `exit`, etc. Use `tracing::{error,warn,info,debug}` instead of `println!`. Use `expect_used = "warn"` — prefer `?` and `anyhow::Context`. Non-test code has no `.expect()` allowance; the `#[expect(clippy::expect_used, reason = "...")]` attributes that exist are on test modules.
 
-Rust edition 2024 on the `stable` channel (`rust-toolchain.toml` pins the channel, not a version; let-chains and other current features are in use). Profile `release` uses `lto = "thin"`, `codegen-units = 1`, `strip = true`.
+Rust edition 2024 on the version `rust-toolchain.toml` pins, so a toolchain update on a builder brings no new lints by itself; raising the pin is its own change, with the lints it brings. Let-chains and other current features are in use. Profile `release` uses `lto = "thin"`, `codegen-units = 1`, `strip = true`.
 
 ## Plan files
 
