@@ -36,9 +36,11 @@ pub struct FrameMeasures {
     /// How far the window rect, invisible resize borders included, reaches
     /// past the content on each side.
     pub sides: Edges<DevicePixels>,
-    /// The sides on the primary monitor, where Windows creates a window: a
-    /// place saved as a content rect had these taken off it, whatever monitor
-    /// the window was on.
+    /// The sides on the primary monitor, where Windows usually creates a
+    /// window: what a place saved as a content rect most likely had taken off
+    /// it, even on another monitor. The file does not say, and a system
+    /// setting changed while the window was elsewhere made it that monitor's
+    /// sides, so such a place comes back a few pixels off once.
     pub saved_sides: Edges<DevicePixels>,
     /// The work area's origin minus the monitor's: zero unless a taskbar is
     /// at the top or the left.
