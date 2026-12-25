@@ -23,6 +23,7 @@ git -C $G fetch upstream
 git -C $G rev-list --count --no-merges $LAST..upstream/main
 git -C $G log --no-merges --diff-filter=A --name-only --format= $LAST..upstream/main -- release_notes
 git -C $G log --no-merges --format='%h %s' $LAST..upstream/main
+git -C $G log --no-merges --name-only --format='commit %h %s' $LAST..upstream/main -- crates/gpui crates/gpui_platform crates/gpui_platform_apple crates/gpui_platform_ios crates/gpui_platform_macos crates/gpui_platform_windows crates/gpui_renderer_d3d11 crates/gpui_renderer_metal release_notes
 git -C $G cherry -v upstream/main origin/rustling-tulip
 ```
 
@@ -30,9 +31,11 @@ A count of 0 goes straight to step 5. A failed fetch, or a `checked` commit that
 
 ## 3. Sort it
 
-Dispatch one read-only agent (`general-purpose`) with the lists, the notes README's path and this section. It writes `.tmp/gpui-upstream.md`. Upstream adds one file per noteworthy change under `release_notes/{breaking,added,changed,fixed}/`; a commit with no note is judged by its subject, and its diff is read when the subject names a crate or type the client uses.
+Dispatch one read-only agent (`general-purpose`) with the lists, the notes README's path and this section. It writes `.tmp/gpui-upstream.md`. Upstream adds one file per noteworthy change under `release_notes/{breaking,added,changed,fixed}/`; a commit that adds none is judged by its diff, never by its subject alone.
 
-Every added note, and every commit without a note that touches `gpui`, `gpui_platform` or the Windows, macOS or iOS platform crate, gets a row in one of these groups:
+The last `log` above lists the files each commit touches in the crates the client builds on. Read the diff of every commit there that adds no note (`git -C $G show <sha>`), however plain its subject: step 5 moves `checked` past it, so a change skipped here is never looked at again.
+
+Every added note, and every commit without a note in that list, gets a row in one of these groups:
 
 - **Wanted:** a fix or feature that reaches this client, with the client file or open Linear issue it helps. iOS and touch changes are looked at first.
 - **Breaking:** an API or behaviour the client uses that changes, with the client files to edit (`rg` the name in `apps/`).
