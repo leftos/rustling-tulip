@@ -639,10 +639,7 @@ fn settled_entries(
 
 /// Marks a script's outcome failed, keeping any text it has.
 fn fail(result: &mut Option<ToolOutcome>) {
-    let text = result
-        .take()
-        .map(|outcome| outcome.text)
-        .unwrap_or_default();
+    let text = result.take().map_or_default(|outcome| outcome.text);
     *result = Some(ToolOutcome {
         text,
         is_error: true,
@@ -747,8 +744,7 @@ fn receipts(tool: &str, tool_use_id: &str, result: Option<&Value>) -> Vec<ChatEn
         "AskUserQuestion" => result
             .get("answers")
             .and_then(Value::as_object)
-            .map(|answers| question_receipts(tool_use_id, result, answers))
-            .unwrap_or_default(),
+            .map_or_default(|answers| question_receipts(tool_use_id, result, answers)),
         "ExitPlanMode" if result.get("plan").is_some() => vec![ChatEntry::Receipt {
             id: format!("receipt:{tool_use_id}"),
             question: PLAN_QUESTION.to_owned(),

@@ -312,8 +312,7 @@ fn issues_of(
             }
             issue.session_ids = sessions
                 .get(&issue.identifier)
-                .map(|ids| ids.iter().cloned().collect())
-                .unwrap_or_default();
+                .map_or_default(|ids| ids.iter().cloned().collect());
             issue
         })
         .collect()

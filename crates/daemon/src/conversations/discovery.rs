@@ -539,8 +539,7 @@ pub(crate) fn watch_promoted_shell(
         let extra_env = rec
             .spawn_config
             .as_ref()
-            .map(|config| config.extra_env.clone())
-            .unwrap_or_default();
+            .map_or_default(|config| config.extra_env.clone());
         (rec.agent.clone(), folder, extra_env)
     };
     // With no folder only the agent's process can be looked for.

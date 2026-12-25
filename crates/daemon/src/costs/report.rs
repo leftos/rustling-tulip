@@ -474,9 +474,7 @@ fn counted_spans(
     skip: Option<&Skip>,
 ) -> Vec<(String, String)> {
     hours.sort_unstable();
-    let skipped: Vec<Instants> = skip
-        .map(|skip| parsed_spans(skip).collect())
-        .unwrap_or_default();
+    let skipped: Vec<Instants> = skip.map_or_default(|skip| parsed_spans(skip).collect());
     let mut spans: Vec<(String, String)> = Vec::new();
     let mut previous: Option<DateTime<Utc>> = None;
     for (at, hour) in hours {
@@ -652,10 +650,7 @@ fn month_days(today: NaiveDate) -> impl Iterator<Item = NaiveDate> {
 fn bars(days: &BTreeMap<NaiveDate, DayTotal<'_>>, today: NaiveDate) -> Vec<Bar> {
     let mut bars: Vec<Bar> = month_days(today)
         .map(|day| {
-            let figures = days
-                .get(&day)
-                .map(|total| total.figures)
-                .unwrap_or_default();
+            let figures = days.get(&day).map_or_default(|total| total.figures);
             Bar {
                 day,
                 share_usd: figures.share_usd,
@@ -672,7 +667,7 @@ fn by_day(days: &BTreeMap<NaiveDate, DayTotal<'_>>, today: NaiveDate) -> Vec<Day
     month_days(today)
         .map(|day| {
             let total = days.get(&day);
-            let figures = total.map(|total| total.figures).unwrap_or_default();
+            let figures = total.map_or_default(|total| total.figures);
             DayRow {
                 day,
                 share_usd: figures.share_usd,

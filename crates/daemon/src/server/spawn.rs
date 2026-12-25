@@ -553,7 +553,7 @@ fn plan_new_session<'a>(
 /// The trimmed first prompt of a `NewSession`, or the refusal of a blank or
 /// multi-line one.
 fn new_session_prompt(prompt: Option<&str>) -> Result<String, (&'static str, String)> {
-    let trimmed = prompt.map(str::trim).unwrap_or_default();
+    let trimmed = prompt.map_or_default(str::trim);
     if trimmed.is_empty() {
         return Err((
             protocol::error_codes::INVALID_REQUEST,
@@ -1566,8 +1566,7 @@ fn plain_shell_record(
         worktree_paths: new
             .stored_config
             .as_ref()
-            .map(|config| worktree_paths_for_config(config, &new.members))
-            .unwrap_or_default(),
+            .map_or_default(|config| worktree_paths_for_config(config, &new.members)),
         // Plain shells never carry a kickoff prompt.
         last_prompt: None,
         input_notifier: None,

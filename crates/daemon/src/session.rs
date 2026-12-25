@@ -848,11 +848,7 @@ impl SessionRecord {
         line: protocol::SummaryLine,
         now: DateTime<Utc>,
     ) {
-        let mut lines = self
-            .summary
-            .take()
-            .map(|summary| summary.lines)
-            .unwrap_or_default();
+        let mut lines = self.summary.take().map_or_default(|summary| summary.lines);
         if lines.first().is_some_and(|first| first.provisional) {
             lines.remove(0);
         }

@@ -150,7 +150,7 @@ fn claim_node(
         key: format!("gate:{pid}"),
         kind: AgentKind::Gate,
         name,
-        task: claim.command.as_deref().map(one_line).unwrap_or_default(),
+        task: claim.command.as_deref().map_or_default(one_line),
         activity: Vec::new(),
         state: AgentState::Running,
         started_at: claim.started.unwrap_or(now),
@@ -194,11 +194,7 @@ fn ticket_node(place: u32, ticket: &GateQueueTicket, now: DateTime<Utc>) -> Agen
         key: format!("gate:{}", ticket.pid),
         kind: AgentKind::Gate,
         name: format!("Queued for gate · #{place}"),
-        task: ticket
-            .command_line
-            .as_deref()
-            .map(one_line)
-            .unwrap_or_default(),
+        task: ticket.command_line.as_deref().map_or_default(one_line),
         activity: Vec::new(),
         state: AgentState::Queued,
         started_at: ticket.arrived.unwrap_or(now),

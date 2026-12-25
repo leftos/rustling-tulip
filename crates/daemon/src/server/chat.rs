@@ -577,8 +577,7 @@ fn tool_result_source(
             record
                 .spawn_config
                 .as_ref()
-                .map(|config| config.extra_env.clone())
-                .unwrap_or_default(),
+                .map_or_default(|config| config.extra_env.clone()),
         )
     };
     let plugin = agent_registry::plugin(&agent)?;

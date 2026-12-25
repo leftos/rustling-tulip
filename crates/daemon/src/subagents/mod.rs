@@ -273,8 +273,7 @@ impl SubagentList {
         } = job;
         let list = snapshot
             .as_ref()
-            .map(|snapshot| listed(snapshot, live.key.process_started_at, listing, now))
-            .unwrap_or_default();
+            .map_or_default(|snapshot| listed(snapshot, live.key.process_started_at, listing, now));
         match &live.owner {
             Owner::Session(id) => write_list(&self.inner.sessions, id, &live.key, list),
             Owner::Run { id, generation } => {
@@ -323,8 +322,7 @@ fn live_sessions(sessions: &SessionRegistry, snapshots: &[SessionSnapshot]) -> V
                 extra_env: record
                     .spawn_config
                     .as_ref()
-                    .map(|config| config.extra_env.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|config| config.extra_env.clone()),
             })
         })
         .collect()
@@ -370,8 +368,7 @@ pub(crate) fn host_env(
                 record
                     .spawn_config
                     .as_ref()
-                    .map(|config| config.extra_env.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|config| config.extra_env.clone()),
             )
         })
         .unwrap_or_default()

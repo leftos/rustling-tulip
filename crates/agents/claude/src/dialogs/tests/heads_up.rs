@@ -61,16 +61,13 @@ fn over_box(band: &[&str]) -> Vec<String> {
 
 /// The `(number, label)` of each option the screen in `rows` shows.
 fn labels_of(rows: &[String]) -> Vec<(u32, String)> {
-    read(rows)
-        .prompt
-        .map(|prompt| {
-            prompt
-                .options
-                .iter()
-                .map(|option| (option.number, option.label.clone()))
-                .collect()
-        })
-        .unwrap_or_default()
+    read(rows).prompt.map_or_default(|prompt| {
+        prompt
+            .options
+            .iter()
+            .map(|option| (option.number, option.label.clone()))
+            .collect()
+    })
 }
 
 #[test]

@@ -1179,8 +1179,7 @@ impl PendingHooks {
         crate::sync::lock(&self.held)
             .sessions
             .get(session_id)
-            .map(|events| events.iter().map(|event| event.event_time).collect())
-            .unwrap_or_default()
+            .map_or_default(|events| events.iter().map(|event| event.event_time).collect())
     }
 }
 

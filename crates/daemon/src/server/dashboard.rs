@@ -431,8 +431,7 @@ async fn session_detail(
         let lines = record
             .summary
             .as_ref()
-            .map(|summary| summary.lines.clone())
-            .unwrap_or_default();
+            .map_or_default(|summary| summary.lines.clone());
         (record.members.clone(), record.started_at, lines)
     };
     let prompt = hub.dashboard.prompt(&session_id);

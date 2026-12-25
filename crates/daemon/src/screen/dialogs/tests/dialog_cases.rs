@@ -104,15 +104,13 @@ pub(super) fn permission(
 /// The mismatch when `screen` does not read as `expected`.
 pub(super) fn mismatch(screen: &ChatScreen, expected: &Expected) -> Option<String> {
     let prompt = screen.prompt.as_ref();
-    let options: Vec<(u32, &str)> = prompt
-        .map(|prompt| {
-            prompt
-                .options
-                .iter()
-                .map(|option| (option.number, option.label.as_str()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let options: Vec<(u32, &str)> = prompt.map_or_default(|prompt| {
+        prompt
+            .options
+            .iter()
+            .map(|option| (option.number, option.label.as_str()))
+            .collect()
+    });
     let same = screen.composer == expected.composer
         && prompt.map(|prompt| prompt.kind.clone()) == expected.kind
         && prompt.and_then(|prompt| prompt.cursor) == expected.cursor
@@ -136,7 +134,7 @@ pub(super) fn mismatch(screen: &ChatScreen, expected: &Expected) -> Option<Strin
 fn ticked(prompt: Option<&ChatPrompt>) -> Vec<u32> {
     prompt
         .filter(|prompt| prompt.multi)
-        .map(|prompt| {
+        .map_or_default(|prompt| {
             prompt
                 .options
                 .iter()
@@ -144,20 +142,17 @@ fn ticked(prompt: Option<&ChatPrompt>) -> Vec<u32> {
                 .map(|option| option.number)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// A prompt's question tabs as `(label, answered, current)`.
 fn tabs(prompt: Option<&ChatPrompt>) -> Vec<(&str, bool, bool)> {
-    prompt
-        .map(|prompt| {
-            prompt
-                .questions
-                .iter()
-                .map(|tab| (tab.label.as_str(), tab.answered, tab.current))
-                .collect()
-        })
-        .unwrap_or_default()
+    prompt.map_or_default(|prompt| {
+        prompt
+            .questions
+            .iter()
+            .map(|tab| (tab.label.as_str(), tab.answered, tab.current))
+            .collect()
+    })
 }
 
 pub(super) const Q1_SUBJECT: &str = "Which function should be added to calc.py next?";

@@ -808,16 +808,13 @@ impl IssueNode {
             priority: priority_level(self.priority),
             priority_label: self.priority_label,
             project: self.project.map(|project| project.name),
-            releases: self
-                .releases
-                .map(|releases| {
-                    releases
-                        .nodes
-                        .into_iter()
-                        .map(|release| release.name)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            releases: self.releases.map_or_default(|releases| {
+                releases
+                    .nodes
+                    .into_iter()
+                    .map(|release| release.name)
+                    .collect()
+            }),
             assignee: self.assignee.map(|assignee| assignee.name),
             updated_at: self.updated_at,
             completed_at: self.completed_at,

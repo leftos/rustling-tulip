@@ -148,8 +148,7 @@ fn walk_for_wt_dirs(
                 let anchor = path
                     .parent()
                     .and_then(|p| p.strip_prefix(root).ok())
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default();
+                    .map_or_default(|p| p.to_string_lossy().replace('\\', "/"));
                 let members = direct_child_dirs(&path);
                 entries.push(build_entry(
                     &path,
@@ -268,8 +267,7 @@ fn group_label(group_dir: &Path, marker: Option<&GroupMarker>) -> String {
         || {
             group_dir
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
+                .map_or_default(|n| n.to_string_lossy().into_owned())
         },
         |m| m.name.clone(),
     )
@@ -866,8 +864,7 @@ fn build_entry(
             .as_ref()
             .and_then(|p| p.file_name())
             .or_else(|| member_path.file_name())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|s| s.to_string_lossy().into_owned());
         members.push(RootWorktreeMember {
             worktree_path: member_path.to_string_lossy().into_owned(),
             repo_path: repo_path.map(|p| p.to_string_lossy().into_owned()),

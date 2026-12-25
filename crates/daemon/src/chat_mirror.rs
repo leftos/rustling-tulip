@@ -1312,8 +1312,7 @@ impl Found {
             extra_env: record
                 .spawn_config
                 .as_ref()
-                .map(|config| config.extra_env.clone())
-                .unwrap_or_default(),
+                .map_or_default(|config| config.extra_env.clone()),
             screen: record.screen.clone(),
             work: record.work.clone(),
             plan: pending_plan(&record),

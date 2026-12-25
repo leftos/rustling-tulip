@@ -160,9 +160,7 @@ pub(super) fn options_and_preview(
         Some(column) => question_options(&cut_at_cell(rows, column), width, Some(column)),
         None => question_options(rows, width, None),
     };
-    let preview = found
-        .map(|found| preview_text(rows, &found))
-        .unwrap_or_default();
+    let preview = found.map_or_default(|found| preview_text(rows, &found));
     Some((options, Some(preview)))
 }
 

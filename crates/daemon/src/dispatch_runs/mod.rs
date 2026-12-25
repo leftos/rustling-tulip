@@ -665,8 +665,7 @@ impl DispatchRuns {
         self.lock()
             .entries
             .get(run_id)
-            .map(|entry| entry.transcript.followers())
-            .unwrap_or_default()
+            .map_or_default(|entry| entry.transcript.followers())
     }
 
     /// What a Stop needs of the listed run `run_id`; `None` when it is not

@@ -874,8 +874,7 @@ fn listed_sessions(
                 extra_env: record
                     .spawn_config
                     .as_ref()
-                    .map(|config| config.extra_env.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|config| config.extra_env.clone()),
                 repo,
                 label,
                 branch,
@@ -1420,8 +1419,7 @@ fn run_node(run: &DispatchRunSnapshot) -> AgentNode {
             run.recent_actions
                 .last()
                 .map(String::as_str)
-                .map(one_line)
-                .unwrap_or_default(),
+                .map_or_default(one_line),
         ),
     };
     AgentNode {
@@ -1524,7 +1522,7 @@ fn shell_start(task: &BackgroundTask, tree: &TreeContext) -> DateTime<Utc> {
 fn running_shell_node(task: &BackgroundTask, tree: &TreeContext) -> AgentNode {
     let state = tree.state(AgentState::Running);
     let task_text = if state == AgentState::Running {
-        task.command.as_deref().map(one_line).unwrap_or_default()
+        task.command.as_deref().map_or_default(one_line)
     } else {
         "finished".to_owned()
     };

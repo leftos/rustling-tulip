@@ -790,8 +790,7 @@ fn gather_copies(hub: &Hub, session_id: &str) -> Option<CopiesToStop> {
         let extra_env = record
             .spawn_config
             .as_ref()
-            .map(|config| config.extra_env.clone())
-            .unwrap_or_default();
+            .map_or_default(|config| config.extra_env.clone());
         (
             record.background_copies.clone(),
             record.hook_plugin_agent()?,
@@ -1124,8 +1123,7 @@ fn rerun_extras(hub: &Hub, source_id: &str, same_checkout: bool) -> SpawnExtras 
         .sessions
         .get(source_id)
         .filter(|_| same_checkout)
-        .map(|rec| crate::history::start_shas_of(&crate::sync::lock(&rec).members))
-        .unwrap_or_default();
+        .map_or_default(|rec| crate::history::start_shas_of(&crate::sync::lock(&rec).members));
     SpawnExtras {
         start_shas,
         ..SpawnExtras::default()

@@ -919,8 +919,8 @@ fn folder_members(cwd: &str, add_dirs: &[String], repos: &[RepoEntry]) -> Vec<Se
         .map(|path| {
             let repo = repo_at(repos, path);
             SessionMember {
-                repo_id: repo.map(|r| r.id.clone()).unwrap_or_default(),
-                repo_name: repo.map(|r| r.name.clone()).unwrap_or_default(),
+                repo_id: repo.map_or_default(|r| r.id.clone()),
+                repo_name: repo.map_or_default(|r| r.name.clone()),
                 branch: String::new(),
                 worktree_path: path.to_owned(),
                 start_sha: None,

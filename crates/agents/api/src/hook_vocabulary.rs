@@ -212,11 +212,9 @@ fn reports_background_work(body: &Value) -> bool {
 fn background_work(body: &Value) -> StopWork {
     let array = |key: &str| body.get(key).and_then(Value::as_array);
     let tasks = array("background_tasks")
-        .map(|tasks| tasks.iter().filter_map(stop_task).collect())
-        .unwrap_or_default();
+        .map_or_default(|tasks| tasks.iter().filter_map(stop_task).collect());
     let wakeups = array("session_crons")
-        .map(|crons| crons.iter().filter_map(stop_wakeup).collect())
-        .unwrap_or_default();
+        .map_or_default(|crons| crons.iter().filter_map(stop_wakeup).collect());
     StopWork { tasks, wakeups }
 }
 
@@ -597,8 +595,7 @@ fn questions(input: Option<&Value>) -> Vec<PendingQuestion> {
     input
         .and_then(|input| input.get("questions"))
         .and_then(Value::as_array)
-        .map(|items| items.iter().take(MAX_QUESTIONS).map(question).collect())
-        .unwrap_or_default()
+        .map_or_default(|items| items.iter().take(MAX_QUESTIONS).map(question).collect())
 }
 
 /// One question, with what the prompt left out filled in.
@@ -608,7 +605,7 @@ fn question(item: &Value) -> PendingQuestion {
     let (options, option_descriptions) = item
         .get("options")
         .and_then(Value::as_array)
-        .map(|options| {
+        .map_or_default(|options| {
             options
                 .iter()
                 .filter_map(|option| {
@@ -624,8 +621,7 @@ fn question(item: &Value) -> PendingQuestion {
                 })
                 .take(MAX_OPTIONS)
                 .unzip()
-        })
-        .unwrap_or_default();
+        });
     // A preview is drawn beside its option instead of answering the question
     // from a toast, so the question is marked as one a toast cannot answer.
     let preview = item

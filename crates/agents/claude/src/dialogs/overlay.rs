@@ -227,7 +227,7 @@ pub(super) fn close_prompt(close: &OverlayClose, rows: &[String]) -> ChatPrompt 
             OverlayBody::Read(reader) => reader(rows),
         },
     };
-    let read = close.rows.map(|reader| reader(rows)).unwrap_or_default();
+    let read = close.rows.map_or_default(|reader| reader(rows));
     let (mut options, cursor) = (read.options, read.cursor);
     options.push(ChatOption {
         number: options.last().map_or(1, |option| option.number + 1),

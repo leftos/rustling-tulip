@@ -724,8 +724,7 @@ fn send_detail(
 fn session_ids(identifier: &str, sessions: &SessionIndex) -> Vec<String> {
     sessions
         .get(identifier)
-        .map(|ids| ids.iter().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|ids| ids.iter().cloned().collect())
 }
 
 fn with_sessions(issues: &[PlanIssue], sessions: &SessionIndex) -> Vec<PlanIssue> {

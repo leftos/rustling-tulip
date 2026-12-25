@@ -243,8 +243,7 @@ fn template_text(lead: &str, duration: Option<TimeDelta>, tools: usize) -> Strin
     let lead = lead
         .lines()
         .find(|line| !line.trim().is_empty())
-        .map(str::trim)
-        .unwrap_or_default();
+        .map_or_default(str::trim);
     let lead = cut_chars(lead, TEXT_MAX_CHARS);
     let mut stats = Vec::new();
     if let Some(duration) = duration {

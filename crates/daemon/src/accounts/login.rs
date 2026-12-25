@@ -797,7 +797,7 @@ async fn finish(
     };
     let ended = settle(phase, session_id, exit, ended).await;
     let gone = ended.as_ref().is_some_and(|done| done.facts.is_some());
-    let tail = ended.map(|done| done.tail).unwrap_or_default();
+    let tail = ended.map_or_default(|done| done.tail);
     if gone {
         clean_up(phase, &reason, session_id).await;
     } else {

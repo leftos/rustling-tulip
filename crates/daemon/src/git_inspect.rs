@@ -595,7 +595,7 @@ pub async fn numstat_against_head(repo: &Path) -> anyhow::Result<HashMap<String,
         ],
     )
     .await?;
-    Ok(stdout.as_deref().map(parse_numstat).unwrap_or_default())
+    Ok(stdout.as_deref().map_or_default(parse_numstat))
 }
 
 /// The `-z` form: one NUL-terminated `added<TAB>deleted<TAB>path` record per

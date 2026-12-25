@@ -528,9 +528,7 @@ fn feed_of(service: &Service, offline: bool) -> LinearFeed {
         offline,
         enabled: service.enabled,
         key: service.key_state(),
-        team_keys: context
-            .map(|context| context.team_keys.clone())
-            .unwrap_or_default(),
+        team_keys: context.map_or_default(|context| context.team_keys.clone()),
         teams_read: context.is_some(),
     }
 }

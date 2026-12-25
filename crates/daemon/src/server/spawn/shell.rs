@@ -719,9 +719,7 @@ fn program_leaf_stem(program: &str) -> Option<&str> {
 
 /// `program`'s file stem, lower-cased; empty when it has none.
 fn program_stem(program: &str) -> String {
-    program_leaf_stem(program)
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default()
+    program_leaf_stem(program).map_or_default(str::to_ascii_lowercase)
 }
 
 /// Whether `program` is a Windows path into the system or app-alias folders,
