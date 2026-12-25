@@ -43,8 +43,8 @@ use crate::server::StateEvent;
 use crate::session::{SessionEvent, SessionRegistry};
 use crate::state::AppState;
 use crate::{git_inspect, git_write};
-use notify::RecursiveMode;
-use notify_debouncer_full::new_debouncer;
+use notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::{DebounceEventHandler, Debouncer, NoCache, new_debouncer_opt};
 use protocol::RepoEntry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -61,6 +61,31 @@ use tracing::{debug, info, warn};
 /// milliseconds) into a single refresh, small enough that interactive
 /// feel still feels "live" when the user edits a file in their IDE.
 const DEBOUNCE_MS: u64 = 750;
+
+/// A debouncer over a repo's or worktree's tree, with no file id cache.
+///
+/// The debouncer's default cache on Windows and macOS holds the id of every
+/// file under the watched root, reads them all when the watch starts, and
+/// walks the whole map on every delete and rename: in a large tree that other
+/// programs write to all day, that walk alone keeps a core busy. The cache only joins the
+/// two halves of a rename into one event. [`classify_event`] reads each path
+/// by itself, so two events, one per path, say the same.
+type TreeDebouncer = Debouncer<RecommendedWatcher, NoCache>;
+
+/// A [`TreeDebouncer`] that hands `handler` its events once a path has been
+/// quiet for `timeout`.
+fn tree_debouncer(
+    timeout: Duration,
+    handler: impl DebounceEventHandler,
+) -> notify::Result<TreeDebouncer> {
+    new_debouncer_opt(
+        timeout,
+        None,
+        handler,
+        NoCache::new(),
+        notify::Config::default(),
+    )
+}
 
 /// Directory names whose contents are never relevant to `git status` and
 /// whose write traffic dwarfs everything else. Matched at **any** depth
@@ -229,17 +254,12 @@ fn is_lock_leaf(tail: &[&str]) -> bool {
 ///   plain directory), the watcher promotes itself to `Active` via
 ///   `promote_tx`. There's no refresher task in this mode.
 enum RepoWatcher {
-    /// `Box<dyn Any + Send + Sync>` so we can store debouncers without
-    /// naming their generic parameters in the field type. The concrete
-    /// type is `Debouncer<RecommendedWatcher, RecommendedCache>` but the
-    /// public signature changes between platforms and pinning it in a
-    /// struct is noise.
     Active {
-        _debouncer: Box<dyn std::any::Any + Send + Sync>,
+        _debouncer: TreeDebouncer,
         _refresher: tokio::task::JoinHandle<()>,
     },
     Init {
-        _debouncer: Box<dyn std::any::Any + Send + Sync>,
+        _debouncer: TreeDebouncer,
     },
 }
 
@@ -466,7 +486,7 @@ fn collect_session_worktree_targets(
 
 enum WorktreeWatcher {
     Active {
-        _debouncer: Box<dyn std::any::Any + Send + Sync>,
+        _debouncer: TreeDebouncer,
         _refresher: tokio::task::JoinHandle<()>,
     },
 }
@@ -523,9 +543,8 @@ fn spawn_worktree_watcher(
     let (tx, rx) = mpsc::unbounded_channel::<RefreshFlags>();
     let callback_path = wt_path.clone();
     let callback_repo_id = repo_id.to_string();
-    let debouncer_result = new_debouncer(
+    let debouncer_result = tree_debouncer(
         Duration::from_millis(DEBOUNCE_MS),
-        None,
         move |result: notify_debouncer_full::DebounceEventResult| match result {
             Ok(events) => {
                 let mut merged = RefreshFlags::default();
@@ -594,7 +613,7 @@ fn spawn_worktree_watcher(
     handles.insert(
         worktree_path.to_string(),
         WorktreeWatcher::Active {
-            _debouncer: Box::new(debouncer),
+            _debouncer: debouncer,
             _refresher: refresher,
         },
     );
@@ -738,9 +757,8 @@ fn spawn_watcher(
 
     let callback_repo_path = repo_path.clone();
     let callback_repo_id = repo_id.clone();
-    let debouncer_result = new_debouncer(
+    let debouncer_result = tree_debouncer(
         Duration::from_millis(DEBOUNCE_MS),
-        None,
         move |result: notify_debouncer_full::DebounceEventResult| match result {
             Ok(events) => {
                 let mut merged = RefreshFlags::default();
@@ -798,7 +816,7 @@ fn spawn_watcher(
     handles.insert(
         repo_id,
         RepoWatcher::Active {
-            _debouncer: Box::new(debouncer),
+            _debouncer: debouncer,
             _refresher: refresher,
         },
     );
@@ -823,9 +841,8 @@ fn spawn_init_watcher(
     // after `git init`, so coalescing a 750 ms burst here just adds dead
     // time. There's also very little burstiness on this code path — a
     // single `.git/` directory creation, then quiet.
-    let debouncer_result = new_debouncer(
+    let debouncer_result = tree_debouncer(
         Duration::from_millis(100),
-        None,
         move |result: notify_debouncer_full::DebounceEventResult| {
             let Ok(events) = result else { return };
             let mut saw_git = false;
@@ -868,7 +885,7 @@ fn spawn_init_watcher(
     handles.insert(
         repo_id,
         RepoWatcher::Init {
-            _debouncer: Box::new(debouncer),
+            _debouncer: debouncer,
         },
     );
 }
@@ -1041,6 +1058,99 @@ mod tests {
             other => unreachable!("expected Repos, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// With no file id cache a rename comes as one event per path, and a
+    /// refresh depends on seeing both: a file moved out of an ignored folder
+    /// matters by its new path, one moved into it by its old one.
+    #[test]
+    #[expect(clippy::expect_used, reason = "test preconditions")]
+    fn a_rename_reports_its_old_and_its_new_path() {
+        let root = std::env::temp_dir().join(format!("rt-git-watch-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create the folder");
+        std::fs::write(root.join("old.txt"), "x").expect("write the file");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut debouncer = tree_debouncer(
+            Duration::from_millis(50),
+            move |result: notify_debouncer_full::DebounceEventResult| {
+                for event in result.into_iter().flatten() {
+                    for path in &event.paths {
+                        let _ = tx.send(path.file_name().map(std::ffi::OsStr::to_owned));
+                    }
+                }
+            },
+        )
+        .expect("create the debouncer");
+        debouncer
+            .watch(&root, RecursiveMode::Recursive)
+            .expect("watch the folder");
+
+        std::fs::rename(root.join("old.txt"), root.join("new.txt")).expect("rename the file");
+
+        let mut missing = HashSet::from(["old.txt", "new.txt"]);
+        while !missing.is_empty() {
+            let name = rx
+                .recv_timeout(Duration::from_secs(120))
+                .expect("hung: the rename's paths never all came");
+            missing.retain(|wanted| name.as_deref() != Some(std::ffi::OsStr::new(wanted)));
+        }
+        drop(debouncer);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file moved out of an ignored folder onto a tracked file and deleted
+    /// at once leaves the tracked file gone, which a refresh must show.
+    #[test]
+    #[expect(clippy::expect_used, reason = "test preconditions")]
+    fn a_tracked_file_replaced_then_deleted_at_once_still_refreshes() {
+        let root =
+            std::env::temp_dir().join(format!("rt-git-watch-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("target")).expect("create the folders");
+        let root = root.canonicalize().expect("resolve the folder");
+        std::fs::write(root.join("target").join("x"), "x").expect("write the source");
+        std::fs::write(root.join("b.txt"), "b").expect("write the tracked file");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watched = root.clone();
+        let mut debouncer = tree_debouncer(
+            Duration::from_millis(DEBOUNCE_MS),
+            move |result: notify_debouncer_full::DebounceEventResult| {
+                for event in result.into_iter().flatten() {
+                    for path in &event.paths {
+                        let _ = tx.send((path.clone(), classify_event(&watched, path)));
+                    }
+                }
+            },
+        )
+        .expect("create the debouncer");
+        debouncer
+            .watch(&root, RecursiveMode::Recursive)
+            .expect("watch the folder");
+
+        std::fs::rename(root.join("target").join("x"), root.join("b.txt")).expect("replace it");
+        std::fs::remove_file(root.join("b.txt")).expect("delete it");
+        std::fs::write(root.join("target").join("last"), "x").expect("write the marker");
+
+        // The marker is the last thing written, so once it is through every
+        // earlier event has had its debounce window.
+        let mut seen = Vec::new();
+        loop {
+            let (path, flags) = rx
+                .recv_timeout(Duration::from_secs(120))
+                .expect("hung: the marker's event never came");
+            let marker = path.ends_with("last");
+            seen.push((path, flags));
+            if marker {
+                break;
+            }
+        }
+        drop(debouncer);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            seen.iter().any(|(_, flags)| flags.is_some()),
+            "no event asks for a refresh: {seen:?}"
+        );
     }
 
     fn repo() -> PathBuf {

@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - Chat shows the short replies Claude writes between steps, which it used to hide behind "Thought for 0s".
+- The daemon no longer uses half a CPU core or more while programs write to a large registered repo.
 
 ## v0.23.5-alpha
 
