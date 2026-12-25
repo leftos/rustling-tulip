@@ -30,6 +30,7 @@ workspace = true
 # pipe's cancel method. Off by default.
 driver = [
     "dep:interprocess",
+    "dep:load-clock",
     "dep:tokio-util",
     "windows/Win32_Security",
     "windows/Win32_Security_Authorization",
@@ -115,6 +116,8 @@ rodio = { version = "0.23.0", default-features = false, features = [
     "vorbis",
 ] }
 interprocess = { version = "2", features = ["tokio"], optional = true }
+# The driver endpoint's wait_for, frame, cloak and capture waits count load-adjusted time.
+load-clock = { workspace = true, optional = true }
 tokio-util = { version = "0.7", optional = true }
 # Pasting a copied bitmap into a remote session sends it as a PNG.
 png = "0.18"
@@ -294,8 +297,6 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 ] }
 
 [target.'cfg(windows)'.dependencies]
-# The driver endpoint's wait_for, frame, cloak and capture waits count load-adjusted time.
-load-clock = { workspace = true }
 # Toasts: their XML (`Data_Xml_Dom`), the popup's in-process press handler
 # (`Foundation`), and the toast activator (`Win32_UI_Notifications`) with the
 # Start-menu shortcut that carries the app id and its class id

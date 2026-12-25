@@ -865,13 +865,17 @@ fn framed_place(saved: &WindowState, displays: &[(DisplayId, String)], cx: &App)
     if saved.frame {
         return saved.clone();
     }
-    let measures = displays
-        .iter()
-        .find(|(_, uuid)| saved.display_uuid.as_ref() == Some(uuid))
-        .and_then(|(id, _)| cx.find_display(*id))
-        .or_else(|| cx.primary_display())
+    let measures = cx
+        .primary_display()
         .context("no primary monitor")
-        .and_then(|display| window_state::frame_measures(display.as_ref()));
+        .and_then(|primary| {
+            let display = displays
+                .iter()
+                .find(|(_, uuid)| saved.display_uuid.as_ref() == Some(uuid))
+                .and_then(|(id, _)| cx.find_display(*id))
+                .unwrap_or_else(|| primary.clone());
+            window_state::frame_measures(display.as_ref(), primary.as_ref())
+        });
     match measures {
         Ok(measures) => window_state::to_frame(saved, &measures),
         Err(err) => {
