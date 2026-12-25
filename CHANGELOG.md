@@ -4,6 +4,14 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.5-alpha
+
+### Highlights
+
+- Scrolling on the phone follows your finger: no jump as a drag starts, no wild fling after a flick.
+- Links and selections in a chat's tables line up with the text you see.
+- On Windows, the app is idle while nothing on screen changes.
+
 ### Fixed
 
 - On the phone, a flick no longer flings a list far faster than your finger moved.
