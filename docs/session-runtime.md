@@ -342,6 +342,8 @@ The daemon cannot answer in its place, because `clients` is normally empty at th
 
 The watcher is `crates/daemon/src/git_watch.rs`. Each registered repo gets a recursive `notify`-based watcher with a 750 ms debounce. Inside the debouncer callback, `classify_event` filters paths against a hand-maintained allowlist: only `.git/index`, `.git/HEAD`, `.git/refs/**`, `.git/reftable/**` (a reftable-backend repo's refs; it wakes the stash refresh too), a handful of in-progress operation markers, and any non-excluded working-tree path can wake the refresher.
 
+The debouncer runs without `notify-debouncer-full`'s file id cache (`TreeDebouncer`, `NoCache`). The default cache holds every path under the root and scans them all on each delete and rename, which kept nearly half a core busy on a large tree that sessions write to all day, such as `~/.claude` registered as a repo. All it adds is joining a rename's two halves into one event, and `classify_event` reads each path by itself.
+
 `.git/objects/`, `.git/logs/HEAD`, `FETCH_HEAD`, lock files, and well-known build/cache dirs (`target/`, `node_modules/`, `dist/`, `.next/`, `.venv/`, `__pycache__/`, …) are ignored so a `cargo build` or `pnpm install` doesn't spin up `git status` forever.
 
 A registered folder with no `.git` (judged by `git::folder_has_git`) gets only a cheap init watcher; when `.git` appears the watcher is promoted to the full one and the daemon refreshes every `is_git` flag, broadcasting `Repos` when one changed.
