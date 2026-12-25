@@ -313,6 +313,10 @@ pub struct ModelSwitch {
 /// What the chat needs of one transcript line beyond its entries: which
 /// prompt's turn it belongs to, and which background tasks it reports ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one line, not a state machine"
+)]
 pub struct TranscriptLineFacts {
     /// The id the agent stamps on the line's prompt, the same key a
     /// [`LiveLine::prompt_key`] carries.
@@ -342,6 +346,10 @@ pub struct TranscriptLineFacts {
     /// rewound (a Restore) to an earlier point, which drops the turns after
     /// that point: the chat mirror then goes back to the restored turn.
     pub rewound: bool,
+    /// Whether the line carries an answer the agent never sent as live lines:
+    /// it takes the place of no [`LiveLine`] message, so it must not be
+    /// counted among the turn's streamed answers.
+    pub unstreamed_answer: bool,
     /// The id of the transcript record the line is, when the agent writes
     /// one on the main thread's records: none for a subagent's record or a
     /// line with no id.

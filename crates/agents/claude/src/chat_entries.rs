@@ -6,6 +6,7 @@
 //! block's id (so its result upserts the card), a receipt `receipt:<that id>`.
 
 use agent_api::{ModelSwitch, TranscriptLineFacts};
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use protocol::{ChatEntry, ScriptFacts, ToolKind, ToolOutcome};
 use serde_json::{Map, Value};
@@ -51,6 +52,9 @@ const POLL_TOOL: &str = "Poll";
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 /// The wrappers around a `REPL` result's text.
 const SCRIPT_RESULT_TAGS: [&str; 4] = ["<repl-output>", "</repl-output>", "<error>", "</error>"];
+/// The block kind a narrated reply's signature names, searched in its
+/// decoded header.
+const NARRATION_KIND: &[u8; 9] = b"narration";
 
 type Known<'a> = &'a dyn Fn(&str) -> Option<ChatEntry>;
 
@@ -130,6 +134,7 @@ pub(crate) fn record_facts(record: &Value) -> TranscriptLineFacts {
         effort: reply_effort(record),
         model_switch: model_switch(record),
         rewound: rewound_marker(record),
+        unstreamed_answer: unstreamed_answer(record),
         uuid: main_thread_id(record, "uuid"),
         parent_uuid: main_thread_id(record, "parentUuid"),
     }
@@ -1007,10 +1012,12 @@ fn content_text(content: &Value) -> Option<String> {
 }
 
 /// An assistant record's blocks, one entry each in block order: a run of
-/// text blocks as one answer, a signed thinking block as a thinking row,
-/// each tool call as a card. The record's first entry takes its `uuid` and
-/// each later one `<uuid>:<block index>`; a card keeps its call's id.
-/// `origin` says whether the model or a script made the record's calls.
+/// text blocks as one answer, a thinking block whose signature names the
+/// `narration` kind and whose text is not blank as an answer too, any other
+/// signed thinking block as a thinking row, each tool call as a card. The
+/// record's first entry takes its `uuid` and each later one
+/// `<uuid>:<block index>`; a card keeps its call's id. `origin` says whether
+/// the model or a script made the record's calls.
 fn assistant_entries(
     record: &Value,
     uuid: &str,
@@ -1035,7 +1042,7 @@ fn assistant_entries(
                 let text = str_at(block, "text").unwrap_or("");
                 push_answer(&mut entries, id, text, in_text_run);
             }
-            Some("thinking") => entries.extend(thinking_row(record, block, id)),
+            Some("thinking") => push_thinking(&mut entries, record, block, id),
             Some("tool_use") => {
                 entries.extend(call_entries(
                     block,
@@ -1070,9 +1077,60 @@ fn push_answer(entries: &mut Vec<ChatEntry>, id: String, text: &str, joins: bool
     });
 }
 
+/// Adds a `thinking` block: a narrated reply becomes an answer taken as it
+/// is, any other signed block a thinking row.
+fn push_thinking(entries: &mut Vec<ChatEntry>, record: &Value, block: &Value, id: String) {
+    if let Some(text) = narration_text(block) {
+        push_answer(entries, id, text, false);
+    } else {
+        entries.extend(thinking_row(record, block, id));
+    }
+}
+
+/// The text of a `thinking` block that is a narrated reply, trailing
+/// whitespace trimmed: only when the block is `thinking`, its text is not
+/// blank and its signature names the `narration` kind. Raw reasoning returns
+/// None and stays a thinking row.
+fn narration_text(block: &Value) -> Option<&str> {
+    if str_at(block, "type") != Some("thinking") {
+        return None;
+    }
+    let signature = str_at(block, "signature")?;
+    if !is_narration_signature(signature) {
+        return None;
+    }
+    let text = str_at(block, "thinking")?.trim_end();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Whether `signature` names the `narration` block kind in its decoded
+/// header. Only the first 64 characters are decoded; a signature that is not
+/// base64 (a plain id) is not a narration signature.
+fn is_narration_signature(signature: &str) -> bool {
+    let Ok(decoded) =
+        base64::engine::general_purpose::STANDARD.decode(signature.get(..64).unwrap_or(signature))
+    else {
+        return false;
+    };
+    decoded
+        .windows(NARRATION_KIND.len())
+        .any(|window| window == NARRATION_KIND)
+}
+
+/// Whether an assistant record carries a narrated reply, which the agent
+/// never sent as live lines.
+fn unstreamed_answer(record: &Value) -> bool {
+    str_at(record, "type") == Some("assistant")
+        && record
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| blocks.iter().any(|block| narration_text(block).is_some()))
+}
+
 /// A signed thinking block's row, timed from the record's
-/// `thinkingDurationMs` rounded to the nearest second. Unsigned thinking is
-/// dropped.
+/// `thinkingDurationMs` rounded to the nearest second. A narrated reply
+/// ("narration" in its signature) with text is an answer instead; unsigned
+/// thinking is dropped.
 fn thinking_row(record: &Value, block: &Value, id: String) -> Option<ChatEntry> {
     str_at(block, "signature").filter(|signature| !signature.is_empty())?;
     let secs = record
@@ -1899,6 +1957,7 @@ mod tests {
                 effort: None,
                 model_switch: None,
                 rewound: false,
+                unstreamed_answer: false,
                 uuid: Some(uid("01")),
                 parent_uuid: None,
             }
@@ -3670,6 +3729,35 @@ mod tests {
             [thinking("86", Some(0))],
             "499 ms rounds down"
         );
+    }
+
+    #[test]
+    fn a_narrated_reply_is_an_answer_and_other_thinking_stays_a_row() {
+        let thinking = |n: &str, secs: Option<u32>| ChatEntry::Thinking { id: uid(n), secs };
+
+        assert_eq!(
+            alone("thinking", "87"),
+            [answer("87", "Python is the better pick.")]
+        );
+        assert_eq!(alone("thinking", "88"), [thinking("88", Some(2))]);
+        assert_eq!(alone("thinking", "89"), [thinking("89", Some(1))]);
+        assert_eq!(alone("thinking", "90"), [thinking("90", Some(0))]);
+    }
+
+    #[test]
+    fn only_a_narrated_reply_is_an_unstreamed_answer() {
+        let flagged = |n: &str| line_facts(line("thinking", n)).unstreamed_answer;
+        assert!(flagged("87"), "a narration block is an answer");
+        assert!(!flagged("80"), "an ordinary thinking block");
+        assert!(!flagged("88"), "a thinking block with text");
+        assert!(!flagged("89"), "a block with a plain id signature");
+        assert!(!flagged("90"), "a narration block with blank text");
+        let text = json!({
+            "type": "assistant", "uuid": uid("91"),
+            "message": {"content": [{"type": "text", "text": "hi"}]},
+        })
+        .to_string();
+        assert!(!line_facts(&text).unstreamed_answer);
     }
 
     #[test]
