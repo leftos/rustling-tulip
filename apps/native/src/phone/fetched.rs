@@ -397,19 +397,14 @@ fn is_link(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
+    let linked = meta.file_type().is_symlink();
     #[cfg(windows)]
-    {
+    let linked = {
         use std::os::windows::fs::MetadataExt as _;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+        linked || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    linked
 }
 
 /// The temporary file [`Index::write_atomic`] writes before the rename.

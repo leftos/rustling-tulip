@@ -42,8 +42,6 @@ long-path = { workspace = true }
 # The driver gate requires each registered agent's binary override.
 agent-registry = { workspace = true }
 daemon-client = { workspace = true }
-# The driver endpoint's wait_for, frame, cloak and capture waits count load-adjusted time.
-load-clock = { workspace = true }
 protocol = { workspace = true }
 # The phone's Notifications switch: the install's push keys and the `p256dh`
 # and `auth` a registration carries.
@@ -296,6 +294,8 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 ] }
 
 [target.'cfg(windows)'.dependencies]
+# The driver endpoint's wait_for, frame, cloak and capture waits count load-adjusted time.
+load-clock = { workspace = true }
 # Toasts: their XML (`Data_Xml_Dom`), the popup's in-process press handler
 # (`Foundation`), and the toast activator (`Win32_UI_Notifications`) with the
 # Start-menu shortcut that carries the app id and its class id

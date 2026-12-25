@@ -192,7 +192,7 @@ impl Session {
     /// The pipe, a probe of the client and the client's pid, borrowed
     /// together for one checked call.
     pub fn call_parts(&mut self) -> (&mut PipeClient, ClientProbe<'_>, u32) {
-        let probe = ClientProbe::new(&self.client, self.pipe.path().to_owned());
+        let probe = ClientProbe::new(&self.client, self.pipe.path());
         (&mut self.pipe, probe, self.client.id())
     }
 

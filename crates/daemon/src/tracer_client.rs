@@ -641,17 +641,12 @@ fn to_local_name(s: &str) -> io::Result<interprocess::local_socket::Name<'_>> {
 /// - Windows `ERROR_PIPE_BUSY` (231): a concurrent daemon restart briefly holds
 ///   the pipe (not mapped to a portable `ErrorKind`, so matched by raw code).
 fn is_retryable_connect_error(err: &io::Error) -> bool {
-    if matches!(
-        err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-    ) {
-        return true;
-    }
-    #[cfg(windows)]
-    if err.raw_os_error() == Some(231) {
-        return true;
-    }
-    false
+    let pipe_busy = cfg!(windows) && err.raw_os_error() == Some(231);
+    pipe_busy
+        || matches!(
+            err.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+        )
 }
 
 fn connect_retry_reason(err: &io::Error) -> &'static str {

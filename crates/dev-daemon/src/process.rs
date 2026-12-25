@@ -215,12 +215,10 @@ fn all_pids() -> Vec<u32> {
 
 #[cfg(not(windows))]
 fn all_pids() -> Vec<u32> {
-    std::fs::read_dir("/proc")
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-                .collect()
-        })
-        .unwrap_or_default()
+    std::fs::read_dir("/proc").map_or_default(|entries| {
+        entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect()
+    })
 }

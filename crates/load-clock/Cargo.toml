@@ -12,10 +12,8 @@ publish = false
 [lints]
 workspace = true
 
-[dependencies]
-tracing = { workspace = true }
-
 [target.'cfg(windows)'.dependencies]
+tracing = { workspace = true }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Threading",

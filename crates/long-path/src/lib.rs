@@ -91,14 +91,19 @@ mod imp {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::expect_used,
-    reason = "a test fails with the message of the precondition it lost"
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::expect_used,
+        reason = "a test fails with the message of the precondition it lost"
+    )
 )]
 mod tests {
     use super::long_path;
     use std::borrow::Cow;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    #[cfg(windows)]
+    use std::path::PathBuf;
 
     #[test]
     fn a_path_without_a_tilde_is_returned_untouched() {

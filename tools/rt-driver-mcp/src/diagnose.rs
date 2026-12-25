@@ -67,13 +67,13 @@ pub struct ClientProbe<'a> {
 
 impl<'a> ClientProbe<'a> {
     #[must_use]
-    pub fn new(client: &'a Child, pipe_path: String) -> Self {
+    pub fn new(client: &'a Child, pipe_path: &str) -> Self {
         #[cfg(not(windows))]
         let _ = pipe_path;
         Self {
             client,
             #[cfg(windows)]
-            pipe_path,
+            pipe_path: pipe_path.to_owned(),
         }
     }
 }

@@ -410,9 +410,7 @@ pub(crate) mod fake {
     }
 
     fn lines(path: &Path) -> Vec<String> {
-        fs::read_to_string(path)
-            .map(|text| text.lines().map(str::to_owned).collect())
-            .unwrap_or_default()
+        fs::read_to_string(path).map_or_default(|text| text.lines().map(str::to_owned).collect())
     }
 }
 

@@ -782,18 +782,14 @@ fn is_link(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return true;
     };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
+    let linked = meta.file_type().is_symlink();
     #[cfg(windows)]
-    {
+    let linked = {
         use std::os::windows::fs::MetadataExt as _;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
+        linked || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    linked
 }
 
 /// `limit`'s cap on one answer: absent or zero counts as every match, and
