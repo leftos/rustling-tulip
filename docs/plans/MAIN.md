@@ -299,7 +299,7 @@
 - [ ] RT-1371 Drop a bound pane's pending size claim once another client claims first
 - [ ] RT-1426 Drop shell-integration dots on a remote pane's cls
 - [ ] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds · release vNext
-  - [ ] RT-2490 Profile the daemon's CPU use with many sessions, starting with the file watcher thread · release vNext
+  - [ ] RT-2502 Stop rewriting a session's sidecar on every frame of the title's spinner · release vNext
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
 - [ ] RT-2019 Keep colon prompts and relative listings from joining a full-width path row
 
@@ -525,7 +525,6 @@
 - [ ] RT-2347 Show a no-ff merge's commits in an in-place session's Recent work
 - [ ] RT-2348 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext+1
 - [ ] RT-2349 Name sessions that ended over a week ago in the Costs tab's 30-day By session list · release vNext+1
-- [ ] RT-2350 Spread a usage rise over the hours since the previous reading in the Costs share · release vNext+1
 - [ ] RT-2351 Tie a gate run in a current-layout session worktree to its repo
 - [ ] RT-2352 Keep the Costs tab's report on screen while its daemon reconnects · release vNext+1
 - [ ] RT-2353 Swallow a refused GetCosts instead of toasting it every minute · release vNext+1
@@ -536,6 +535,7 @@
 - [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix · release vNext+1
 - [ ] RT-2453 Open a queued or recent gate run's log in the log tab · release vNext
 - [ ] RT-2454 Show a remote host's gates and open their logs in the Gates view · release vNext
+- [ ] RT-2501 Read the Gates state without a full process snapshot every 2 seconds
 
 ## Repos, workspaces and worktrees
 
@@ -810,7 +810,7 @@
 - [agent-cli.md](agent-cli.md) — RT-53
 - [agent-harnesses.md](agent-harnesses.md) — RT-49, RT-214, RT-215, RT-216, RT-217, RT-956
 - [agent-skill-pack.md](agent-skill-pack.md) — RT-277
-- [costs.md](costs.md) — RT-2348, RT-2350
+- [costs.md](costs.md) — RT-2348
 - [default-shell.md](default-shell.md) — RT-956
 - [dictation.md](dictation.md) — RT-76, RT-77, RT-78, RT-79, RT-81, RT-82, RT-83, RT-277
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
