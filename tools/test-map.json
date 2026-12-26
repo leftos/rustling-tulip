@@ -491,6 +491,12 @@
     },
     {
       "paths": [
+        "apps/native/src/diff_wrap.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^diff_wrap::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_diff_tab|ui_diff_view)::/))"
+    },
+    {
+      "paths": [
         "apps/native/src/discard_confirm.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^discard_confirm::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_delete_worktree)::/))"

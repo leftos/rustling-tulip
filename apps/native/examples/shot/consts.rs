@@ -64,6 +64,9 @@ pub(super) const DIFF_TAB: &str = "t-diff";
 
 pub(super) const DIFF_PATH: &str = "apps/native/src/footer.rs";
 
+/// The `diff-wrap` shot's file, whose snapshot has two long lines.
+pub(super) const DIFF_WRAP_PATH: &str = "apps/native/src/footer_hint.rs";
+
 pub(super) const VIEWER_TAB: &str = "t-viewer";
 
 /// The `summary` shot's line drawn open: the second of its three.

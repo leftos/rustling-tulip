@@ -7,9 +7,9 @@ use chrono::{DateTime, Utc};
 use protocol::{ClientMessage, DaemonMessage};
 use serde_json::{Value, json};
 
-use crate::consts::{DASHBOARD_TAB, PETAL_BRANCH, VIEWER_TAB, YAAT_PATH};
+use crate::consts::{DASHBOARD_TAB, DIFF_WRAP_PATH, PETAL_BRANCH, VIEWER_TAB, YAAT_PATH};
 use crate::fixture::parse_message;
-use crate::texts::{FOOTER_OLD, footer_new};
+use crate::texts::{FOOTER_OLD, footer_hints, footer_new};
 
 /// The fake daemon's default-shell choices, as a Windows host with
 /// PowerShell 7 and Git Bash but no WSL lists them.
@@ -136,7 +136,8 @@ pub(super) fn branches(repo_id: &str) -> Value {
 }
 
 /// The snapshot a `GetFileSnapshot` asks for: the footer before and after
-/// the Petal session's edits, whatever path it names.
+/// the Petal session's edits, with two long lines for [`DIFF_WRAP_PATH`],
+/// whatever other path it names.
 pub(super) fn file_snapshot(msg: &ClientMessage) -> Result<DaemonMessage> {
     let ClientMessage::GetFileSnapshot {
         id,
@@ -148,13 +149,18 @@ pub(super) fn file_snapshot(msg: &ClientMessage) -> Result<DaemonMessage> {
     else {
         bail!("not a file snapshot request");
     };
+    let (old, new) = if path == DIFF_WRAP_PATH {
+        footer_hints()?
+    } else {
+        (FOOTER_OLD.to_owned(), footer_new()?)
+    };
     Ok(DaemonMessage::FileSnapshot {
         id: id.clone(),
         repo_id: repo_id.clone(),
         path: path.clone(),
         against: against.clone(),
-        old: FOOTER_OLD.to_owned(),
-        new: footer_new()?,
+        old,
+        new,
         language: "rust".to_owned(),
         unavailable: None,
         worktree_path: worktree_path.clone(),

@@ -77,6 +77,9 @@ pub(crate) const SIDEBAR_PLAY_ICON: &str = "icons/sidebar-play.svg";
 pub(crate) const DIFF_WHITESPACE_ICON: &str = "icons/diff-whitespace.svg";
 /// A narrow diff tab header's highlight toggle: a pen.
 pub(crate) const DIFF_HIGHLIGHT_ICON: &str = "icons/diff-highlight.svg";
+/// A narrow diff tab header's wrap toggle: a line that turns back onto the
+/// next one.
+pub(crate) const DIFF_WRAP_ICON: &str = "icons/diff-wrap.svg";
 /// A diff tab's First change button: a bar and a double chevron, left.
 pub(crate) const DIFF_FIRST_ICON: &str = "icons/diff-first.svg";
 /// A diff tab's Previous change button: a chevron, left.
@@ -145,7 +148,7 @@ fn agent_icon_bytes(path: &str) -> Option<Cow<'static, [u8]>> {
 }
 
 /// Every bundled asset, by the path the views ask for it under.
-const ASSETS: [(&str, &[u8]); 45] = [
+const ASSETS: [(&str, &[u8]); 46] = [
     (
         SESSIONS_ICON,
         include_bytes!("../assets/icons/sessions.svg"),
@@ -262,6 +265,10 @@ const ASSETS: [(&str, &[u8]); 45] = [
     (
         DIFF_HIGHLIGHT_ICON,
         include_bytes!("../assets/icons/diff-highlight.svg"),
+    ),
+    (
+        DIFF_WRAP_ICON,
+        include_bytes!("../assets/icons/diff-wrap.svg"),
     ),
     (
         DIFF_FIRST_ICON,

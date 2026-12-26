@@ -3,6 +3,21 @@
 
 use super::*;
 
+/// Notification settings that each differ from the default.
+fn changed_notifications() -> NotificationSettings {
+    NotificationSettings {
+        awaiting_input: false,
+        finished: false,
+        skip_when: NotifySkip::Never,
+        needs_you_sound: ToastSound::Off,
+        finished_sound: ToastSound::Default,
+        toast_style: ToastStyle::Os,
+        toast_anchor: ToastAnchor::BottomRight,
+        finished_grace_secs: 10,
+        account_switches: false,
+    }
+}
+
 #[test]
 fn ui_state_round_trips() {
     let dir = TestDir::new("round-trip");
@@ -46,6 +61,7 @@ fn ui_state_round_trips() {
         recent_colors: vec!["#abcdef".to_owned()],
         diff_include_whitespace: false,
         diff_highlight: false,
+        diff_wrap: true,
         viewer_markdown_rendered: false,
         window: None,
         popouts: Vec::new(),
@@ -65,17 +81,7 @@ fn ui_state_round_trips() {
             suffix: false,
             count: CountMode::Idle,
         },
-        notifications: NotificationSettings {
-            awaiting_input: false,
-            finished: false,
-            skip_when: NotifySkip::Never,
-            needs_you_sound: ToastSound::Off,
-            finished_sound: ToastSound::Default,
-            toast_style: ToastStyle::Os,
-            toast_anchor: ToastAnchor::BottomRight,
-            finished_grace_secs: 10,
-            account_switches: false,
-        },
+        notifications: changed_notifications(),
         spawn: SpawnDefaults {
             trusted: true,
             last_trusted: None,
@@ -105,6 +111,29 @@ fn ui_state_round_trips() {
     save_ui_state(&dir.0, &state).expect("save over the existing file");
     assert_eq!(load_ui_state(&dir.0), state);
     assert!(!dir.0.join(format!("{UI_FILE}.tmp")).exists());
+}
+
+#[test]
+fn a_file_without_diff_wrap_loads_it_off_and_keeps_the_rest() {
+    let dir = TestDir::new("without-diff-wrap");
+    std::fs::write(
+        dir.0.join(UI_FILE),
+        json!({
+            "sidebar_width": 333.0,
+            "diff_include_whitespace": false,
+            "diff_highlight": false,
+        })
+        .to_string(),
+    )
+    .expect("write");
+
+    let state = load_ui_state(&dir.0);
+
+    assert!(!state.diff_wrap);
+    assert!(!state.diff_include_whitespace);
+    assert!(!state.diff_highlight);
+    assert!((state.sidebar_width - 333.0).abs() < f32::EPSILON);
+    assert_eq!(kept_ui_copies(&dir).len(), 0, "read whole, not salvaged");
 }
 
 #[test]

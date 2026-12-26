@@ -180,3 +180,25 @@ pub(super) fn footer_new() -> Result<String> {
             }
         })
 }
+
+/// The `diff-wrap` shot's long line that both sides have.
+const HINT_KEPT: &str = "// The footer stays one row high: in a window too narrow for the pill and the status text together, the status text gives way first and ends in an ellipsis, and the pill keeps its label whole.\n";
+
+/// Its long line that changed, before and after.
+const HINT_OLD: &str = "const HINT: &str = \"Click the pill for the connection log, or press Ctrl+Shift+L to open it beside the terminal.\";\n";
+const HINT_NEW: &str = "const HINT: &str = \"Click the pill for the connection log, or press Ctrl+Shift+L to open it under the terminal, where it stays until the same keys or the pill close it again.\";\n";
+
+/// The footer before and after the Petal session's edits, each with the
+/// `diff-wrap` shot's long lines above what the footer shows.
+pub(super) fn footer_hints() -> Result<(String, String)> {
+    const BEFORE: &str = "/// What the footer shows.\n";
+    let with_hint = |text: &str, hint: &str| {
+        text.contains(BEFORE)
+            .then(|| text.replacen(BEFORE, &format!("{HINT_KEPT}{hint}\n{BEFORE}"), 1))
+            .ok_or_else(|| anyhow!("the footer fixture has no {BEFORE:?} to put the hints above"))
+    };
+    Ok((
+        with_hint(FOOTER_OLD, HINT_OLD)?,
+        with_hint(&footer_new()?, HINT_NEW)?,
+    ))
+}

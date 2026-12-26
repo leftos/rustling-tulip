@@ -61,6 +61,7 @@ impl Shot {
             | View::MainNarrow
             | View::SourceControl
             | View::Diff
+            | View::DiffWrap
             | View::Settings
             | View::SettingsClaude
             | View::Spawn
@@ -186,6 +187,7 @@ impl Shot {
         let state = match self.view {
             View::MainCompact => compact_ui_state(),
             View::MainTabs => json!({ "sidebar_view": "tabs" }),
+            View::DiffWrap => json!({ "diff_wrap": true }),
             View::Dashboard => json!({ "dashboard": { "view": "by_status" } }),
             View::DashboardCompact => json!({ "dashboard": { "view": "compact" } }),
             View::DashboardRepo | View::DashboardRepoNarrow => {

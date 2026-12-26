@@ -250,6 +250,11 @@ impl SidebarModel {
         self.ui.diff_highlight = highlight;
     }
 
+    /// Whether the diff tabs wrap long lines.
+    pub fn set_diff_wrap(&mut self, wrap: bool) {
+        self.ui.diff_wrap = wrap;
+    }
+
     /// Whether a Markdown file opens in the viewer rendered, not as source.
     pub fn set_viewer_markdown_rendered(&mut self, rendered: bool) {
         self.ui.viewer_markdown_rendered = rendered;

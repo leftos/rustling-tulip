@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- A wrap checkbox in a diff's header breaks long lines onto more rows instead of cutting them off, in every open diff at once.
+
 ### Fixed
 
 - Chat shows a question's card in a narrow terminal, such as the phone's, where recent Claude Code versions shorten its key hints or wrap its tabs.

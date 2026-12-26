@@ -175,7 +175,7 @@ pub(super) fn drive(
             let at = ((RAIL_WIDTH / 2.0).round() as i32, y.round() as i32);
             win32::click(address, at)
         }
-        View::Diff => press("ctrl-3", window, cx),
+        View::Diff | View::DiffWrap => press("ctrl-3", window, cx),
         View::Settings => press("ctrl-,", window, cx),
         View::SettingsClaude | View::SettingsHosts => drive_claude_page(step, address, window, cx),
         View::SettingsSounds => drive_settings_sounds(window, cx),
