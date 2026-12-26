@@ -38,7 +38,8 @@ const STASHED: &str = "› stashed";
 const DOT_OPEN: char = '◯';
 const DOT_IN_VIEW: char = '●';
 
-/// The gap that parts a panel row's label from its age and token figures.
+/// The gap that parts a panel row's label from its age and token figures
+/// when the width leaves room for it.
 const PANEL_GAP: &str = "   ";
 
 /// One row of the agents panel.
@@ -119,32 +120,33 @@ pub(crate) fn read_work(rows: &[String]) -> Option<ScreenWork> {
     })
 }
 
-/// Whether a panel row ends in a running subagent's figures: its age
-/// (`5s`, `3m 16s`), then `· ↑ <n> tokens` or `· ↓ <n> tokens`.
+/// Whether a panel row ends in a running subagent's figures: its age's last
+/// word (`5s`, the `16s` of `3m 16s`), then `· ↑ <n>` or `· ↓ <n>`, with
+/// `tokens` after it when the width allows. The panel pads the type column
+/// to its longest type, cuts the description with `…`, leaving as little as
+/// one space before the age, and at narrow widths draws neither the
+/// description nor `tokens`.
 fn has_running_figures(row: &str) -> bool {
-    let Some((age, tokens)) = row
-        .trim_end()
-        .strip_suffix(" tokens")
-        .and_then(|figures| figures.rsplit_once(" · "))
-    else {
+    let row = row.trim_end();
+    let row = row.strip_suffix(" tokens").unwrap_or(row);
+    let Some((before, tokens)) = row.rsplit_once(" · ") else {
         return false;
     };
     let count = tokens
         .strip_prefix("↑ ")
         .or_else(|| tokens.strip_prefix("↓ "));
-    let age = age.rsplit(PANEL_GAP).next().unwrap_or_default().trim();
-    count.is_some_and(|count| !count.is_empty() && !count.contains(' ')) && is_age(age)
+    count.is_some_and(|count| !count.is_empty() && !count.contains(' '))
+        && before
+            .split_whitespace()
+            .next_back()
+            .is_some_and(is_duration_word)
 }
 
-/// Whether `text` is an age as the panel writes one: one or more words of
-/// digits closed by `h`, `m` or `s`.
-fn is_age(text: &str) -> bool {
-    !text.is_empty()
-        && text.split(' ').all(|word| {
-            word.strip_suffix(['h', 'm', 's']).is_some_and(|digits| {
-                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-            })
-        })
+/// Whether `word` is one word of an age as the panel writes one: digits
+/// closed by `d`, `h`, `m` or `s`.
+fn is_duration_word(word: &str) -> bool {
+    word.strip_suffix(['d', 'h', 'm', 's'])
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The shells the mode line's `· N shell ·` or `· N shells ·` item counts;
@@ -298,4 +300,33 @@ fn panel_step(cursor: Option<usize>, row: usize) -> ViewStep {
         Ordering::Less => Key::Down,
         Ordering::Greater => Key::Up,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_running_figures;
+
+    #[test]
+    fn has_running_figures_reads_a_row_at_any_width() {
+        let counted = [
+            "  ◯ implementer  Polling theme… 20m 24s · ↓ 264.6k tokens",
+            "  ◯ implementer  Waiting on Wa…  5m 35s · ↓ 190.4k tokens",
+            "  ◯ general-purpose 2m 7s · ↓ 66.5k",
+            "  ◯ general-purpose  Long wait   1d 1h 0m · ↓ 1.2k tokens",
+            "❯ ◯ general-purpose  Long wait   1m 24s · ↑ 50 tokens",
+            "  ◯ implementer       24s · ↓ 5.1k",
+        ];
+        for row in counted {
+            assert!(has_running_figures(row), "should be counted: {row:?}");
+        }
+        let others = [
+            "  ● main",
+            "  ◯ main",
+            "  ◯ general-purpose  waiting on 2 monitors · ↓ to manage · since 3:21 PM",
+            "  ◯ general-purpose  Long wait · ↓ 1.2k tokens",
+        ];
+        for row in others {
+            assert!(!has_running_figures(row), "should not be counted: {row:?}");
+        }
+    }
 }

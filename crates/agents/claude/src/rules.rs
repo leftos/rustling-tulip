@@ -66,14 +66,14 @@ const BACKGROUND_SHELLS: &str = concat!(
 );
 
 /// A running subagent's row in the panel under the prompt box: the hollow
-/// marker, the agent type, its task when the width leaves room for one, then
-/// its elapsed time and token count, in the largest units first: seconds
-/// (`59s`), minutes and seconds (`1m 3s`), hours, minutes and seconds
-/// (`1h 2m 3s`), and past a day days, hours and minutes with no seconds
-/// (`1d 1h 0m`); at narrow widths the task is gone and the word `tokens` with
-/// it.
-const RUNNING_SUBAGENT: &str =
-    r"^\s+◯ \S+(?:  \S.*)?\s(?:\d+d \d+h \d+m|(?:\d+h )?(?:\d+m )?\d+s) · [↑↓] \S+(?: tokens)?\s*$";
+/// marker, the agent type in a column padded to the longest type, its
+/// description when the width leaves room for one (cut with `…`, as little as
+/// one space before the age), then its elapsed time and token count, in the
+/// largest units first: seconds (`59s`), minutes and seconds (`1m 3s`), hours,
+/// minutes and seconds (`1h 2m 3s`), and past a day days, hours and minutes
+/// with no seconds (`1d 1h 0m`); at narrow widths the description is gone and
+/// the word `tokens` with it.
+const RUNNING_SUBAGENT: &str = r"^\s+◯ \S+(?: {2,}\S.*)?\s+(?:\d+d \d+h \d+m|(?:\d+h )?(?:\d+m )?\d+s) · [↑↓] \S+(?: tokens)?\s*$";
 
 /// How much output and how long a silence the daemon waits for before it
 /// types a prompt into Claude's TUI: the banner tuning the heuristic was
@@ -556,6 +556,10 @@ mod tests {
             "  ◯ general-purpose  Long wait   1h 2m 3s · ↓ 1.2k tokens",
             "  ◯ general-purpose  Long wait   1d 1h 0m · ↓ 1.2k tokens",
             "  ◯ general-purpose  Long wait   2d 3h 4m · ↓ 1.2k tokens",
+            "  ◯ implementer       Polling … 22m 14s · ↓ 266.3k tokens",
+            "  ◯ code-review       Reviewin…   3m 7s · ↓ 266.4k tokens",
+            "  ◯ implementer       24s · ↓ 5.1k",
+            "  ◯ implementer       7m 25s · ↓ 5.1k",
         ];
         for row in rows {
             assert!(

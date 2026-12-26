@@ -1,0 +1,17 @@
+● Waiting for the agents to report.
+
+✽ Billowing… (Check the build +2 more ·
+29m 25s · ↓ 90.0k tokens)
+
+───────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────
+  ctx:  49%  |  sub: 7d  15%
+  ⏵⏵ bypass permissions on · 6 background tasks · esc to…
+
+  ● main
+  ◯ implementer       Polling … 22m 14s · ↓ 266.3k tokens
+  ◯ implementer       Waiting …  7m 25s · ↓ 206.1k tokens
+  ◯ implementer       Polling …  6m 47s · ↓ 187.9k tokens
+  ◯ code-review       Reviewin…   3m 7s · ↓ 266.4k tokens
+  ◯ narrative-writer  Read the…     24s · ↓ 103.8k tokens

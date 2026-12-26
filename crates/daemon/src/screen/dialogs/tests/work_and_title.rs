@@ -70,6 +70,16 @@ fn every_fixture_reads_its_work() {
             work(2, 1),
         ),
         ("shell-prompt", SHELL_PROMPT, work(0, 0)),
+        (
+            "v2358-agents-panel-w59-synthesized",
+            include_str!("../../fixtures/v2358-agents-panel-w59-synthesized.txt"),
+            work(5, 0),
+        ),
+        (
+            "v2318-subagent-running-w40",
+            include_str!("../../fixtures/v2318-subagent-running-w40.txt"),
+            work(1, 0),
+        ),
     ];
     let wrong: Vec<String> = cases
         .iter()

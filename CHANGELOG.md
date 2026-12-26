@@ -4,6 +4,10 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Fixed
+
+- The chat's running-work line counts every running subagent in a narrow terminal, such as the phone's, not just some of them.
+
 ## v0.23.6-alpha
 
 ### Fixed

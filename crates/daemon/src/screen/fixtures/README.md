@@ -10,6 +10,8 @@ The spike captures (`v03-ready.txt`, `c11-turn1-end.txt`, `p98-compacted.txt` an
 
 `v2318-subagent-running-w40.txt` is the panel's running-subagent row at 40 columns, as Claude Code 2.1.318 draws it with no description: `  ◯ general-purpose 2m 7s · ↓ 66.5k`.
 
+`v2358-agents-panel-w59-synthesized.txt` is made by hand after a 59-column Claude Code panel with neutral text: five running subagent rows whose descriptions are cut to leave as little as one space before the age.
+
 `v2319-ask-long-question-w120.txt` is a question over 80 characters at 120 columns, as Claude Code 2.1.319 draws it: a `│` gutter on each of the question's rows. A question fixture under 80 characters has no gutter, so a change to question reading needs this one too.
 
 `v2-ask-wrapped-rule-w297.txt` is a question dialog drawn 2 columns in at 297 columns, whose full-width rules wrap a `──` row under each rule, with a `│` transcript box above it; its transcript and question text are invented.
