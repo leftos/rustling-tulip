@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use protocol::{DaemonMessage, GridNode, PaneFollow, SessionSnapshot, SplitDirection};
 use serde_json::{Value, json};
 
+use crate::chat::waiting_rows;
 use crate::consts::{
     BOX_SESSION, DECK_CLIENT, DECK_CLIENT_PATH, DECK_SERVER, DECK_SERVER_PATH, DIFF_PATH, DIFF_TAB,
     PETAL_TREE, SHOT_ABANDONED, SHOT_EXITED, SHOT_RUN, SHOT_RUN_PANE, SHOT_STOPPED_PANE,
@@ -98,6 +99,9 @@ impl Fixture {
         }
         if view == View::DashboardCompact {
             compact_rows(&mut rows);
+        }
+        if view == View::ChatWaiting {
+            waiting_rows(&mut rows);
         }
         if matches!(view, View::Subagents | View::MainTabs) {
             subagent_rows(&mut rows, now);

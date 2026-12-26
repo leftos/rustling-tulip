@@ -40,6 +40,7 @@ use crate::chat_cards::{CardBoxes, CardState, GiveBack};
 use crate::chat_full_result::FullResults;
 use crate::chat_select::{Selection, TextPos};
 use crate::chat_tail::ChatTails;
+use crate::chat_waiting::WaitingGrace;
 use crate::completion::{CompletionState, Token};
 use crate::links::IssueContext;
 use crate::scrollbar::Scrollbar;
@@ -153,6 +154,8 @@ pub(crate) fn chat_available(session: &SessionSnapshot, agents: &[AgentDescripto
 pub(crate) struct SessionChat {
     log: ChatLog,
     stack: PromptStack,
+    /// The wait its session is in, and when the waiting card may show it.
+    waiting: WaitingGrace,
     request: Option<String>,
     /// Whether the rows are a dropped connection's, kept on screen until
     /// the reload's whole chat replaces them.
@@ -367,7 +370,9 @@ pub(crate) struct ChatPanes {
     /// Repaints the running-work strips while one shows, so their ages and
     /// countdowns keep counting.
     work_strip_timer: Option<Task<()>>,
-    /// How many times that timer has repainted.
+    /// Wakes the view when the next waiting card's grace ends.
+    waiting_timer: Option<Task<()>>,
+    /// How many times the strips' timer has repainted.
     work_strip_repaints: usize,
     /// The session the phone shows, and its host: its chat loads as a pane
     /// on it would ([`PHONE_PANE`]).

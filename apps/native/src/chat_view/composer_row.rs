@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Autocapitalize, ClickEvent, Context, KeyboardKind, Keystroke, SharedString,
-    TextInputAction, TextInputConfiguration, div, prelude::*, px,
+    AnyElement, App, Autocapitalize, ClickEvent, Context, KeyboardKind, Keystroke, SharedString,
+    TextInputAction, TextInputConfiguration, Window, div, prelude::*, px,
 };
 
 use super::tool_rows::muted_line;
@@ -13,8 +13,10 @@ use super::{BODY_PAD_X, BODY_PAD_Y, SMALL_TEXT_SIZE, SessionChat};
 use crate::buttons::{ButtonSize, Layer, field_frame, outlined_button, primary_button};
 use crate::chat::{ComposerLine, SuggestionChip};
 use crate::chat_cards::{
-    ANSWERED_ELSEWHERE, ButtonAnswer, CardKey, CardLinks, CardView, OnPress, prompt_card,
+    ANSWERED_ELSEWHERE, ButtonAnswer, CardKey, CardLinks, CardView, OnPress, TrayLook, WaitingView,
+    prompt_card, waiting_card,
 };
+use crate::chat_waiting::WaitingCard;
 use crate::driver_id::DriverId as _;
 use crate::fonts::{self, DEFAULT_FAMILY, ui_px_at};
 use crate::phone::quick_replies::{self, ReplySet};
@@ -23,18 +25,76 @@ use crate::ui_theme::{UiTheme, theme};
 use crate::viewer_md_view::LinkRoute;
 use crate::{RootView, UI_TEXT_SIZE};
 
+/// How tall the desktop's waiting card lets its questions grow before they
+/// scroll.
+const WAITING_BODY_MAX: f32 = 200.0;
+/// The least height of the waiting card's rows and button on the phone.
+const PHONE_TOUCH_TARGET: f32 = 44.0;
+
+/// Where a card area is drawn: its pane, the phone's own on the phone, and
+/// the route its links follow.
+#[derive(Clone, Copy)]
+pub(super) struct CardPlace<'a> {
+    pub(super) pane_id: &'a str,
+    pub(super) route: LinkRoute,
+}
+
 impl RootView {
-    /// [`Self::card_area`] whose card's links follow `route`: the desktop
-    /// chat's, or the phone's.
+    /// The font family code is drawn in: the terminal's.
+    fn mono_family(&self) -> SharedString {
+        let family = self.sidebar.ui_state().terminal_font.family.as_deref();
+        SharedString::from(family.unwrap_or(DEFAULT_FAMILY).to_owned())
+    }
+
+    /// `waiting` drawn for the desktop chat, its questions scrolling past
+    /// [`WAITING_BODY_MAX`] so its button stays in the pane, or for the
+    /// phone, whose sheet scrolls the whole card. Its button runs
+    /// `to_terminal`.
+    fn waiting_card_element(
+        &self,
+        waiting: &WaitingCard,
+        place: CardPlace<'_>,
+        to_terminal: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let on_phone = place.route == LinkRoute::Phone;
+        let t = theme(cx);
+        let view = WaitingView {
+            look: TrayLook {
+                offset: fonts::ui_text_size(cx),
+                shift: fonts::ui_weight_shift(cx),
+                prefix: "chat-waiting",
+                min_height: if on_phone { PHONE_TOUCH_TARGET } else { 0.0 },
+                theme: &t,
+            },
+            ask: &waiting.ask,
+            mono: self.mono_family(),
+            body_id: format!(
+                "chat-waiting-body-{}-{}",
+                place.pane_id, waiting.ask.session_id
+            ),
+            max_body: (!on_phone).then_some(WAITING_BODY_MAX),
+        };
+        waiting_card(&view, to_terminal)
+    }
+
+    /// [`Self::card_area`] drawn at `place`: a desktop chat's, or the
+    /// phone's. The waiting card's button runs `to_terminal`;
+    /// while that card is up no "Answered elsewhere" line shows, since the
+    /// session still waits.
     pub(super) fn card_area_on(
         &self,
         session_id: &str,
         chat: &SessionChat,
-        route: LinkRoute,
+        place: CardPlace<'_>,
+        to_terminal: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (offset, t) = (fonts::ui_text_size(cx), theme(cx));
-        let elsewhere = chat.cards.answered_elsewhere().then(|| {
+        let waiting = self
+            .waiting_card_of(session_id, chat)
+            .map(|waiting| self.waiting_card_element(&waiting, place, to_terminal, cx));
+        let elsewhere = (waiting.is_none() && chat.cards.answered_elsewhere()).then(|| {
             muted_line(offset, ANSWERED_ELSEWHERE.to_owned(), &t)
                 .driver_id(|| "chat-answered-elsewhere".to_owned())
         });
@@ -48,16 +108,11 @@ impl RootView {
                 ghosts: chat.stack.ghosts().len(),
                 text_box: chat.card_box.as_ref().map(|card_box| &card_box.input),
                 armed: chat.cards.armed_for(&prompt.id),
-                links: CardLinks { session_id, route },
-                mono: SharedString::from(
-                    self.sidebar
-                        .ui_state()
-                        .terminal_font
-                        .family
-                        .as_deref()
-                        .unwrap_or(DEFAULT_FAMILY)
-                        .to_owned(),
-                ),
+                links: CardLinks {
+                    session_id,
+                    route: place.route,
+                },
+                mono: self.mono_family(),
             };
             let id = session_id.to_owned();
             let drawn = prompt.clone();
@@ -73,6 +128,7 @@ impl RootView {
                 &t,
             )
         });
+        let card = card.or(waiting);
         if elsewhere.is_none() && card.is_none() {
             return None;
         }
@@ -111,7 +167,7 @@ impl RootView {
         let armed = chat.clear_armed;
         let note = line.map(|line| Self::composer_note_row(session_id, &line, armed, cx));
         let chip = self
-            .suggestion_chip_of(chat)
+            .suggestion_chip_of(session_id, chat)
             .map(|chip| Self::suggestion_chip_row(session_id, &chip, !disabled, cx));
         let text = composer.input.read(cx).text().to_owned();
         let field = field_frame(false, Layer::Base, &t)

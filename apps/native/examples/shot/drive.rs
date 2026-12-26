@@ -130,6 +130,7 @@ pub(super) fn drive(
         | View::PhoneSheet
         | View::PhoneSession
         | View::PhoneSessionSheet
+        | View::PhoneSessionWaiting
         | View::PhoneComposerEdit
         | View::PhoneTerminal
         | View::PhoneLinear
@@ -244,7 +245,9 @@ pub(super) fn drive(
         View::SettingsDashboard => drive_settings_dashboard(step, address, window, cx),
         View::SettingsLinear => drive_settings_linear(step, window, cx),
         View::Chat if step == 2 => win32::wheel_down(address, CHAT_TAIL_POINT, CHAT_TAIL_NOTCHES),
-        View::ChatCompact | View::ChatModelPicker | View::ChatBtw => open_chat(window, cx),
+        View::ChatCompact | View::ChatModelPicker | View::ChatBtw | View::ChatWaiting => {
+            open_chat(window, cx)
+        }
         View::ChatDraftClear if step == 0 => open_chat(window, cx),
         View::ChatDraftClear => {
             let root = window

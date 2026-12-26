@@ -35,7 +35,9 @@
 //! (the sessions panel's ⋯
 //! menu open over the repo rows, with a toast over the panes), `chat` (the
 //! Petal pane switched to its chat, a row of each kind, an answer with one
-//! stretch open and two closed, and a live answer) and `summary` (the Petal
+//! stretch open and two closed, and a live answer), `chat-waiting` (that
+//! chat while the session waits on two questions the daemon could not read
+//! off the screen, its read-only waiting card up) and `summary` (the Petal
 //! pane switched to its summary: three lines, the second one open, under a
 //! pinned Permission card), `themes-edit` (the theme editor on a duplicate of
 //! Nord with its Ground edited) and `themes` (the Themes modal over Settings,
@@ -96,7 +98,10 @@
 //! `phone-session-sheet` shows that page, no dock open, with the `chat`
 //! view's question pending: its prompt sheet raised over a scrim, the
 //! desktop's question card in it over the Esc, up and down keys.
-//! `phone-composer-edit` shows that page, no dock open, with
+//! `phone-session-waiting` shows the page of the session waiting on two
+//! questions the daemon could not read off the screen: its sheet raised with
+//! the read-only waiting card in it and no keys.
+//! `phone-composer-edit` shows the working session's page, no dock open, with
 //! [`COMPOSER_EDIT_TEXT`] typed into the composer and its first word held
 //! down: the word selected between its two handles and the edit bar (Cut,
 //! Copy, Paste, Select All) open above it.

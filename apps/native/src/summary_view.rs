@@ -66,7 +66,7 @@ impl RootView {
                 .into_any_element(),
         };
         let loaded = chat.filter(|chat| !chat.is_loading());
-        let cards = loaded.and_then(|chat| self.card_area(session_id, chat, cx));
+        let cards = loaded.and_then(|chat| self.card_area(pane_id, session_id, chat, cx));
         let strip = chat.and_then(|chat| chat.work().strip(self.wall_now()));
         let composer = loaded.and_then(|chat| self.composer_row(session_id, chat, cx));
         let keys_for = session_id.to_owned();

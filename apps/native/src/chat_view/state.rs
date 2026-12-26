@@ -8,16 +8,18 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use gpui::{App, Focusable, Window};
+use gpui::{App, Context, Focusable, Window};
 use protocol::{ChatEntry, ChatPrompt, ChatScreen, ComposerState, DaemonMessage};
 
 use super::{ChatPanes, ChatRefusal, SessionChat};
+use crate::RootView;
 use crate::chat::{
     self, ChatLoads, ChatLog, DraftClear, DraftPull, PaneView, PaneViews, RunningWork, SendTracker,
 };
 use crate::chat_cards::{CardState, GiveBack, restored_box_text};
 use crate::chat_full_result::FullResults;
 use crate::chat_tail::ChatTails;
+use crate::chat_waiting::{ChatNow, WaitingCard};
 use crate::links::IssueContext;
 use crate::summary::SummaryLog;
 use crate::target::HostKey;
@@ -168,9 +170,18 @@ impl SessionChat {
             .is_some_and(|prompt| self.cards.is_busy(&prompt.id))
     }
 
+    /// What the waiting card's rule reads of the chat.
+    pub(super) fn waiting_now(&self) -> ChatNow {
+        ChatNow {
+            loaded: !self.is_loading(),
+            card_up: self.stack.current().is_some(),
+        }
+    }
+
     /// A screen reading: the card stack, the cards' marks, the send in
     /// flight and the composer state follow it; a box no longer holding a
-    /// draft drops an armed Clear.
+    /// draft drops an armed Clear, and a dropped card starts the waiting
+    /// card's grace.
     fn take_screen(&mut self, screen: &ChatScreen, now: Instant) {
         if !matches!(screen.composer, ComposerState::Draft) {
             self.clear_armed = false;
@@ -182,6 +193,9 @@ impl SessionChat {
             .zip(screen.prompt.as_ref())
             .is_some_and(|(before, after)| crate::chat_cards::same_dialog(before, after));
         self.stack.on_screen(screen, now);
+        if before.is_some() && screen.prompt.is_none() {
+            self.waiting.card_dropped(now);
+        }
         let after = screen.prompt.as_ref().map(|prompt| prompt.id.as_str());
         self.cards.on_screen(before.as_deref(), after, same);
         self.sends.on_composer(&screen.composer);
@@ -345,6 +359,77 @@ impl WallClock {
     }
 }
 
+impl RootView {
+    /// The id of the waiting card for the wait session `session_id` is in;
+    /// none while it waits on no prompt its hooks reported.
+    fn wait_of(&self, session_id: &str) -> Option<String> {
+        self.phone_ask(&self.chat.host_of(session_id), session_id)
+            .map(|ask| WaitingCard::of(ask).id)
+    }
+
+    /// The session lists changed: each loaded chat takes the wait its
+    /// session is in now.
+    pub(crate) fn follow_waits(&mut self, cx: &mut Context<Self>) {
+        let now = (self.now)();
+        let waits: Vec<(String, Option<String>)> = self
+            .chat
+            .sessions
+            .keys()
+            .map(|session_id| (session_id.clone(), self.wait_of(session_id)))
+            .collect();
+        for (session_id, wait) in waits {
+            if let Some(chat) = self.chat.sessions.get_mut(&session_id) {
+                chat.waiting.follow(wait, now);
+            }
+        }
+        self.arm_waiting_timer(cx);
+    }
+
+    /// A chat message reached session `session_id`'s chat: when it was the
+    /// reply that loaded it (`was_loading`), a wait already on shows its
+    /// waiting card at once.
+    pub(super) fn waits_after_chat(
+        &mut self,
+        session_id: &str,
+        was_loading: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now = (self.now)();
+        let wait = self.wait_of(session_id);
+        if let Some(chat) = self.chat.sessions.get_mut(session_id)
+            && was_loading
+            && !chat.is_loading()
+        {
+            chat.waiting.loaded(wait, now);
+        }
+        self.arm_waiting_timer(cx);
+    }
+
+    /// Wakes the view when the soonest waiting card's grace ends, and again
+    /// for the next; no timer while none runs.
+    fn arm_waiting_timer(&mut self, cx: &mut Context<Self>) {
+        let now = (self.now)();
+        let ends_at = self
+            .chat
+            .sessions
+            .values()
+            .filter_map(|chat| chat.waiting.ends_at(now))
+            .min();
+        self.chat.waiting_timer = ends_at.map(|ends_at| {
+            let delay = ends_at.saturating_duration_since(now);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                // Fails only when the view is gone, and the cards with it.
+                this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.arm_waiting_timer(cx);
+                })
+                .ok();
+            })
+        });
+    }
+}
+
 impl ChatPanes {
     /// No pane on its chat and nothing loaded, the strips reading `wall`.
     pub(crate) fn new(wall: WallClock) -> Self {
@@ -364,6 +449,7 @@ impl ChatPanes {
             tail_scrolls: HashMap::new(),
             wall,
             work_strip_timer: None,
+            waiting_timer: None,
             work_strip_repaints: 0,
             phone: None,
             phone_refused: None,

@@ -428,6 +428,10 @@ impl FakeDaemon {
             View::Chat => question_screen(),
             View::ChatModelPicker => model_picker_screen(),
             View::ChatBtw => btw_screen(),
+            View::ChatWaiting => ChatScreen {
+                composer: ComposerState::Dialog,
+                prompt: None,
+            },
             View::ChatDraftClear => ChatScreen {
                 composer: ComposerState::Draft,
                 prompt: None,

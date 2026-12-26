@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - Chat shows a question's card in a narrow terminal, such as the phone's, where recent Claude Code versions shorten its key hints or wrap its tabs.
+- Chat shows any question, permission or plan a session waits on, as the phone's Home does, with Answer in Terminal when it can't read the terminal.
 
 ## v0.23.7-alpha
 

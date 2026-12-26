@@ -18,7 +18,7 @@ use super::home_view::{
     tone_color,
 };
 use super::hosts_view::{PHONE_BUTTON_PAD_X, phone_button};
-use super::key_grid::{self, GridKey, KeyAction, KeyModes};
+use super::key_grid::{self, GridKey, KeyAction, KeyModes, NamedKey, Step, StepKey};
 use super::long_press::{long_press_drag_area, touch_drag_area};
 use super::pasteboard::{self, PasteSpot};
 use super::photos;
@@ -236,6 +236,16 @@ fn buttons_shown(keyboard_up: bool, uploads: bool) -> Vec<ComposerButton> {
         buttons.push(ComposerButton::Hide);
     }
     buttons
+}
+
+/// Whether `steps` press Esc, Ctrl+[ (the same byte) or Ctrl+C, which cancel
+/// an agent's prompt; `sticky` says armed Ctrl joins them.
+fn cancels(steps: &[Step], sticky: bool) -> bool {
+    steps.iter().any(|step| match step.key {
+        StepKey::Named { name } => name == NamedKey::Esc,
+        StepKey::Char { value } => (step.ctrl || sticky) && matches!(value, 'c' | 'C' | '['),
+        StepKey::Unknown => false,
+    })
 }
 
 impl PhoneRoot {
@@ -1617,8 +1627,22 @@ impl PhoneRoot {
         }
     }
 
+    /// Whether the Keys dock holds `key` back, Ctrl armed or not (`sticky`):
+    /// it would cancel a prompt while the shown session's chat shows its
+    /// waiting card, whose prompt the chat cannot read.
+    fn dock_holds(&self, key: &GridKey, sticky: bool, cx: &App) -> bool {
+        let KeyAction::Send { steps } = &key.action else {
+            return false;
+        };
+        cancels(steps, sticky)
+            && self
+                .shown
+                .as_ref()
+                .is_some_and(|(_, id)| self.root.read(cx).chat_waiting_card(id).is_some())
+    }
+
     /// The Keys dock: the grid's keys as wrapping rows, each a tap that runs
-    /// its action, Ctrl lit while it is armed.
+    /// its action, Ctrl lit while it is armed, a key held back dimmed.
     fn keys_dock(&self, cx: &mut Context<Self>) -> Div {
         let armed = self.key_bar.borrow().armed();
         let mut dock = div()
@@ -1633,7 +1657,7 @@ impl PhoneRoot {
             } else {
                 ButtonKind::Outlined
             };
-            let dimmed = key_grid::is_inert(key);
+            let dimmed = key_grid::is_inert(key) || self.dock_holds(key, armed, cx);
             let button =
                 phone_button(&format!("phone-key-{index}"), kind, cx).min_h(px(TOUCH_TARGET));
             let button = if key.action == KeyAction::Paste {
@@ -1709,12 +1733,16 @@ impl PhoneRoot {
 
     /// A tap on a send key: its bytes, armed Ctrl joined to a key of one
     /// press, typed into the terminal on the Terminal page, which reads the
-    /// terminal's modes, or sent to the shown session from the dock.
+    /// terminal's modes, or sent to the shown session from the dock, unless
+    /// the dock holds it back ([`Self::dock_holds`]).
     fn press_send_key(&mut self, key: &GridKey, surface: KeySurface, cx: &mut Context<Self>) {
         let KeyAction::Send { steps } = &key.action else {
             return;
         };
         let sticky = self.key_bar.borrow_mut().take_ctrl_for(key);
+        if surface == KeySurface::Dock && self.dock_holds(key, sticky, cx) {
+            return;
+        }
         let pane = self
             .terminal_pane(cx)
             .filter(|_| surface == KeySurface::Terminal);

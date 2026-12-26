@@ -21,7 +21,7 @@ use crate::chat::{
     PromptStack, allow_with_text, deny_with_text, reveal_answer, type_something_answer,
 };
 use crate::chat_view::RowOwnerKey;
-use crate::dashboard_rows::{AskOption, AskQuestion};
+use crate::dashboard_rows::{AskBlock, AskOption, AskQuestion};
 use crate::driver_id::DriverId as _;
 use crate::fonts::ui_px_at;
 use crate::text_input::TextInput;
@@ -32,6 +32,10 @@ use crate::viewer_md_view::{LinkRoute, linked_text};
 pub const ANSWERED_ELSEWHERE: &str = "Answered elsewhere";
 /// What a card the chat cannot answer says.
 pub const OPEN_THE_TERMINAL: &str = "Open the terminal to answer this";
+/// What the waiting card says of the prompt it shows.
+const WAITING_UNREADABLE: &str = "Chat can't read this prompt well enough to answer it here.";
+/// The waiting card's button, which shows the session's terminal.
+const ANSWER_IN_TERMINAL: &str = "Answer in Terminal";
 /// What a submitted card says until the screen drops it.
 pub const SENDING: &str = "Sending\u{2026}";
 
@@ -1030,17 +1034,8 @@ pub fn prompt_card(
             )
             .into_any_element()
     };
-    let card = div()
+    let card = card_frame(offset, t)
         .driver_id(|| "chat-card".to_owned())
-        .flex()
-        .flex_col()
-        .gap(px(CARD_GAP))
-        .p(px(CARD_PAD))
-        .rounded(px(CARD_RADIUS))
-        .border_1()
-        .border_color(gpui::rgb(t.line_strong))
-        .text_size(ui_px_at(offset, UI_TEXT_SIZE))
-        .text_color(gpui::rgb(t.text))
         .children(question_tab_row(offset, prompt, t))
         .when(!prompt.subject.is_empty(), |card| {
             card.child(
@@ -1077,10 +1072,46 @@ pub fn prompt_card(
         .into_any_element()
 }
 
-/// The focused option's preview as a monospace block
-/// (`chat-card-preview`), one line per row and an empty line a space so it
-/// keeps its height; none when the prompt carries no preview, or an empty
-/// one.
+/// The frame every card is drawn in: its border, padding and text, its
+/// parts in a column.
+fn card_frame(offset: i8, t: &UiTheme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(CARD_GAP))
+        .p(px(CARD_PAD))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(gpui::rgb(t.line_strong))
+        .text_size(ui_px_at(offset, UI_TEXT_SIZE))
+        .text_color(gpui::rgb(t.text))
+}
+
+/// `text` as a monospace box in the font `mono`, one line per row and an
+/// empty line a space so it keeps its height.
+fn mono_box(offset: i8, mono: SharedString, text: &str, t: &UiTheme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .font_family(mono)
+        .font_weight(crate::fonts::mono_weight())
+        .text_size(ui_px_at(offset, UI_TEXT_SIZE))
+        .text_color(gpui::rgb(t.text_2))
+        .p(px(CARD_PAD))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(gpui::rgb(t.line_strong))
+        .children(text.lines().map(|line| {
+            div().child(if line.is_empty() {
+                " ".to_owned()
+            } else {
+                line.to_owned()
+            })
+        }))
+}
+
+/// The focused option's preview in a [`mono_box`] (`chat-card-preview`);
+/// none when the prompt carries no preview, or an empty one.
 fn preview_block(offset: i8, view: &CardView<'_>, t: &UiTheme) -> Option<AnyElement> {
     let preview = view
         .prompt
@@ -1088,25 +1119,8 @@ fn preview_block(offset: i8, view: &CardView<'_>, t: &UiTheme) -> Option<AnyElem
         .as_deref()
         .filter(|text| !text.is_empty())?;
     Some(
-        div()
+        mono_box(offset, view.mono.clone(), preview, t)
             .driver_id(|| "chat-card-preview".to_owned())
-            .flex()
-            .flex_col()
-            .font_family(view.mono.clone())
-            .font_weight(crate::fonts::mono_weight())
-            .text_size(ui_px_at(offset, UI_TEXT_SIZE))
-            .text_color(gpui::rgb(t.text_2))
-            .p(px(CARD_PAD))
-            .rounded(px(CARD_RADIUS))
-            .border_1()
-            .border_color(gpui::rgb(t.line_strong))
-            .children(preview.lines().map(|line| {
-                div().child(if line.is_empty() {
-                    " ".to_owned()
-                } else {
-                    line.to_owned()
-                })
-            }))
             .into_any_element(),
     )
 }
@@ -1416,38 +1430,118 @@ fn row_button(row: &OptionRow<'_>, t: &UiTheme) -> Stateful<Div> {
     }
 }
 
-/// The tray card's questions, drawn read-only at the chat card's sizes: each
+/// What a read-only card's questions are drawn with.
+pub(crate) struct TrayLook<'a> {
+    /// The UI text size offset and weight shift.
+    pub(crate) offset: i8,
+    pub(crate) shift: i8,
+    /// What the selectors of its questions and options start with.
+    pub(crate) prefix: &'a str,
+    /// The least height of an option's row; 0 for the row's own.
+    pub(crate) min_height: f32,
+    pub(crate) theme: &'a UiTheme,
+}
+
+/// What [`waiting_card`] draws.
+pub(crate) struct WaitingView<'a> {
+    pub(crate) look: TrayLook<'a>,
+    /// What the session waits on.
+    pub(crate) ask: &'a AskBlock,
+    /// The font family a permission's command is drawn in.
+    pub(crate) mono: SharedString,
+    /// The element id of what the session asks, its pane's own, so no two
+    /// panes share one scroll.
+    pub(crate) body_id: String,
+    /// How tall what the session asks grows before it scrolls; none where
+    /// the card's parent scrolls it.
+    pub(crate) max_body: Option<f32>,
+}
+
+/// The read-only card of a wait the chat cannot read off the screen, tagged
+/// `chat-waiting`: the ask block's label (without the dot that parts it
+/// from a text on its own line), every question and option, or the text and
+/// command of a prompt that asks none (`WaitingView::body_id`), then why it takes no answer and the
+/// button (`chat-waiting-terminal`) that runs `to_terminal`.
+pub(crate) fn waiting_card(
+    view: &WaitingView<'_>,
+    to_terminal: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let look = &view.look;
+    let (offset, t) = (look.offset, look.theme);
+    let label = view.ask.label.trim_end_matches([' ', '·']);
+    let body_id = view.body_id.clone();
+    let body = div()
+        .id(SharedString::from(body_id.clone()))
+        .driver_id(move || body_id)
+        .flex()
+        .flex_col()
+        .gap(px(CARD_GAP))
+        .min_w(px(0.0))
+        .when_some(view.max_body, |body, max| {
+            body.max_h(px(max)).overflow_y_scroll()
+        })
+        .children(waiting_body(view));
+    let button = outlined_button(
+        offset,
+        look.shift,
+        "chat-waiting-terminal",
+        ButtonSize::Compact,
+        true,
+        Layer::Base,
+        t,
+    )
+    .min_h(px(look.min_height))
+    .child(ANSWER_IN_TERMINAL)
+    .on_click(to_terminal);
+    card_frame(offset, t)
+        .driver_id(|| "chat-waiting".to_owned())
+        .child(small(offset, label, t.asking).driver_id(|| "chat-waiting-label".to_owned()))
+        .child(body)
+        .child(
+            small(offset, WAITING_UNREADABLE, t.muted).driver_id(|| "chat-waiting-note".to_owned()),
+        )
+        .child(div().flex().child(button))
+        .into_any_element()
+}
+
+/// What [`waiting_card`]'s session asks: its questions, else its text
+/// (`chat-waiting-text`) and its command in a [`mono_box`]
+/// (`chat-waiting-command`).
+fn waiting_body(view: &WaitingView<'_>) -> Vec<Div> {
+    let (ask, look) = (view.ask, &view.look);
+    if !ask.questions.is_empty() {
+        return tray_questions(look, &ask.questions);
+    }
+    let text = div()
+        .driver_id(|| "chat-waiting-text".to_owned())
+        .child(ask.text.clone());
+    let command = ask.command.as_deref().map(|command| {
+        mono_box(look.offset, view.mono.clone(), command, look.theme)
+            .driver_id(|| "chat-waiting-command".to_owned())
+    });
+    std::iter::once(text).chain(command).collect()
+}
+
+/// A read-only card's questions, drawn at the chat card's sizes: each
 /// question's heading and text, then each option's label with its
-/// description under it, tagged `phone-tray-question-<n>`,
-/// `phone-tray-option-<q>-<n>` and `phone-tray-option-desc-<q>-<n>`; nothing
+/// description under it, tagged `<prefix>-question-<n>`,
+/// `<prefix>-option-<q>-<n>` and `<prefix>-option-desc-<q>-<n>`; nothing
 /// takes a tap.
-pub(crate) fn tray_questions(
-    offset: i8,
-    shift: i8,
-    questions: &[AskQuestion],
-    min_height: f32,
-    t: &UiTheme,
-) -> Vec<Div> {
+pub(crate) fn tray_questions(look: &TrayLook<'_>, questions: &[AskQuestion]) -> Vec<Div> {
     questions
         .iter()
         .zip(1..)
-        .map(|(question, number)| tray_question(offset, shift, question, number, min_height, t))
+        .map(|(question, number)| tray_question(look, question, number))
         .collect()
 }
 
 /// The `number`th question of [`tray_questions`]: its heading, its text and
-/// each option's row, at least `min_height` tall.
-fn tray_question(
-    offset: i8,
-    shift: i8,
-    question: &AskQuestion,
-    number: usize,
-    min_height: f32,
-    t: &UiTheme,
-) -> Div {
+/// each option's row.
+fn tray_question(look: &TrayLook<'_>, question: &AskQuestion, number: usize) -> Div {
+    let (offset, prefix, t) = (look.offset, look.prefix, look.theme);
     let heading = (!question.header.is_empty()).then(|| small(offset, &question.header, t.muted));
     let subject = div()
-        .driver_id(move || format!("phone-tray-question-{number}"))
+        .driver_id(|| format!("{prefix}-question-{number}"))
         .text_size(ui_px_at(offset, UI_TEXT_SIZE))
         .text_color(gpui::rgb(t.text))
         .child(question.question.clone());
@@ -1459,16 +1553,16 @@ fn tray_question(
         .children(heading)
         .child(subject)
         .children(question.options.iter().zip(1..).map(|(option, at)| {
-            let selector = format!("phone-tray-option-{number}-{at}");
-            let description_selector = format!("phone-tray-option-desc-{number}-{at}");
+            let selector = format!("{prefix}-option-{number}-{at}");
+            let description_selector = format!("{prefix}-option-desc-{number}-{at}");
             option_row(
                 tray_option_row(
                     offset,
-                    shift,
+                    look.shift,
                     &selector,
                     option,
                     description_selector,
-                    min_height,
+                    look.min_height,
                 ),
                 t,
             )

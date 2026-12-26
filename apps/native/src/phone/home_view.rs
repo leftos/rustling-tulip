@@ -821,13 +821,14 @@ impl PhoneRoot {
             .gap(px(6.0))
             .child(card_text(facts, chip, !listed, t, cx));
         if listed {
-            body.children(chat_cards::tray_questions(
-                ui_text_size(cx),
-                ui_weight_shift(cx),
-                &card.questions,
-                TOUCH_TARGET,
-                t,
-            ))
+            let look = chat_cards::TrayLook {
+                offset: ui_text_size(cx),
+                shift: ui_weight_shift(cx),
+                prefix: "phone-tray",
+                min_height: TOUCH_TARGET,
+                theme: t,
+            };
+            body.children(chat_cards::tray_questions(&look, &card.questions))
         } else {
             body.children(Self::tray_answers(card, t, cx))
         }

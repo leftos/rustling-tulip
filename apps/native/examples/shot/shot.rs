@@ -47,6 +47,10 @@ impl Shot {
     }
 
     /// The sample file the view needs in place before it draws, if any.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a flat exhaustive match over the views"
+    )]
     fn sample_text(&self) -> Option<&'static str> {
         match self.view {
             View::Viewer => Some(FOOTER_OLD),
@@ -76,6 +80,7 @@ impl Shot {
             | View::ChatCompact
             | View::ChatModelPicker
             | View::ChatBtw
+            | View::ChatWaiting
             | View::ChatDraftClear
             | View::Summary
             | View::Themes
@@ -124,6 +129,7 @@ impl Shot {
             | View::PhoneSheet
             | View::PhoneSession
             | View::PhoneSessionSheet
+            | View::PhoneSessionWaiting
             | View::PhoneComposerEdit
             | View::PhoneTerminal
             | View::PhoneLinear

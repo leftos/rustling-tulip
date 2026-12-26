@@ -11,6 +11,7 @@ use crate::chat::{
     self, ChatMode, ComposerLine, ComposerNote, DisplayRow, RowShape, SuggestionChip,
 };
 use crate::chat_cards::{button_label, card_buttons};
+use crate::chat_waiting::WaitingCard;
 use crate::fonts;
 use crate::links::IssueContext;
 use crate::target::HostKey;
@@ -20,8 +21,33 @@ use crate::viewer_md_view::MdDoc;
 use crate::{RootView, shell_lines};
 
 impl RootView {
+    /// The waiting card session `session_id`'s `chat` shows now: what its
+    /// session waits on, while the chat holds no card read off the screen.
+    pub(super) fn waiting_card_of(
+        &self,
+        session_id: &str,
+        chat: &SessionChat,
+    ) -> Option<WaitingCard> {
+        chat.waiting.card(chat.waiting_now(), (self.now)(), || {
+            self.phone_ask(&self.chat.host_of(session_id), session_id)
+        })
+    }
+
+    /// Whether session `session_id`'s `chat` shows its waiting card.
+    pub(super) fn waiting_up(&self, session_id: &str, chat: &SessionChat) -> bool {
+        self.waiting_card_of(session_id, chat).is_some()
+    }
+
+    /// The id of the waiting card session `session_id`'s chat shows, if any.
+    #[must_use]
+    pub fn chat_waiting_card(&self, session_id: &str) -> Option<String> {
+        let chat = self.chat.sessions.get(session_id)?;
+        self.waiting_card_of(session_id, chat).map(|card| card.id)
+    }
+
     /// Whether `chat`'s composer may send `text` now: not blank, no note
-    /// that disables, no send in flight and no card up.
+    /// that disables, no send in flight and no card up, the waiting card
+    /// included.
     pub(super) fn send_enabled(&self, session_id: &str, chat: &SessionChat, text: &str) -> bool {
         let disabled = self
             .composer_note_of(session_id, chat)
@@ -31,6 +57,7 @@ impl RootView {
             && !disabled
             && !chat.sends.in_flight((self.now)())
             && chat.stack.current().is_none()
+            && !self.waiting_up(session_id, chat)
     }
 
     /// The note `chat`'s composer shows: why it cannot send.
@@ -156,18 +183,20 @@ impl RootView {
     #[must_use]
     pub(crate) fn chat_suggestion_chip(&self, session_id: &str) -> Option<SuggestionChip<'_>> {
         let chat = self.chat.sessions.get(session_id)?;
-        self.suggestion_chip_of(chat)
+        self.suggestion_chip_of(session_id, chat)
     }
 
     /// The suggestion chip `chat`'s composer draws: one for the agent's
-    /// suggested next prompt, while no card is up and no send is in flight.
+    /// suggested next prompt, while no card is up, the waiting card
+    /// included, and no send is in flight.
     pub(super) fn suggestion_chip_of<'a>(
         &self,
+        session_id: &str,
         chat: &'a SessionChat,
     ) -> Option<SuggestionChip<'a>> {
         chat::suggestion_chip(
             chat.composer_state.as_ref(),
-            chat.stack.current().is_some(),
+            chat.stack.current().is_some() || self.waiting_up(session_id, chat),
             chat.sends.in_flight((self.now)()),
         )
     }

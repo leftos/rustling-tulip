@@ -502,6 +502,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Verdict cache**: the tailnet listener's per-IP cache of whois verdicts, kept for 30 s (`VERDICT_TTL` in `crates/daemon/src/tailnet_listener.rs`; `docs/plans/remote-access.md` invariant 2).
 - **Visible frame**: the part of a macOS screen the menu bar and the Dock leave free (`NSScreen.visibleFrame`), in points, where the app's toast stack sits; Windows' counterpart is the work area.
 - **Waiter**: a `DiscoverAfterLaunch` session registered at spawn, with its baseline and launch time, until discovery claims a conversation for it or its final look runs.
+- **Waiting card**: the read-only card Chat, Summary and the phone's prompt sheet show for a prompt the session's hooks reported while the chat holds no card read off the screen; it sends the user to the terminal and answers nothing (`apps/native/src/chat_waiting.rs`, `docs/native-client.md` "Chat and summary panes").
 - **Waiting devices**: the owner's list of tailnet devices whose pairing request awaits approval, in Settings → Remote access; its model is `apps/native/src/pairing.rs` and its views are in `apps/native/src/pairing_view.rs`.
 - **Waiting gate**: a gate process queued for a slot of a pool (`GateWaiting`), listed under that pool in the Gates view with its folder, command and time waited.
 - **Warm-up gate**: auto-switch making no decision until every usable account has been polled since it started.
