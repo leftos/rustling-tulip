@@ -456,6 +456,7 @@
 - [ ] RT-1847 Show a plain Windows path, not the \?\ form, in TailFile and FetchFile refusal messages
 - [ ] RT-1854 Fetch an HTML page's media when the page is fetched by host path
 - [ ] RT-1855 Keep host-path copies apart from a repo named C, unc or root in the remote-files folder
+- [ ] RT-2508 Count only the files a folder fetch brought, and say how many were skipped
 
 ## Phone app
 
