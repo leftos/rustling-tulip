@@ -114,12 +114,20 @@ const DIALOG_REGION: ScreenRegion = ScreenRegion::FromLastMarkedRow {
 /// ends at `Enter to` or at `Enter to select`, its tail on the row beneath.
 /// From Claude Code 2.1.339 on it opens `↑/↓ to navigate ·`, then
 /// `←/→ to switch ·` on a card of several questions, then `Enter to select`,
-/// `Space to toggle`, `Enter to submit` or `Enter to confirm`. Key hints
-/// match in any case: 2.1.346 draws them lowercase.
+/// `Space to toggle`, `Enter to submit` or `Enter to confirm`. A narrow
+/// terminal drops whole hints from the front, leaving it to open on
+/// `←/→ to switch ·`, `Enter to submit ·`, `Enter to confirm · ctrl+g` or
+/// `Space to toggle ·`; `Enter to confirm · Esc to cancel` is left to the
+/// trust dialog's rule. Key hints match in any case: 2.1.346 draws them
+/// lowercase.
 const QUESTION_FOOTER: &str = concat!(
     r"(?i)^\s*(?:(?:-- INSERT -- · )?Enter to select ·",
     r"|-- INSERT -- · Enter to(?: select)?\s*$",
-    r"|(?:-- INSERT -- · )?↑/↓ to navigate · (?:←/→ to switch · )?(?:Enter to (?:select|submit|confirm)|Space to toggle)\b)",
+    r"|(?:-- INSERT -- · )?↑/↓ to navigate · (?:←/→ to switch · )?(?:Enter to (?:select|submit|confirm)|Space to toggle)\b",
+    r"|(?:-- INSERT -- · )?←/→ to switch · (?:Enter to (?:select|submit|confirm)|Space to toggle)\b",
+    r"|(?:-- INSERT -- · )?Enter to submit · (?:ctrl\+g to edit|esc to cancel)",
+    r"|(?:-- INSERT -- · )?Enter to confirm · ctrl\+g to edit",
+    r"|(?:-- INSERT -- · )?Space to toggle · esc to cancel)",
 );
 
 /// A permission dialog's footer row: its hints, parted by ` · `, are
@@ -267,7 +275,7 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             matcher: LineMatcher::Regex(QUESTION_FOOTER.to_string()),
             // An Esc that does anything but cancel: a list, not a question.
             not: vec![LineMatcher::Regex(
-                r"(?i)^\s*(?:-- INSERT -- · )?(?:Enter to select|↑/↓ to navigate) ·.*Esc to\s+(?:[^c\s]|c[^a\s])"
+                r"(?i)^\s*(?:-- INSERT -- · )?(?:Enter to select|↑/↓ to navigate|←/→ to switch) ·.*Esc to\s+(?:[^c\s]|c[^a\s])"
                     .to_string(),
             )],
             verdict: ScreenVerdict::AwaitingInput,

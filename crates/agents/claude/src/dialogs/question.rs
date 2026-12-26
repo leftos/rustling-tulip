@@ -3,7 +3,7 @@
 
 use protocol::{ChatPrompt, ChatPromptKind, ChatQuestionTab};
 
-use super::options::options_and_preview;
+use super::options::{options_and_preview, unannounced_preview};
 use super::review::{parse_review, review, review_without_bar};
 use super::rows::{
     find, footer_text, hint_contains, hint_is, hint_starts_with, is_rule_tail, numbered, prompt,
@@ -44,6 +44,10 @@ const SWITCH_HINT: &str = "←/→ to switch";
 /// The start of a question step's footer.
 const QUESTION_FOOTER: &str = "Enter to select";
 
+/// The most rows an `Ask` bar a narrow pane wraps runs on over, under the one
+/// it starts on.
+const ASK_BAR_MORE_ROWS: usize = 2;
+
 /// The vim editor mode's marker heading a question's footer in insert mode.
 const VIM_INSERT_HEAD: &str = "-- INSERT -- · ";
 
@@ -51,32 +55,39 @@ const VIM_INSERT_HEAD: &str = "-- INSERT -- · ";
 /// rest of the footer sits on the rows under it.
 const ENTER_TO: &str = "Enter to";
 
+/// A question card's tab bar: the rows it starts and ends on, and its text.
+struct TabBar {
+    first: usize,
+    last: usize,
+    text: String,
+}
+
 /// An `AskUserQuestion` step: the tab bar, the question row, its options
 /// down to the card's inner rule, then the `Enter to select` footer; or the
 /// review step when `Review your answers` follows the tab bar. A step whose
-/// tab bar is not readable, scrolled off the top of the grid or wrapped at a
-/// narrow width, reads through [`parse_question_without_bar`], which reads
-/// the review step there from its `Ready to submit your answers?` row.
+/// tab bar is not readable, scrolled off the top of the grid, reads through
+/// [`parse_question_without_bar`], which reads the review step there from its
+/// `Ready to submit your answers?` row.
 pub(super) fn parse_question(rows: &[String]) -> Option<Parsed> {
     let rules = rule_indices(rows);
     let Some(bar) = (0..rows.len())
         .rev()
-        .find(|&index| is_tab_bar(rows, &rules, index))
+        .find_map(|index| tab_bar_at(rows, &rules, index))
     else {
         return parse_question_without_bar(rows);
     };
-    let mut tabs = question_tabs(&rows[bar]);
-    let title = find(rows, bar + 1, |row| !row.trim().is_empty());
+    let mut tabs = question_tabs(&bar.text);
+    let title = find(rows, bar.last + 1, |row| !row.trim().is_empty());
     if let Some(title) = title
         && rows[title].trim() == REVIEW_TITLE
     {
         return parse_review(rows, title, tabs);
     }
-    let Some(footer) = find(rows, bar + 1, |row| question_footer_body(row).is_some()) else {
+    let Some(footer) = find(rows, bar.last + 1, is_card_footer) else {
         return Some(Parsed::HalfDrawn);
     };
-    if let Some(submit) = ask_review_options(rows, bar, footer) {
-        return Some(review(rows, bar + 1..submit, submit, tabs));
+    if let Some(submit) = ask_review_options(rows, bar.last, footer) {
+        return Some(review(rows, bar.last + 1..submit, submit, tabs));
     }
     let Some(title) = title.filter(|&title| title < footer) else {
         return Some(Parsed::HalfDrawn);
@@ -88,8 +99,11 @@ pub(super) fn parse_question(rows: &[String]) -> Option<Parsed> {
     let first_option = (title + 1..end)
         .find(|&index| numbered(&rows[index]).is_some())
         .unwrap_or(end);
-    let width = dialog_width(rows, bar, footer);
+    let width = dialog_width(rows, bar.first, footer);
     let footer = footer_text(rows, footer);
+    if unannounced_preview(&rows[first_option..end], &footer) {
+        return Some(Parsed::HalfDrawn);
+    }
     let Some((found, preview)) = options_and_preview(&rows[first_option..end], &footer, width)
     else {
         return Some(Parsed::HalfDrawn);
@@ -204,9 +218,7 @@ fn navigate_footer_picks(body: &str) -> bool {
     let Some(rest) = hint_strip_prefix(body, NAVIGATE_FOOTER) else {
         return false;
     };
-    let rest = hint_strip_prefix(rest, SWITCH_HINT)
-        .and_then(|after| after.strip_prefix(" · "))
-        .unwrap_or(rest);
+    let rest = without_switch_hint(rest);
     QUESTION_PICKS
         .iter()
         .any(|pick| hint_starts_with(rest, pick))
@@ -233,8 +245,37 @@ fn question_footer_body(row: &str) -> Option<&str> {
     let row = row.trim_start();
     let body = without_vim_insert(row);
     let vim_insert = body.len() < row.len();
-    let opens = hint_starts_with(body, QUESTION_FOOTER) || hint_starts_with(body, NAVIGATE_FOOTER);
+    let opens = hint_starts_with(body, QUESTION_FOOTER)
+        || hint_starts_with(body, NAVIGATE_FOOTER)
+        || is_shortened_footer(body);
     (opens || (vim_insert && hint_is(body.trim_end(), ENTER_TO))).then_some(body)
+}
+
+/// Whether `body` opens a footer a narrow terminal has dropped the leading
+/// hints of: an optional `←/→ to switch · `, then one of [`QUESTION_PICKS`]
+/// and ` · `.
+fn is_shortened_footer(body: &str) -> bool {
+    QUESTION_PICKS.iter().any(|pick| {
+        hint_strip_prefix(without_switch_hint(body), pick)
+            .is_some_and(|after| after.starts_with(" · "))
+    })
+}
+
+/// `text` without a `←/→ to switch · ` heading it.
+fn without_switch_hint(text: &str) -> &str {
+    hint_strip_prefix(text, SWITCH_HINT)
+        .and_then(|after| after.strip_prefix(" · "))
+        .unwrap_or(text)
+}
+
+/// Whether `row` is the footer under a card's bar. A description or question
+/// row that runs on in words after `Enter to select` is not.
+fn is_card_footer(row: &str) -> bool {
+    question_footer_body(row).is_some_and(|body| {
+        hint_strip_prefix(body, QUESTION_FOOTER)
+            .map(str::trim_start)
+            .is_none_or(|rest| rest.is_empty() || rest.starts_with('·'))
+    })
 }
 
 /// Whether nothing but the footer's own wrapped tail, blank rows and rules
@@ -315,15 +356,21 @@ pub(super) fn dialog_width(rows: &[String], top: usize, bottom: usize) -> usize 
         .unwrap_or(0)
 }
 
-/// Whether `rows[index]` is a question card's tab bar: `←  ☐ Next fn  ✔
-/// Submit  →`, or a single question's bar (` ☐ Colour`), which has no
+/// The question card's tab bar starting on `rows[index]`, if one does: `←  ☐
+/// Next fn  ✔ Submit  →`, or a single question's bar (` ☐ Colour`), which has no
 /// arrows and sits directly under a rule, or under the `──` tail a rule
 /// wider than the grid wraps onto the row below it (a dialog drawn
-/// indented with a full-width rule).
-fn is_tab_bar(rows: &[String], rules: &[usize], index: usize) -> bool {
+/// indented with a full-width rule). Only the several-question `Ask` bar runs
+/// over more than one row.
+fn tab_bar_at(rows: &[String], rules: &[usize], index: usize) -> Option<TabBar> {
     let text = rows[index].trim();
+    let one_row = || TabBar {
+        first: index,
+        last: index,
+        text: rows[index].clone(),
+    };
     if text.starts_with('←') && text.ends_with('→') {
-        return text.contains([TAB_OPEN, TAB_DONE]);
+        return text.contains([TAB_OPEN, TAB_DONE]).then(one_row);
     }
     let under_rule = index.checked_sub(1).is_some_and(|above| {
         rules.contains(&above)
@@ -333,7 +380,48 @@ fn is_tab_bar(rows: &[String], rules: &[usize], index: usize) -> bool {
                     .is_some_and(|rule| rules.contains(&rule)))
     });
     let marked = text.starts_with([TAB_OPEN, TAB_DONE]) && !text.contains(['←', '→']);
-    under_rule && (marked || is_ask_bar(text))
+    if !under_rule {
+        return None;
+    }
+    if marked || is_ask_bar(text) {
+        return Some(one_row());
+    }
+    wrapped_ask_bar(rows, index)
+}
+
+/// A several-question `Ask` bar a narrow pane wraps between its tabs: it
+/// opens on `rows[index]` and runs over the non-blank rows under it to the
+/// first ending in `Submit`, at most [`ASK_BAR_MORE_ROWS`] of them. Its text
+/// is those rows joined with the spaces that part two tabs.
+fn wrapped_ask_bar(rows: &[String], index: usize) -> Option<TabBar> {
+    let head = rows[index].trim();
+    if !head.strip_prefix(ASK_BAR)?.starts_with("  ") {
+        return None;
+    }
+    let mut text = head.to_owned();
+    let more = rows[index + 1..]
+        .iter()
+        .map(|row| row.trim())
+        .take_while(|row| !row.is_empty())
+        .take(ASK_BAR_MORE_ROWS);
+    for (offset, row) in more.enumerate() {
+        text.push_str("   ");
+        text.push_str(row);
+        if ends_in_submit_tab(row) {
+            return Some(TabBar {
+                first: index,
+                last: index + 1 + offset,
+                text,
+            });
+        }
+    }
+    None
+}
+
+/// Whether the last tab of `text`, a row of an `Ask` bar, is the fixed
+/// `Submit` tab: a question's own header may end in that word.
+fn ends_in_submit_tab(text: &str) -> bool {
+    text.rsplit("  ").next().map(str::trim) == Some(ASK_SUBMIT_TAB)
 }
 
 /// Whether `text`, a trimmed row, is a 2.1.339 question card's bar:
@@ -344,7 +432,7 @@ fn is_ask_bar(text: &str) -> bool {
         return true;
     }
     text.strip_prefix(ASK_BAR)
-        .is_some_and(|rest| rest.starts_with("  ") && rest.trim_end().ends_with(ASK_SUBMIT_TAB))
+        .is_some_and(|rest| rest.starts_with("  ") && ends_in_submit_tab(rest))
 }
 
 /// The question tabs of a 2.1.339 `Ask` bar: its headers, a trailing `✔`

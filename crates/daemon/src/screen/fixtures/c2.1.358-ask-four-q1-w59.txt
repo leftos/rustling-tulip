@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   X:\dev\rustling-tulip\.tmp\themed-rig\runs\…
+
+
+
+  ask me now
+
+
+╭─────────────────────────────────────────────────────────╮
+│                                                         │
+│  I have a question.                                     │
+│                                                         │
+╰─────────────────────────────────────────────────────────╯
+
+• …
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────
+  Ask  Build target   Test tier no   Report place
+   Who is told?   Submit
+
+  Which build should run first?
+  ❯ 1. Debug
+       The debug way of doing it
+    2. Release
+       The release way of doing it
+    3. Nightly
+       The nightly way of doing it
+    4. Type something else
+
+  ←/→ to switch · enter to select · esc to cancel
