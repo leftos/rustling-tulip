@@ -6,9 +6,10 @@ use super::dialog_cases::{
     AUTO_MODE_OPTIONS, AUTO_MODE_TITLE, BASH_OPTIONS, BASH_SUBJECT, CLIPPED_LAZY_TITLE,
     CLIPPED_TITLE_40, CLIPPED_TITLE_60, COLOUR_OPTIONS, COLOUR_TABS, DISMISSED_SUBJECT,
     EXPLAINED_SUBJECT, Expected, FILE_OPTIONS, FULLSCREEN_TITLE, GRID_PREVIEW, HEADS_UP_SUBJECT,
-    LAYOUT_OPTIONS, LAYOUT3_OPTIONS, LIST_PREVIEW, LONG_QUESTION, OFFER_OPTIONS, OFFER_TITLE,
-    PICKER_MODELS, PLAN_OPTIONS, PREVIEW_W120_QUESTION, Q1_OPTIONS, Q1_SUBJECT, Q1_TABS,
-    Q2_OPTIONS, Q2_SUBJECT, Q2_TICKED_TABS, REVIEW_BODY, STYLE_OPTIONS, STYLE_TABS, SWITCH_BODY,
+    HELPFUL_OPTIONS, LAYOUT_OPTIONS, LAYOUT3_OPTIONS, LIST_PREVIEW, LONG_QUESTION, NIGHTLY_SUBJECT,
+    OFFER_OPTIONS, OFFER_TITLE, PICKER_MODELS, PLAN_OPTIONS, PREVIEW_W120_QUESTION, Q1_OPTIONS,
+    Q1_SUBJECT, Q1_TABS, Q2_OPTIONS, Q2_SUBJECT, Q2_TICKED_TABS, REVIEW_BODY, SIX_BODY,
+    SIX_SUBJECT, SIX_YOU_SHOULD_KNOW, STYLE_OPTIONS, STYLE_TABS, SWITCH_BODY, UNDERSTOOD_OPTIONS,
     V2330_GUTTER_REVIEW_BODY, V2330_PICKER_MODELS, V2330_REVIEW_BODY, V2330_WIDE_REVIEW_BODY,
     V2339_LONG, V2339_MULTI, V2339_SOLO, V2339_TYPED, closable, closable_with, mcp_servers,
     mismatch, permission, previewed,
@@ -487,6 +488,101 @@ fn every_fixture_reads_its_dialog() {
                 composer: Working,
                 ..dialog(HeadsUp, FULLSCREEN_TITLE, &OFFER_OPTIONS, None)
             },
+        ),
+        (
+            "claude--v2358-heads-up-offer-inline-59x43",
+            include_str!("../../fixtures/claude--v2358-heads-up-offer-inline-59x43.txt"),
+            Expected {
+                composer: Ready,
+                ..dialog(HeadsUp, SIX_SUBJECT, &OFFER_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-you-should-know-fullscreen-59x43",
+            include_str!(
+                "../../fixtures/claude--v2358-heads-up-you-should-know-fullscreen-59x43.txt"
+            ),
+            Expected {
+                composer: Ready,
+                ..dialog(HeadsUp, SIX_YOU_SHOULD_KNOW, &OFFER_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-explanation-inline-59x43",
+            include_str!("../../fixtures/claude--v2358-heads-up-explanation-inline-59x43.txt"),
+            Expected {
+                composer: Ready,
+                body: Some(SIX_BODY),
+                ..dialog(HeadsUp, SIX_SUBJECT, &UNDERSTOOD_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-one-moment-inline-59x43",
+            include_str!("../../fixtures/claude--v2358-heads-up-one-moment-inline-59x43.txt"),
+            no_prompt(Ready),
+        ),
+        (
+            "claude--v2358-heads-up-dismissed-inline-59x43",
+            include_str!("../../fixtures/claude--v2358-heads-up-dismissed-inline-59x43.txt"),
+            Expected {
+                composer: Ready,
+                ..dialog(HeadsUp, DISMISSED_SUBJECT, &HELPFUL_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-dismissed-inline-40x43",
+            include_str!("../../fixtures/claude--v2358-heads-up-dismissed-inline-40x43.txt"),
+            Expected {
+                composer: Ready,
+                ..dialog(HeadsUp, DISMISSED_SUBJECT, &HELPFUL_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-explanation-fullscreen-60x20-clipped",
+            include_str!(
+                "../../fixtures/claude--v2358-heads-up-explanation-fullscreen-60x20-clipped.txt"
+            ),
+            Expected {
+                composer: Ready,
+                ..dialog(HeadsUp, NIGHTLY_SUBJECT, &[], None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-offer-effort-row-59",
+            include_str!("../../fixtures/claude--v2358-heads-up-offer-effort-row-59.txt"),
+            Expected {
+                composer: Working,
+                ..dialog(HeadsUp, SIX_SUBJECT, &OFFER_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-offer-draft-row-59",
+            include_str!("../../fixtures/claude--v2358-heads-up-offer-draft-row-59.txt"),
+            Expected {
+                composer: Draft,
+                ..dialog(HeadsUp, NIGHTLY_SUBJECT, &OFFER_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-offer-under-mod-row-59",
+            include_str!("../../fixtures/claude--v2358-heads-up-offer-under-mod-row-59.txt"),
+            Expected {
+                composer: Ready,
+                ..dialog(HeadsUp, SIX_SUBJECT, &OFFER_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-offer-over-mod-row-59",
+            include_str!("../../fixtures/claude--v2358-heads-up-offer-over-mod-row-59.txt"),
+            Expected {
+                composer: Ready,
+                ..dialog(HeadsUp, SIX_SUBJECT, &OFFER_OPTIONS, None)
+            },
+        ),
+        (
+            "claude--v2358-heads-up-quoted-in-code-block-59",
+            include_str!("../../fixtures/claude--v2358-heads-up-quoted-in-code-block-59.txt"),
+            no_prompt(Ready),
         ),
         (
             "v95-rewind",

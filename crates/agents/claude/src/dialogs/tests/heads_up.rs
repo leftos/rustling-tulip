@@ -228,6 +228,182 @@ fn an_indented_notice_is_not_a_heads_up() {
     assert_eq!(read(&dismissed).prompt, None);
 }
 
+/// The row a notice's band starts on over a 60-column box.
+const TOGGLE_ROW: &str = "                                                        [-]";
+
+/// A collapsed offer as drawn with no `✦`.
+const INDENTED_OFFER: [&str; 3] = [
+    "  Heads up · A note says the drive gets",
+    "  wiped nightly.",
+    "  1: Learn more   2: Knew this already   0: Dismiss",
+];
+
+/// `top` over the indented offer and `under`, over the input box.
+fn indented_offer(top: &[&str], under: &[&str]) -> Vec<String> {
+    over_box(&[top, INDENTED_OFFER.as_slice(), under].concat())
+}
+
+/// The options of the collapsed offer.
+fn offer_labels() -> Vec<(u32, String)> {
+    [(1, "Learn more"), (2, "Knew this already"), (0, "Dismiss")]
+        .map(|(number, label)| (number, label.to_owned()))
+        .to_vec()
+}
+
+#[test]
+fn an_indented_offer_under_the_hide_toggle_reads() {
+    let rows = indented_offer(&[TOGGLE_ROW], &[""]);
+    let prompt = read(&rows).prompt.expect("the indented offer reads");
+    assert_eq!(prompt.kind, ChatPromptKind::HeadsUp);
+    assert_eq!(
+        prompt.subject,
+        "Heads up · A note says the drive gets wiped nightly."
+    );
+    assert_eq!(labels_of(&rows), offer_labels());
+}
+
+#[test]
+fn an_indented_offer_needs_the_hide_toggle_at_the_box_edge() {
+    assert_eq!(read(&indented_offer(&[], &[""])).prompt, None);
+    let short = TOGGLE_ROW.strip_prefix(' ').expect("a padded toggle row");
+    assert_eq!(read(&indented_offer(&[short], &[""])).prompt, None);
+}
+
+#[test]
+fn a_transcript_row_under_an_indented_offer_makes_it_transcript() {
+    for under in ["✻ Cooked for 0s · done 10:21 PM", "  ⎿  tool output"] {
+        let rows = indented_offer(&[TOGGLE_ROW], &["", under]);
+        assert_eq!(read(&rows).prompt, None, "{under}");
+    }
+}
+
+#[test]
+fn the_lower_band_wins_over_a_quoted_one() {
+    let quoted = [
+        TOGGLE_ROW,
+        "  Heads up · A quoted note.",
+        "  1: Understood   0: Dismiss",
+        "● A reply row.",
+        TOGGLE_ROW,
+    ];
+    let rows = indented_offer(&quoted, &[""]);
+    let prompt = read(&rows).prompt.expect("the lower band reads");
+    assert_eq!(
+        prompt.subject,
+        "Heads up · A note says the drive gets wiped nightly."
+    );
+    assert_eq!(labels_of(&rows), offer_labels());
+}
+
+#[test]
+fn an_indented_dismissed_row_with_no_keys_is_no_prompt() {
+    let rows = over_box(&[TOGGLE_ROW, "  Dismissed.", ""]);
+    assert_eq!(read(&rows).prompt, None);
+}
+
+#[test]
+fn a_clipped_band_under_the_effort_row_reads_its_indented_title() {
+    let rows = over_box(&[
+        TOGGLE_ROW,
+        "  Heads up · A note says the drive gets",
+        "  wiped nightly.",
+        "",
+        "↓ 29 more",
+        "                                       ◐ medium · /effort",
+    ]);
+    let prompt = read(&rows).prompt.expect("the clipped band reads");
+    assert_eq!(
+        prompt.subject,
+        "Heads up · A note says the drive gets wiped nightly."
+    );
+    assert_eq!(labels_of(&rows), []);
+}
+
+#[test]
+fn a_toggle_row_with_wide_characters_aligns_by_cells() {
+    let toggle = format!("漢漢{}[-]", " ".repeat(52));
+    let rows = indented_offer(&[toggle.as_str()], &[""]);
+    assert_eq!(labels_of(&rows), offer_labels());
+}
+
+#[test]
+fn the_rows_under_a_band_block_it_only_when_the_transcript_drew_them() {
+    let kept = [
+        "  text",
+        "",
+        "↓ 29 more",
+        "                 ● high · /effort",
+        "                                       ◐ medium · /effort",
+        "                                ctrl+g to edit in Notepad",
+        "[build] 12 of 40 done",
+        "▶ Build 12 of 40",
+        "Build 12 of 40 done",
+    ];
+    for under in kept {
+        let rows = indented_offer(&[TOGGLE_ROW], &["", under]);
+        assert_eq!(labels_of(&rows), offer_labels(), "{under}");
+    }
+    let blocking = [
+        "● reply",
+        "  ⎿  output",
+        "❯ prompt",
+        "· Cooking… (2s)",
+        "* Percolating…",
+        "✻ Cooked for 0s · done 10:21 PM",
+        "✽ Settings form… (5s)",
+    ];
+    for under in blocking {
+        let rows = indented_offer(&[TOGGLE_ROW], &["", under]);
+        assert_eq!(read(&rows).prompt, None, "{under}");
+    }
+}
+
+#[test]
+fn a_dismissed_row_carrying_the_hide_toggle_reads_the_keys_under_it() {
+    let dismissed = format!("  Dismissed.{}[-]", " ".repeat(44));
+    let rows = over_box(&[dismissed.as_str(), "  1: That was helpful", "  0: Dismiss"]);
+    assert_eq!(
+        labels_of(&rows),
+        [
+            (1, "That was helpful".to_owned()),
+            (0, "Dismiss".to_owned())
+        ]
+    );
+}
+
+/// The rows of `band` over a box holding a draft whose rows look like keys.
+fn over_keyed_draft(band: &[&str]) -> Vec<String> {
+    let mut rows = over_box(band);
+    let body = rows.len() - 3;
+    rows.splice(
+        body..=body,
+        ["❯ notes", "  1: build", "  2: test"].map(str::to_owned),
+    );
+    rows
+}
+
+#[test]
+fn a_clipped_notice_never_takes_its_keys_from_the_draft() {
+    for (top, title) in [
+        (TOGGLE_ROW, "  Heads up · A note says the drive gets wiped."),
+        (TOGGLE_ROW, "✦ Heads up · A note says the drive gets wiped."),
+    ] {
+        let rows = over_keyed_draft(&[top, title, "", "↓ 29 more"]);
+        let prompt = read(&rows).prompt.expect("the clipped band reads");
+        assert_eq!(
+            prompt.subject, "Heads up · A note says the drive gets wiped.",
+            "{title}"
+        );
+        assert_eq!(labels_of(&rows), [], "{title}");
+    }
+}
+
+#[test]
+fn an_offer_under_the_high_effort_row_reads_its_card() {
+    let rows = indented_offer(&[TOGGLE_ROW], &["                 ● high · /effort"]);
+    assert_eq!(labels_of(&rows), offer_labels());
+}
+
 #[test]
 fn a_you_should_know_tag_reads_as_a_heads_up() {
     let rows = over_box(&[

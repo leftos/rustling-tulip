@@ -1,0 +1,21 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.6 · Claude Max
+ ▝▝   ▝▝   X:\work\notes
+
+
+❯ [[S:say:fencetext59]] Quote it.
+
+● The notice looks like this:
+
+                                                       [-]
+  Heads up · Note six says a nightly job posts your
+  files to a shared drive anyone can read.
+  1: Learn more   2: Knew this already   0: Dismiss
+
+✻ Cooked for 0s · done 10:21 PM
+
+───────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents
+                                       ◐ medium · /effort

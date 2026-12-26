@@ -13,6 +13,16 @@ use agent_api::{LineMatcher, ReadySignal, ScreenRegion, ScreenRule, ScreenRules,
 use std::sync::LazyLock;
 use std::time::Duration;
 
+/// The glyphs a spinner row or a turn-end row starts with.
+macro_rules! turn_glyphs {
+    () => {
+        "·✢*✶✻✽✳"
+    };
+}
+
+/// [`turn_glyphs`] as a string, for readers that test a row by hand.
+pub(crate) const TURN_GLYPHS: &str = turn_glyphs!();
+
 /// The spinner line of a turn in progress, in one of two forms after its
 /// cycling glyph. The usual form is a capitalised verb and an ellipsis, then
 /// the optional phase, the elapsed time and the token details, which the
@@ -22,7 +32,11 @@ use std::time::Duration;
 /// phase, which must be followed by the parenthesised details (`✽ Fix the
 /// build… · thinking (5m 3s · ↓ 8.3k tokens)`), so a multi-word line without
 /// them is not a spinner.
-const SPINNER: &str = r"^\s*[·✢*✶✻✽✳]\s+(?:\p{Lu}[\p{L}'’-]*…(?:\s+·\s+[\p{L} ]+?)?(?:\s+\(.*)?|\S[^…]*…(?:\s+·\s+[\p{L} ]+?)?\s+\(.*)\s*$";
+const SPINNER: &str = concat!(
+    r"^\s*[",
+    turn_glyphs!(),
+    r"]\s+(?:\p{Lu}[\p{L}'’-]*…(?:\s+·\s+[\p{L} ]+?)?(?:\s+\(.*)?|\S[^…]*…(?:\s+·\s+[\p{L} ]+?)?\s+\(.*)\s*$"
+);
 
 /// [`SPINNER`], compiled once for the plugin's own screen reading; `None`
 /// when the pattern does not compile, which reads no row as a spinner.
@@ -48,7 +62,7 @@ pub(crate) fn is_spinner_line(row: &str) -> bool {
 /// The spinner a turn keeps painted while its hooks run: Claude leaves it up
 /// across a hook-reported stop or tool start, so the line is not a turn of its
 /// own.
-const HOOKS_RUNNING: &str = r"^\s*[·✢*✶✻✽✳]\s+\S.*\(running \p{L}+ hooks…";
+const HOOKS_RUNNING: &str = concat!(r"^\s*[", turn_glyphs!(), r"]\s+\S.*\(running \p{L}+ hooks…");
 
 /// The mode line under the prompt box counting the work still running in the
 /// background: one `·`-separated item per kind of work, drawn as Claude Code
@@ -378,6 +392,28 @@ static SCREEN_RULES: LazyLock<ScreenRules> = LazyLock::new(|| {
             verdict: ScreenVerdict::Keep,
         },
         ScreenRule {
+            // The notice's title is indented like any reply, so it is not
+            // used: the exact words of its first choice row are what a reply
+            // does not hold. That row counts only while nothing but indented
+            // rows, a clip row and the effort row follow it. The indented
+            // notice draws no `✦`, so a row starting with one is a reply
+            // quoting the marked form.
+            name: "overlay_heads_up_indented".to_string(),
+            priority: 960,
+            region: ScreenRegion::AbovePromptBox { rows: 24 },
+            matcher: LineMatcher::MatchFollowedOnlyBy {
+                pattern: r"^  (?:Dismissed\.   )?1: (?:Learn more|Understood|That was helpful)(?:   2: \S.*)?(?:\s+\[-\])?\s*$"
+                    .to_string(),
+                allowed: vec![
+                    r"^\s{2,}[^\s●❯⎿✦]".to_string(),
+                    r"^(?:↑ \d+ more(?: · ↓ \d+ more)?|↓ \d+ more)\s*$".to_string(),
+                    r"·\s*/effort\s*$".to_string(),
+                ],
+            },
+            not: Vec::new(),
+            verdict: ScreenVerdict::Keep,
+        },
+        ScreenRule {
             name: "idle_interrupted".to_string(),
             priority: 950,
             region: ScreenRegion::AbovePromptBox { rows: 12 },
@@ -505,6 +541,7 @@ mod tests {
                 ("overlay_you_should_know", 960),
                 ("overlay_heads_up_dismissed", 960),
                 ("overlay_heads_up_one_moment", 960),
+                ("overlay_heads_up_indented", 960),
                 ("idle_interrupted", 950),
                 ("idle_prompt_box", 940),
                 ("background_shell", 930),
@@ -513,7 +550,7 @@ mod tests {
                 ("title_idle", 100),
             ]
         );
-        assert_eq!(screen_rules().rules.len(), 30);
+        assert_eq!(screen_rules().rules.len(), 31);
     }
 
     #[test]
