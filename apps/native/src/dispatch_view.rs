@@ -1021,9 +1021,9 @@ impl RootView {
     }
 
     /// `column`, pane `pane_id`'s log, taking the presses, drags and
-    /// releases that select its transcript's text. A Ctrl press on a link
-    /// is taken before the texts under it see it, so an answer's own link
-    /// does not open it a second time.
+    /// releases that select its transcript's text. A Ctrl press on a link,
+    /// left or right, is taken before the texts under it see it, so an
+    /// answer's own link does not open it a second time.
     fn selecting(column: Stateful<Div>, pane_id: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let (down, up, out) = (pane_id.to_owned(), pane_id.to_owned(), pane_id.to_owned());
         let link = pane_id.to_owned();
@@ -1031,7 +1031,7 @@ impl RootView {
             .child(Self::drag_follower(pane_id, cx))
             .capture_any_mouse_down(
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if event.button == MouseButton::Left {
+                    if matches!(event.button, MouseButton::Left | MouseButton::Right) {
                         this.press_on_link(&link, event, window, cx);
                     }
                 }),
@@ -1303,9 +1303,9 @@ impl RootView {
         cx.notify();
     }
 
-    /// A left press on pane `pane_id`'s log with Ctrl (Cmd on a Mac) held
-    /// on a link: the press goes no further, so the pane's own press handler
-    /// cannot take the keyboard back from a link menu it opens; the pane
+    /// A left or right press on pane `pane_id`'s log with Ctrl (Cmd on a
+    /// Mac) held on a link: the press goes no further, so the pane's own
+    /// press handler cannot take the keyboard back from a link menu it opens; the pane
     /// takes the keyboard here instead, and the first press of a click
     /// opens the link. `false`, doing nothing, for any other press.
     fn press_on_link(
@@ -1460,8 +1460,8 @@ impl RootView {
 
     /// Opens `link`, Ctrl+clicked by `event` in pane `pane_id`'s transcript,
     /// as a terminal's Ctrl+click does: the link menu at the click for a
-    /// Ctrl+Shift+click on a path, else the link in its default app (VS Code
-    /// at a `:line`) or the browser.
+    /// Ctrl+Shift+click or a Ctrl+right-click on a path, else the link in its
+    /// default app (VS Code at a `:line`) or the browser.
     fn open_transcript_link(
         &mut self,
         pane_id: &str,
@@ -1470,7 +1470,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pick = if matches!(link.kind, LinkKind::Path) && event.modifiers.shift {
+        let asks_menu = event.modifiers.shift || event.button == MouseButton::Right;
+        let pick = if matches!(link.kind, LinkKind::Path) && asks_menu {
             LinkPick::Menu(event.position)
         } else {
             LinkPick::Open {

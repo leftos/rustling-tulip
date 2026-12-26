@@ -1,7 +1,7 @@
-//! The link menu in the window: a Ctrl+Shift+click on a path opens it at the
-//! click, its rows open the path in the default app, in the viewer, in a
-//! follow tab or in its folder, and Up, Down, Enter, Esc and a click outside
-//! drive it.
+//! The link menu in the window: a Ctrl+Shift+click or a Ctrl+right-click on a
+//! path opens it at the click, its rows open the path in the default app, in
+//! the viewer, in a follow tab, in its folder or from its synced folder, and
+//! Up, Down, Enter, Esc and a click outside drive it.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -92,6 +92,7 @@ impl RootView {
         let terminal = chat_link_terminal(&link);
         if link.menu {
             let follow = self.link_menu_follows(&host, Some(session_id));
+            let sync = self.link_menu_syncs(&host);
             let menu = LinkMenu {
                 link: terminal,
                 base_dirs,
@@ -99,6 +100,7 @@ impl RootView {
                 run_folders: false,
                 host,
                 follow,
+                sync,
                 choices: Vec::new(),
                 action: LinkAction::DefaultApp,
                 at: window.mouse_position(),
@@ -125,9 +127,9 @@ impl RootView {
     }
 
     /// The text of the open link menu's row tagged `id` (`link-menu-default`,
-    /// `link-menu-viewer`, `link-menu-follow` or `link-menu-folder`); `None`
-    /// while the menu is closed, for a row it does not offer, or for any
-    /// other id.
+    /// `link-menu-viewer`, `link-menu-follow`, `link-menu-folder` or
+    /// `link-menu-sync-open`); `None` while the menu is closed, for a row it
+    /// does not offer, or for any other id.
     #[must_use]
     pub fn link_menu_row_label(&self, id: &str) -> Option<SharedString> {
         let menu = self.link_menu.as_ref()?;
@@ -252,6 +254,13 @@ impl RootView {
             && self
                 .conn_of(host)
                 .is_some_and(|conn| conn.supports(FEATURE_FILE_TAIL))
+    }
+
+    /// Whether a link menu on a pane of `host` offers "Sync containing folder
+    /// and open file": its links name files of another computer, whose
+    /// daemon sends folders.
+    pub(crate) fn link_menu_syncs(&self, host: &HostKey) -> bool {
+        !self.link_is_here(host) && self.host_sends_folders(host)
     }
 
     /// Whether a link in a pane of `host` names a file of This PC.

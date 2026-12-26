@@ -365,12 +365,26 @@ pub enum OpenAction {
 }
 
 /// What a path link's click asked for: the default app (VS Code at a line),
-/// the viewer, or the file's folder.
+/// the viewer, the file's folder, or the file opened from its synced folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkAction {
     DefaultApp,
     Viewer,
     Folder,
+    /// A remote file's whole folder fetched first, then the file opened from
+    /// it as [`Self::DefaultApp`] opens it.
+    SyncFolderAndOpen,
+}
+
+impl LinkAction {
+    /// Whether a remote file's fetch for this action goes on to fetch the
+    /// file's whole folder.
+    pub(crate) fn brings_folder(self) -> bool {
+        match self {
+            Self::Folder | Self::SyncFolderAndOpen => true,
+            Self::DefaultApp | Self::Viewer => false,
+        }
+    }
 }
 
 /// Where a workspace row's "Open in VS Code" points.

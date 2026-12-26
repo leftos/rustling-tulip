@@ -15,8 +15,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontStyle, FontWeight,
-    HighlightStyle, Hsla, InteractiveText, ListOffset, ListState, Modifiers, SharedString,
-    StrikethroughStyle, StyledText, UnderlineStyle, Window, div, list, prelude::*, px,
+    HighlightStyle, Hsla, InteractiveText, ListOffset, ListState, Modifiers, MouseButton,
+    MouseDownEvent, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle,
+    Window, div, list, prelude::*, px,
 };
 
 use crate::buttons::{ButtonSize, Layer, outlined_button, primary_button};
@@ -191,7 +192,8 @@ pub(crate) enum LinkRoute {
     /// opened or closed in place; any other link is plain text.
     WebOnly,
     /// A desktop chat answer's: what [`Self::WebOnly`] follows, and a file
-    /// link, opened in its default app, or its link menu on Shift.
+    /// link, opened in its default app, or its link menu on Shift or a
+    /// Ctrl+right-click.
     Chat,
     /// A phone chat answer's: what [`Self::WebOnly`] follows, a file link,
     /// its path (the fragment dropped) opened as a tapped path on the phone
@@ -237,11 +239,29 @@ struct LinkClick {
 }
 
 impl LinkClick {
-    /// Follows a click on a link to `target` as the route asks.
+    /// [`Self::follow`] on the root view of `window`.
+    fn follow_in(&self, target: LinkTarget, menu: bool, window: &mut Window, cx: &mut App) {
+        let Some(root) = window_root_view(window, cx) else {
+            tracing::debug!("a Markdown link click in a window without the root view");
+            return;
+        };
+        root.update(cx, |root, cx| self.follow(root, target, menu, window, cx));
+    }
+
+    /// Whether the document is one the phone draws, whose links open on a
+    /// tap alone.
+    fn on_the_phone(&self) -> bool {
+        self.route == LinkRoute::Phone || self.tab_id == PHONE_VIEWER_ID
+    }
+
+    /// Follows a click on a link to `target` as the route asks; `menu` is
+    /// whether the click asks for a file's options (Shift held, or a
+    /// Ctrl+right-click): a chat answer's link menu, a viewer tab's viewer.
     fn follow(
         &self,
         root: &mut RootView,
         target: LinkTarget,
+        menu: bool,
         window: &mut Window,
         cx: &mut Context<RootView>,
     ) {
@@ -255,7 +275,7 @@ impl LinkClick {
             }
             (LinkRoute::Plan, target) => follow_plan_link(root, target, window, cx),
             (LinkRoute::ViewerTab, target) => {
-                let prefer_viewer = prefers_viewer(window.modifiers());
+                let prefer_viewer = menu || prefers_viewer(window.modifiers());
                 root.follow_md_link(&self.tab_id, target, prefer_viewer, window, cx);
             }
             (LinkRoute::WebOnly | LinkRoute::Chat | LinkRoute::Phone, LinkTarget::Url(url)) => {
@@ -268,7 +288,12 @@ impl LinkClick {
                 );
             }
             (LinkRoute::Chat, LinkTarget::File { path, anchor }) => {
-                self.chat_file(root, &path, anchor.as_deref(), window, cx);
+                let link = ChatFileLink {
+                    path: &path,
+                    anchor: anchor.as_deref(),
+                    menu,
+                };
+                self.chat_file(root, link, window, cx);
             }
             (LinkRoute::Phone, LinkTarget::File { path, .. }) => {
                 self.phone_file(root, &path, window, cx);
@@ -289,24 +314,18 @@ impl LinkClick {
         }
     }
 
-    /// Opens a chat answer's file link at `path`: its link menu when Shift
-    /// is held, else in its default app.
+    /// Opens a chat answer's file link `link`: its link menu when the click
+    /// asks for it, else in its default app.
     fn chat_file(
         &self,
         root: &mut RootView,
-        path: &Path,
-        anchor: Option<&str>,
+        link: ChatFileLink<'_>,
         window: &mut Window,
         cx: &mut Context<RootView>,
     ) {
         let Some((owner, _)) = &self.stretchtext else {
             tracing::debug!("a file link outside a chat answer");
             return;
-        };
-        let link = ChatFileLink {
-            path,
-            anchor,
-            menu: window.modifiers().shift,
         };
         match owner {
             RowOwnerKey::Session(session_id) => root.chat_file_link(session_id, link, window, cx),
@@ -384,9 +403,50 @@ fn window_root_view(window: &Window, cx: &App) -> Option<Entity<RootView>> {
     })
 }
 
+/// `text`, laid out by `layout` with the links `links`, also following a
+/// Ctrl+right-click (Cmd on a Mac) on one of them as `click` follows a
+/// Ctrl+Shift+click; only the first press of a multi-click acts. A document
+/// the phone draws takes no right-click.
+fn with_right_clicks(
+    text: InteractiveText,
+    layout: TextLayout,
+    links: Vec<(Range<usize>, LinkTarget)>,
+    click: LinkClick,
+) -> AnyElement {
+    if click.on_the_phone() {
+        return text.into_any_element();
+    }
+    div()
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                if !event.modifiers.secondary(cx) || event.click_count != 1 {
+                    return;
+                }
+                // An error is a point past the text's end.
+                let Ok(index) = layout.index_for_position(event.position) else {
+                    return;
+                };
+                let Some((_, target)) = links.iter().find(|(range, _)| range.contains(&index))
+                else {
+                    return;
+                };
+                // Once every handler of the press has run, so none of them
+                // takes the keyboard from a menu the link opens.
+                let (click, target) = (click.clone(), target.clone());
+                window.defer(cx, move |window, cx| {
+                    click.follow_in(target, true, window, cx);
+                });
+            },
+        )
+        .child(text)
+        .into_any_element()
+}
+
 /// Whether a click on a file link with `modifiers` held views the file:
 /// Ctrl+click opens it in the external app, and a plain click or
-/// Ctrl+Shift+click views it.
+/// Ctrl+Shift+click views it, as a Ctrl+right-click does without asking
+/// here.
 fn prefers_viewer(modifiers: Modifiers) -> bool {
     !(if cfg!(target_os = "macos") {
         modifiers.platform
@@ -856,25 +916,23 @@ pub(crate) fn linked_text(
         .map(|(range, span)| (range, span_style(span, route, t)))
         .collect();
     let styled = StyledText::new(joined).with_highlights(highlights);
-    let (bounds, targets): (Vec<Range<usize>>, Vec<LinkTarget>) = links.into_iter().unzip();
+    let (bounds, targets): (Vec<Range<usize>>, Vec<LinkTarget>) = links.iter().cloned().unzip();
     let click = LinkClick {
         tab_id: id.to_owned(),
         route,
         stretchtext: Some((owner.clone(), String::new())),
     };
-    InteractiveText::new(ElementId::Name(SharedString::from(id.to_owned())), styled)
+    let layout = styled.layout().clone();
+    let left = click.clone();
+    let text = InteractiveText::new(ElementId::Name(SharedString::from(id.to_owned())), styled)
         .on_click(bounds, move |index, window, cx| {
             cx.stop_propagation();
             let Some(target) = targets.get(index).cloned() else {
                 return;
             };
-            let Some(root) = window_root_view(window, cx) else {
-                tracing::debug!("a chat line's link click in a window without the root view");
-                return;
-            };
-            root.update(cx, |root, cx| click.follow(root, target, window, cx));
-        })
-        .into_any_element()
+            left.follow_in(target, window.modifiers().shift, window, cx);
+        });
+    with_right_clicks(text, layout, links, click)
 }
 
 /// A code line's colours, dropping any span that does not fit `line` on
@@ -1084,28 +1142,27 @@ impl Painter {
             "md-text-{}-{ix}-{part}",
             self.tab_id
         )));
-        let text = InteractiveText::new(id, self.styled((ix, part), text, highlights));
+        let styled = self.styled((ix, part), text, highlights);
+        let layout = styled.layout().clone();
+        let text = InteractiveText::new(id, styled);
         if links.is_empty() {
             return text.into_any_element();
         }
-        let (bounds, targets): (Vec<Range<usize>>, Vec<LinkTarget>) = links.into_iter().unzip();
+        let (bounds, targets): (Vec<Range<usize>>, Vec<LinkTarget>) = links.iter().cloned().unzip();
         let click = LinkClick {
             tab_id: self.tab_id.clone(),
             route: self.route,
             stretchtext: self.stretchtext.clone(),
         };
-        text.on_click(bounds, move |index, window, cx| {
+        let left = click.clone();
+        let text = text.on_click(bounds, move |index, window, cx| {
             let Some(target) = targets.get(index).cloned() else {
                 tracing::debug!(index, "a Markdown link click outside every link");
                 return;
             };
-            let Some(root) = window_root_view(window, cx) else {
-                tracing::debug!("a Markdown link click in a window without the root view");
-                return;
-            };
-            root.update(cx, |root, cx| click.follow(root, target, window, cx));
-        })
-        .into_any_element()
+            left.follow_in(target, window.modifiers().shift, window, cx);
+        });
+        with_right_clicks(text, layout, links, click)
     }
 
     fn item(&self, marker: &Marker, spans: &[Span], ix: usize) -> Div {

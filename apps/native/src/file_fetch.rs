@@ -52,7 +52,8 @@ pub struct FetchRequest {
     /// Whether the saved copy opens once the fetch is done.
     pub open_when_done: bool,
     /// How the saved copy opens: in the viewer when the viewer can show it,
-    /// in the external app, or revealed in its folder. A link's click picks
+    /// in the external app, revealed in its folder, or in the external app
+    /// once its whole folder is fetched too. A link's click picks
     /// it; every open without that gesture asks for the viewer.
     pub action: LinkAction,
 }
@@ -916,9 +917,45 @@ pub struct FetchEntry {
     /// The connection closed while this fetch was finishing: it still
     /// saves, but nothing more is asked of the host for it.
     connection_lost: bool,
-    /// The saved file a folder fetch reveals once it is saved, when a link's
-    /// Open containing folder started it.
-    reveal_on_done: Option<PathBuf>,
+    /// What a folder fetch does with the saved file whose link started it,
+    /// once the folder is saved.
+    after_folder: Option<AfterFolder>,
+}
+
+/// What becomes of a link's saved file once the fetch of its whole folder
+/// ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterFolder {
+    /// Open containing folder: the file at this path shows in Explorer.
+    Reveal(PathBuf),
+    /// Sync containing folder and open file: the file at `file` opens as its
+    /// own fetch, `request`, asks.
+    Open {
+        file: PathBuf,
+        request: FetchRequest,
+    },
+}
+
+impl AfterFolder {
+    /// What the action of `request`, the fetch that saved `file`, asks for.
+    #[must_use]
+    pub fn of(file: PathBuf, request: &FetchRequest) -> Self {
+        match request.action {
+            LinkAction::SyncFolderAndOpen => Self::Open {
+                file,
+                request: request.clone(),
+            },
+            LinkAction::Folder | LinkAction::DefaultApp | LinkAction::Viewer => Self::Reveal(file),
+        }
+    }
+
+    /// The saved file.
+    #[must_use]
+    pub fn file(&self) -> &Path {
+        match self {
+            Self::Reveal(file) | Self::Open { file, .. } => file,
+        }
+    }
 }
 
 /// What a fetch brings over.
@@ -983,21 +1020,21 @@ impl FetchEntry {
             parent: None,
             batch: None,
             connection_lost: false,
-            reveal_on_done: None,
+            after_folder: None,
         }
     }
 
-    /// Notes that this folder fetch, once saved, reveals the file at `file`
-    /// in Explorer rather than nothing.
-    pub fn reveal_when_done(&mut self, file: PathBuf) {
-        self.reveal_on_done = Some(file);
+    /// Notes that this folder fetch, once saved, does `after` rather than
+    /// nothing.
+    pub fn set_after_folder(&mut self, after: AfterFolder) {
+        self.after_folder = Some(after);
     }
 
-    /// The file this folder fetch reveals once saved, when Open containing
-    /// folder started it.
+    /// What this folder fetch does once saved, when a file's link started
+    /// it.
     #[must_use]
-    pub fn reveal_on_done(&self) -> Option<&Path> {
-        self.reveal_on_done.as_deref()
+    pub fn after_folder(&self) -> Option<&AfterFolder> {
+        self.after_folder.as_ref()
     }
 
     /// Whether the connection closed while this fetch was finishing.

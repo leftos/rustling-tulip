@@ -1344,7 +1344,8 @@ pub struct RootView {
     shell_menu: Option<ShellMenu>,
     /// The phone's sheet for a gutter dot's command, while up.
     phone_shell_sheet: Option<ShellSheet>,
-    /// The menu a Ctrl+Shift+click on a path link opened, while open.
+    /// The menu a Ctrl+Shift+click or a Ctrl+right-click on a path link
+    /// opened, while open.
     link_menu: Option<LinkMenu>,
     /// The open menu's keyboard focus, so Esc reaches it.
     menu_focus: FocusHandle,

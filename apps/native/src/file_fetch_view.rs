@@ -15,8 +15,8 @@ use protocol::{ClientMessage, DaemonMessage, PathKind, PathStatEntry, SessionFol
 use crate::RootView;
 use crate::fetch_link;
 use crate::file_fetch::{
-    self, DoneAction, FetchEntry, FetchRequest, MediaEnd, ProbeGroup, WriteOutcome, WriteStep,
-    Writer, display_host_path, is_under_resolved,
+    self, AfterFolder, DoneAction, FetchEntry, FetchRequest, MediaEnd, ProbeGroup, WriteOutcome,
+    WriteStep, Writer, display_host_path, is_under_resolved,
 };
 use crate::folder_unpack::{self, Announced};
 use crate::html_media;
@@ -656,7 +656,7 @@ impl RootView {
     }
 
     /// Whether `host`'s daemon fetches folders.
-    fn host_sends_folders(&self, host: &HostKey) -> bool {
+    pub(crate) fn host_sends_folders(&self, host: &HostKey) -> bool {
         self.conn_of(host)
             .is_some_and(|conn| conn.supports(protocol::FEATURE_FOLDER_FETCH))
     }
@@ -2019,42 +2019,97 @@ impl RootView {
     }
 
     /// Whether the saved file fetch `id` is a page that opens once its
-    /// media are fetched. Open containing folder on a host that sends
-    /// folders fetches the page's whole folder instead, which brings them.
-    /// A page fetched by its host path opens without its media, and so does
-    /// a page on the phone, which hands its copy to the share sheet alone.
+    /// media are fetched. Open containing folder, or Sync containing folder
+    /// and open file, on a host that sends folders fetches the page's whole
+    /// folder instead, which brings them.
     fn waits_on_media(&self, id: &str) -> bool {
-        if self.shape == crate::RootShape::Phone {
-            return false;
-        }
         self.fetches.get(id).is_some_and(|entry| {
             let request = entry.request();
             let folder_brings_media =
-                request.action == LinkAction::Folder && self.host_sends_folders(entry.host_key());
-            request.open_when_done
-                && !request.host_path
-                && html_media::is_html_page(&request.rel_path)
-                && !folder_brings_media
+                request.action.brings_folder() && self.host_sends_folders(entry.host_key());
+            self.is_page_with_media(request) && !folder_brings_media
         })
     }
 
-    /// Reveals the saved file a failed folder fetch of `entry` noted, when
-    /// Open containing folder started it: the copy outlives the failure.
-    fn reveal_noted_copy(
+    /// Whether `request` fetches a page to open that brings its own media.
+    /// A page fetched by its host path opens without its media, and so does
+    /// a page on the phone, which hands its copy to the share sheet alone.
+    fn is_page_with_media(&self, request: &FetchRequest) -> bool {
+        self.shape != crate::RootShape::Phone
+            && request.open_when_done
+            && !request.host_path
+            && html_media::is_html_page(&request.rel_path)
+    }
+
+    /// Reveals or opens the saved file the failed folder fetch `entry` noted,
+    /// when a file's link started it; with its connection `lost`, the host
+    /// is asked for nothing more.
+    fn show_noted_copy(
         &mut self,
         entry: &FetchEntry,
+        lost: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(file) = entry.reveal_on_done() {
-            let job = OpenJob::Reveal(file.to_path_buf());
-            self.open_fetched_job(job, Then::Nothing, window, cx);
+        match entry.after_folder() {
+            Some(after) if lost => self.run_after_folder(after, window, cx),
+            Some(after) => self.show_copy_without_folder(after, window, cx),
+            None => {}
+        }
+    }
+
+    /// Reveals or opens the saved file `after` names, whose folder fetch was
+    /// refused or failed with its host still connected: the copy outlives
+    /// the failure. A page to open is fetched again as Open in default app
+    /// fetches it, since the folder was to bring its media; when that fetch
+    /// is refused too, the saved copy opens with no further toast.
+    fn show_copy_without_folder(
+        &mut self,
+        after: &AfterFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let AfterFolder::Open { request, .. } = after
+            && self.is_page_with_media(request)
+        {
+            let page = FetchRequest {
+                action: LinkAction::DefaultApp,
+                ..request.clone()
+            };
+            match self.try_start_fetch(page, None, false, cx) {
+                Ok(_) => return,
+                Err(refusal) => tracing::info!(
+                    rel = %request.rel_path,
+                    "a page opens without its media: {}",
+                    refusal.message()
+                ),
+            }
+        }
+        self.run_after_folder(after, window, cx);
+    }
+
+    /// Reveals the saved file `after` names, or opens it as its own fetch
+    /// asked.
+    fn run_after_folder(
+        &mut self,
+        after: &AfterFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match after {
+            AfterFolder::Reveal(file) => {
+                let job = OpenJob::Reveal(file.clone());
+                self.open_fetched_job(job, Then::Nothing, window, cx);
+            }
+            AfterFolder::Open { file, request } => {
+                self.open_fetched(file.clone(), request, window, cx);
+            }
         }
     }
 
     /// The folder fetch `id` is saved at `path`: its done toast shows, and
-    /// when Open containing folder started it, the file it noted shows in
-    /// Explorer, or the folder when that file did not come.
+    /// when a file's link started it, the file it noted shows in Explorer or
+    /// opens, or the folder shows when that file did not come.
     fn after_folder_saved(
         &mut self,
         id: &str,
@@ -2072,18 +2127,22 @@ impl RootView {
             self.phone_folder_saved(&entry, &path, cx);
             return;
         }
-        let reveal = entry.reveal_on_done().map(Path::to_path_buf);
         self.push_folder_fetched(id, &entry, path.clone(), cx);
-        if let Some(file) = reveal {
-            let shown = if file.exists() { file } else { path };
-            self.open_fetched_job(OpenJob::Reveal(shown), Then::Nothing, window, cx);
+        let Some(after) = entry.after_folder() else {
+            return;
+        };
+        if after.file().exists() {
+            self.run_after_folder(after, window, cx);
+        } else {
+            self.open_fetched_job(OpenJob::Reveal(path), Then::Nothing, window, cx);
         }
     }
 
     /// The plain file fetch `id` of `entry` is saved at `path`: its done
     /// toast shows when its host sends folders, and it opens as its request
-    /// asks. Open containing folder on such a host fetches the file's whole
-    /// folder first ([`Self::reveal_after_folder`]).
+    /// asks. Open containing folder, or Sync containing folder and open file,
+    /// on such a host fetches the file's whole folder first
+    /// ([`Self::fetch_folder_of_file`]).
     fn after_file_saved(
         &mut self,
         id: &str,
@@ -2107,8 +2166,8 @@ impl RootView {
         }
         let request = entry.request();
         let sends_folders = self.host_sends_folders(entry.host_key());
-        if request.open_when_done && request.action == LinkAction::Folder && sends_folders {
-            self.reveal_after_folder(id, entry, path, window, cx);
+        if request.open_when_done && request.action.brings_folder() && sends_folders {
+            self.fetch_folder_of_file(id, entry, path, window, cx);
             return;
         }
         if !entry.reports_to_popup() && sends_folders {
@@ -2224,11 +2283,12 @@ impl RootView {
         })
     }
 
-    /// Open containing folder on the file fetch `id` of `entry`, saved at
-    /// `path`: its Fetching toast goes and its whole folder is fetched,
-    /// which reveals the file once saved; when that fetch is refused, the
-    /// refusal shows and the saved copy is revealed now.
-    fn reveal_after_folder(
+    /// Open containing folder, or Sync containing folder and open file, on
+    /// the file fetch `id` of `entry`, saved at `path`: its Fetching toast
+    /// goes and its whole folder is fetched, which reveals or opens the file
+    /// once saved; when that fetch is refused, the refusal shows and the
+    /// saved copy is revealed or opened ([`Self::show_copy_without_folder`]).
+    fn fetch_folder_of_file(
         &mut self,
         id: &str,
         entry: &FetchEntry,
@@ -2241,12 +2301,13 @@ impl RootView {
         match self.try_start_folder_fetch(folder, cx) {
             Ok(folder_id) => {
                 if let Some(folder) = self.fetches.get_mut(&folder_id) {
-                    folder.reveal_when_done(path);
+                    folder.set_after_folder(AfterFolder::of(path, entry.request()));
                 }
             }
             Err(refusal) => {
                 self.push_toast(refusal.kind, &refusal.title, refusal.detail, cx);
-                self.open_fetched(path, entry.request(), window, cx);
+                let after = AfterFolder::of(path, entry.request());
+                self.show_copy_without_folder(&after, window, cx);
             }
         }
     }
@@ -2353,7 +2414,7 @@ impl RootView {
             Some(detail),
             cx,
         );
-        self.reveal_noted_copy(&entry, window, cx);
+        self.show_noted_copy(&entry, entry.connection_lost(), window, cx);
     }
 
     /// `host`'s connection closed or moved to another daemon: every fetch
@@ -2428,13 +2489,13 @@ impl RootView {
                 Some(failure_detail(&entry, &reason)),
                 cx,
             );
-            self.reveal_noted_copy(&entry, window, cx);
+            self.show_noted_copy(&entry, true, window, cx);
         }
     }
 
     /// Opens the fetched copy at `path` the way `request` asked: for the
-    /// viewer, a text file in the viewer at its line; for its folder,
-    /// revealed there; anything else by the `:line` rule.
+    /// viewer, a text file in the viewer at its line; for Open containing
+    /// folder, revealed there; anything else by the `:line` rule.
     fn open_fetched(
         &mut self,
         path: PathBuf,

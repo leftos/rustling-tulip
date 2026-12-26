@@ -920,6 +920,39 @@ fn ctrl_shift_click_on_a_path_in_a_transcript_opens_the_link_menu(cx: &mut TestA
 }
 
 #[gpui::test]
+fn ctrl_right_click_on_a_path_in_a_transcript_opens_the_link_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = run_with_notes(cx, &dir, vec![wrote_notes()]);
+    let (on, _) = on_line(&mut h, ("a1", 0), 8..10);
+    let (off, _) = on_line(&mut h, ("a1", 0), 1..3);
+
+    h.right_click_with(off, ctrl());
+    assert!(!h.root(|root, _| root.link_menu_open()), "off a link");
+    h.right_click(on);
+    assert!(!h.root(|root, _| root.link_menu_open()), "without Ctrl");
+
+    h.right_click_with(on, ctrl());
+    assert!(
+        h.root(|root, _| root.link_menu_open()),
+        "the link menu opens"
+    );
+    assert_eq!(h.opened(), [], "nothing opens");
+    assert_eq!(selected(&mut h), "", "nor is anything selected");
+}
+
+#[gpui::test]
+fn ctrl_right_click_on_a_url_in_a_transcript_opens_it_once(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let entries = vec![answer("a1", &format!("see {URL} here"))];
+    let (mut h, _) = run_with_notes(cx, &dir, entries);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..16);
+
+    h.right_click_with(at, ctrl());
+
+    assert_eq!(h.opened(), [Opened::Url(URL.to_owned())]);
+}
+
+#[gpui::test]
 fn ctrl_click_on_a_url_in_a_transcript_opens_it(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let entries = vec![answer("a1", &format!("see {URL} here"))];

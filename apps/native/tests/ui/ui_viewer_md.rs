@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Modifiers, TestAppContext, px};
+use gpui::{Modifiers, TestAppContext, point, px};
 use protocol::{ClientMessage, DaemonMessage, TabEntry};
 use rustling_tulip_native::target::Target;
 use rustling_tulip_native::{MarkdownMode, ViewerLoad, ViewerOrigin, ViewerTab};
@@ -464,6 +464,35 @@ fn a_relative_md_link_opens_another_viewer_tab(cx: &mut TestAppContext) {
         "the tab scrolls to the heading"
     );
     assert!(drawn(&mut h, "viewer-md-block-v2-201"), "the heading shows");
+}
+
+#[gpui::test]
+fn ctrl_right_click_on_a_file_link_opens_it_in_the_viewer(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "docs/notes.md", "[other file](other.md)\n");
+    let other = write_file(dir.path(), "docs/other.md", "# Other\n");
+    let mut h = showing(cx, &dir, &[&file]);
+    let row = h.bounds("viewer-md-block-v1-0");
+
+    let mut opens = Vec::new();
+    let mut y = row.top() + px(2.0);
+    while opens.is_empty() && y < row.bottom() {
+        let mut x = row.left() + px(2.0);
+        while opens.is_empty() && x < row.left() + px(120.0) {
+            h.right_click(point(x, y));
+            assert_eq!(opens_sent(&mut h), [], "a plain right-click opens nothing");
+            h.right_click_with(point(x, y), support::secondary_key());
+            opens = opens_sent(&mut h);
+            x += px(6.0);
+        }
+        y += px(6.0);
+    }
+
+    let [(_, path)] = opens.as_slice() else {
+        panic!("one OpenViewerTab is sent, got {opens:?}");
+    };
+    assert_eq!(Path::new(path), canonical(&other));
+    assert_eq!(h.opened(), [], "nothing goes out to an external app");
 }
 
 #[gpui::test]
