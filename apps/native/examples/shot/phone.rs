@@ -36,7 +36,7 @@ use crate::view::View;
 use crate::win32;
 
 /// How many session rows the `phone-home` shot's Home lists.
-const PHONE_HOME_ROWS: usize = 4;
+const PHONE_HOME_ROWS: usize = 5;
 
 /// How many rows the `phone-session` shot's chat draws: each of its seven
 /// top-level entries, its three reads being too few to fold, and its script

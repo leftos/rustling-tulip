@@ -201,6 +201,26 @@ fn add_a_host_is_a_44_point_target(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_background_row_draws_a_ring_and_an_idle_row_does_not(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = open_phone(cx, &dir);
+    let mut sessions = listed();
+    sessions[1] = session("b")
+        .label("Bravo")
+        .in_repo("r2")
+        .status("idle")
+        .background()
+        .build();
+    h.host(&saved_remote())
+        .send(DaemonMessage::Sessions { sessions });
+    h.cx.run_until_parked_with_frame();
+    let ring = |id: &str| format!("phone-home-ring-{}::{id}", wire(&saved_remote()));
+
+    assert!(drawn(&mut h, &ring("b")), "the Background row's ring");
+    assert!(!drawn(&mut h, &ring("c")), "the Idle row keeps its dot");
+}
+
+#[gpui::test]
 fn rows_do_not_move_when_a_session_starts_needing_you(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = open_phone(cx, &dir);

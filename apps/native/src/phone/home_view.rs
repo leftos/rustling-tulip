@@ -41,6 +41,8 @@ pub(super) const TOUCH_TARGET: f32 = 44.0;
 pub(super) const STATUS_TEXT_SIZE: f32 = 11.0;
 /// The mark's dot.
 const DOT: f32 = 8.0;
+/// The border of the ring that marks a row with background work running.
+const RING_WIDTH: f32 = 1.5;
 /// The space either side of a row's content.
 pub(super) const SIDE_PADDING: f32 = 16.0;
 /// A not-paired host's header button.
@@ -309,11 +311,31 @@ pub(super) fn dot(color: u32) -> Div {
         .bg(gpui::rgb(color))
 }
 
-/// The colour a row's dot and status word take for `tone`.
+/// A ring of `color`, the size of [`dot`].
+fn ring(color: u32) -> Div {
+    div()
+        .flex_none()
+        .size(px(DOT))
+        .rounded_full()
+        .border(px(RING_WIDTH))
+        .border_color(gpui::rgb(color))
+}
+
+/// A row's leading mark for `tone`: a hollow ring while background work
+/// runs, else a filled dot.
+fn tone_mark(tone: Tone, t: &UiTheme) -> Div {
+    let color = tone_color(tone, t);
+    match tone {
+        Tone::Background => ring(color),
+        Tone::NeedsYou | Tone::Working | Tone::Quiet => dot(color),
+    }
+}
+
+/// The colour a row's mark and status word take for `tone`.
 pub(super) fn tone_color(tone: Tone, t: &UiTheme) -> u32 {
     match tone {
         Tone::NeedsYou => t.asking,
-        Tone::Working => t.working,
+        Tone::Working | Tone::Background => t.working,
         Tone::Quiet => t.muted,
     }
 }
@@ -1298,7 +1320,10 @@ impl PhoneRoot {
                 .w(px(SELECTED_EDGE_WIDTH))
                 .bg(gpui::rgb(t.accent))
         });
-        let color = tone_color(row.tone, t);
+        let status_mark = tone_mark(row.tone, t).when(row.tone == Tone::Background, |ring| {
+            let ring_id = format!("phone-home-ring-{leaf}");
+            ring.driver_id(|| ring_id)
+        });
         let host = row.host.clone();
         let session_id = row.session_id.clone();
         let phone = cx.weak_entity();
@@ -1330,7 +1355,7 @@ impl PhoneRoot {
                 line.opacity(crate::spawn_view::DISABLED_OPACITY)
             })
             .children(mark)
-            .child(dot(color))
+            .child(status_mark)
             .child(
                 div()
                     .flex_1()

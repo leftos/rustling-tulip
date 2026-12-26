@@ -3,7 +3,7 @@
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use protocol::{DaemonMessage, SessionSnapshot};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::consts::{BOX_SESSION, LAB_SESSIONS, PHONE_TERMINAL_SESSION, PHONE_WAITING_SESSION};
 use crate::fixture::parse_message;
@@ -92,21 +92,9 @@ impl RemoteFixture {
         }
     }
 
-    /// What the `phone-home` shot's "box" lists: two repos, the first with
-    /// two sessions waiting, the longest waiting on a question whose three
-    /// answers each carry a description and the other on a two-question
-    /// prompt, the second with a working session and an idle one, which the
-    /// `phone-terminal` view lists as a shell with no agent.
-    fn phone_home(view: View, now: DateTime<Utc>) -> Result<Self> {
-        let repos = parse_message(json!({
-            "type": "repos",
-            "repos": [
-                { "id": BOX_REPO, "name": BOX_REPO, "path": BOX_REPO_PATH, "default_branch": "main" },
-                { "id": PHONE_REPO, "name": PHONE_REPO, "path": PHONE_REPO_PATH, "default_branch": "main" },
-            ],
-        }))
-        .context("the phone-home fixture's repos")?;
-        let in_repo = |repo: &str, path: &str| json!([member(repo, "main", path)]);
+    /// The snapshot fields of the `phone-home` fixture's two waiting
+    /// sessions: the one question, then the two-question prompt.
+    fn phone_prompts() -> (Value, Value) {
         let question = json!({
             "pending_input": {
                 "kind": "question",
@@ -142,6 +130,26 @@ impl RemoteFixture {
                 ],
             },
         });
+        (question, plan)
+    }
+
+    /// What the `phone-home` shot's "box" lists: two repos, the first with
+    /// two sessions waiting, the longest waiting on a question whose three
+    /// answers each carry a description and the other on a two-question
+    /// prompt, the second with a working session, one idle with background
+    /// work still running and an idle one, which the `phone-terminal` view
+    /// lists as a shell with no agent.
+    fn phone_home(view: View, now: DateTime<Utc>) -> Result<Self> {
+        let repos = parse_message(json!({
+            "type": "repos",
+            "repos": [
+                { "id": BOX_REPO, "name": BOX_REPO, "path": BOX_REPO_PATH, "default_branch": "main" },
+                { "id": PHONE_REPO, "name": PHONE_REPO, "path": PHONE_REPO_PATH, "default_branch": "main" },
+            ],
+        }))
+        .context("the phone-home fixture's repos")?;
+        let in_repo = |repo: &str, path: &str| json!([member(repo, "main", path)]);
+        let (question, plan) = Self::phone_prompts();
         let rows = [
             (
                 BOX_SESSION,
@@ -166,6 +174,14 @@ impl RemoteFixture {
                 in_repo(PHONE_REPO, PHONE_REPO_PATH),
                 4,
                 json!({}),
+            ),
+            (
+                "b-index",
+                "Nightly index build",
+                "idle",
+                in_repo(PHONE_REPO, PHONE_REPO_PATH),
+                9,
+                json!({ "background": true }),
             ),
             (
                 PHONE_TERMINAL_SESSION,

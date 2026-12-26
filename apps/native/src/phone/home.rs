@@ -25,6 +25,8 @@ pub(crate) enum Tone {
     NeedsYou,
     /// The session is starting or working.
     Working,
+    /// The session is idle while its turn's background work still runs.
+    Background,
     /// Everything else: idle, stopped, parked.
     Quiet,
 }
@@ -288,15 +290,24 @@ fn home_row(leaf: &Leaf, container: Option<String>, model: &SidebarModel) -> Hom
 /// `leaf`'s tone: Needs you exactly when the Needs you list shows it.
 fn tone(leaf: &Leaf) -> Tone {
     if needs_you::is_listed(leaf) {
-        Tone::NeedsYou
-    } else if matches!(
-        leaf.status,
-        SessionStatus::Spawning | SessionStatus::Working
-    ) && matches!(leaf.state, LeafState::Live | LeafState::Orphan)
-    {
-        Tone::Working
-    } else {
-        Tone::Quiet
+        return Tone::NeedsYou;
+    }
+    match leaf.state {
+        LeafState::Inactive { .. } | LeafState::Abandoned { .. } => Tone::Quiet,
+        LeafState::Live | LeafState::Orphan => live_tone(leaf.status, leaf.background),
+    }
+}
+
+/// The tone of a live session's `status`, `background` while idle with its
+/// turn's work still running.
+fn live_tone(status: SessionStatus, background: bool) -> Tone {
+    match status {
+        SessionStatus::Spawning | SessionStatus::Working => Tone::Working,
+        SessionStatus::Idle if background => Tone::Background,
+        SessionStatus::AwaitingInput
+        | SessionStatus::Idle
+        | SessionStatus::Stopped
+        | SessionStatus::Error => Tone::Quiet,
     }
 }
 
@@ -472,7 +483,10 @@ pub(crate) fn phone_host_state(
 mod tests {
     use super::*;
     use crate::connection_picker::SavedHost;
+    use crate::phone::home_view::tone_color;
     use crate::target::Target;
+    use crate::theme_store::DEFAULT_THEME;
+    use crate::ui_theme::UiTheme;
     use protocol::{DaemonMessage, RepoEntry};
     use serde_json::json;
 
@@ -646,6 +660,62 @@ mod tests {
         );
         let a = home.rows().find(|row| row.session_id == "a").expect("a");
         assert_eq!((a.status, a.tone), ("Working", Tone::Working));
+    }
+
+    /// `id` idle in `r1` with its turn's background work still running.
+    fn idle_with_background(id: &str) -> SessionSnapshot {
+        let mut s = session(id, "r1", "idle");
+        s.background = true;
+        s
+    }
+
+    /// The status word and tone of the only row listing `session`.
+    fn word_and_tone(session: SessionSnapshot) -> (&'static str, Tone) {
+        let home = from_sidebar(&model(&[BOX], &[session]));
+        let row = home.rows().next().expect("the row is listed");
+        (row.status, row.tone)
+    }
+
+    #[test]
+    fn an_idle_session_with_background_work_reads_in_the_background_tone() {
+        assert_eq!(
+            word_and_tone(idle_with_background("a")),
+            ("Background", Tone::Background)
+        );
+    }
+
+    #[test]
+    fn an_idle_session_without_background_work_is_quiet() {
+        assert_eq!(
+            word_and_tone(session("a", "r1", "idle")),
+            ("Idle", Tone::Quiet)
+        );
+    }
+
+    #[test]
+    fn a_parked_session_still_flagged_for_background_work_is_quiet() {
+        let mut parked = idle_with_background("a");
+        parked.is_inactive = true;
+
+        assert_eq!(word_and_tone(parked), ("Parked", Tone::Quiet));
+    }
+
+    #[test]
+    fn a_listed_session_with_background_work_needs_you() {
+        let mut waiting = asking("a", "r1");
+        waiting.background = true;
+
+        assert_eq!(word_and_tone(waiting), ("Needs you", Tone::NeedsYou));
+    }
+
+    #[test]
+    fn background_and_idle_take_different_colours() {
+        for theme in [UiTheme::CONTRAST, DEFAULT_THEME] {
+            assert_ne!(
+                tone_color(Tone::Background, &theme),
+                tone_color(Tone::Quiet, &theme)
+            );
+        }
     }
 
     #[test]
