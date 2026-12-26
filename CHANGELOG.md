@@ -4,6 +4,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.7-alpha
+
 ### Added
 
 - Ctrl+right-click a link for what Ctrl+Shift+click does: a file path's menu, in terminals, transcripts and chat answers.
