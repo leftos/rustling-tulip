@@ -183,7 +183,6 @@
 - [ ] RT-693 Fix the chat tool card splitter's edge cases and move the shell family into the plugin
 - [ ] RT-702 Close a chat's Tail boxes when its load is refused or its host lacks file_tail
 - [ ] RT-778 Acknowledge a typed chat message so rustling-tulipd send sees a composer refusal
-- [ ] RT-953 Count the 40-column subagent row in the chat mirror's running work
 - [ ] RT-1207 Shape and order right-to-left text in desktop Chat
 - [ ] RT-1226 End a turn's live answers in Chat when its prompt line had no prompt id
 - [ ] RT-1227 Order live and confirmed Chat rows the same on an append and on a reload
@@ -798,6 +797,8 @@
 - [ ] RT-2481 Keep an encoded colon in a chat file:// link's name from reading as a line number
 - [ ] RT-2492 Raise the pinned Rust to 1.101 and fix its new lints
 - [ ] RT-2497 Draw clamped text with newlines right in the gpui fork: whole when it fits, an ellipsis when cut
+- [ ] RT-2506 Keep the status under a clipped Heads up notice when the effort row shows
+- [ ] RT-2507 Show the card for a Heads up explanation taller than the screen
 
 ## No project
 
