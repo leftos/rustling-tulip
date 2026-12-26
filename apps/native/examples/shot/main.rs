@@ -11,7 +11,8 @@
 //! (the same window with the sidebar grouped by tab, `s-petal` running the
 //! `subagents` shot's subagents), `main-narrow`
 //! (the tulip tab split three ways, its narrow headers' buttons in their ⋯
-//! menus), `source-control`, `diff`, `settings`, `spawn` (the spawn dialog with its
+//! menus), `source-control`, `diff`, `diff-wrap` (the same diff with two long
+//! lines, one of them changed, and wrap on), `settings`, `spawn` (the spawn dialog with its
 //! Target dropdown open), `viewer` (a viewer tab
 //! over a small Rust file, scrolled to a line) and `viewer-md` (a viewer tab
 //! over a Markdown file, rendered), `dashboard`, `dashboard-repo` (the

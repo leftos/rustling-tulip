@@ -37,6 +37,10 @@ pub const WHITESPACE_TIP: &str = "When unchecked, whitespace-only changes are hi
 pub const HIGHLIGHT_LABEL: &str = "highlight";
 /// The syntax highlighting toggle's tooltip.
 pub const HIGHLIGHT_TIP: &str = "Colour code by its language";
+/// The word wrap toggle's label.
+pub const WRAP_LABEL: &str = "wrap";
+/// The word wrap toggle's tooltip.
+pub const WRAP_TIP: &str = "Wrap long lines";
 /// What the body says before the reason a snapshot read failed.
 const ERROR_PREFIX: &str = "Could not load diff: ";
 const MIB: u64 = 1024 * 1024;
@@ -196,8 +200,22 @@ pub enum DiffTabBody {
     Diff,
 }
 
+/// What a diff tab's header toggles are set to, the same in every diff tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DiffToggles {
+    pub(crate) include_whitespace: bool,
+    /// Whether the diff is coloured by its language.
+    pub(crate) highlight: bool,
+    /// Whether long lines wrap.
+    pub(crate) wrap: bool,
+}
+
 /// A diff tab's header, as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent toggles and controls the header draws, not a state machine"
+)]
 pub struct DiffTabHeader {
     pub path: String,
     /// `worktree vs index`, `index vs HEAD` or `@ <short sha>`.
@@ -207,6 +225,8 @@ pub struct DiffTabHeader {
     pub include_whitespace: bool,
     /// Whether the diff is coloured by its language.
     pub highlight: bool,
+    /// Whether long lines wrap.
+    pub wrap: bool,
     /// `…`,`no changes`, `1 change` or `N changes`; empty when the body
     /// is an error or a file that is not shown.
     pub count: String,
@@ -413,7 +433,7 @@ impl DiffTabState {
         }
     }
 
-    pub(crate) fn header(&self, include_whitespace: bool, highlight: bool) -> DiffTabHeader {
+    pub(crate) fn header(&self, toggles: DiffToggles) -> DiffTabHeader {
         let (mode, mode_tip) = mode_label(self.target.against.as_deref());
         let count = match self.content {
             _ if self.offline.is_some() => String::new(),
@@ -426,8 +446,9 @@ impl DiffTabState {
             path: self.target.path.clone(),
             mode,
             mode_tip,
-            include_whitespace,
-            highlight,
+            include_whitespace: toggles.include_whitespace,
+            highlight: toggles.highlight,
+            wrap: toggles.wrap,
             count,
             nav_enabled: self.offline.is_none()
                 && self.built.is_some_and(|built| built.changes > 0),
@@ -505,6 +526,12 @@ fn empty_note(built: Built) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::sidebar::UiState;
+
+    const TOGGLES: DiffToggles = DiffToggles {
+        include_whitespace: true,
+        highlight: true,
+        wrap: false,
+    };
 
     fn target(against: Option<&str>) -> DiffTarget {
         DiffTarget {
@@ -639,7 +666,7 @@ mod tests {
             }
         );
         assert_eq!(
-            state.header(true, true).count,
+            state.header(TOGGLES).count,
             "",
             "no count while it cannot show"
         );
@@ -742,18 +769,18 @@ mod tests {
         state.on_snapshot("s", texts("a\n", "a\r\n"));
         let (_, _, generation) = state.build_input().expect("texts to build");
         assert_eq!(text(&state.body()).0, LOADING_TEXT, "not built yet");
-        assert_eq!(state.header(true, true).count, "…");
+        assert_eq!(state.header(TOGGLES).count, "…");
         assert!(state.accept_build(generation, built(0, true, false)));
         assert_eq!(text(&state.body()), (EMPTY_TEXT, Some(LINE_ENDINGS_NOTE)));
-        assert_eq!(state.header(true, true).count, "no changes");
-        assert!(!state.header(true, true).nav_enabled);
+        assert_eq!(state.header(TOGGLES).count, "no changes");
+        assert!(!state.header(TOGGLES).nav_enabled);
         assert!(state.accept_build(generation, built(0, false, true)));
         assert_eq!(text(&state.body()), (EMPTY_TEXT, Some(FINAL_NEWLINE_NOTE)));
         assert!(state.accept_build(generation, built(0, false, false)));
         assert_eq!(text(&state.body()), (EMPTY_TEXT, None));
         assert!(state.accept_build(generation, built(2, false, false)));
         assert_eq!(state.body(), DiffTabBody::Diff);
-        assert!(state.header(true, true).nav_enabled);
+        assert!(state.header(TOGGLES).nav_enabled);
     }
 
     #[test]
@@ -809,7 +836,7 @@ mod tests {
         state.start_fetch("s2".to_owned());
         state.on_snapshot_error("s2", "no such path".to_owned());
         assert_eq!(text(&state.body()).0, "Could not load diff: no such path");
-        assert_eq!(state.header(true, true).count, "");
+        assert_eq!(state.header(TOGGLES).count, "");
         assert!(!state.accept_build(generation, built(1, false, false)));
 
         state.start_fetch("s3".to_owned());

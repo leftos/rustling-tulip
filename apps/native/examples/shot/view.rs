@@ -94,6 +94,7 @@ pub(super) enum View {
     MainNarrow,
     SourceControl,
     Diff,
+    DiffWrap,
     Settings,
     SettingsClaude,
     Spawn,
@@ -191,13 +192,14 @@ pub(super) enum View {
 }
 
 impl View {
-    pub(super) const ALL: [Self; 100] = [
+    pub(super) const ALL: [Self; 101] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
         Self::MainNarrow,
         Self::SourceControl,
         Self::Diff,
+        Self::DiffWrap,
         Self::Settings,
         Self::SettingsClaude,
         Self::Spawn,
@@ -422,6 +424,7 @@ impl View {
             Self::MainNarrow => "main-narrow",
             Self::SourceControl => "source-control",
             Self::Diff => "diff",
+            Self::DiffWrap => "diff-wrap",
             Self::Settings => "settings",
             Self::SettingsClaude => "settings-claude",
             Self::Spawn => "spawn",
@@ -754,7 +757,7 @@ impl View {
             // palette.
             Self::PanesAccentChosen => root.focused_pane().as_deref() == Some("p3"),
             Self::SourceControl => root.activity() == Activity::SourceControl,
-            Self::Diff => root.active_tab_id() == Some(DIFF_TAB),
+            Self::Diff | Self::DiffWrap => root.active_tab_id() == Some(DIFF_TAB),
             Self::Settings => root.settings_open(),
             Self::SettingsClaude => root.settings_open() && root.settings_tab() == "Claude",
             Self::SettingsAccounts => root.settings_open() && root.settings_tab() == "Accounts",

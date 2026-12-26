@@ -1,9 +1,9 @@
-//! A diff tab: a header (the path, the sides, the whitespace and highlight
-//! toggles, the change count and the change buttons) over the side-by-side
+//! A diff tab: a header (the path, the sides, the whitespace, highlight and
+//! wrap toggles, the change count and the change buttons) over the side-by-side
 //! diff or the text standing in for it. Also the root view's side of the
 //! diff tabs: opening them, one view per tab, the snapshots, the live
-//! refresh, the syntax highlighting, the whitespace and highlight settings
-//! and the keyboard. The state lives in [`crate::diff_tab`].
+//! refresh, the syntax highlighting, the whitespace, highlight and wrap
+//! settings and the keyboard. The state lives in [`crate::diff_tab`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,13 +17,14 @@ use protocol::{ClientMessage, DaemonMessage, TabContent};
 
 use crate::assets::{
     DIFF_FIRST_ICON, DIFF_HIGHLIGHT_ICON, DIFF_LAST_ICON, DIFF_NEXT_ICON, DIFF_PREV_ICON,
-    DIFF_WHITESPACE_ICON,
+    DIFF_WHITESPACE_ICON, DIFF_WRAP_ICON,
 };
 use crate::buttons::{ButtonSize, Layer, outlined_button};
 use crate::diff_model::{DiffModel, DiffOptions};
 use crate::diff_tab::{
-    Built, DiffTabBody, DiffTabHeader, DiffTabState, DiffTarget, HIGHLIGHT_LABEL, HIGHLIGHT_TIP,
-    LOADING_TEXT, Landed, OPEN_FAILED_TITLE, Snapshot, WHITESPACE_LABEL, WHITESPACE_TIP,
+    Built, DiffTabBody, DiffTabHeader, DiffTabState, DiffTarget, DiffToggles, HIGHLIGHT_LABEL,
+    HIGHLIGHT_TIP, LOADING_TEXT, Landed, OPEN_FAILED_TITLE, Snapshot, WHITESPACE_LABEL,
+    WHITESPACE_TIP, WRAP_LABEL, WRAP_TIP,
 };
 use crate::diff_view::{DiffView, Nav};
 use crate::driver_id::DriverId as _;
@@ -69,10 +70,12 @@ const NAV_BUTTONS: [(Nav, &str, &str, &str); 4] = [
 /// What a diff tab asks of the root view.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DiffTabEvent {
-    /// The whitespace toggle was clicked; the setting is every tab's.
-    ToggleWhitespace,
-    /// The highlight toggle was clicked; the setting is every tab's.
-    ToggleHighlight,
+    /// Its whitespace toggle was clicked; the setting is every tab's.
+    Whitespace,
+    /// Its highlight toggle was clicked; the setting is every tab's.
+    Highlight,
+    /// Its wrap toggle was clicked; the setting is every tab's.
+    Wrap,
 }
 
 /// One side's syntax classes and the text and language they came from.
@@ -114,9 +117,7 @@ pub(crate) struct DiffTabView {
     /// model, so its scroll and focus stay.
     view: Option<Entity<DiffView>>,
     font: FontSettings,
-    include_whitespace: bool,
-    /// Whether the diff is coloured by its language.
-    highlight: bool,
+    toggles: DiffToggles,
     focus: FocusHandle,
     /// The build running on the background executor.
     build: Option<Task<()>>,
@@ -146,16 +147,14 @@ impl DiffTabView {
     fn new(
         target: DiffTarget,
         font: FontSettings,
-        include_whitespace: bool,
-        highlight: bool,
+        toggles: DiffToggles,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             state: DiffTabState::new(target),
             view: None,
             font,
-            include_whitespace,
-            highlight,
+            toggles,
             focus: cx.focus_handle(),
             build: None,
             model_texts: None,
@@ -183,7 +182,7 @@ impl DiffTabView {
         };
         self.highlight_texts(cx);
         let options = DiffOptions {
-            ignore_trim_whitespace: !self.include_whitespace,
+            ignore_trim_whitespace: !self.toggles.include_whitespace,
         };
         let texts = (old.clone(), new.clone());
         let build = cx
@@ -215,8 +214,12 @@ impl DiffTabView {
         if let Some(view) = &self.view {
             view.update(cx, |view, cx| view.set_model(model, cx));
         } else {
-            let font = self.font.clone();
-            self.view = Some(cx.new(|cx| DiffView::new(model, font, cx)));
+            let (font, wrap) = (self.font.clone(), self.toggles.wrap);
+            self.view = Some(cx.new(|cx| {
+                let mut view = DiffView::new(model, font, cx);
+                view.set_wrap(wrap, cx);
+                view
+            }));
         }
         self.model_texts = Some(texts);
         self.push_syntax(cx);
@@ -227,7 +230,7 @@ impl DiffTabView {
     /// or running highlighting of the same text and language. Nothing while
     /// the toggle is off, or for a language without a grammar.
     fn highlight_texts(&mut self, cx: &mut Context<Self>) {
-        if !self.highlight {
+        if !self.toggles.highlight {
             return;
         }
         let (Some(language), Some((old, new))) =
@@ -344,7 +347,8 @@ impl DiffTabView {
         let spans = |side: usize, text: &Arc<str>| {
             let language = self.state.language()?;
             let held = self.syntax[side].as_ref()?;
-            if !self.highlight || !same_input((&held.language, &held.text), language, text) {
+            if !self.toggles.highlight || !same_input((&held.language, &held.text), language, text)
+            {
                 return None;
             }
             held.spans.clone()
@@ -357,8 +361,8 @@ impl DiffTabView {
     }
 
     fn set_include_whitespace(&mut self, include: bool, cx: &mut Context<Self>) {
-        if self.include_whitespace != include {
-            self.include_whitespace = include;
+        if self.toggles.include_whitespace != include {
+            self.toggles.include_whitespace = include;
             self.rebuild(cx);
             cx.notify();
         }
@@ -367,16 +371,25 @@ impl DiffTabView {
     /// Turns the colours on, highlighting what has not been, or off, which
     /// hides them at once and stops the runs in flight.
     fn set_highlight(&mut self, highlight: bool, cx: &mut Context<Self>) {
-        if self.highlight == highlight {
+        if self.toggles.highlight == highlight {
             return;
         }
-        self.highlight = highlight;
+        self.toggles.highlight = highlight;
         if highlight {
             self.highlight_texts(cx);
         } else {
             self.stop_highlighting();
         }
         self.push_syntax(cx);
+        cx.notify();
+    }
+
+    /// Wraps the diff's long lines, or leaves each on one row.
+    fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        self.toggles.wrap = wrap;
+        if let Some(view) = &self.view {
+            view.update(cx, |view, cx| view.set_wrap(wrap, cx));
+        }
         cx.notify();
     }
 
@@ -399,7 +412,7 @@ impl DiffTabView {
     }
 
     fn header(&self) -> DiffTabHeader {
-        self.state.header(self.include_whitespace, self.highlight)
+        self.state.header(self.toggles)
     }
 
     /// Whether the header was narrower than [`NARROW_HEADER_WIDTH`] at the
@@ -446,12 +459,13 @@ impl DiffTabView {
                 mode.tooltip(tooltip(tip))
             });
         let whitespace = toggle(
-            DiffTabEvent::ToggleWhitespace,
+            DiffTabEvent::Whitespace,
             header.include_whitespace,
             narrow,
             cx,
         );
-        let highlight = toggle(DiffTabEvent::ToggleHighlight, header.highlight, narrow, cx);
+        let highlight = toggle(DiffTabEvent::Highlight, header.highlight, narrow, cx);
+        let wrap = toggle(DiffTabEvent::Wrap, header.wrap, narrow, cx);
         let count = div()
             .flex_none()
             .text_color(gpui::rgb(t.muted))
@@ -485,6 +499,7 @@ impl DiffTabView {
             .child(mode)
             .child(whitespace)
             .child(highlight)
+            .child(wrap)
             .child(count)
             .child(buttons)
     }
@@ -507,18 +522,19 @@ fn toggle(
 ) -> Stateful<Div> {
     let t = theme(cx);
     let (selector, label, tip, icon) = match event {
-        DiffTabEvent::ToggleWhitespace => (
+        DiffTabEvent::Whitespace => (
             "diff-whitespace",
             WHITESPACE_LABEL,
             WHITESPACE_TIP,
             DIFF_WHITESPACE_ICON,
         ),
-        DiffTabEvent::ToggleHighlight => (
+        DiffTabEvent::Highlight => (
             "diff-highlight",
             HIGHLIGHT_LABEL,
             HIGHLIGHT_TIP,
             DIFF_HIGHLIGHT_ICON,
         ),
+        DiffTabEvent::Wrap => ("diff-wrap", WRAP_LABEL, WRAP_TIP, DIFF_WRAP_ICON),
     };
     let glyph = if on { "☑" } else { "☐" };
     let toggle = div()
@@ -703,15 +719,17 @@ impl RootView {
                 continue;
             }
             let ui = self.sidebar.ui_state();
-            let (font, include, highlight) = (
-                ui.terminal_font.clone(),
-                ui.diff_include_whitespace,
-                ui.diff_highlight,
-            );
-            let view = cx.new(|cx| DiffTabView::new(target, font, include, highlight, cx));
+            let font = ui.terminal_font.clone();
+            let toggles = DiffToggles {
+                include_whitespace: ui.diff_include_whitespace,
+                highlight: ui.diff_highlight,
+                wrap: ui.diff_wrap,
+            };
+            let view = cx.new(|cx| DiffTabView::new(target, font, toggles, cx));
             let events = cx.subscribe(&view, |this, _, event, cx| match event {
-                DiffTabEvent::ToggleWhitespace => this.toggle_diff_whitespace(cx),
-                DiffTabEvent::ToggleHighlight => this.toggle_diff_highlight(cx),
+                DiffTabEvent::Whitespace => this.toggle_diff_whitespace(cx),
+                DiffTabEvent::Highlight => this.toggle_diff_highlight(cx),
+                DiffTabEvent::Wrap => this.toggle_diff_wrap(cx),
             });
             self.fetch_diff(&view, cx);
             self.diff_tabs.insert(
@@ -939,6 +957,18 @@ impl RootView {
         cx.notify();
     }
 
+    /// Flips whether the diffs wrap long lines, saves it, and applies it to
+    /// every diff tab.
+    fn toggle_diff_wrap(&mut self, cx: &mut Context<Self>) {
+        let wrap = !self.sidebar.ui_state().diff_wrap;
+        self.sidebar.set_diff_wrap(wrap);
+        self.save_ui();
+        for view in self.diff_views() {
+            view.update(cx, |tab, cx| tab.set_wrap(wrap, cx));
+        }
+        cx.notify();
+    }
+
     /// Gives the keyboard to the active tab when it is a diff tab; returns
     /// whether it was. A popped diff tab draws in its pop-out, so the main
     /// window keeps the keyboard to itself, as for a popped grid tab.
@@ -1048,7 +1078,12 @@ mod tests {
     #[gpui::test]
     fn highlighting_landing_before_the_rebuild_keeps_the_colours_shown(cx: &mut TestAppContext) {
         let font = FontSettings::default();
-        let tab = cx.new(|cx| DiffTabView::new(target(), font, true, true, cx));
+        let toggles = DiffToggles {
+            include_whitespace: true,
+            highlight: true,
+            wrap: false,
+        };
+        let tab = cx.new(|cx| DiffTabView::new(target(), font, toggles, cx));
         tab.update(cx, |tab, cx| {
             let landed = snapshot(tab, "s1", "fn a() {}\n", "fn b() {}\n");
             tab.land(landed, cx);

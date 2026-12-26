@@ -1,8 +1,12 @@
 //! A read-only side-by-side diff: one uniform list whose every item holds a
 //! row's old and new halves, so both sides scroll together. Each half has a
-//! line-number gutter and its line in the terminal font; long lines are not
-//! wrapped but scroll sideways together, and only the part of a line the
-//! text column shows is laid out. Tokens take their syntax class's colour
+//! line-number gutter and its line in the terminal font. With wrap off a long
+//! line stays on one row, both halves scroll sideways together, and only the
+//! part of a line the text column shows is laid out. With wrap on a long line
+//! breaks at the text column's width into segments, one drawn (visual) row
+//! each, and the shorter half pads with blank cells; [`WrapLayout`] maps the
+//! visual rows to the model's, and everything that is not drawing or
+//! scrolling stays in model rows. Tokens take their syntax class's colour
 //! once the tab hands the view each side's classes. An overview ruler down
 //! the right edge marks where each hunk sits in the whole diff.
 
@@ -12,12 +16,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Context, DispatchPhase, Div, FocusHandle, HighlightStyle, Hsla, KeyDownEvent, ScrollEvent,
-    ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, canvas,
-    combine_highlights, div, font, prelude::*, px, rgb, uniform_list,
+    App, Context, DispatchPhase, Div, FocusHandle, HighlightStyle, Hsla, IndentAdjustment,
+    KeyDownEvent, LineFragment, ScrollEvent, ScrollStrategy, SharedString, StyledText,
+    UniformListScrollHandle, Window, canvas, combine_highlights, div, font, point, prelude::*, px,
+    rgb, uniform_list,
 };
 
 use crate::diff_model::{DiffModel, Row, RowKind, Side};
+use crate::diff_wrap::{Anchor, VisualRow, WrapLayout};
 use crate::driver_id::DriverId as _;
 use crate::fonts::{self, FontSettings};
 use crate::syntax::{Highlighted, TokenClass};
@@ -38,6 +44,12 @@ const RULER_MARK_INSET: f32 = 2.0;
 /// A ruler marker's least height, so a one-row hunk in a long diff shows.
 const RULER_MARK_MIN_HEIGHT: f32 = 2.0;
 const RULER_MARK_RADIUS: f32 = 2.0;
+/// Room past the wrap width for the rounding of a line's summed advances, so
+/// a line of exactly the width's characters stays whole.
+const WRAP_SLACK: f32 = 0.1;
+/// The share of a row a scroll may fall short of the row it is flush with,
+/// for the rounding of its pixels.
+const ROW_SLACK: f32 = 0.01;
 
 /// What a hunk changes, as its overview-ruler marker shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,10 +98,11 @@ struct RulerMark {
 }
 
 /// The overview ruler's markers for `model`'s hunks on a ruler `height`
-/// pixels tall. Each sits at its first row's share of all the rows and is as
-/// tall as its rows' share, but at least [`RULER_MARK_MIN_HEIGHT`] and never
-/// past the ruler's foot. None for an empty diff or a ruler not yet laid out.
-fn ruler_marks(model: &DiffModel, height: f32) -> Vec<RulerMark> {
+/// pixels tall. Each sits at its first row's share of all the visual rows
+/// `layout` gives and is as tall as its rows' share, but at least
+/// [`RULER_MARK_MIN_HEIGHT`] and never past the ruler's foot. None for an
+/// empty diff or a ruler not yet laid out.
+fn ruler_marks(model: &DiffModel, layout: &WrapLayout, height: f32) -> Vec<RulerMark> {
     let rows = model.rows();
     if rows.is_empty() || height <= 0.0 {
         return Vec::new();
@@ -98,17 +111,18 @@ fn ruler_marks(model: &DiffModel, height: f32) -> Vec<RulerMark> {
         clippy::cast_precision_loss,
         reason = "a diff's row count is far below f32's exact range"
     )]
-    let row_height = height / rows.len() as f32;
+    let row_height = height / layout.visual_rows() as f32;
     model
         .hunks()
         .iter()
         .filter_map(|hunk| {
             let kind = HunkKind::of(rows.get(hunk.clone())?)?;
+            let drawn = layout.visual_range(hunk);
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a diff's row count is far below f32's exact range"
             )]
-            let (start, len) = (hunk.start as f32, hunk.len() as f32);
+            let (start, len) = (drawn.start as f32, drawn.len() as f32);
             let mark_height = (len * row_height).max(RULER_MARK_MIN_HEIGHT);
             let top = (start * row_height).min(height - mark_height).max(0.0);
             Some(RulerMark {
@@ -191,19 +205,54 @@ impl Columns {
     }
 }
 
+/// The model rows the list drew last.
+#[derive(Debug, Clone, Default)]
+struct DrawnRows {
+    /// Every one with a segment drawn.
+    rows: Range<usize>,
+    /// The first one whose first segment is not above the drawn rows.
+    first_start: usize,
+}
+
 /// A side-by-side view of a [`DiffModel`].
 pub struct DiffView {
     model: DiffModel,
     font: FontSettings,
     metrics: Option<Metrics>,
     scroll: UniformListScrollHandle,
+    /// Whether a line longer than its text column breaks into rows.
+    wrap: bool,
+    /// The visual rows of the model's rows: the list's items.
+    layout: WrapLayout,
+    /// The text column's width in characters `layout` breaks lines at;
+    /// `None` when it breaks none.
+    wrapped_at: Option<usize>,
+    /// The place kept on top when the layout or the model changes: where the
+    /// top row was after the last scroll or jump. A layout that clamps the
+    /// list short of it leaves it; a new model takes what was drawn instead.
+    /// Its row may be past the model's last one, which draws as the foot.
+    anchor: Anchor,
+    /// How far down the anchor's row the viewport's top edge was, in pixels.
+    anchor_offset: f32,
+    /// Whether a scroll, a jump or, once a new model comes, the list's clamp
+    /// moved the rows since `anchor` was taken.
+    /// A wheel while `replaced` is set does not count: the next draw undoes it.
+    moved: bool,
+    /// Whether the model was replaced since the last draw. Until that draw the
+    /// scroll still stands in the old model's rows, so `anchor` alone says
+    /// what is on top.
+    replaced: bool,
+    /// The hunk the next draw scrolls to.
+    jump: Option<usize>,
     /// How far both halves' text is scrolled right, in pixels.
     h_offset: f32,
     /// The hunk the change keys last moved to.
     current: Option<usize>,
     focus: FocusHandle,
-    /// The rows the list drew last.
+    /// The visual rows the list drew last.
     rendered: Range<usize>,
+    /// The model rows among them.
+    drawn: DrawnRows,
     /// The text each half of the rows the list drew last shows.
     shown: Vec<(Option<SharedString>, Option<SharedString>)>,
     /// The width of one half's text column, in pixels, recorded at paint.
@@ -234,15 +283,25 @@ impl DiffView {
     pub fn new(model: DiffModel, font: FontSettings, cx: &mut Context<Self>) -> Self {
         let (gutter_digits, longest_line) = measure(&model);
         let t = theme(cx);
+        let layout = WrapLayout::identity(model.rows().len());
         Self {
             model,
             font: font.normalized(),
             metrics: None,
             scroll: UniformListScrollHandle::new(),
+            wrap: false,
+            layout,
+            wrapped_at: None,
+            anchor: Anchor::row(0),
+            anchor_offset: 0.0,
+            moved: false,
+            replaced: false,
+            jump: None,
             h_offset: 0.0,
             current: None,
             focus: cx.focus_handle(),
             rendered: 0..0,
+            drawn: DrawnRows::default(),
             shown: Vec::new(),
             column_width: Rc::new(Cell::new(0.0)),
             ruler_height: Rc::new(Cell::new(0.0)),
@@ -301,33 +360,169 @@ impl DiffView {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Shows `model` in place of the current one. The row at the top stays
-    /// at the top, clamped to the new rows, and no hunk is current.
+    /// Shows `model` in place of the current one, with no hunk current. The
+    /// place on top stays there: the same model row, at the segment holding
+    /// the same byte of its line and scrolled as far into it. That is the
+    /// place last drawn, where the list was clamped short of the one kept.
+    /// With too few rows for it the list draws its foot, and a model that
+    /// comes before that draw still finds the place.
     pub fn set_model(&mut self, model: DiffModel, cx: &mut Context<Self>) {
-        let top = self.top_row();
-        (self.gutter_digits, self.longest_line) = measure(&model);
-        self.model = model;
-        self.current = None;
-        if let Some(last) = self.model.rows().len().checked_sub(1) {
-            self.scroll
-                .scroll_to_item_strict(top.min(last), ScrollStrategy::Top);
+        // The scroll stands in the old layout's rows until the next draw, so
+        // the place is taken before that layout goes, and only once.
+        if !self.replaced {
+            self.moved |= self.clamped();
+            self.take_anchor();
         }
+        (self.gutter_digits, self.longest_line) = measure(&model);
+        let rows = model.rows().len();
+        self.model = model;
+        self.layout = WrapLayout::identity(rows);
+        self.wrapped_at = None;
+        self.replaced = true;
+        self.jump = None;
+        self.current = None;
+        self.drop_pending_scroll();
         cx.notify();
     }
 
-    /// The row at the top of the viewport.
+    /// Breaks the lines longer than their text column into rows, or leaves
+    /// each on one row that scrolls sideways. The line on top stays there.
+    pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        if self.wrap != wrap {
+            self.wrap = wrap;
+            self.h_offset = 0.0;
+            cx.notify();
+        }
+    }
+
+    /// How many rows the list holds: the model's, and one more for every
+    /// break the longer side of a row wraps at.
+    #[must_use]
+    pub fn visual_rows(&self) -> usize {
+        self.layout.visual_rows()
+    }
+
+    /// Forgets a scroll the list has not acted on yet, for a later one to
+    /// take its place.
+    fn drop_pending_scroll(&self) {
+        self.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+    }
+
+    /// The text column's width in whole characters, the width lines wrap at;
+    /// `None` with wrap off, and before the first draw measured the column.
+    fn wrap_columns(&self, metrics: &Metrics) -> Option<usize> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a non-negative column count far below usize::MAX"
+        )]
+        let columns = (self.column_width.get() / metrics.char_width.max(1.0))
+            .floor()
+            .max(0.0) as usize;
+        (self.wrap && columns > 0).then_some(columns)
+    }
+
+    /// Takes the row on top as the place to keep, once a scroll or a jump
+    /// has moved it there.
+    fn take_anchor(&mut self) {
+        if std::mem::take(&mut self.moved) {
+            let top = self.top_row();
+            self.anchor = self.layout.anchor_at(top);
+            self.anchor_offset = (self.scroll_top() - self.row_top(top)).max(0.0);
+        }
+    }
+
+    /// How far down the list is scrolled with the anchor's place on top, in
+    /// pixels; the foot of the rows for one past the last.
+    fn anchor_top(&self) -> f32 {
+        self.row_top(self.layout.visual_of(self.anchor)) + self.anchor_offset
+    }
+
+    /// Whether the list, as last drawn, had too few rows to put the anchor's
+    /// place on top.
+    fn clamped(&self) -> bool {
+        self.anchor.row >= self.model.rows().len()
+            || self.scroll_top() + ROW_SLACK * self.row_height() < self.anchor_top()
+    }
+
+    /// Scrolls to where the anchor was taken: its row on top, as far into it
+    /// as then. The list clamps it to the rows it draws next.
+    fn scroll_to_anchor(&self) {
+        self.drop_pending_scroll();
+        let top = self.anchor_top();
+        let handle = &self.scroll.0.borrow().base_handle;
+        handle.set_offset(point(handle.offset().x, px(-top)));
+    }
+
+    /// Lays the rows out for this draw, when the model, the wrap setting or
+    /// the text column's width in characters changed since the last, and
+    /// scrolls to what a jump asked for or to the place kept on top. A scroll
+    /// waiting on the list's handle wins over both.
+    fn place_rows(&mut self, metrics: &Metrics, cx: &App) {
+        self.take_anchor();
+        let waiting = self
+            .scroll
+            .0
+            .borrow()
+            .deferred_scroll_to_item
+            .map(|scroll| scroll.item_index);
+        let columns = self.wrap_columns(metrics);
+        let rebuild = self.wrapped_at != columns;
+        if rebuild {
+            if let Some(visual) = waiting {
+                self.anchor = self.layout.anchor_at(visual);
+                self.anchor_offset = 0.0;
+            }
+            self.layout = match columns {
+                Some(columns) => wrap_model(&self.model, columns, metrics, self.font.size, cx),
+                None => WrapLayout::identity(self.model.rows().len()),
+            };
+            self.wrapped_at = columns;
+        }
+        let replaced = std::mem::take(&mut self.replaced);
+        let jump = self.jump.take().filter(|_| waiting.is_none());
+        if let Some(hunk) = jump {
+            self.scroll_to_hunk(hunk);
+            self.moved = true;
+        } else if rebuild || (replaced && waiting.is_none()) {
+            self.scroll_to_anchor();
+        } else if waiting.is_some() {
+            self.moved = true;
+        }
+    }
+
+    /// The height the list draws a row at, in pixels: the font's line height
+    /// snapped to the display's pixels, or as it is before the first draw.
+    fn row_height(&self) -> f32 {
+        let drawn = self.scroll.0.borrow().base_handle.bounds_for_item(0);
+        drawn
+            .map(|row| row.size.height / px(1.0))
+            .filter(|height| *height > 0.0)
+            .or_else(|| self.metrics.as_ref().map(|m| m.line_height))
+            .unwrap_or(16.0)
+            .max(1.0)
+    }
+
+    /// Where visual row `visual` starts, in pixels below the first one.
+    fn row_top(&self, visual: usize) -> f32 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a diff's row count is far below f32's exact range"
+        )]
+        let rows = visual as f32;
+        rows * self.row_height()
+    }
+
+    /// The visual row at the top of the viewport.
     fn top_row(&self) -> usize {
-        let line_height = self
-            .metrics
-            .as_ref()
-            .map_or(16.0, |m| m.line_height)
-            .max(1.0);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "a non-negative row index far below usize::MAX"
         )]
-        let row = (self.scroll_top() / line_height).floor().max(0.0) as usize;
+        let row = (self.scroll_top() / self.row_height() + ROW_SLACK)
+            .floor()
+            .max(0.0) as usize;
         row
     }
 
@@ -382,34 +577,36 @@ impl DiffView {
         self.current
     }
 
-    /// The rows the list drew last.
+    /// The visual rows the list drew last: the model's rows with wrap off.
     #[must_use]
     pub fn rendered_rows(&self) -> Range<usize> {
         self.rendered.clone()
     }
 
-    /// The (old, new) text of the rows the list drew last: the part of each
-    /// line the text column's scroll position covers. A filler half has
+    /// The (old, new) text of the visual rows the list drew last: the part of
+    /// each line the text column's scroll position covers, or with wrap on the
+    /// row's segment of it, empty past the line's last one. A filler half has
     /// none.
     #[must_use]
     pub fn shown_text(&self) -> &[(Option<SharedString>, Option<SharedString>)] {
         &self.shown
     }
 
-    /// The (old, new) line numbers of the rows the list drew last; a filler
-    /// half has none.
+    /// The (old, new) line numbers of the visual rows the list drew last; a
+    /// filler half has none, nor has a wrapped line's second or later row.
     #[must_use]
     pub fn shown_line_numbers(&self) -> Vec<(Option<u32>, Option<u32>)> {
-        self.model
-            .rows()
-            .get(self.rendered.clone())
-            .unwrap_or_default()
-            .iter()
-            .map(|row| {
-                (
-                    row.left.as_ref().map(|s| s.line_no),
-                    row.right.as_ref().map(|s| s.line_no),
-                )
+        self.rendered
+            .clone()
+            .filter_map(|visual| {
+                let at = self.layout.locate(visual)?;
+                let row = self.model.rows().get(at.row)?;
+                let number = |side: &Option<Side>| {
+                    side.as_ref()
+                        .filter(|_| at.segment == 0)
+                        .map(|side| side.line_no)
+                };
+                Some((number(&row.left), number(&row.right)))
             })
             .collect()
     }
@@ -428,17 +625,26 @@ impl DiffView {
             return;
         };
         self.current = Some(hunk);
-        if let Some(rows) = self.model.hunks().get(hunk) {
-            if rows.len() <= self.viewport_rows() {
-                let middle = rows.start + rows.len() / 2;
-                self.scroll
-                    .scroll_to_item_strict(middle, ScrollStrategy::Center);
-            } else {
-                self.scroll
-                    .scroll_to_item_strict(rows.start, ScrollStrategy::Top);
-            }
-        }
+        // The next draw scrolls, once it has laid the rows out.
+        self.jump = Some(hunk);
+        self.drop_pending_scroll();
         cx.notify();
+    }
+
+    /// Scrolls to hunk `hunk` as [`Self::go`] describes, in visual rows.
+    fn scroll_to_hunk(&self, hunk: usize) {
+        let Some(rows) = self.model.hunks().get(hunk) else {
+            return;
+        };
+        let rows = self.layout.visual_range(rows);
+        if rows.len() <= self.viewport_rows() {
+            let middle = rows.start + rows.len() / 2;
+            self.scroll
+                .scroll_to_item_strict(middle, ScrollStrategy::Center);
+        } else {
+            self.scroll
+                .scroll_to_item_strict(rows.start, ScrollStrategy::Top);
+        }
     }
 
     /// The hunk Next or Prev moves to. From the current hunk while any of
@@ -447,18 +653,19 @@ impl DiffView {
     /// it. Both wrap.
     fn step(&self, nav: Nav) -> Option<usize> {
         let hunks = self.model.hunks();
-        let drawn = &self.rendered;
+        let drawn = &self.drawn.rows;
+        let above = self.drawn.first_start;
         let current = self
             .current
             .and_then(|hunk| hunks.get(hunk))
             .filter(|hunk| hunk.start < drawn.end && drawn.start < hunk.end);
         match (nav, current) {
             (Nav::Prev, Some(hunk)) => self.model.prev_hunk(hunk.start),
-            (Nav::Prev, None) => self.model.prev_hunk(drawn.start),
+            (Nav::Prev, None) => self.model.prev_hunk(above),
             (_, Some(hunk)) => self.model.next_hunk(hunk.start),
             (_, None) => hunks
                 .iter()
-                .position(|hunk| hunk.start >= drawn.start)
+                .position(|hunk| hunk.start >= above)
                 .or_else(|| self.model.first_hunk()),
         }
     }
@@ -467,17 +674,12 @@ impl DiffView {
     /// first draw.
     fn viewport_rows(&self) -> usize {
         let height = self.scroll.0.borrow().base_handle.bounds().size.height / px(1.0);
-        let line_height = self
-            .metrics
-            .as_ref()
-            .map_or(16.0, |m| m.line_height)
-            .max(1.0);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "a non-negative row count far below usize::MAX"
         )]
-        let rows = (height / line_height).floor().max(0.0) as usize;
+        let rows = (height / self.row_height()).floor().max(0.0) as usize;
         rows
     }
 
@@ -492,7 +694,8 @@ impl DiffView {
         cx.stop_propagation();
     }
 
-    /// Shift+wheel, and a wheel's sideways part, scroll the lines sideways.
+    /// Shift+wheel, and a wheel's sideways part, scroll the lines sideways,
+    /// which with wrap on have nowhere to go.
     /// A sideways-only or Shift event stops here, so the list does not turn
     /// it into a vertical scroll.
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -515,6 +718,8 @@ impl DiffView {
         }
         if shift || sideways_only {
             cx.stop_propagation();
+        } else if !self.replaced {
+            self.moved = true;
         }
     }
 
@@ -525,8 +730,11 @@ impl DiffView {
 
     /// The farthest the lines scroll right: far enough that the longest
     /// line's last character reaches the text column's right edge, and not
-    /// at all when every line fits.
+    /// at all when every line fits or wraps.
     fn max_h_offset(&self) -> f32 {
+        if self.wrap {
+            return 0.0;
+        }
         #[expect(
             clippy::cast_precision_loss,
             reason = "a line's character count is far below f32's exact range"
@@ -543,7 +751,7 @@ impl DiffView {
 
     /// The overview ruler down the right edge, a marker for each hunk.
     fn ruler(&self, t: &UiTheme) -> Div {
-        let marks = ruler_marks(&self.model, self.ruler_height.get());
+        let marks = ruler_marks(&self.model, &self.layout, self.ruler_height.get());
         div()
             .driver_id(|| "diff-ruler".to_owned())
             .relative()
@@ -593,11 +801,27 @@ impl DiffView {
         metrics
     }
 
-    /// The rows `range` in a window `viewport_width` pixels wide, which no
+    /// The model rows the visual rows `range` show.
+    fn drawn_rows(&self, range: &Range<usize>) -> DrawnRows {
+        let last = range
+            .end
+            .checked_sub(1)
+            .and_then(|last| self.layout.locate(last));
+        let (Some(first), Some(last)) = (self.layout.locate(range.start), last) else {
+            return DrawnRows::default();
+        };
+        DrawnRows {
+            rows: first.row..last.row + 1,
+            first_start: first.row + usize::from(first.segment > 0),
+        }
+    }
+
+    /// The visual rows `range` in a window `viewport_width` pixels wide, which no
     /// text column is wider than.
     fn render_rows(&mut self, range: Range<usize>, viewport_width: f32) -> Vec<Div> {
         let t = self.theme;
         self.rendered = range.clone();
+        self.drawn = self.drawn_rows(&range);
         let Some(metrics) = self.metrics.clone() else {
             self.shown.clear();
             return Vec::new();
@@ -605,14 +829,17 @@ impl DiffView {
         let columns = Columns::new(self.h_offset, viewport_width, metrics.char_width);
         let mut shown = Vec::with_capacity(range.len());
         let rows: Vec<Div> = range
-            .filter_map(|index| Some((index, self.model.rows().get(index)?)))
-            .map(|(index, row)| {
+            .filter_map(|visual| {
+                let at = self.layout.locate(visual)?;
+                Some((at, self.model.rows().get(at.row)?))
+            })
+            .map(|(at, row)| {
                 let current = self
                     .current
                     .and_then(|hunk| self.model.hunks().get(hunk))
-                    .is_some_and(|hunk| hunk.contains(&index));
-                let (old, old_text) = self.half(index, row, Half::Old, columns, &metrics);
-                let (new, new_text) = self.half(index, row, Half::New, columns, &metrics);
+                    .is_some_and(|hunk| hunk.contains(&at.row));
+                let (old, old_text) = self.half(at, row, Half::Old, columns, &metrics);
+                let (new, new_text) = self.half(at, row, Half::New, columns, &metrics);
                 shown.push((old_text, new_text));
                 div()
                     .w_full()
@@ -641,11 +868,30 @@ impl DiffView {
         rows
     }
 
-    /// One half of row `index`: its gutter and the part of its line
-    /// `columns` covers, or a filler; and the text it shows.
+    /// The bytes of `half`'s line `text` that visual row `at` shows: the
+    /// row's segment of a wrapped line, else what `columns` covers; `None`
+    /// past the line's last segment.
+    fn shown_bytes(
+        &self,
+        at: VisualRow,
+        half: Half,
+        text: &str,
+        columns: Columns,
+    ) -> Option<Range<usize>> {
+        let segment = self.layout.segment(at, half, text.len())?;
+        Some(if self.wrapped_at.is_some() {
+            segment
+        } else {
+            visible_range(text, columns.start, columns.len)
+        })
+    }
+
+    /// One half of visual row `at`, which shows `row`: its gutter and the
+    /// part of its line [`Self::shown_bytes`] gives, blank in the row's own
+    /// tint past the line's last segment, or a filler; and the text it shows.
     fn half(
         &self,
-        index: usize,
+        at: VisualRow,
         row: &Row,
         half: Half,
         columns: Columns,
@@ -669,11 +915,14 @@ impl DiffView {
                 t.diff_insert_wash_alpha,
             ),
         };
-        let words = self.model.inline(index).map(|spans| match half {
+        let cell = cell.when(changed, |cell| cell.bg(wash(hue, line_alpha)));
+        let Some(shown) = self.shown_bytes(at, half, line_text, columns) else {
+            return (cell, Some(SharedString::default()));
+        };
+        let words = self.model.inline(at.row).map(|spans| match half {
             Half::Old => spans.left.as_slice(),
             Half::New => spans.right.as_slice(),
         });
-        let shown = visible_range(line_text, columns.start, columns.len);
         let word_style = HighlightStyle {
             background_color: Some(Hsla::from(wash(hue, t.diff_word_wash_alpha))),
             ..HighlightStyle::default()
@@ -698,7 +947,6 @@ impl DiffView {
         let line =
             StyledText::new(text.clone()).with_highlights(combine_highlights(classes, words));
         let cell = cell
-            .when(changed, |cell| cell.bg(wash(hue, line_alpha)))
             .child(
                 div()
                     .w(px(self.gutter_width(metrics)))
@@ -708,7 +956,9 @@ impl DiffView {
                     .text_right()
                     .text_size(px(GUTTER_TEXT_SIZE))
                     .text_color(rgb(t.subtle))
-                    .child(side.line_no.to_string()),
+                    .when(at.segment == 0, |gutter| {
+                        gutter.child(side.line_no.to_string())
+                    }),
             )
             .child(
                 div()
@@ -728,6 +978,54 @@ impl DiffView {
             );
         (cell, Some(text))
     }
+}
+
+/// Whether `line` fits `columns` characters without measuring it: printable
+/// ASCII, each character one column wide.
+fn fits_unmeasured(line: &str, columns: usize) -> bool {
+    line.len() <= columns && line.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+}
+
+/// `model`'s rows with every line wider than `columns` characters of the
+/// rows' font at `size` broken, at a word where one ends in reach. The width
+/// is the whole characters', not the text column's, so the same count always
+/// breaks a line at the same places.
+fn wrap_model(
+    model: &DiffModel,
+    columns: usize,
+    metrics: &Metrics,
+    size: f32,
+    cx: &App,
+) -> WrapLayout {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a column count is far below f32's exact range"
+    )]
+    let width = px(columns as f32 * metrics.char_width + WRAP_SLACK);
+    let drawn_in = gpui::Font {
+        weight: fonts::mono_weight(),
+        ..font(metrics.family.clone())
+    };
+    let mut wrapper = cx.text_system().line_wrapper(drawn_in, px(size));
+    WrapLayout::wrapped(model.rows().len(), |row, half| {
+        let side = model.rows().get(row).and_then(|row| side_of(row, half));
+        let line = match (side, half) {
+            (None, _) => return Vec::new(),
+            (Some(side), Half::Old) => model.old_text(side),
+            (Some(side), Half::New) => model.new_text(side),
+        };
+        if fits_unmeasured(line, columns) {
+            return Vec::new();
+        }
+        wrapper
+            .wrap_line(
+                &[LineFragment::text(line)],
+                width,
+                IndentAdjustment::NoIndent,
+            )
+            .map(|boundary| boundary.ix)
+            .collect()
+    })
 }
 
 /// The digits of `model`'s largest line number, and the characters of its
@@ -810,12 +1108,13 @@ impl Render for DiffView {
             self.class_colors = class_colors(&t);
         }
         let metrics = self.metrics(window);
+        self.place_rows(&metrics, cx);
         // A wider window since the last wheel may leave less to scroll.
         self.h_offset = self.h_offset.min(self.max_h_offset());
         let view = cx.entity();
         let list = uniform_list(
             "diff-rows",
-            self.model.rows().len(),
+            self.layout.visual_rows(),
             cx.processor(|this, range, window: &mut Window, _cx| {
                 this.render_rows(range, window.viewport_size().width / px(1.0))
             }),
@@ -828,7 +1127,7 @@ impl Render for DiffView {
         // Registered in the capture phase, so a Shift+wheel reaches this
         // view before the list turns it into a vertical scroll. Painting it
         // records the width of a half's text column, which bounds how far
-        // the lines scroll sideways, and the ruler's height, which places
+        // the lines scroll sideways or says where they wrap, and the ruler's height, which places
         // its markers; a change to either redraws the view, so its render
         // clamps the scroll and moves the markers. gpui drops a notify sent
         // while a frame is drawn, so the redraw is deferred past it.
@@ -847,6 +1146,8 @@ impl Render for DiffView {
                     let redraw = view.clone();
                     cx.defer(move |cx| redraw.update(cx, |_, cx| cx.notify()));
                 }
+                // The list has placed its rows, so a jump's are on screen.
+                view.update(cx, |this, _| this.take_anchor());
                 window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && bounds.contains(&event.position) {
                         view.update(cx, |this, cx| this.on_wheel(event, cx));
@@ -982,9 +1283,14 @@ mod tests {
         DiffModel::build(old, new, crate::diff_model::DiffOptions::default())
     }
 
+    /// [`ruler_marks`] over unwrapped rows.
+    fn unwrapped_marks(model: &DiffModel, height: f32) -> Vec<RulerMark> {
+        ruler_marks(model, &WrapLayout::identity(model.rows().len()), height)
+    }
+
     /// Each marker's (top, height, kind), with the pixels rounded to tenths.
     fn marks(model: &DiffModel, height: f32) -> Vec<(f32, f32, HunkKind)> {
-        ruler_marks(model, height)
+        unwrapped_marks(model, height)
             .into_iter()
             .map(|mark| {
                 let tenths = |value: f32| (value * 10.0).round() / 10.0;
@@ -1039,15 +1345,15 @@ mod tests {
     #[test]
     fn no_marks_for_an_empty_diff_or_an_unlaid_ruler() {
         assert_eq!(
-            ruler_marks(&model("", ""), 100.0),
+            unwrapped_marks(&model("", ""), 100.0),
             [] as [crate::diff_view::RulerMark; 0]
         );
         assert_eq!(
-            ruler_marks(&model("a\n", "b\n"), 0.0),
+            unwrapped_marks(&model("a\n", "b\n"), 0.0),
             [] as [crate::diff_view::RulerMark; 0]
         );
         assert!(
-            ruler_marks(&model("a\n", "a\n"), 100.0).is_empty(),
+            unwrapped_marks(&model("a\n", "a\n"), 100.0).is_empty(),
             "no hunks"
         );
     }

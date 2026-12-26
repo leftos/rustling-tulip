@@ -128,7 +128,9 @@ Both sides resolve the config dir via the `directories` crate as `ProjectDirs::f
 
   It also holds the shared list of recent custom colours, per-tab font sizes, the activity rail's view (`activity`: `sessions`, `needs_you`, `source_control` or `gates`; a value a build does not know loads as `sessions`, and a saved `gates` is shown as Sessions while This PC has no gate state), and the source-control panel's pinned repo, collapsed sections and split heights. For a remote host's repo the pinned repo is `{host key}::{repo id}` and a section's `collapsed` key and `history_list_height` key carry the same prefix.
 
-  It holds the diff tabs' include-whitespace and highlight toggles, whether a Markdown viewer tab opens rendered (`viewer_markdown_rendered`, default true; a missing key loads as true), and the per-host remote session counts (`host_session_counts`, `{"<lower-cased MagicDNS name>": <count>}`, or `"ssh:<host string>"` for an SSH host, only for hosts in `saved_hosts`; kept from each saved remote host's own session list, for a switched-off host's "N sessions last time").
+  It holds the diff tabs' include-whitespace, highlight and wrap toggles, whether a Markdown viewer tab opens rendered (`viewer_markdown_rendered`, default true; a missing key loads as true), and the per-host remote session counts (`host_session_counts`, `{"<lower-cased MagicDNS name>": <count>}`, or `"ssh:<host string>"` for an SSH host, only for hosts in `saved_hosts`; kept from each saved remote host's own session list, for a switched-off host's "N sessions last time").
+
+  The diff wrap toggle is `diff_wrap`, default false; a file without it loads as off.
 
   It holds the open pop-out windows in open order (`popouts`, each `{"key": {"kind": "pane"|"tab"|"session", …ids}, "window": <the window shape, or null until first moved>}`; a session key also carries `"host": "{host key}"` for a remote host's session and omits it for This PC; restored once per launch once the tabs and sessions arrive; a missing key or a non-list value loads as empty, and an entry whose key does not decode is dropped).
 

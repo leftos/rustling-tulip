@@ -167,6 +167,9 @@ pub struct UiState {
     /// Whether the diff tabs colour code by the file's language.
     #[serde(default = "highlight_by_default")]
     pub diff_highlight: bool,
+    /// Whether the diff tabs wrap long lines.
+    #[serde(default)]
+    pub diff_wrap: bool,
     /// Whether a Markdown file opens in the viewer rendered, not as source.
     #[serde(default = "rendered_by_default")]
     pub viewer_markdown_rendered: bool,
@@ -299,6 +302,7 @@ impl Default for UiState {
             recent_colors: Vec::new(),
             diff_include_whitespace: true,
             diff_highlight: true,
+            diff_wrap: false,
             viewer_markdown_rendered: true,
             window: None,
             popouts: Vec::new(),

@@ -1,7 +1,7 @@
 //! Diff tab specs: opening a diff from the History and the changes tree,
 //! activating the tab the daemon names in either arrival order, the header,
 //! the change buttons and F7, the whitespace toggle, syntax highlighting and
-//! its toggle, the texts standing in for a diff, the live refresh and a
+//! its toggle, the wrap toggle, the texts standing in for a diff, the live refresh and a
 //! refused open.
 
 #![expect(
@@ -918,6 +918,7 @@ fn a_snapshot_fills_the_header_and_the_count(cx: &mut TestAppContext) {
             mode_tip: Some(SHA.to_owned()),
             include_whitespace: true,
             highlight: true,
+            wrap: false,
             count: "…".to_owned(),
             nav_enabled: false,
         }
@@ -1167,6 +1168,37 @@ fn the_toggles_drop_their_labels_in_a_narrow_header(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_wrap_toggle_drops_its_label_in_a_narrow_header(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &focused());
+    shown_diff(&mut h, "src/main.rs");
+
+    resize(&mut h, WIDE);
+    let wide = h.bounds("diff-wrap");
+    let label = shaped_width(&mut h, "wrap");
+    assert!(
+        wide.size.width / px(1.0) >= label,
+        "it shows its label when wide: {wide:?}"
+    );
+    assert!(
+        wide.left() >= h.bounds("diff-highlight").right(),
+        "it stands after Highlight"
+    );
+
+    resize(&mut h, NARROW);
+    let narrow = h.bounds("diff-wrap").size.width;
+    assert!(
+        narrow < wide.size.width,
+        "an icon stands in for the label when narrow: {narrow:?} of {wide:?}"
+    );
+    h.click_on("diff-wrap");
+    assert!(
+        header(&mut h, "d1").wrap,
+        "the narrow toggle still takes clicks"
+    );
+}
+
+#[gpui::test]
 fn the_change_buttons_move_the_current_change_and_wrap(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &focused());
@@ -1363,6 +1395,51 @@ fn the_highlight_toggle_hides_the_colours_and_is_saved(cx: &mut TestAppContext) 
     );
     assert_eq!(highlight_runs(&mut h, "d1"), 2, "the landed colours again");
     assert_eq!(saved_ui(&dir)["diff_highlight"], json!(true));
+}
+
+/// How many rows tab `tab`'s diff draws its lines in, once its layout has
+/// settled.
+fn visual_rows(h: &mut Harness<'_>, tab: &str) -> usize {
+    for _ in 0..3 {
+        h.cx.run_until_parked_with_frame();
+    }
+    let view = diff_view(h, tab);
+    h.cx.update(|_, cx| view.read(cx).visual_rows())
+}
+
+#[gpui::test]
+fn the_wrap_toggle_is_saved_and_applies_to_every_open_diff(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &focused());
+    let (old, new) = ("a long line ".repeat(400), "a longer line ".repeat(400));
+    let id = show(&mut h, &diff_tab("d1", "src/main.rs", None));
+    h.send(updated(&diff_tab("d2", "other.rs", None)));
+    let other = one_snapshot_id(&mut h);
+    answer(&mut h, &id, &old, &new);
+    answer(&mut h, &other, &old, &new);
+    assert!(!header(&mut h, "d1").wrap, "off by default");
+    assert_eq!(visual_rows(&mut h, "d1"), 1);
+
+    h.click_on("diff-wrap");
+    assert!(header(&mut h, "d1").wrap);
+    assert!(header(&mut h, "d2").wrap, "every tab");
+    assert!(visual_rows(&mut h, "d1") > 1, "the open diff wraps at once");
+    assert_eq!(saved_ui(&dir)["diff_wrap"], json!(true));
+    assert!(
+        snapshot_requests(&mut h).is_empty(),
+        "nothing fetched again"
+    );
+    h.click_on("tab-d2");
+    assert!(visual_rows(&mut h, "d2") > 1, "and the other one");
+
+    let id = show(&mut h, &diff_tab("d3", "third.rs", None));
+    answer(&mut h, &id, &old, &new);
+    assert!(visual_rows(&mut h, "d3") > 1, "a diff opened later wraps");
+
+    h.click_on("diff-wrap");
+    assert!(!header(&mut h, "d1").wrap);
+    assert_eq!(visual_rows(&mut h, "d3"), 1);
+    assert_eq!(saved_ui(&dir)["diff_wrap"], json!(false));
 }
 
 #[gpui::test]

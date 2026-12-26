@@ -3,7 +3,10 @@
 //! changed, a few of them 2,000 characters long), loading the grammars and
 //! highlighting the new side as Rust, the time from opening the
 //! window to its first drawn rows, and the worst of 200 scroll steps driven
-//! through the list's scroll handle. It talks to no daemon.
+//! through the list's scroll handle. Then it turns word wrap on, timing the
+//! draw that lays the rows out, repeats the scroll steps, and times the draws
+//! that lay the rows out again as the view changes width. It talks to no
+//! daemon.
 //!
 //! With `RUSTLING_TULIP_OFFSCREEN_WINDOW` set to a non-empty value the window
 //! opens cloaked and is never activated, as the client's does.
@@ -14,7 +17,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Entity, ScrollStrategy, Window, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Bounds, Context, Entity, ScrollStrategy, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, size,
 };
 use rustling_tulip_native::diff_model::{DiffModel, DiffOptions};
 use rustling_tulip_native::diff_view::DiffView;
@@ -28,6 +32,10 @@ const LINES: usize = 5_000;
 const STEPS: usize = 200;
 /// How many rows each scroll step moves down.
 const STEP_ROWS: usize = 25;
+/// The narrower width the column-change run alternates with the window's own.
+const NARROW_WIDTH: u16 = 900;
+/// How many column changes that run times.
+const COLUMN_CHANGES: usize = 20;
 
 fn main() {
     tracing_subscriber::fmt()
@@ -103,8 +111,26 @@ fn synthetic_pair() -> (String, String) {
     (old, new)
 }
 
-/// What the bench has measured so far.
+/// The window's root: the diff view at a width the bench sets.
+struct Stage {
+    view: Entity<DiffView>,
+    width: u16,
+}
+
+impl Render for Stage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .h_full()
+            .w(px(self.width.into()))
+            .child(self.view.clone())
+    }
+}
+
+/// What the bench has measured so far, for one wrap setting.
 struct Bench {
+    /// Whether the steps run with word wrap on.
+    wrap: bool,
+    stage: Entity<Stage>,
     view: Entity<DiffView>,
     opened_at: Instant,
     step: usize,
@@ -131,8 +157,14 @@ fn open(model: DiffModel, cx: &mut App) {
                 show_cloaked(window, WINDOW_SIZE);
             }
             let view = cx.new(|cx| DiffView::new(model, FontSettings::default(), cx));
-            let bench = Bench {
+            let stage = cx.new(|_| Stage {
                 view: view.clone(),
+                width,
+            });
+            let bench = Bench {
+                wrap: false,
+                stage: stage.clone(),
+                view,
                 opened_at,
                 step: 0,
                 worst_draw: Duration::ZERO,
@@ -141,7 +173,7 @@ fn open(model: DiffModel, cx: &mut App) {
                 last_frame: opened_at,
             };
             window.on_next_frame(move |window, cx| wait_for_first_draw(bench, window, cx));
-            view
+            stage
         },
     );
     match opened {
@@ -172,7 +204,7 @@ fn wait_for_first_draw(bench: Bench, window: &mut Window, cx: &mut App) {
 
 /// One scroll step: moves the list down, times a draw of the window, and
 /// schedules the next step on the next frame; after the last, reports and
-/// quits.
+/// goes on to the wrapped steps, or from those to the column changes.
 fn scroll_step(mut bench: Bench, window: &mut Window, cx: &mut App) {
     let now = Instant::now();
     if bench.step > 0 {
@@ -181,18 +213,23 @@ fn scroll_step(mut bench: Bench, window: &mut Window, cx: &mut App) {
     bench.last_frame = now;
     if bench.step == STEPS {
         tracing::info!(
+            wrap = bench.wrap,
             steps = STEPS,
             worst_draw = ?bench.worst_draw,
             mean_draw = ?bench.total_draw / u32::try_from(STEPS).unwrap_or(1),
             worst_frame = ?bench.worst_frame,
             "scroll steps"
         );
-        cx.quit();
+        if bench.wrap {
+            change_columns(&bench, window, cx);
+        } else {
+            turn_wrap_on(bench, window, cx);
+        }
         return;
     }
     let (handle, rows) = {
         let view = bench.view.read(cx);
-        (view.scroll_handle().clone(), view.model().rows().len())
+        (view.scroll_handle().clone(), view.visual_rows())
     };
     handle.scroll_to_item_strict(
         (bench.step + 1) * STEP_ROWS % rows.max(1),
@@ -206,4 +243,65 @@ fn scroll_step(mut bench: Bench, window: &mut Window, cx: &mut App) {
     bench.step += 1;
     window.refresh();
     window.on_next_frame(move |window, cx| scroll_step(bench, window, cx));
+}
+
+/// Turns word wrap on, times the draw that lays the rows out, and starts the
+/// scroll steps over.
+fn turn_wrap_on(bench: Bench, window: &mut Window, cx: &mut App) {
+    bench.view.update(cx, |view, cx| view.set_wrap(true, cx));
+    window.refresh();
+    let started = Instant::now();
+    window.draw(cx).clear(cx);
+    let took = started.elapsed();
+    let rows = bench.view.read(cx).visual_rows();
+    tracing::info!(rows, layout_and_draw = ?took, "wrap turned on");
+    let bench = Bench {
+        wrap: true,
+        step: 0,
+        worst_draw: Duration::ZERO,
+        total_draw: Duration::ZERO,
+        worst_frame: Duration::ZERO,
+        last_frame: Instant::now(),
+        ..bench
+    };
+    window.refresh();
+    window.on_next_frame(move |window, cx| scroll_step(bench, window, cx));
+}
+
+/// The column-change run: the stage alternates between two widths, and the
+/// draw that lays the rows out for the new one is timed, all in this frame, so
+/// no draw of the window's own lays them out first. Reports and quits.
+fn change_columns(bench: &Bench, window: &mut Window, cx: &mut App) {
+    let (wide, _) = WINDOW_SIZE;
+    let (mut changed, mut worst, mut total) = (0_u32, Duration::ZERO, Duration::ZERO);
+    for change in 0..COLUMN_CHANGES {
+        let width = if change.is_multiple_of(2) {
+            NARROW_WIDTH
+        } else {
+            wide
+        };
+        bench.stage.update(cx, |stage, _| stage.width = width);
+        // The first draw at a width records the text column's, and the next
+        // lays the rows out for it.
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let before = bench.view.read(cx).visual_rows();
+        window.refresh();
+        let started = Instant::now();
+        window.draw(cx).clear(cx);
+        let took = started.elapsed();
+        if bench.view.read(cx).visual_rows() != before {
+            changed += 1;
+            worst = worst.max(took);
+            total += took;
+        }
+    }
+    tracing::info!(
+        changes = COLUMN_CHANGES,
+        changed,
+        worst_layout_and_draw = ?worst,
+        mean_layout_and_draw = ?total / changed.max(1),
+        "column changes"
+    );
+    cx.quit();
 }

@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use crate::chat::waiting_rows;
 use crate::consts::{
     BOX_SESSION, DECK_CLIENT, DECK_CLIENT_PATH, DECK_SERVER, DECK_SERVER_PATH, DIFF_PATH, DIFF_TAB,
-    PETAL_TREE, SHOT_ABANDONED, SHOT_EXITED, SHOT_RUN, SHOT_RUN_PANE, SHOT_STOPPED_PANE,
-    SHOT_SUBAGENT, SHOT_SUBAGENT_PANE, SHOT_TAILNET_HOST, TULIP, TULIP_PATH, WORKSPACE, YAAT,
-    YAAT_PATH,
+    DIFF_WRAP_PATH, PETAL_TREE, SHOT_ABANDONED, SHOT_EXITED, SHOT_RUN, SHOT_RUN_PANE,
+    SHOT_STOPPED_PANE, SHOT_SUBAGENT, SHOT_SUBAGENT_PANE, SHOT_TAILNET_HOST, TULIP, TULIP_PATH,
+    WORKSPACE, YAAT, YAAT_PATH,
 };
 use crate::dashboard::{compact_rows, dashboard_facts, dashboard_rows, dashboard_tracks};
 use crate::dispatch::subagent_rows;
@@ -55,7 +55,7 @@ pub(super) struct Fixture {
 impl Fixture {
     /// Two repos, a workspace of two more (a workspace member's own
     /// sessions would file under Detached), seven sessions, and two tabs
-    /// (the first a split); the diff view adds a diff tab third. Every
+    /// (the first a split); the diff views add a diff tab third. Every
     /// fixed message is parsed here, so a change to the wire shape fails
     /// before the window opens rather than mid-shot.
     pub(super) fn build(view: View, now: DateTime<Utc>) -> Result<Self> {
@@ -120,15 +120,11 @@ impl Fixture {
         if !matches!(view, View::PanesAccent | View::PanesAccentChosen) {
             tabs.push(grid_tab("t-yaat", "yaat", &yaat_grid()));
         }
-        if view == View::Diff {
-            tabs.push(json!({
-                "id": DIFF_TAB,
-                "name": DIFF_PATH,
-                "content": {
-                    "kind": "diff", "repo_id": TULIP, "path": DIFF_PATH,
-                    "against": null, "worktree_path": PETAL_TREE,
-                },
-                "created_at": "2026-01-01T00:00:00Z",
+        if matches!(view, View::Diff | View::DiffWrap) {
+            tabs.push(diff_tab(if view == View::DiffWrap {
+                DIFF_WRAP_PATH
+            } else {
+                DIFF_PATH
             }));
         }
         // The empty-main and first-connect shots open no tab: the first draws
@@ -183,6 +179,19 @@ fn check_reply_shapes(now: DateTime<Utc>) -> Result<()> {
         parse_message(sample)?;
     }
     Ok(())
+}
+
+/// A diff tab over the Petal session's edits to `path`.
+fn diff_tab(path: &str) -> Value {
+    json!({
+        "id": DIFF_TAB,
+        "name": path,
+        "content": {
+            "kind": "diff", "repo_id": TULIP, "path": path,
+            "against": null, "worktree_path": PETAL_TREE,
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+    })
 }
 
 pub(super) fn pane(id: &str, session: &str) -> GridNode {
