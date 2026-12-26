@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   X:\dev\rustling-tulip.wt\rt-2509-queued-chat\.tmp\queued-rig\runs\03-several-stream-w120\proj
+
+
+❯ please start the work
+
+● Working on it.
+   word1 word2 word3 word4 word5 word6 word7 word8
+   word9 word10 word11
+
+✻ Sautéed for 33s · done 9:54 AM
+
+❯ also run clippy
+
+● ok, done.
+
+✻ Cooked for 0s · done 9:54 AM
+
+❯ /prepare-release now
+
+● ok, done.
+
+✻ Crunched for 0s · done 9:54 AM
+
+❯ then tell me the time
+
+● ok, done.
+
+✻ Cogitated for 0s · done 9:54 AM
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts

@@ -16,6 +16,7 @@ mod branch_names;
 mod chat_answer;
 mod chat_draft;
 mod chat_mirror;
+mod chat_pending;
 mod chat_work;
 mod child_env;
 mod cli_apply_update;

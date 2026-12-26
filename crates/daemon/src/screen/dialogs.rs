@@ -12,8 +12,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use agent_api::{
-    AnswerRecipe, AnswerRefusal, DraftReading, ScreenExpect, ScreenWork, ViewGoal, ViewReading,
-    ViewRefusal, ViewStep,
+    AnswerRecipe, AnswerRefusal, DraftReading, QueueReading, ScreenExpect, ScreenWork, ViewGoal,
+    ViewReading, ViewRefusal, ViewStep,
 };
 use protocol::{
     AgentId, ChatAnswerKind, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState,
@@ -137,6 +137,21 @@ pub fn read_work(agent: &AgentId, screen: &Screen) -> Option<ScreenWork> {
         return None;
     };
     plugin.read_work(&screen.rows())
+}
+
+/// The queue of messages waiting for the agent that `screen` shows, as
+/// `agent`'s plugin reads it; `None` for an agent with no registered plugin,
+/// one whose screen shows no queue, or a frame that cannot say.
+#[must_use]
+pub fn read_queue(agent: &AgentId, screen: &Screen) -> Option<QueueReading> {
+    let Some(plugin) = agent_registry::plugin(agent) else {
+        tracing::debug!(
+            "no agent plugin `{}` is registered; its screen has no queue reading",
+            agent.0
+        );
+        return None;
+    };
+    plugin.read_queue(&screen.rows(), &screen.dim_rows(), &screen.filled_rows())
 }
 
 /// The cards for work `screen` shows running before the transcript holds

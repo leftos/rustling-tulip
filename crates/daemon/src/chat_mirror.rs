@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use agent_api::{AgentPlugin, ScreenWork, TranscriptLineFacts};
+use agent_api::{AgentPlugin, QueueReading, ScreenWork, TranscriptLineFacts};
 use chrono::{DateTime, Utc};
 use protocol::{
     AgentId, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState, DaemonMessage,
@@ -47,6 +47,7 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::background_work::BackgroundWork;
+use crate::chat_pending::{self, LineAge, PendingSends};
 use crate::chat_work::chat_work;
 use crate::live_lines::{LiveLines, PlacedLine};
 use crate::screen::{Screen, SharedScreen, dialogs};
@@ -82,10 +83,6 @@ static NEXT_PROMPT: AtomicU64 = AtomicU64::new(1);
 /// The next epoch a chat switch starts, unique within the daemon's run, so
 /// no two tails ever carry the same one.
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
-
-/// The number in the next pending entry's id, unique within the daemon's
-/// run.
-static NEXT_PENDING: AtomicU64 = AtomicU64::new(1);
 
 type Outbox = mpsc::UnboundedSender<DaemonMessage>;
 
@@ -311,13 +308,9 @@ impl ChatMirror {
                 &found.earlier,
             );
             mirror.take_hook(session_id, found.plan.clone(), found.questions.clone());
+            mirror.take_stopped(session_id, found.stopped);
             if let Some(screen) = grid.as_deref() {
-                if let Some(reading) = dialogs::read(&found.agent, screen) {
-                    mirror.observe(session_id, reading);
-                }
-                if let Some(counted) = dialogs::read_work(&found.agent, screen) {
-                    mirror.screen_work = Some(counted);
-                }
+                mirror.take_first_screen(session_id, &found.agent, screen);
             }
             mirror.work.clone_from(&found.work);
             mirror.update_work(session_id);
@@ -414,7 +407,7 @@ impl ChatMirror {
         if !mirror.loaders.values().any(|loader| loader.chat) {
             return None;
         }
-        let id = format!("pending:{}", NEXT_PENDING.fetch_add(1, Ordering::Relaxed));
+        let id = chat_pending::next_id();
         let entry = mirror.pending.add(&id, text);
         let removed = mirror.pending.take_dropped();
         mirror.tell(&DaemonMessage::ChatAppend {
@@ -589,7 +582,7 @@ impl ChatMirror {
         let path = conversation.as_ref().and_then(|c| c.path.clone());
         mirror.conversation = conversation;
         mirror.chat = ChatState::starting_with(head, path.is_some());
-        mirror.pending.drop_all();
+        mirror.pending.start_over();
         mirror.pending_rewind.clear();
         mirror.summary_sent.clear();
         // The new conversation names its model and effort at its first reply.
@@ -661,9 +654,7 @@ impl ChatMirror {
                 mirror.pending_rewind.clear();
             }
             TailEvent::CaughtUp => {
-                if mirror.chat.catch_up() {
-                    mirror.reset(session_id);
-                }
+                mirror.finish_read(session_id);
                 mirror.update_work(session_id);
                 mirror.update_model(session_id);
             }
@@ -824,9 +815,9 @@ impl ChatMirror {
         }
     }
 
-    /// `session_id`'s record changed: a mirrored session takes the work and the
-    /// hook's plan or question text the record now holds, and its loaders hear
-    /// of a changed strip or card.
+    /// `session_id`'s record changed: a mirrored session takes the work, the
+    /// hook's plan or question text and the agent's end the record now holds,
+    /// and its loaders hear of a changed strip, card or queue.
     fn follow_work(&self, session_id: &str) {
         if !lock(&self.inner.sessions).contains_key(session_id) {
             return;
@@ -834,18 +825,20 @@ impl ChatMirror {
         let Some(record) = self.inner.registry.get(session_id) else {
             return;
         };
-        let (work, plan, questions) = {
+        let (work, plan, questions, stopped) = {
             let record = lock(&record);
             (
                 record.work.clone(),
                 pending_plan(&record),
                 pending_questions(&record),
+                agent_stopped(&record),
             )
         };
         let mut sessions = lock(&self.inner.sessions);
         if let Some(mirror) = sessions.get_mut(session_id) {
             mirror.take_work(session_id, work);
             mirror.take_hook(session_id, plan, questions);
+            mirror.take_stopped(session_id, stopped);
         }
     }
 
@@ -866,6 +859,7 @@ impl ChatMirror {
             self.take_conversation(session_id, mirror, conversation, &found.earlier);
             mirror.take_work(session_id, found.work);
             mirror.take_hook(session_id, found.plan, found.questions);
+            mirror.take_stopped(session_id, found.stopped);
         }
     }
 
@@ -1293,6 +1287,8 @@ struct Found {
     work: BackgroundWork,
     plan: Option<String>,
     questions: Vec<PendingQuestion>,
+    /// Whether the session's agent has ended ([`agent_stopped`]).
+    stopped: bool,
 }
 
 impl Found {
@@ -1317,6 +1313,7 @@ impl Found {
             work: record.work.clone(),
             plan: pending_plan(&record),
             questions: pending_questions(&record),
+            stopped: agent_stopped(&record),
         })
     }
 
@@ -1357,6 +1354,13 @@ impl Found {
             },
         })
     }
+}
+
+/// Whether `record` says its agent no longer runs, so nothing it had queued
+/// is delivered any more.
+fn agent_stopped(record: &SessionRecord) -> bool {
+    matches!(record.status, SessionStatus::Stopped | SessionStatus::Error)
+        || crate::inject::ended_refusal(record).is_some()
 }
 
 /// One connection that loaded a session's chat, its summary, or both.
@@ -1464,9 +1468,12 @@ struct SessionMirror {
     epoch: u64,
     tail: Option<TailHandle>,
     chat: ChatState,
-    /// The messages chat sends typed whose transcript record has not
-    /// arrived.
+    /// The messages waiting for their transcript record: the ones chat sends
+    /// typed, and the ones queued while the agent works.
     pending: PendingSends,
+    /// Whether the session's agent has ended, so its screen's queue is no
+    /// longer one.
+    stopped: bool,
     /// A Restore the chat answered and the transcript has not confirmed yet.
     pending_rewind: PendingRewind,
     screen: ScreenState,
@@ -1530,6 +1537,7 @@ impl SessionMirror {
             tail: None,
             chat: ChatState::default(),
             pending: PendingSends::default(),
+            stopped: false,
             pending_rewind: PendingRewind::default(),
             screen: ScreenState::default(),
             live_task,
@@ -1575,11 +1583,7 @@ impl SessionMirror {
                 "chat mirror: no rewind's record came; the pending restore is dropped"
             );
         }
-        // A line applied while the first read catches up is an old one,
-        // which lands no pending entry.
-        if !self.chat.catching_up {
-            self.pending.clear_landed(&mut change);
-        }
+        self.settle_pending(&mut change, facts);
         let changed = !(change.entries.is_empty() && change.removed.is_empty());
         if self.chat.catching_up {
             // Sent whole when the read ends, the strip with it.
@@ -1594,6 +1598,104 @@ impl SessionMirror {
         }
         if model_moved {
             self.update_model(session_id);
+        }
+        self.send_pending(session_id);
+    }
+
+    /// Settle the pending entries one transcript line lands, adding the ids
+    /// that leave to its `change`, and take the change to the queue it
+    /// records. A line applied while the first read catches up is an old one,
+    /// which touches no entry a chat send typed. A message recorded queued
+    /// once the agent has ended waits for nothing, so none stays.
+    fn settle_pending(&mut self, change: &mut Change, facts: &TranscriptLineFacts) {
+        let age = if self.chat.catching_up {
+            self.pending.clear_landed_old(change);
+            LineAge::Old
+        } else {
+            self.pending.clear_landed(change);
+            LineAge::New
+        };
+        if let Some(queue) = &facts.queue {
+            self.pending.take_change(queue, age);
+            if self.stopped {
+                self.pending.drop_queued();
+            }
+        }
+    }
+
+    /// Send the chat loaders the pending entries that came, changed or left
+    /// since they were last sent; nothing while the first read catches up,
+    /// whose end sends them.
+    fn send_pending(&mut self, session_id: &str) {
+        if self.chat.catching_up {
+            return;
+        }
+        if let Some((entries, removed)) = self.pending.take_unsent() {
+            self.tell(&DaemonMessage::ChatAppend {
+                session_id: session_id.to_owned(),
+                entries,
+                removed,
+            });
+        }
+    }
+
+    /// The transcript's first read, or the read after a restart, ended: the
+    /// queue the screen last showed decides which of the messages the old
+    /// lines queued still wait, then the loaders are sent the chat.
+    fn finish_read(&mut self, session_id: &str) {
+        let whole = self.chat.catch_up();
+        self.pending
+            .finish_read(&self.chat.last_prompts(), Instant::now());
+        if self.stopped {
+            self.pending.drop_queued();
+        }
+        if whole {
+            self.reset(session_id);
+        } else {
+            self.send_pending(session_id);
+        }
+    }
+
+    /// Take the queue the screen shows, read off the same frame as the
+    /// screen's last reading, telling the loaders what changed; held while the
+    /// first read catches up, and nothing once the agent has ended.
+    fn take_queue(&mut self, session_id: &str, queue: QueueReading) {
+        if self.stopped {
+            return;
+        }
+        let idle = matches!(
+            self.screen.reading.composer,
+            ComposerState::Ready | ComposerState::Suggestion { .. }
+        );
+        if self.chat.catching_up {
+            self.pending.hold_reading(queue, idle);
+            return;
+        }
+        self.pending
+            .take_reading(queue, idle, &self.chat.last_prompts(), Instant::now());
+        self.send_pending(session_id);
+    }
+
+    /// Take whether the session's agent has ended, which ends its queue.
+    fn take_stopped(&mut self, session_id: &str, stopped: bool) {
+        self.stopped = stopped;
+        if stopped {
+            self.pending.drop_queued();
+            self.send_pending(session_id);
+        }
+    }
+
+    /// Take what `agent`'s `screen` shows as a loader registers, before its
+    /// reply.
+    fn take_first_screen(&mut self, session_id: &str, agent: &AgentId, screen: &Screen) {
+        if let Some(reading) = dialogs::read(agent, screen) {
+            self.observe(session_id, reading);
+        }
+        if let Some(counted) = dialogs::read_work(agent, screen) {
+            self.screen_work = Some(counted);
+        }
+        if let Some(queue) = dialogs::read_queue(agent, screen) {
+            self.take_queue(session_id, queue);
         }
     }
 
@@ -1842,8 +1944,8 @@ impl SessionMirror {
     /// to the reply's first entry.
     fn reset(&mut self, session_id: &str) {
         let msg = self.chat_message(session_id, None);
-        // The fresh start leaves out the pending entries already dropped.
-        self.pending.take_dropped();
+        // The fresh start carries the pending entries as they stand.
+        self.pending.take_unsent();
         let floor = self.chat.reply_floor(self.pending.len());
         for loader in self.loaders.values_mut().filter(|loader| loader.chat) {
             loader.floor = floor;
@@ -1957,7 +2059,7 @@ impl SessionMirror {
     /// The whole chat as one `Chat` message: a reply when `request_id` is
     /// set, a fresh start for the loaders when it is not.
     fn chat_message(&self, session_id: &str, request_id: Option<String>) -> DaemonMessage {
-        let (entries, hidden) = self.chat.reply_with(&self.pending.entries);
+        let (entries, hidden) = self.chat.reply_with(&self.pending.entries());
         DaemonMessage::Chat {
             session_id: session_id.to_owned(),
             entries,
@@ -2027,6 +2129,9 @@ impl ChatTap {
         // A frame that shows no count (a dialog is up) keeps the last one.
         if let Some(counted) = dialogs::read_work(&self.agent, screen) {
             mirror.take_screen_work(&self.session_id, counted);
+        }
+        if let Some(queue) = dialogs::read_queue(&self.agent, screen) {
+            mirror.take_queue(&self.session_id, queue);
         }
         let cards = dialogs::read_live_cards(&self.agent, screen);
         // Reading the view costs a parse: only cards the chat would take
@@ -2292,7 +2397,7 @@ fn same_but_cursor(a: &ChatScreen, b: &ChatScreen) -> bool {
 /// A chat's entries in transcript order, and its answers still arriving.
 /// The default is a chat with nothing left to read.
 #[derive(Default)]
-struct ChatState {
+pub(crate) struct ChatState {
     /// The row the chat starts with, kept when the transcript restarts.
     head: Option<ChatEntry>,
     entries: Vec<ChatEntry>,
@@ -2411,6 +2516,14 @@ impl LiveItem {
         }
     }
 
+    /// Whether it is an answer with no text yet.
+    fn is_blank_answer(&self) -> bool {
+        match &self.body {
+            LiveBody::Answer { pieces, .. } => pieces.values().all(|piece| piece.trim().is_empty()),
+            LiveBody::Card { .. } => false,
+        }
+    }
+
     /// The eval number of a card's script; `None` for an answer.
     fn card_eval(&self) -> Option<u32> {
         match self.body {
@@ -2440,18 +2553,18 @@ struct Producer {
 /// What one transcript line changed: the entries to send, new or replacing,
 /// and the live entries that left.
 #[derive(Default)]
-struct Change {
-    entries: Vec<ChatEntry>,
+pub(crate) struct Change {
+    pub(crate) entries: Vec<ChatEntry>,
     /// For each of `entries`, the place of the entry it replaces; `None` for
     /// a new one.
-    replaces: Vec<Option<usize>>,
-    removed: Vec<String>,
+    pub(crate) replaces: Vec<Option<usize>>,
+    pub(crate) removed: Vec<String>,
 }
 
 impl ChatState {
     /// A chat opening with `head`, `catching_up` while a transcript's first
     /// read is still to be applied.
-    fn starting_with(head: Option<ChatEntry>, catching_up: bool) -> Self {
+    pub(crate) fn starting_with(head: Option<ChatEntry>, catching_up: bool) -> Self {
         let mut chat = Self {
             catching_up,
             ..Self::default()
@@ -2687,6 +2800,25 @@ impl ChatState {
             self.changed.clear();
         }
         stale
+    }
+
+    /// The user messages the chat ends in, oldest first, with no answer or
+    /// work among or after them: thinking and a live answer with no text yet
+    /// are neither.
+    fn last_prompts(&self) -> Vec<&str> {
+        let mut run = Vec::new();
+        if !self.live.iter().all(LiveItem::is_blank_answer) {
+            return run;
+        }
+        for entry in self.entries.iter().rev() {
+            match entry {
+                ChatEntry::User { text, .. } => run.push(text.as_str()),
+                ChatEntry::Thinking { .. } => {}
+                _ => break,
+            }
+        }
+        run.reverse();
+        run
     }
 
     fn get(&self, id: &str) -> Option<ChatEntry> {
@@ -3173,160 +3305,6 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The messages a chat send typed whose transcript record has not arrived,
-/// oldest first, shown as pending user entries after the chat's entries.
-/// They start no stretch: the summary reads only the transcript's entries.
-#[derive(Default)]
-struct PendingSends {
-    entries: Vec<ChatEntry>,
-    /// The ids of the entries a restart or a conversation switch dropped,
-    /// for the next append to remove.
-    dropped: Vec<String>,
-}
-
-impl PendingSends {
-    /// Add `text` as pending entry `id`; the entry.
-    fn add(&mut self, id: &str, text: &str) -> ChatEntry {
-        let entry = ChatEntry::User {
-            id: id.to_owned(),
-            text: text.to_owned(),
-            pending: true,
-        };
-        self.entries.push(entry.clone());
-        entry
-    }
-
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Drop every pending entry; the next append removes them.
-    fn drop_all(&mut self) {
-        let ids = self.entries.drain(..).filter_map(|entry| match entry {
-            ChatEntry::User { id, .. } => Some(id),
-            _ => None,
-        });
-        self.dropped.extend(ids);
-    }
-
-    /// The ids dropped since the last append.
-    fn take_dropped(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.dropped)
-    }
-
-    /// For each user message new in `change`, take away the oldest pending
-    /// entry its text settles (see [`settle_key`]), adding its id to the change's
-    /// removals, as well as the ids dropped since the last append.
-    fn clear_landed(&mut self, change: &mut Change) {
-        for (entry, replaces) in change.entries.iter().zip(&change.replaces) {
-            if let (ChatEntry::User { text, pending, .. }, None) = (entry, replaces)
-                && !pending
-                && let Some(id) = self.take_oldest(text)
-            {
-                change.removed.push(id);
-            }
-        }
-        change.removed.append(&mut self.dropped);
-    }
-
-    /// Take away the oldest entry whose text settles against `text` (their
-    /// [`settle_key`]s are equal); its id.
-    fn take_oldest(&mut self, text: &str) -> Option<String> {
-        let key = settle_key(text);
-        let at = self.entries.iter().position(
-            |entry| matches!(entry, ChatEntry::User { text: held, .. } if settle_key(held) == key),
-        )?;
-        match self.entries.remove(at) {
-            ChatEntry::User { id, .. } => Some(id),
-            _ => None,
-        }
-    }
-}
-
-/// The form a pending send and a transcript user message are compared in:
-/// the text trimmed, each uploaded file's path (a whitespace-delimited token
-/// through an `rt-uploads` folder) as `[Image]`, and each `[Image #<n>]`
-/// the agent records for an attachment as `[Image]` too. A pasted image's
-/// path so settles against the message the agent recorded for it.
-fn settle_key(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.trim();
-    while !rest.is_empty() {
-        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let (token, tail) = rest.split_at(end);
-        out.push_str(if is_upload_path(token) {
-            "[Image]"
-        } else {
-            token
-        });
-        let gap_end = tail.len() - tail.trim_start().len();
-        let (gap, next) = tail.split_at(gap_end);
-        out.push_str(gap);
-        rest = next;
-    }
-    without_gaps_by_images(&image_markers_as_image(&out))
-}
-
-/// `text` with the whitespace on either side of each `[Image]` taken out:
-/// The agent keeps or drops the gap after an attachment's `[Image #n]` as
-/// it pleases (a pasted `path\n\ntext` lands as `[Image #1]text`), so the
-/// gaps beside an image never decide a settle.
-fn without_gaps_by_images(text: &str) -> String {
-    const IMAGE: &str = "[Image]";
-    let pieces: Vec<&str> = text.split(IMAGE).collect();
-    let last = pieces.len() - 1;
-    pieces
-        .iter()
-        .enumerate()
-        .map(|(index, piece)| {
-            let piece = if index > 0 { piece.trim_start() } else { piece };
-            if index < last {
-                piece.trim_end()
-            } else {
-                piece
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(IMAGE)
-}
-
-/// Whether `token` is a path to a file in an `rt-uploads` folder: the
-/// folder name, a `\` or `/`, then a file name.
-fn is_upload_path(token: &str) -> bool {
-    const FOLDER: &str = "rt-uploads";
-    token.match_indices(FOLDER).any(|(at, _)| {
-        let after = &token[at + FOLDER.len()..];
-        after
-            .strip_prefix(['\\', '/'])
-            .is_some_and(|name| !name.is_empty() && !name.ends_with(['\\', '/']))
-    })
-}
-
-/// `text` with each `[Image #<n>]` as `[Image]`.
-fn image_markers_as_image(text: &str) -> String {
-    const OPEN: &str = "[Image #";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(OPEN) {
-        let (before, from) = rest.split_at(at);
-        out.push_str(before);
-        let after = &from[OPEN.len()..];
-        let number = after.trim_start_matches(|c: char| c.is_ascii_digit());
-        match number.strip_prefix(']') {
-            Some(next) if number.len() < after.len() => {
-                out.push_str("[Image]");
-                rest = next;
-            }
-            _ => {
-                out.push_str(OPEN);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// The eval number and description of script card `entry`; `None` for
 /// any other entry and a script with no number yet.
 fn card_script(entry: &ChatEntry) -> Option<(u32, String)> {
@@ -3426,6 +3404,25 @@ pub(crate) mod test_lines {
         record.to_string()
     }
 
+    /// A thinking block's record `uuid` at second `n`, which narrates nothing.
+    pub(crate) fn thinking(uuid: &str, n: usize) -> String {
+        json!({
+            "type": "assistant", "uuid": uuid, "timestamp": stamp(n),
+            "message": {"id": format!("msg-{uuid}"), "role": "assistant", "type": "message",
+                "content": [{"type": "thinking", "thinking": "hmm", "signature": "c2ln"}]},
+        })
+        .to_string()
+    }
+
+    /// The transcript's record that the user queued `text`.
+    pub(crate) fn enqueued(text: &str) -> String {
+        json!({
+            "type": "queue-operation", "operation": "enqueue",
+            "timestamp": stamp(2), "content": text,
+        })
+        .to_string()
+    }
+
     /// The `last-prompt` record a Restore writes: the leaf of zeros, no
     /// prompt text.
     pub(crate) fn rewound() -> String {
@@ -3457,8 +3454,10 @@ pub(crate) mod test_lines {
     clippy::expect_used,
     reason = "tests assert preconditions with expect; failure messages aid debugging"
 )]
-mod tests {
-    use super::test_lines::{answer, narration, prompt, queued, rewound, stamp};
+pub(crate) mod tests {
+    use super::test_lines::{
+        answer, enqueued, narration, prompt, queued, rewound, stamp, thinking,
+    };
     use super::*;
     use agent_api::LiveLine;
 
@@ -3466,7 +3465,7 @@ mod tests {
         agent_registry::plugin(&agent_registry::default_agent()).expect("Claude is registered")
     }
 
-    fn apply(chat: &mut ChatState, line: &str) -> Change {
+    pub(crate) fn apply(chat: &mut ChatState, line: &str) -> Change {
         let facts = claude().chat_line_facts(line);
         chat.apply_line(claude(), line, &facts)
     }
@@ -3682,6 +3681,176 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_gone_from_a_working_screen_leaves_after_the_grace() {
+        let (mut mirror, mut sent) = loaded_mirror();
+        let queue = QueueReading {
+            commands: vec!["/a".to_owned()],
+            shown: true,
+            ..QueueReading::default()
+        };
+        mirror.take_queue("s1", queue);
+        assert_eq!(mirror.pending.len(), 1);
+        mirror.take_queue("s1", QueueReading::default());
+        tokio::time::advance(Duration::from_millis(1_999)).await;
+        mirror.take_queue("s1", QueueReading::default());
+        assert_eq!(mirror.pending.len(), 1);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        mirror.take_queue("s1", QueueReading::default());
+        assert_eq!(mirror.pending.len(), 0);
+        let mut appends = 0;
+        let mut held = Vec::new();
+        while let Ok(msg) = sent.try_recv() {
+            if let DaemonMessage::ChatAppend {
+                entries, removed, ..
+            } = msg
+            {
+                appends += 1;
+                held.extend(ids(&entries).into_iter().map(str::to_owned));
+                held.retain(|id| !removed.contains(id));
+            }
+        }
+        assert_eq!(appends, 2, "one adds it, one removes it");
+        assert!(held.is_empty(), "the loader hears of its end: {held:?}");
+    }
+
+    #[tokio::test]
+    async fn a_queue_read_while_catching_up_shows_at_the_reads_end() {
+        let (mut mirror, mut sent) = loaded_mirror();
+        mirror.chat = ChatState::starting_with(None, true);
+        let queue = QueueReading {
+            commands: vec!["/done".to_owned(), "/next".to_owned()],
+            shown: true,
+            ..QueueReading::default()
+        };
+        mirror.take_queue("s1", queue);
+        assert!(sent.try_recv().is_err(), "nothing until the read ends");
+        tail(
+            &mut mirror,
+            &prompt("u-1", 1, None, "<command-name>/done</command-name>"),
+        );
+        mirror.finish_read("s1");
+        let shown = whole_chat(&mut sent).expect("the whole chat is sent");
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert_eq!(shown[0], "u-1");
+        assert!(shown[1].starts_with("pending:"), "{shown:?}");
+    }
+
+    /// The record of command `name` as delivered, `uuid` at second `n`.
+    fn delivered(uuid: &str, n: usize, name: &str) -> String {
+        let text = format!("<command-name>{name}</command-name>");
+        prompt(uuid, n, Some("P1"), &text)
+    }
+
+    #[test]
+    fn the_run_of_messages_a_chat_ends_in_looks_past_thinking() {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-0", 1, Some("P0"), "go"));
+        apply(&mut chat, &answer("a-0", 2, "gone"));
+        assert_eq!(chat.last_prompts(), Vec::<&str>::new(), "an answer ends it");
+        apply(&mut chat, &delivered("u-1", 3, "/a"));
+        apply(&mut chat, &thinking("t-1", 4));
+        assert!(matches!(
+            chat.entries.last(),
+            Some(ChatEntry::Thinking { .. })
+        ));
+        apply(&mut chat, &prompt("u-2", 5, Some("P1"), "more detail"));
+        apply(&mut chat, &thinking("t-2", 6));
+        assert_eq!(chat.last_prompts(), ["/a", "more detail"]);
+        chat.merge_live(live("P1", "m1", 0, ""));
+        assert_eq!(chat.live.len(), 1);
+        assert_eq!(chat.last_prompts(), ["/a", "more detail"], "no text yet");
+        chat.merge_live(live("P1", "m1", 1, "On it"));
+        assert_eq!(chat.last_prompts(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_live_card_ends_the_run_of_messages() {
+        let mut chat = ChatState::default();
+        card_in_turn(&mut chat);
+        assert_eq!(chat.last_prompts(), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_delivered_command_is_known_under_thinking_but_not_under_an_answer() {
+        let queue = || QueueReading {
+            commands: vec!["/a".to_owned()],
+            shown: true,
+            ..QueueReading::default()
+        };
+        let (mut mirror, _sent) = loaded_mirror();
+        tail(&mut mirror, &delivered("u-1", 1, "/a"));
+        tail(&mut mirror, &thinking("t-1", 2));
+        mirror.take_queue("s1", queue());
+        assert_eq!(mirror.pending.len(), 0, "its row is the delivered one");
+        let (mut mirror, _sent) = loaded_mirror();
+        tail(&mut mirror, &delivered("u-1", 1, "/a"));
+        tail(&mut mirror, &answer("a-1", 2, "done"));
+        mirror.take_queue("s1", queue());
+        assert_eq!(
+            mirror.pending.len(),
+            1,
+            "another one waits under the answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_loader_that_asks_while_catching_up_gets_no_message_nothing_confirms() {
+        let (mut mirror, mut first) = loaded_mirror();
+        mirror.chat = ChatState::starting_with(None, true);
+        tail(&mut mirror, &prompt("u-1", 1, None, "hello"));
+        tail(&mut mirror, &enqueued("left behind"));
+        tail(&mut mirror, &enqueued("also run clippy"));
+        let (out, mut second) = mpsc::unbounded_channel();
+        let reply = mirror.register(LoadKind::Chat, "s1", Some("r1".to_owned()), 8, &out);
+        let DaemonMessage::Chat {
+            entries, hidden, ..
+        } = reply
+        else {
+            unreachable!("a chat load is answered with the chat: {reply:?}");
+        };
+        assert_eq!(ids(&entries), ["u-1"]);
+        assert_eq!(hidden, 0);
+        let queue = QueueReading {
+            messages: vec!["also run clippy".to_owned()],
+            shown: true,
+            ..QueueReading::default()
+        };
+        mirror.take_queue("s1", queue);
+        mirror.finish_read("s1");
+        let waiting = mirror.pending.entries();
+        assert!(
+            matches!(waiting.as_slice(), [ChatEntry::User { text, .. }] if text == "also run clippy"),
+            "{waiting:?}"
+        );
+        for loader in [&mut first, &mut second] {
+            let shown = whole_chat(loader).expect("the whole chat is sent");
+            assert_eq!(shown, ["u-1", ids(&waiting)[0]]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queue_record_read_after_the_stop_leaves_nothing_queued() {
+        let (mut mirror, mut sent) = loaded_mirror();
+        mirror.pending.add("pending:a", "also run clippy");
+        mirror.take_stopped("s1", true);
+        assert_eq!(mirror.pending.len(), 1, "the send was not queued");
+        tail(&mut mirror, &enqueued("also run clippy"));
+        tail(&mut mirror, &enqueued("then tell me the time"));
+        assert_eq!(mirror.pending.len(), 0);
+        let mut gone = Vec::new();
+        while let Ok(msg) = sent.try_recv() {
+            if let DaemonMessage::ChatAppend {
+                entries, removed, ..
+            } = msg
+            {
+                assert!(entries.is_empty(), "{entries:?}");
+                gone.extend(removed);
+            }
+        }
+        assert!(gone.contains(&"pending:a".to_owned()), "{gone:?}");
+    }
+
     #[tokio::test]
     async fn a_load_answered_while_catching_up_says_so() {
         let (mut mirror, mut sent) = loaded_mirror();
@@ -3756,76 +3925,6 @@ mod tests {
             Some(false),
             "a read that changed no row still sends the whole chat it promised"
         );
-    }
-
-    /// Whether a pending send of `pending` is settled by a prompt Claude
-    /// recorded as `landed`.
-    fn settles(pending: &str, landed: &str) -> bool {
-        let mut chat = ChatState::starting_with(None, false);
-        let mut change = apply(&mut chat, &prompt("u-1", 1, None, landed));
-        let mut sends = PendingSends::default();
-        sends.add("pending:1", pending);
-        sends.clear_landed(&mut change);
-        change.removed.iter().any(|id| id == "pending:1")
-    }
-
-    #[test]
-    fn a_pasted_image_path_settles_against_its_image_message() {
-        assert!(settles(
-            r"X:\work\.tmp\rt-uploads\20261122-photo-1.jpg ",
-            "[Image #1]"
-        ));
-    }
-
-    #[test]
-    fn a_path_inside_a_prompt_settles_against_its_image_message() {
-        assert!(settles(
-            r"look at X:\work\.tmp\rt-uploads\a.png now",
-            "look at [Image #1] now"
-        ));
-    }
-
-    #[test]
-    fn a_unix_upload_path_settles_too() {
-        assert!(settles(
-            "/Users/me/work/.tmp/rt-uploads/b.jpg",
-            "[Image #2]"
-        ));
-    }
-
-    #[test]
-    fn two_pasted_images_settle_against_one_message() {
-        let pending = r"X:\work\.tmp\rt-uploads\a.png X:\work\.tmp\rt-uploads\b.jpg";
-        assert!(settles(pending, "[Image #1] [Image #2]"));
-    }
-
-    #[test]
-    fn images_then_text_settle_when_the_agent_drops_the_gap() {
-        let pending =
-            "X:\\w\\.tmp\\rt-uploads\\a.jpg X:\\w\\.tmp\\rt-uploads\\b.jpg\n\n\"Can't read \"";
-        assert!(settles(pending, "[Image #1] [Image #2]\"Can't read \""));
-        assert!(settles(
-            r"X:\w\.tmp\rt-uploads\a.jpg look",
-            "[Image #1]look"
-        ));
-    }
-
-    #[test]
-    fn text_beside_an_image_still_has_to_match() {
-        assert!(!settles(
-            r"X:\w\.tmp\rt-uploads\a.jpg look",
-            "[Image #1]looked"
-        ));
-    }
-
-    #[test]
-    fn an_image_message_does_not_settle_plain_text() {
-        assert!(!settles("hello", "[Image #1]"));
-    }
-
-    #[test]
-    fn a_path_outside_rt_uploads_is_compared_as_text() {
-        assert!(!settles(r"X:\work\notes\a.png", "[Image #1]"));
     }
 
     /// A question card read with a tab bar of two questions, asking

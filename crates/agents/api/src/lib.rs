@@ -35,8 +35,8 @@ pub use activity::{
     MINUTE_COLUMNS, OpenCall, SubagentNode,
 };
 pub use dialogs::{
-    AnswerRecipe, AnswerRefusal, DraftReading, Key, KeyHolder, RecipeStep, ScreenExpect,
-    ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
+    AnswerRecipe, AnswerRefusal, DraftReading, Key, KeyHolder, QueueReading, RecipeStep,
+    ScreenExpect, ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
 };
 pub use screen_rules::{
     LineMatcher, ReadySignal, RuleError, ScreenRegion, ScreenRule, ScreenRules, ScreenVerdict,
@@ -310,6 +310,18 @@ pub struct ModelSwitch {
     pub effort: Option<String>,
 }
 
+/// A change to the queue of messages the user has waiting for the agent, as a
+/// transcript line records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueChange {
+    /// The user queued this message, its text as the chat shows it.
+    Added(String),
+    /// This message left the queue.
+    Removed(String),
+    /// The user pulled messages back out of the queue to edit them.
+    Pulled,
+}
+
 /// What the chat needs of one transcript line beyond its entries: which
 /// prompt's turn it belongs to, and which background tasks it reports ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -359,6 +371,9 @@ pub struct TranscriptLineFacts {
     /// from. None where `uuid` is none, or for the conversation's first
     /// record.
     pub parent_uuid: Option<String>,
+    /// The change to the user's queued messages the line records: none for a
+    /// queued item that is not the user's own message.
+    pub queue: Option<QueueChange>,
 }
 
 /// One change a plugin read from a line of its CLI's headless output, for the
@@ -1266,6 +1281,20 @@ pub trait Agent: Send + Sync + 'static {
         None
     }
 
+    /// The queue of messages waiting for the agent that the screen shows. `dim`
+    /// is `rows` with every character not drawn dim replaced by a space, and
+    /// `filled` says of each row whether its first cell has a background of its
+    /// own. `None` for an agent that shows no queue, or a frame that cannot
+    /// say (a dialog is up).
+    fn read_queue(
+        &self,
+        _rows: &[String],
+        _dim: &[String],
+        _filled: &[bool],
+    ) -> Option<QueueReading> {
+        None
+    }
+
     /// The cards for work the agent's screen shows running before its
     /// transcript holds it; none by default.
     fn read_live_cards(&self, _rows: &[String]) -> Vec<ChatEntry> {
@@ -1566,6 +1595,9 @@ pub trait AgentPlugin: Send + Sync {
 
     /// See [`Agent::read_work`].
     fn read_work(&self, rows: &[String]) -> Option<ScreenWork>;
+
+    /// See [`Agent::read_queue`].
+    fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading>;
 
     /// See [`Agent::read_live_cards`].
     fn read_live_cards(&self, rows: &[String]) -> Vec<ChatEntry>;
@@ -1907,6 +1939,10 @@ impl<A: Agent> AgentPlugin for A {
 
     fn read_work(&self, rows: &[String]) -> Option<ScreenWork> {
         Agent::read_work(self, rows)
+    }
+
+    fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading> {
+        Agent::read_queue(self, rows, dim, filled)
     }
 
     fn read_live_cards(&self, rows: &[String]) -> Vec<ChatEntry> {

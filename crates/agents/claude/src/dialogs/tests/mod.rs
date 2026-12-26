@@ -9,6 +9,7 @@ mod overlay_reads;
 mod overlays;
 mod preview_questions;
 mod question_cards;
+mod queue;
 mod support;
 mod typed_answers;
 mod view_keys;

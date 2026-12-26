@@ -14,7 +14,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Config;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::osc_title::PromptMarks;
@@ -171,6 +171,18 @@ impl Screen {
     #[must_use]
     pub fn dim_rows(&self) -> Vec<String> {
         self.visible_rows(true)
+    }
+
+    /// Whether each visible row's first cell has a background of its own,
+    /// top to bottom, one for each of [`Screen::rows`].
+    #[must_use]
+    pub fn filled_rows(&self) -> Vec<bool> {
+        let grid = self.term.grid();
+        (0..self.rows)
+            .map(|index| {
+                grid[Line::from(index)][Column(0)].bg != Color::Named(NamedColor::Background)
+            })
+            .collect()
     }
 
     /// Every visible row, top to bottom, trailing spaces trimmed; with
@@ -444,6 +456,26 @@ mod tests {
             .position(|row| row.starts_with('─'))
             .expect("the capture has a rule");
         assert_eq!(dim[rule], "", "a coloured rule is not dim");
+    }
+
+    #[test]
+    fn filled_rows_are_those_with_a_background_from_the_first_cell() {
+        let mut screen = Screen::new(20, 6);
+        screen.feed(
+            concat!(
+                "\x1b[0;48;2;74;42;28m          \x1b[0m\r\n",
+                "\x1b[0;48;2;74;42;28m  /go     \x1b[0m\r\n",
+                "\x1b[0;38;2;168;168;168m  Queued\x1b[0m\r\n",
+                " \x1b[48;2;0;0;0mlogo\x1b[0m\r\n",
+                "\x1b[41mred\x1b[49m",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(
+            screen.filled_rows(),
+            [true, true, false, false, true, false]
+        );
+        assert_eq!(screen.rows()[0], "", "a filled row may hold no text");
     }
 
     #[test]

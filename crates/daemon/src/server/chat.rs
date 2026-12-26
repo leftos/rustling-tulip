@@ -891,7 +891,7 @@ mod tests {
         self, ScratchDir, dispatch_on, hello, idle_record, mem_session, test_hub,
     };
     use crate::chat_mirror::CHAT_REPLY_CAP;
-    use crate::chat_mirror::test_lines::{answer, live_body, prompt, stamp};
+    use crate::chat_mirror::test_lines::{answer, enqueued, live_body, prompt, stamp};
     use crate::screen::fixture_screen::screen_from;
     use crate::summarizer::service::test_support::{FAKE_NOTIFICATION, FakeCaller};
     use protocol::{
@@ -2388,6 +2388,261 @@ mod tests {
             drain(&mut a_rx).is_empty(),
             "the cursor's move sent nothing"
         );
+    }
+
+    /// A queued `/prepare-release` in each look, themed first, and the frame
+    /// each shows once the queue drained.
+    const QUEUED: [(&str, &str, &str); 2] = [
+        (
+            include_str!("../screen/fixtures/c2358-queued-slash-w60.txt"),
+            include_str!("../screen/fixtures/c2358-queued-slash-w60.filled"),
+            include_str!("../screen/fixtures/c2358-queued-slash-w60-after.txt"),
+        ),
+        (
+            include_str!("../screen/fixtures/claude--v2358-queued-slash-w60.txt"),
+            include_str!("../screen/fixtures/claude--v2358-queued-slash-w60.filled"),
+            include_str!("../screen/fixtures/claude--v2358-queued-slash-w60-after.txt"),
+        ),
+    ];
+
+    /// `also run clippy`, `/prepare-release now` and `then tell me the time`
+    /// queued, in each look, themed first, and a dialog in the same look.
+    const QUEUED_THREE: [(&str, &str, &str); 2] = [
+        (
+            include_str!("../screen/fixtures/c2358-queued-three-w60.txt"),
+            include_str!("../screen/fixtures/c2358-queued-three-w60.filled"),
+            include_str!("../screen/fixtures/c23-perm-bash.txt"),
+        ),
+        (
+            include_str!("../screen/fixtures/claude--v2358-queued-three-w60.txt"),
+            include_str!("../screen/fixtures/claude--v2358-queued-three-w60.filled"),
+            include_str!("../screen/fixtures/v21-perm-bash.txt"),
+        ),
+    ];
+
+    /// `capture` with a background drawn across each row `filled` marks.
+    fn with_backgrounds(capture: &str, filled: &str) -> String {
+        let rows: Vec<String> = capture
+            .lines()
+            .zip(filled.chars())
+            .map(|(row, mark)| match mark {
+                '#' => format!("\x1b[48;2;74;42;28m{row:<60}\x1b[0m"),
+                _ => row.to_owned(),
+            })
+            .collect();
+        rows.join("\n")
+    }
+
+    /// The record of slash command `/name` as delivered, `uuid` at second `n`.
+    fn command(uuid: &str, n: usize, name: &str) -> String {
+        prompt(
+            uuid,
+            n,
+            None,
+            &format!("<command-name>/{name}</command-name>"),
+        )
+    }
+
+    /// The pending entries of `entries`: id and text.
+    fn pending_of(entries: &[ChatEntry]) -> Vec<(String, String)> {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ChatEntry::User {
+                    id,
+                    text,
+                    pending: true,
+                } => Some((id.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The next `ChatAppend`, past the screen changes before it.
+    async fn append_past_screens(inbox: &mut Inbox) -> (Vec<ChatEntry>, Vec<String>) {
+        loop {
+            match next_message(inbox).await {
+                DaemonMessage::ChatAppend {
+                    entries, removed, ..
+                } => return (entries, removed),
+                DaemonMessage::ChatScreenChanged { .. } => {}
+                other => panic!("expected a ChatAppend, got {other:?}"),
+            }
+        }
+    }
+
+    /// The `ChatAppend`s waiting on `inbox`.
+    fn appends_waiting(inbox: &mut Inbox) -> Vec<DaemonMessage> {
+        drain(inbox)
+            .into_iter()
+            .filter(|msg| matches!(msg, DaemonMessage::ChatAppend { .. }))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_queued_command_shows_until_its_record_lands_and_stays_away() {
+        for (look, (capture, filled, after)) in QUEUED.into_iter().enumerate() {
+            let fx = Fixture::new(&format!("chat-queued-{look}"), Some("conv-a"));
+            fx.append("conv-a", &[user(1)]);
+            let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+            fx.load(1, &a_tx, "ra").await;
+            ids_until(&mut a_rx, "u-1").await;
+            let tap = fx
+                .hub
+                .chat_mirror
+                .tap("s1", &agent_registry::default_agent());
+            let queued = screen_from(&with_backgrounds(capture, filled));
+            tap.observe(&queued);
+            let (entries, removed) = append_past_screens(&mut a_rx).await;
+            let pending = pending_of(&entries);
+            let [(id, text)] = pending.as_slice() else {
+                panic!("look {look}: expected one pending entry, got {entries:?}");
+            };
+            assert_eq!(text, "/prepare-release", "look {look}");
+            assert!(removed.is_empty(), "look {look}: {removed:?}");
+
+            fx.append("conv-a", &[command("u-2", 2, "prepare-release")]);
+            let (entries, removed) = append_past_screens(&mut a_rx).await;
+            assert_eq!(entries.iter().map(id_of).collect::<Vec<_>>(), ["u-2"]);
+            assert_eq!(removed, std::slice::from_ref(id), "look {look}");
+            tap.observe(&queued);
+            tap.observe(&screen_from(after));
+            assert!(
+                appends_waiting(&mut a_rx).is_empty(),
+                "look {look}: it is back"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chat_loaded_while_a_command_waits_carries_it() {
+        for (look, (capture, filled, _)) in QUEUED_THREE.into_iter().enumerate() {
+            let fx = Fixture::new(&format!("chat-queued-load-{look}"), Some("conv-a"));
+            fx.append("conv-a", &[user(1), enqueued("also run clippy")]);
+            let queued = screen_from(&with_backgrounds(capture, filled));
+            fx.hub.sessions.update("s1", |record| {
+                record.screen = Some(Arc::new(Mutex::new(queued)));
+            });
+            let waiting = ["also run clippy", "/prepare-release now"];
+            let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+            fx.load(1, &a_tx, "ra").await;
+            let entries = loop {
+                let (entries, ..) = next_chat(&mut a_rx).await;
+                if entries.iter().any(|entry| id_of(entry) == "u-1") {
+                    break entries;
+                }
+            };
+            let texts = |entries: &[ChatEntry]| -> Vec<String> {
+                pending_of(entries)
+                    .into_iter()
+                    .map(|(_, text)| text)
+                    .collect()
+            };
+            assert_eq!(texts(&entries), waiting, "look {look}: at the read's end");
+            let (b_tx, mut b_rx) = mpsc::unbounded_channel();
+            fx.load(2, &b_tx, "rb").await;
+            let (reply, _, _, request_id) = next_chat(&mut b_rx).await;
+            assert_eq!(request_id.as_deref(), Some("rb"));
+            assert_eq!(pending_of(&reply), pending_of(&entries), "look {look}");
+            assert!(
+                appends_waiting(&mut a_rx).is_empty(),
+                "nothing is sent twice"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chat_loaded_under_a_dialog_shows_what_waits_once_it_closes() {
+        for (look, (capture, filled, dialog)) in QUEUED_THREE.into_iter().enumerate() {
+            let fx = Fixture::new(&format!("chat-queued-dialog-{look}"), Some("conv-a"));
+            let lines = [
+                user(1),
+                enqueued("left behind"),
+                enqueued("also run clippy"),
+            ];
+            fx.append("conv-a", &lines);
+            fx.hub.sessions.update("s1", |record| {
+                record.screen = Some(Arc::new(Mutex::new(screen_from(dialog))));
+            });
+            let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+            fx.load(1, &a_tx, "ra").await;
+            assert_eq!(ids_until(&mut a_rx, "u-1").await, ["u-1"], "look {look}");
+            let (b_tx, mut b_rx) = mpsc::unbounded_channel();
+            fx.load(2, &b_tx, "rb").await;
+            let (reply, ..) = next_chat(&mut b_rx).await;
+            assert_eq!(pending_of(&reply), [], "look {look}");
+
+            let tap = fx
+                .hub
+                .chat_mirror
+                .tap("s1", &agent_registry::default_agent());
+            tap.observe(&screen_from(&with_backgrounds(capture, filled)));
+            let (entries, removed) = append_past_screens(&mut a_rx).await;
+            let texts: Vec<String> = pending_of(&entries)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect();
+            assert_eq!(
+                texts,
+                ["also run clippy", "/prepare-release now"],
+                "look {look}"
+            );
+            assert!(removed.is_empty(), "look {look}: {removed:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_queued_in_an_earlier_run_never_shows() {
+        let fx = Fixture::new("chat-queued-old", Some("conv-a"));
+        fx.append("conv-a", &[enqueued("left behind"), user(1)]);
+        let (_, _, idle) = QUEUED[0];
+        fx.hub.sessions.update("s1", |record| {
+            record.screen = Some(Arc::new(Mutex::new(screen_from(idle))));
+        });
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        assert_eq!(ids_until(&mut a_rx, "u-1").await, ["u-1"]);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_drops_its_queued_messages() {
+        let fx = Fixture::new("chat-queued-stop", Some("conv-a"));
+        fx.append("conv-a", &[user(1)]);
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        ids_until(&mut a_rx, "u-1").await;
+        fx.append("conv-a", &[enqueued("also run clippy")]);
+        let (entries, _) = next_append(&mut a_rx).await;
+        let pending = pending_of(&entries);
+        let [(id, text)] = pending.as_slice() else {
+            panic!("expected one pending entry, got {entries:?}");
+        };
+        assert_eq!(text, "also run clippy");
+        fx.hub
+            .sessions
+            .update("s1", |record| record.status = SessionStatus::Stopped);
+        let (entries, removed) = next_append(&mut a_rx).await;
+        assert!(entries.is_empty(), "{entries:?}");
+        assert_eq!(removed, std::slice::from_ref(id));
+        let (b_tx, mut b_rx) = mpsc::unbounded_channel();
+        fx.load(2, &b_tx, "rb").await;
+        let (reply, ..) = next_chat(&mut b_rx).await;
+        assert_eq!(pending_of(&reply), []);
+    }
+
+    #[tokio::test]
+    async fn a_new_conversation_starts_with_no_queued_message() {
+        let fx = Fixture::new("chat-queued-switch", Some("conv-a"));
+        fx.append("conv-a", &[user(1), enqueued("also run clippy")]);
+        fx.append("conv-b", &[user(9)]);
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        ids_until(&mut a_rx, "u-1").await;
+        fx.hub.sessions.update("s1", |record| {
+            record.conversation_id = Some("conv-b".to_owned());
+        });
+        let shown = ids_until(&mut a_rx, "u-9").await;
+        assert_eq!(shown, ["cleared:conv-b", "u-9"]);
     }
 
     /// The unfilled prompt the screen `text` shows, as the default agent's

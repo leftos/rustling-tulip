@@ -5,7 +5,7 @@
 //! Ids: a message's entries use the record `uuid`, a tool card the `tool_use`
 //! block's id (so its result upserts the card), a receipt `receipt:<that id>`.
 
-use agent_api::{ModelSwitch, TranscriptLineFacts};
+use agent_api::{ModelSwitch, QueueChange, TranscriptLineFacts};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use protocol::{ChatEntry, ScriptFacts, ToolKind, ToolOutcome};
@@ -137,7 +137,53 @@ pub(crate) fn record_facts(record: &Value) -> TranscriptLineFacts {
         unstreamed_answer: unstreamed_answer(record),
         uuid: main_thread_id(record, "uuid"),
         parent_uuid: main_thread_id(record, "parentUuid"),
+        queue: queue_change(record),
     }
+}
+
+/// The change to the user's queued messages a `queue-operation` record tells:
+/// a message queued or taken out, or Up pulling the queue back into the box.
+/// A dequeue names no item, so it tells none, and neither does a record of
+/// an item that is not the user's own message ([`queued_text`]).
+fn queue_change(record: &Value) -> Option<QueueChange> {
+    if str_at(record, "type") != Some("queue-operation") {
+        return None;
+    }
+    match str_at(record, "operation")? {
+        "enqueue" => queued_text(record).map(QueueChange::Added),
+        "remove" => queued_text(record).map(QueueChange::Removed),
+        "popAll" => Some(QueueChange::Pulled),
+        _ => None,
+    }
+}
+
+/// The message a `queue-operation` record carries, as [`user_message`] shows
+/// it; none for a slash command, whose own record tells of it, and for what
+/// the user did not type: an event, a task notification, another session's
+/// message, command noise, or no content.
+fn queued_text(record: &Value) -> Option<String> {
+    let content = content_text(record.get("content")?)?;
+    let opening = content.trim_start();
+    let not_typed = opening.starts_with('/')
+        || opens_with_tag(opening, "event")
+        || opens_with_tag(opening, "task-notification")
+        || is_command_noise(opening)
+        || peer_of(record.get("origin"), Some(&content)).is_some();
+    if not_typed {
+        return None;
+    }
+    match user_message("", &content)? {
+        ChatEntry::User { text, .. } => Some(text),
+        _ => None,
+    }
+}
+
+/// Whether `text` opens with the element `tag`, and not with one whose name
+/// only starts the same.
+fn opens_with_tag(text: &str, tag: &str) -> bool {
+    text.strip_prefix('<')
+        .and_then(|rest| rest.strip_prefix(tag))
+        .is_some_and(|after| after.starts_with(|c: char| c.is_whitespace() || c == '>'))
 }
 
 /// The record id at `key` of a main-thread record: none for a subagent's
@@ -1532,7 +1578,7 @@ mod tests {
         line_facts, peer_message_text, split_at_limit, tool_kind, tool_result_text,
     };
     use crate::scripts::ScriptBook;
-    use agent_api::{ModelSwitch, TranscriptLineFacts};
+    use agent_api::{ModelSwitch, QueueChange, TranscriptLineFacts};
     use chrono::{TimeDelta, TimeZone as _, Utc};
     use protocol::{ChatEntry, ScriptFacts, TOOL_RESULT_FULL_CAP, ToolKind, ToolOutcome};
     use serde_json::{Value, json};
@@ -1960,8 +2006,113 @@ mod tests {
                 unstreamed_answer: false,
                 uuid: Some(uid("01")),
                 parent_uuid: None,
+                queue: None,
             }
         );
+    }
+
+    /// A `queue-operation` record of `operation` carrying `more`.
+    fn queue_operation(operation: &str, more: &Value) -> String {
+        let mut record = json!({
+            "type": "queue-operation", "operation": operation,
+            "timestamp": "2026-09-27T10:00:01.500Z", "sessionId": "s",
+        });
+        if let (Some(record), Some(more)) = (record.as_object_mut(), more.as_object()) {
+            record.extend(more.clone());
+        }
+        record.to_string()
+    }
+
+    fn queue_of(operation: &str, content: &str) -> Option<QueueChange> {
+        line_facts(&queue_operation(operation, &json!({"content": content}))).queue
+    }
+
+    #[test]
+    fn an_enqueued_message_is_added_as_the_chat_shows_it() {
+        let added = |text: &str| Some(QueueChange::Added(text.to_owned()));
+        assert_eq!(
+            queue_of("enqueue", "also run clippy"),
+            added("also run clippy")
+        );
+        assert_eq!(queue_of("enqueue", "ls"), added("ls"));
+        assert_eq!(
+            queue_of(
+                "enqueue",
+                "look at this <pasted_content id=\"1\">line a\nline b</pasted_content id=\"1\">"
+            ),
+            added("look at this line a\nline b"),
+            "a paste is unwrapped"
+        );
+        assert_eq!(
+            queue_of("enqueue", "<events> is a tag I need"),
+            added("<events> is a tag I need"),
+            "a tag that only starts alike is the user's text"
+        );
+    }
+
+    #[test]
+    fn an_enqueue_that_is_not_the_users_message_is_no_change() {
+        let others = [
+            "<event name=\"tick\">x</event>",
+            "<event>x</event>",
+            "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+            "<cross-session-message from=\"s2\" from-name=\"Other\">hi</cross-session-message>",
+            "<command-name>/compact</command-name>",
+            "<local-command-stdout>done</local-command-stdout>",
+            "/prepare-release now",
+            "  /compact",
+            "  \n ",
+        ];
+        for content in others {
+            assert_eq!(queue_of("enqueue", content), None, "{content}");
+            assert_eq!(queue_of("remove", content), None, "{content}");
+        }
+        assert_eq!(
+            line_facts(&queue_operation("enqueue", &json!({}))).queue,
+            None,
+            "an enqueue with no content"
+        );
+    }
+
+    #[test]
+    fn a_removed_message_leaves_the_queue_whatever_the_reason() {
+        for reason in ["absorbed_mid_turn", "delivered_to_agent"] {
+            let line = queue_operation(
+                "remove",
+                &json!({"content": "also run clippy", "reason": reason}),
+            );
+            assert_eq!(
+                line_facts(&line).queue,
+                Some(QueueChange::Removed("also run clippy".to_owned())),
+                "{reason}"
+            );
+        }
+        let dropped = queue_operation("remove", &json!({"reason": "dropped_by_hook"}));
+        assert_eq!(line_facts(&dropped).queue, None, "a remove with no content");
+    }
+
+    #[test]
+    fn a_pop_all_pulls_the_queue_and_a_dequeue_says_nothing() {
+        let pulled = Some(QueueChange::Pulled);
+        assert_eq!(
+            line_facts(&queue_operation("popAll", &json!({}))).queue,
+            pulled
+        );
+        assert_eq!(queue_of("popAll", "also run clippy"), pulled);
+        assert_eq!(
+            line_facts(&queue_operation("dequeue", &json!({}))).queue,
+            None
+        );
+    }
+
+    #[test]
+    fn a_record_of_another_type_changes_no_queue() {
+        let line = json!({
+            "type": "user", "uuid": uid("01"), "operation": "enqueue", "content": "hi",
+            "message": {"role": "user", "content": "hi"},
+        })
+        .to_string();
+        assert_eq!(line_facts(&line).queue, None);
     }
 
     /// The record ids a line's facts carry; in a module of their own so the

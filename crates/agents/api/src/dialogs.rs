@@ -194,6 +194,29 @@ pub struct ScreenWork {
     pub shells: u32,
 }
 
+/// The queue of messages a session's screen shows waiting for the agent, as
+/// the agent's plugin reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueReading {
+    /// The slash commands waiting, top to bottom, as typed (`/x args`). One
+    /// the screen cuts ends in `…`, and a delivered one drawn right above the
+    /// queue is among them, since the screen draws both alike.
+    pub commands: Vec<String>,
+    /// The shell commands waiting, top to bottom, without their `! `; a cut
+    /// one ends in `…`.
+    pub bangs: Vec<String>,
+    /// The other messages listed, top to bottom, without the prompt mark; a
+    /// cut one ends in `…`, and delivered ones drawn right above the queue
+    /// are among them.
+    pub messages: Vec<String>,
+    /// Whether the screen shows that anything waits; `false` leaves the lists
+    /// empty.
+    pub shown: bool,
+    /// Whether the queue may go on above the screen's top row, so the lists
+    /// may lack its first messages.
+    pub partial: bool,
+}
+
 /// The view a run of keys is to bring up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewGoal {

@@ -129,6 +129,10 @@ The questions are `ask-solo`, `ask-multi-q1`, `ask-multi-q2`, `ask-multi-q2-tick
 
 The `ask-` screens are a card of three questions (`three-`), one of four (`four-`), a single question (`single`), a multi-select one (`multi`) and a card with a multi-select second question (`mixed-`), with the cursor on an option, on `Type something else`, on `Submit` or `Next`, or on the review. `permission-bash` is a shell command's permission dialog and `plan-approval` the plan dialog, both at 59 and 90 columns.
 
+`claude--v2358-queued-*` (Claude Code alone) and `c2358-queued-*` (with the ui-themes mod) are Claude Code 2.1.358 screens, at 60 or 120 columns (`-w60`, `-w120`), of messages queued while a turn runs: each kind alone and several together, a cut one, a reply quoting a queue, Up pulling the queue back, and a prompt just delivered. In the Up captures `-before` is the queue before Up and the unsuffixed file what Up left; `-after` is the screen once the queue has drained.
+
+Each of these `.txt` files has a `.filled` sidecar: one line with a `#` or `.` for each row, saying whether the row's first cell has a background of its own, which the queue reader needs and plain text loses. The tests in the Claude plugin's `dialogs/tests/queue.rs` read the pair.
+
 `screen/rules.rs` and `screen/dialogs.rs` load each file with `include_str!` as one screen (`screen/fixture_screen.rs`): its lines are the rows, fed to a grid wide enough for the widest of them.
 
 `every_fixture_reads_its_state` pins the state each one must read as, and `every_fixture_reads_its_dialog` the input box and dialog the chat reads off it; a capture whose state changes upstream is replaced with a fresh one, never reinterpreted by editing the rule table or the parsers.

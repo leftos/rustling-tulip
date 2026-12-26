@@ -40,7 +40,7 @@ Every claim below was seen in a run. The screens are in [chat-mirror-tui/screens
 | AskUserQuestion | tab bar `←  ☐ … ✔ Submit  →`, options | `✳` | PreToolUse + PermissionRequest; Notification `permission_prompt` 6 s later | answered: tool_result + structured `toolUseResult` |
 | AskUserQuestion Esc / "Chat about this" | `● User declined to answer questions` | `✳` | Esc: **none**; Chat about this: PostToolBatch only | — |
 | Plan approval | `Ready to code?` … `Would you like to proceed?` | `✳` | PreToolUse + PermissionRequest(ExitPlanMode); Notification "Claude Code needs your approval for the plan" | approved: `● User approved Claude's plan` receipt |
-| Message typed mid-turn | dim `❯ text` over the box, `Press up to edit queued messages`, `ctrl+enter to send now` | — | UserPromptSubmit **when delivered**, not when typed | `attachment` `queued_command` |
+| Message typed mid-turn | above the spinner, on a background from the first column in both looks; `⎿  Queued · ctrl+x ctrl+s to send now` under the last on 2.1.358; `Press up to edit queued messages` in the empty box | — | UserPromptSubmit **when delivered**, not when typed | `queue-operation` records (`enqueue`, `dequeue`, `remove`, `popAll`); `attachment` `queued_command` |
 | Esc mid-turn | `⎿  Interrupted · …` | `✳` | **none** | interrupt text record |
 | Subagents running | `● Running 2 agents…` tree; panel under the mode line `◯ general-purpose  <desc>  5s · ↓ 61.1k tokens` | — | SubagentStart/Stop; the subagent's own tool hooks carry `agent_type` | `subagents/agent-<id>.jsonl` |
 | Background shell | mode line `· 1 shell`; turn end `· 1 shell still running` | — | PreToolUse/PostToolUse of the launch only | output in `tasks/<id>.output` |

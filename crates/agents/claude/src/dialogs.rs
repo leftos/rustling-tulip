@@ -14,7 +14,8 @@
 //!
 //! The parsers key on the text Claude Code draws, from 2.1.307 to 2.1.330
 //! (the captures in the daemon's `screen/fixtures/`), never on colour, which
-//! the rows do not carry. Claude Code 2.1.319 also draws a named session's name in a rule
+//! the rows do not carry; only [`read_queue`] is also told which rows have a
+//! background, since nothing else marks a waiting message. Claude Code 2.1.319 also draws a named session's name in a rule
 //! under a permission dialog, the screen's last row.
 
 mod composer;
@@ -26,6 +27,7 @@ mod options;
 mod overlay;
 mod permission;
 mod question;
+mod queue;
 mod recipes;
 mod review;
 mod rows;
@@ -47,6 +49,7 @@ use rows::after_last_rule;
 use side_panel::{left_of_side_panel, panel_cut, without_side_panel};
 
 pub(crate) use composer::{clear_draft_recipe, read_draft};
+pub(crate) use queue::read_queue;
 pub(crate) use recipes::recipe;
 pub(crate) use view::{next_view_key, read_view, read_view_styled, read_work};
 
