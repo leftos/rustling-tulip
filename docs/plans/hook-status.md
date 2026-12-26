@@ -142,8 +142,8 @@ A hook event applies at once, except a main-agent `Stop`, which the screen watch
 
   There is no silence demotion: a quiet screen that still shows the spinner stays `Working` however long the PTY is silent.
 - The screen also reads `background` beside `Idle`, with no hook: a `· N shell(s)` mode-line item or a running-subagent row (verdict `background`, `CompiledRules::read_background`) sets the flag after the confirmation window, only while the record is `Idle` and the screen body reads `Idle`. It clears only a flag it set itself, so a flag a `Stop` set survives a frame without the footer; any status change still clears either.
-- A screen write is refused unless the record still holds the status, hook stamp and hook-driven flag the check read, so a hook event that lands during a confirmation window wins. After any hook or owner-key write the screen is left unread for 700 ms, so a grid still showing the frame from before the change cannot undo it.
-- The owner's own input also leaves `AwaitingInput`: any key the owner sends to a session while it shows a pending prompt clears `AwaitingInput` at once and clears `pending_input`. A later `PreToolUse` or `PostToolUse` promotes the session again, so an answered prompt that continues the turn returns to `Working`.
+- A screen write is refused unless the record still holds the status, hook stamp and hook-driven flag the check read, so a hook event that lands during a confirmation window wins. After a hook or any other writer changes the status or the hook stamp, the screen is left unread for 700 ms, so a grid still showing the frame from before the change cannot undo it.
+- The owner's own input writes no status: a key, a click or a wheel report leaves `AwaitingInput` and `pending_input` as they are, and the prompt stays until the agent ends it (`docs/session-runtime.md` "Session status").
 
 A session whose hooks never run (a `disableAllHooks` or `allowManagedHooksOnly` user, an older `claude`) stays screen-driven. Claude needs no setting to turn the feature off.
 
@@ -255,9 +255,9 @@ Settled (orchestrator, technical): Q1 (a) async command hooks through the tracer
 
   `pty_state.rs`: a per-session hook-driven flag; hook signals applied through the shared transition path (so `Attention` fires once on entry to `AwaitingInput`); the classifier silenced while hook-driven except two demotions, `Working → Idle` after silence and `AwaitingInput → Idle` once the prompt's regex stops matching and the screen is quiet for `IDLE_AFTER`, both in agent sessions and plain shells, with the deadline restarting on each hook-reported status or stamp change.
 
-  Any owner key sent to a hook-driven session while a prompt is pending clears `AwaitingInput` and `pending_input` at once.
+  An owner key sent to a hook-driven session while a prompt is pending writes neither the status nor `pending_input`.
 
-  Proof: paused-clock tokio tests: a hook `AwaitingInput` survives PTY output that the classifier reads as `Working`; hook `Working` plus silence demotes to `Idle`; hook `AwaitingInput` with the prompt gone from the screen plus silence demotes to `Idle`, while a still-matching prompt does not; an owner key while a prompt is pending returns the session to `Idle` at once; a session with no hook events behaves exactly as today (existing tests unchanged).
+  Proof: paused-clock tokio tests: a hook `AwaitingInput` survives PTY output that the classifier reads as `Working`; hook `Working` plus silence demotes to `Idle`; hook `AwaitingInput` with the prompt gone from the screen plus silence demotes to `Idle`, while a still-matching prompt does not; a session with no hook events behaves exactly as today (existing tests unchanged).
 - [x] **HS.7 Conversation id and last message.** `hook_vocabulary.rs` maps it and `hook_status.rs` / `session.rs` apply it: a `SessionStart` reporting a different `session_id` updates `claude_session_id` (validated by `agent_api::is_plain_id`, no source gate), and the id is mirrored into the sidecar through `orphan::RecordMirror`, so a restart keeps it;
 
   `Stop` stores `last_assistant_message` trimmed and capped at 8 KiB on the record, off the wire; `StopFailure` adds a `recent_actions` line; a `permission_mode` mismatch on `UserPromptSubmit` against the spawn's `--permission-mode` logs a `warn!`.

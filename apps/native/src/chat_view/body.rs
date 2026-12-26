@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, ElementId, Hsla, KeyDownEvent, MouseUpEvent, Pixels,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Hsla, KeyDownEvent, MouseUpEvent,
+    Pixels, SharedString, Window, div, prelude::*, px,
 };
 use protocol::{FEATURE_CHAT_TOOL_RESULT, FEATURE_FILE_TAIL};
 
-use super::composer_row::card_key;
+use super::composer_row::{CardPlace, card_key};
 use super::handles::{
     HandleAreas, HandleEnd, HandleSpots, PHONE_MIN_RUN, PHONE_PANE, clamped, copy_button,
     copy_button_origin, copy_button_size, copy_spots, handle_element, handle_measure, phone_units,
@@ -83,7 +83,7 @@ impl RootView {
         };
         let (main, strip) = self.rows_and_strip(&look, cx);
         let loaded = chat.filter(|chat| !chat.is_loading());
-        let cards = loaded.and_then(|chat| self.card_area(session_id, chat, cx));
+        let cards = loaded.and_then(|chat| self.card_area(pane_id, session_id, chat, cx));
         let composer = loaded.and_then(|chat| self.composer_row(session_id, chat, cx));
         let keys_for = session_id.to_owned();
         let drop_for = session_id.to_owned();
@@ -319,10 +319,11 @@ impl RootView {
 
     /// Session `session_id`'s prompt card area as the desktop draws it
     /// ([`Self::card_area`]), while its chat is loaded; the phone's prompt
-    /// sheet holds it.
+    /// sheet holds it. The waiting card's button runs `to_terminal`.
     pub(crate) fn phone_card_area(
         &self,
         session_id: &str,
+        to_terminal: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let chat = self
@@ -330,19 +331,26 @@ impl RootView {
             .sessions
             .get(session_id)
             .filter(|chat| !chat.is_loading())?;
-        self.card_area_on(session_id, chat, LinkRoute::Phone, cx)
+        let place = CardPlace {
+            pane_id: PHONE_PANE,
+            route: LinkRoute::Phone,
+        };
+        self.card_area_on(session_id, chat, place, to_terminal, cx)
     }
 
-    /// The id of session `session_id`'s current prompt card, only while its
-    /// chat is loaded: the card [`Self::phone_card_area`] draws.
-    pub(crate) fn phone_current_prompt(&self, session_id: &str) -> Option<&str> {
-        self.chat
+    /// The id of session `session_id`'s current prompt card, else of its
+    /// waiting card, only while its chat is loaded: the card
+    /// [`Self::phone_card_area`] draws.
+    pub(crate) fn phone_current_prompt(&self, session_id: &str) -> Option<String> {
+        let chat = self
+            .chat
             .sessions
             .get(session_id)
-            .filter(|chat| !chat.is_loading())?
-            .stack
-            .current()
-            .map(|prompt| prompt.id.as_str())
+            .filter(|chat| !chat.is_loading())?;
+        match chat.stack.current() {
+            Some(prompt) => Some(prompt.id.clone()),
+            None => self.waiting_card_of(session_id, chat).map(|card| card.id),
+        }
     }
 
     /// What every row pane `pane_id` draws for session `session_id` is
@@ -437,13 +445,23 @@ impl RootView {
     }
 
     /// Session `session_id`'s card and the cards behind it, under an
-    /// "Answered elsewhere" line while one shows; none while neither does.
+    /// "Answered elsewhere" line while one shows, or its waiting card, whose
+    /// button switches pane `pane_id` to its terminal; none while none does.
     pub(crate) fn card_area(
         &self,
+        pane_id: &str,
         session_id: &str,
         chat: &SessionChat,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.card_area_on(session_id, chat, LinkRoute::Chat, cx)
+        let pane = pane_id.to_owned();
+        let to_terminal = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.set_pane_view(&pane, PaneView::Terminal, window, cx);
+        });
+        let place = CardPlace {
+            pane_id,
+            route: LinkRoute::Chat,
+        };
+        self.card_area_on(session_id, chat, place, to_terminal, cx)
     }
 }

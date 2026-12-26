@@ -1030,6 +1030,219 @@ fn a_pending_prompt_raises_the_sheet_over_the_chat(cx: &mut TestAppContext) {
     );
 }
 
+/// Session `a` waiting since `minute` past a fixed hour on two questions its
+/// hooks reported.
+fn asking_at(minute: u32) -> SessionSnapshot {
+    waiting_on(
+        minute,
+        json!({
+            "kind": "question",
+            "questions": [
+                {
+                    "question": "Keep the newest copy?",
+                    "header": "Migration",
+                    "options": ["Keep newest", "Merge both"],
+                    "multi_select": false,
+                },
+                {
+                    "question": "Which checks?",
+                    "header": "Checks",
+                    "options": ["fmt", "test"],
+                    "multi_select": true,
+                },
+            ],
+        }),
+    )
+}
+
+/// Session `a` waiting since `minute` past a fixed hour on `pending`.
+fn waiting_on(minute: u32, pending: serde_json::Value) -> SessionSnapshot {
+    session("a")
+        .label("Alpha")
+        .in_repo("r1")
+        .status("awaiting_input")
+        .status_since(
+            chrono::DateTime::from_timestamp(1_760_000_000 + i64::from(minute) * 60, 0)
+                .expect("a valid stamp"),
+        )
+        .pending_input(pending)
+        .build()
+}
+
+/// The phone's host says session `a` is now `session`.
+fn a_is_now(h: &mut Harness<'_>, session: SessionSnapshot) {
+    h.host(&saved_remote()).send(DaemonMessage::SessionUpdated {
+        session,
+        request_id: None,
+    });
+    h.cx.run_until_parked_with_frame();
+}
+
+/// The page of session `a`, opened while it already waited on two
+/// questions, its chat loaded with no prompt read off the screen, everything
+/// sent so far drained.
+fn opened_unread<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
+    let mut h = open_phone(cx, dir);
+    a_is_now(&mut h, asking_at(0));
+    h.click_on(&row("a"));
+    assert_eq!(shown(&mut h).as_deref(), Some("a"));
+    let request = loads_of(&h.host(&saved_remote()).sent(), "a")
+        .pop()
+        .expect("opening the page loads its chat");
+    h.host(&saved_remote())
+        .send(chat_reply("a", request, vec![user("u1")]));
+    h.cx.run_until_parked_with_frame();
+    h.host(&saved_remote()).sent();
+    h
+}
+
+#[gpui::test]
+fn opening_a_session_whose_question_is_unread_raises_the_waiting_card(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened_unread(cx, &dir);
+
+    assert!(drawn(&mut h, "phone-prompt-sheet"));
+    for selector in [
+        "chat-waiting",
+        "chat-waiting-question-1",
+        "chat-waiting-option-1-2",
+        "chat-waiting-question-2",
+        "chat-waiting-option-2-2",
+        "chat-waiting-terminal",
+    ] {
+        assert!(in_sheet(&mut h, selector), "{selector} is in the sheet");
+    }
+    for key in SHEET_KEYS {
+        assert!(!drawn(&mut h, key), "{key} would act on an unread prompt");
+    }
+    assert!(h.bounds("chat-waiting-terminal").size.height >= touch_target());
+}
+
+#[gpui::test]
+fn the_waiting_card_is_put_away_and_raised_like_a_prompt(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened_unread(cx, &dir);
+
+    drag_sheet(&mut h, px(60.0), 5);
+    assert!(!drawn(&mut h, "phone-prompt-sheet"));
+    assert!(drawn(&mut h, "phone-prompt-show"));
+
+    h.click_on("phone-prompt-show");
+    assert!(in_sheet(&mut h, "chat-waiting"));
+
+    drag_sheet(&mut h, px(60.0), 5);
+    a_is_now(&mut h, asking_at(1));
+    h.advance(Duration::from_millis(999));
+    assert!(!drawn(&mut h, "phone-prompt-sheet"), "held back a second");
+    h.advance(Duration::from_millis(1));
+    assert!(
+        in_sheet(&mut h, "chat-waiting"),
+        "a new wait rises though the last one was put away"
+    );
+    assert!(
+        h.host(&saved_remote()).sent().is_empty(),
+        "none of it sends anything"
+    );
+}
+
+#[gpui::test]
+fn the_next_prompt_of_one_wait_rises_though_the_last_was_put_away(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened_unread(cx, &dir);
+    let permission =
+        || json!({ "kind": "permission", "tool_name": "Bash", "summary": "cargo test" });
+    a_is_now(&mut h, waiting_on(0, permission()));
+    h.advance(Duration::from_secs(1));
+    assert!(in_sheet(&mut h, "chat-waiting-command"), "permission A");
+    drag_sheet(&mut h, px(60.0), 5);
+    a_is_now(&mut h, waiting_on(0, permission()));
+    h.advance(Duration::from_secs(1));
+    assert!(
+        !drawn(&mut h, "phone-prompt-sheet"),
+        "A listed again stays put away"
+    );
+
+    a_is_now(&mut h, asking_at(0));
+    h.advance(Duration::from_secs(1));
+
+    assert!(
+        in_sheet(&mut h, "chat-waiting-question-1"),
+        "question B rises, its status stamp A's"
+    );
+}
+
+#[gpui::test]
+fn the_keys_dock_types_no_cancel_over_an_unread_prompt(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened_unread(cx, &dir);
+    drag_sheet(&mut h, px(60.0), 5);
+    h.click_on("phone-composer-keys");
+    assert!(drawn(&mut h, "phone-dock-keys"));
+
+    h.click_on("phone-key-0");
+    h.click_on("phone-key-11");
+    assert!(
+        h.host(&saved_remote()).sent_input("a").is_empty(),
+        "Esc and Ctrl+C would cancel it"
+    );
+    h.click_on("phone-key-3");
+    assert_eq!(
+        h.host(&saved_remote()).sent_input("a"),
+        b"\x1b[A",
+        "Up still types"
+    );
+
+    a_is_now(&mut h, listed().swap_remove(0));
+    h.click_on("phone-key-0");
+    assert_eq!(
+        h.host(&saved_remote()).sent_input("a"),
+        b"\x1b",
+        "Esc works again once the wait ends"
+    );
+}
+
+#[gpui::test]
+fn the_waiting_cards_button_opens_the_terminal_page(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened_unread(cx, &dir);
+
+    h.click_on("chat-waiting-terminal");
+
+    assert!(drawn(&mut h, "phone-session-terminal"));
+    assert!(
+        !drawn(&mut h, "phone-prompt-sheet"),
+        "never over the terminal"
+    );
+    assert!(!drawn(&mut h, "phone-prompt-show"));
+    assert!(sheet_answers(&mut h).is_empty(), "it answers nothing");
+
+    h.click_on("phone-session-toggle");
+
+    assert!(in_sheet(&mut h, "chat-waiting"), "the Chat page's sheet");
+}
+
+#[gpui::test]
+fn a_readable_card_replaces_the_waiting_card_with_its_keys(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened_unread(cx, &dir);
+    assert!(in_sheet(&mut h, "chat-waiting"));
+
+    screen_shows(&mut h, Some(question_prompt("q1")));
+
+    assert!(in_sheet(&mut h, "chat-card-1"));
+    assert!(!drawn(&mut h, "chat-waiting"));
+    for key in SHEET_KEYS {
+        assert!(in_sheet(&mut h, key), "{key} is in the sheet");
+    }
+
+    screen_shows(&mut h, None);
+    assert!(!drawn(&mut h, "phone-prompt-sheet"), "held back a second");
+    h.advance(Duration::from_secs(1));
+    assert!(in_sheet(&mut h, "chat-waiting"));
+    a_is_now(&mut h, listed().swap_remove(0));
+    assert!(!drawn(&mut h, "phone-prompt-sheet"), "the wait is over");
+}
+
 #[gpui::test]
 fn an_option_button_sends_a_chat_answer_with_its_number(cx: &mut TestAppContext) {
     let dir = TestDir::new();

@@ -317,6 +317,10 @@ impl RootView {
             chats.get(&session_id).is_some_and(|chat| chat.stale)
         };
         let was_stale = stale(&self.chat.sessions);
+        let was_loading = self
+            .chat
+            .session(&session_id)
+            .is_some_and(SessionChat::is_loading);
         let applied = self
             .chat
             .sessions
@@ -333,6 +337,7 @@ impl RootView {
             self.follow_summary_panes(&session_id);
             self.ensure_composer(&session_id, cx);
             self.ensure_card_box(&session_id, cx);
+            self.waits_after_chat(&session_id, was_loading, cx);
             cx.notify();
         } else {
             tracing::debug!(%session_id, "chat message for a chat no pane shows, or for an older load: dropped");

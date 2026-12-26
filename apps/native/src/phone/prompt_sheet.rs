@@ -223,15 +223,12 @@ impl SheetState {
 }
 
 impl PhoneRoot {
-    /// The shown session's current prompt card's id, while its loaded chat
-    /// has one ([`crate::RootView::phone_current_prompt`]): the one rule
+    /// The shown session's current prompt card's id, or its waiting card's,
+    /// while its loaded chat has one ([`crate::RootView::phone_current_prompt`]): the one rule
     /// the draw, Back, `Show prompt` and the drag all read.
     fn current_prompt(&self, cx: &App) -> Option<String> {
         let (_, session_id) = self.shown.as_ref()?;
-        self.root
-            .read(cx)
-            .phone_current_prompt(session_id)
-            .map(str::to_owned)
+        self.root.read(cx).phone_current_prompt(session_id)
     }
 
     /// Before a frame: the sheet's drag is dropped unless its prompt is
@@ -326,9 +323,9 @@ impl PhoneRoot {
     /// While the sheet is up: a scrim over the page that takes no tap, and
     /// the sheet at the bottom, clear of `padding.bottom`'s home indicator or
     /// keyboard: a grab handle, the chat's prompt card as the desktop draws
-    /// it, then the Esc, up and down keys. Its top never passes
-    /// `padding.top`'s band, so a card too tall for the room scrolls between
-    /// the handle and the keys. A drag down on it puts it away.
+    /// it, then the Esc, up and down keys ([`Self::keys_row`]). Its top never
+    /// passes `padding.top`'s band, so a card too tall for the room scrolls
+    /// under the handle. A drag down on it puts it away.
     pub(super) fn prompt_sheet_layer(
         &self,
         padding: Edges<Pixels>,
@@ -342,9 +339,10 @@ impl PhoneRoot {
         let cap = screen_height - padding.top - px(8.0);
         let (_, session_id) = self.shown.as_ref()?;
         let id = session_id.clone();
+        let to_terminal = cx.listener(|this, _: &ClickEvent, _, cx| this.tap_session_toggle(cx));
         let card = self
             .root
-            .update(cx, |root, cx| root.phone_card_area(&id, cx))?;
+            .update(cx, |root, cx| root.phone_card_area(&id, to_terminal, cx))?;
         let t = theme(cx);
         let scrim = div()
             .id("phone-prompt-scrim")
@@ -405,7 +403,7 @@ impl PhoneRoot {
             .child(measure)
             .child(handle)
             .child(card_area)
-            .child(Self::sheet_keys(cx));
+            .children(self.keys_row(&id, cx));
         Some(
             div()
                 .absolute()
@@ -418,6 +416,13 @@ impl PhoneRoot {
                 .child(scrim)
                 .child(panel),
         )
+    }
+
+    /// The sheet's keys for session `session_id`'s card; none for its waiting
+    /// card, whose prompt Esc would cancel without its being read.
+    fn keys_row(&self, session_id: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let waiting = self.root.read(cx).chat_waiting_card(session_id).is_some();
+        (!waiting).then(|| Self::sheet_keys(cx))
     }
 
     /// The sheet's row of Outlined keys, each typing its bytes.

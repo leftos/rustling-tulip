@@ -11,6 +11,9 @@ pub(super) const SHOT_PHONE_COPIES: &str = "copies";
 /// The working session whose sheet the `phone-sheet` shot opens, and
 /// whose page the `phone-session` shot shows.
 pub(super) const PHONE_SHEET_SESSION: &str = "b-pwa";
+/// The `phone-home` shot's session on "box" waiting on two questions, whose
+/// page the `phone-session-waiting` shot shows.
+pub(super) const PHONE_WAITING_SESSION: &str = "b-plans";
 
 /// The session the `phone-terminal` shot opens on its Terminal page: Home's
 /// idle session, listed as a shell with no agent in that view.

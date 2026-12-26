@@ -6,8 +6,10 @@ use protocol::{
     DaemonMessage, ScriptFacts, StretchLine, SummarySource, ToolKind, ToolOutcome, WorkShell,
     WorkSubagent,
 };
+use serde_json::json;
 
 use crate::consts::{BTW_PROMPT, DIFF_PATH, MODEL_PICKER_PROMPT, SUMMARY_OPEN_LINE};
+use crate::rows::Row;
 use crate::texts::{FOOTER_LOG, FOOTER_SPECS};
 
 /// One finished or running tool call of the `chat` shot.
@@ -410,6 +412,36 @@ pub(super) fn question_screen() -> ChatScreen {
             adjust: None,
             preview: None,
         }),
+    }
+}
+
+/// The `chat-waiting` shot's asking session: `s-petal` waits on the two
+/// questions its hooks reported.
+pub(super) fn waiting_rows(rows: &mut [Row]) {
+    for row in rows.iter_mut().filter(|row| row.id == "s-petal") {
+        row.status = "awaiting_input";
+        row.extra["pending_input"] = json!({
+            "kind": "question",
+            "questions": [
+                {
+                    "question": "Which helpers should the new footer specs cover first?",
+                    "header": "Scope",
+                    "options": ["Integer helpers", "Float helpers", "Both"],
+                    "option_descriptions": [
+                        "add, sub and div: the bodies that changed most since the last release",
+                        "Moved files only; their bodies are as they were",
+                        "",
+                    ],
+                    "multi_select": false,
+                },
+                {
+                    "question": "Which checks gate the change?",
+                    "header": "Tests",
+                    "options": ["fmt and clippy", "The full suite"],
+                    "multi_select": true,
+                },
+            ],
+        });
     }
 }
 

@@ -28,6 +28,7 @@ mod chat_full_result;
 mod chat_select;
 mod chat_tail;
 mod chat_view;
+mod chat_waiting;
 mod cleanup_failed;
 mod cleanup_failed_view;
 pub mod clipboard;
@@ -5731,6 +5732,7 @@ impl RootView {
         ) {
             self.refresh_popout_titles(cx);
             self.refresh_host_rebind(host, cx);
+            self.follow_waits(cx);
         }
     }
 

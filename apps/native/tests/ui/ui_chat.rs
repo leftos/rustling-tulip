@@ -1665,6 +1665,307 @@ fn typed(text: &str) -> ChatAnswerKind {
     }
 }
 
+/// When `s1`'s wait on [`two_questions`] began.
+fn wait_began() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_760_000_000, 0).expect("a valid stamp")
+}
+
+/// Two questions, the second one taking more than one choice, as the
+/// session's hooks report them.
+fn two_questions() -> serde_json::Value {
+    serde_json::json!({
+        "kind": "question",
+        "questions": [
+            {
+                "question": "Keep the newest copy?",
+                "header": "Migration",
+                "options": ["Keep newest", "Merge both"],
+                "multi_select": false,
+            },
+            {
+                "question": "Which checks?",
+                "header": "Checks",
+                "options": ["fmt", "test"],
+                "multi_select": true,
+            },
+        ],
+    })
+}
+
+/// `s1` waiting on [`two_questions`] since `since`.
+fn asking_since(since: DateTime<Utc>) -> protocol::SessionSnapshot {
+    session("s1")
+        .status("awaiting_input")
+        .status_since(since)
+        .pending_input(two_questions())
+        .build()
+}
+
+fn updated(h: &mut Harness<'_>, session: protocol::SessionSnapshot) {
+    h.send(DaemonMessage::SessionUpdated {
+        session,
+        request_id: None,
+    });
+}
+
+/// `s1`'s chat loaded while the session already waits on
+/// [`two_questions`], its dialog on screen but unread, everything sent so
+/// far drained.
+fn loaded_unread<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> Harness<'a> {
+    let mut h = Harness::with(cx, dir, &Fixture::single(asking_since(wait_began())));
+    h.answer_scrollback("s1", b"");
+    h.sent();
+    h.click_on(TO_CHAT);
+    let id = load_request(&h.sent()).expect("the toggle asks for the chat");
+    h.send(DaemonMessage::Chat {
+        session_id: "s1".to_owned(),
+        entries: vec![user("u1")],
+        hidden: 0,
+        screen: ChatScreen {
+            composer: ComposerState::Dialog,
+            prompt: None,
+        },
+        request_id: Some(id),
+        catching_up: false,
+    });
+    h.sent();
+    h
+}
+
+/// Just short of the second a waiting card is held back.
+const INSIDE_GRACE: Duration = Duration::from_millis(999);
+
+#[gpui::test]
+fn a_wait_the_chat_cannot_read_shows_every_question_and_option(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded_unread(cx, &dir);
+    for selector in [
+        "chat-waiting",
+        "chat-waiting-label",
+        "chat-waiting-question-1",
+        "chat-waiting-option-1-1",
+        "chat-waiting-option-1-2",
+        "chat-waiting-question-2",
+        "chat-waiting-option-2-1",
+        "chat-waiting-option-2-2",
+        "chat-waiting-note",
+        "chat-waiting-terminal",
+    ] {
+        assert!(painted(&mut h, selector), "{selector} is drawn");
+    }
+    assert_eq!(card(&mut h), None, "it is no card to answer");
+}
+
+#[gpui::test]
+fn the_waiting_cards_button_shows_the_terminal(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded_unread(cx, &dir);
+    assert!(h.root(|root, _| root.pane_shows_chat("p1")));
+    h.click_on("chat-waiting-terminal");
+    assert_eq!(
+        h.root(|root, _| root.pane_view("p1")),
+        PaneView::Terminal,
+        "as the header's Terminal does"
+    );
+    assert!(answers(&mut h).is_empty(), "and answers nothing");
+}
+
+#[gpui::test]
+fn a_readable_prompt_replaces_the_waiting_card_at_once(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded_unread(cx, &dir);
+    assert!(drawn_now(&mut h, "chat-waiting"));
+
+    show(&mut h, type_something("q1"));
+    assert!(!drawn_now(&mut h, "chat-waiting"));
+    assert!(drawn_now(&mut h, "chat-card-1"), "the normal card");
+
+    show_screen(&mut h, ComposerState::Dialog, None);
+    h.advance(INSIDE_GRACE);
+    assert!(
+        !drawn_now(&mut h, "chat-waiting"),
+        "a dropped card holds it back a second"
+    );
+    h.advance(Duration::from_millis(1));
+    assert!(drawn_now(&mut h, "chat-waiting"));
+}
+
+#[gpui::test]
+fn the_waiting_card_goes_when_the_wait_ends(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded_unread(cx, &dir);
+    assert!(drawn_now(&mut h, "chat-waiting"));
+    updated(&mut h, session("s1").status("working").build());
+    assert!(!drawn_now(&mut h, "chat-waiting"));
+}
+
+#[gpui::test]
+fn a_wait_begun_under_a_loaded_chat_shows_after_a_second(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    updated(&mut h, asking_since(wait_began()));
+    h.advance(INSIDE_GRACE);
+    assert!(!drawn_now(&mut h, "chat-waiting"));
+    h.advance(Duration::from_millis(1));
+    assert!(drawn_now(&mut h, "chat-waiting"));
+
+    updated(
+        &mut h,
+        asking_since(wait_began() + TimeDelta::try_minutes(1).expect("a minute")),
+    );
+    assert!(!drawn_now(&mut h, "chat-waiting"), "a new wait starts over");
+    h.advance(Duration::from_secs(1));
+    assert!(drawn_now(&mut h, "chat-waiting"));
+}
+
+#[gpui::test]
+fn the_waiting_card_stays_through_a_reconnect(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded_unread(cx, &dir);
+    h.lose_connection();
+    assert!(drawn_now(&mut h, "chat-waiting"), "the connection is gone");
+    h.reconnect_with_features(&[]);
+    h.load(&Fixture::single(asking_since(wait_began())));
+    assert!(drawn_now(&mut h, "chat-waiting"), "the chat is reloading");
+}
+
+#[gpui::test]
+fn no_key_answers_or_sends_over_the_waiting_card(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded_unread(cx, &dir);
+    assert!(drawn_now(&mut h, "chat-waiting"));
+    h.click_on("chat-composer");
+    h.keys("1");
+    h.keys("2");
+    h.keys("ctrl-enter");
+    let sent = h.sent();
+    assert!(
+        !sent.iter().any(|msg| matches!(
+            msg,
+            ClientMessage::ChatAnswer { .. }
+                | ClientMessage::AnswerPrompt { .. }
+                | ClientMessage::ChatSend { .. }
+        )),
+        "{sent:?}"
+    );
+    assert_eq!(composer_text(&mut h).as_deref(), Some("12"), "plain typing");
+    assert!(
+        !h.root(|root, _| root.chat_send_enabled("s1", "12")),
+        "Send is off"
+    );
+    h.click_on("chat-send");
+    assert!(sends(&mut h).is_empty(), "and its press sends nothing");
+}
+
+#[gpui::test]
+fn escape_over_the_waiting_card_never_reaches_the_session(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded_unread(cx, &dir);
+    show_screen(&mut h, ComposerState::Working, None);
+    assert!(drawn_now(&mut h, "chat-waiting"));
+    h.sent();
+
+    h.keys("escape");
+    assert!(
+        h.sent_input("s1").is_empty(),
+        "with the pane holding the keys"
+    );
+    h.click_on("chat-composer");
+    h.keys("escape");
+    assert!(
+        h.sent_input("s1").is_empty(),
+        "with the composer holding them"
+    );
+
+    h.click_on("pane-stop-p1");
+    assert!(h.in_model("pane-stop-confirm-p1"), "one click arms Stop");
+    h.keys("escape");
+    assert!(
+        !h.in_model("pane-stop-confirm-p1"),
+        "Esc still drops the arm"
+    );
+    assert!(h.sent_input("s1").is_empty(), "and types nothing");
+}
+
+/// Session `id` waiting on a question of `count` options, taller than the
+/// waiting card's room.
+fn asking_long(id: &str, count: usize) -> protocol::SessionSnapshot {
+    let options: Vec<String> = (1..=count).map(|n| format!("{id} choice {n}")).collect();
+    session(id)
+        .status("awaiting_input")
+        .status_since(wait_began())
+        .pending_input(serde_json::json!({
+            "kind": "question",
+            "questions": [{
+                "question": "Which one?",
+                "header": "",
+                "options": options,
+                "multi_select": false,
+            }],
+        }))
+        .build()
+}
+
+/// Scrolls what the waiting card tagged `body` asks up by 60 px.
+fn scroll_waiting(h: &mut Harness<'_>, body: &str) {
+    let position = h.bounds(body).center();
+    h.cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    h.cx.run_until_parked_with_frame();
+}
+
+#[gpui::test]
+fn two_panes_scroll_their_waiting_cards_apart(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture {
+        sessions: vec![asking_long("s1", 12), asking_long("s2", 14)],
+        tabs: vec![tab("t1", &split_with("s2"))],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.sent();
+    for (pane_id, id) in [("p1", "s1"), ("p2", "s2")] {
+        h.root_update(|root, window, cx| {
+            root.set_pane_view(pane_id, PaneView::Chat, window, cx);
+        });
+        let request_id = h.sent().into_iter().find_map(|msg| match msg {
+            ClientMessage::LoadChat {
+                session_id,
+                request_id,
+            } if session_id == id => request_id,
+            _ => None,
+        });
+        assert!(request_id.is_some(), "{id}'s chat loads");
+        h.send(DaemonMessage::Chat {
+            session_id: id.to_owned(),
+            entries: vec![],
+            hidden: 0,
+            screen: screen(),
+            request_id,
+            catching_up: false,
+        });
+    }
+    // Both cards tag their options alike, and the last drawn (`p2`'s) wins,
+    // so `p2`'s are read by the two only it has.
+    let top = |h: &mut Harness<'_>| h.bounds("chat-waiting-option-1-13").top();
+    let start = top(&mut h);
+
+    scroll_waiting(&mut h, "chat-waiting-body-p1-s1");
+    assert_eq!(top(&mut h), start, "p1's scroll leaves p2's card alone");
+
+    scroll_waiting(&mut h, "chat-waiting-body-p2-s2");
+    let scrolled = top(&mut h);
+    assert!(scrolled < start, "p2's own scroll moves it");
+
+    scroll_waiting(&mut h, "chat-waiting-body-p1-s1");
+    assert_eq!(top(&mut h), scrolled, "and p1's leaves it there");
+}
+
 #[gpui::test]
 fn each_permission_button_sends_its_chat_answer(cx: &mut TestAppContext) {
     let dir = TestDir::new();

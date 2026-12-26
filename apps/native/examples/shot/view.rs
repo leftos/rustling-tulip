@@ -115,6 +115,7 @@ pub(super) enum View {
     ChatCompact,
     ChatModelPicker,
     ChatBtw,
+    ChatWaiting,
     ChatDraftClear,
     Summary,
     Themes,
@@ -164,6 +165,7 @@ pub(super) enum View {
     PhoneSheet,
     PhoneSession,
     PhoneSessionSheet,
+    PhoneSessionWaiting,
     PhoneComposerEdit,
     PhoneTerminal,
     PhoneLinear,
@@ -189,7 +191,7 @@ pub(super) enum View {
 }
 
 impl View {
-    pub(super) const ALL: [Self; 98] = [
+    pub(super) const ALL: [Self; 100] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -217,6 +219,7 @@ impl View {
         Self::ChatCompact,
         Self::ChatModelPicker,
         Self::ChatBtw,
+        Self::ChatWaiting,
         Self::ChatDraftClear,
         Self::Summary,
         Self::Themes,
@@ -266,6 +269,7 @@ impl View {
         Self::PhoneSheet,
         Self::PhoneSession,
         Self::PhoneSessionSheet,
+        Self::PhoneSessionWaiting,
         Self::PhoneComposerEdit,
         Self::PhoneTerminal,
         Self::PhoneLinear,
@@ -322,6 +326,7 @@ impl View {
                 | Self::PhoneSheet
                 | Self::PhoneSession
                 | Self::PhoneSessionSheet
+                | Self::PhoneSessionWaiting
                 | Self::PhoneComposerEdit
                 | Self::PhoneTerminal
                 | Self::PhoneLinear
@@ -365,6 +370,7 @@ impl View {
             self,
             Self::PhoneSession
                 | Self::PhoneSessionSheet
+                | Self::PhoneSessionWaiting
                 | Self::PhoneComposerEdit
                 | Self::PhoneLinearTitle
                 | Self::PhoneLandscapeTerminal
@@ -404,6 +410,10 @@ impl View {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a flat exhaustive match over the views"
+    )]
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Main => "main",
@@ -433,6 +443,7 @@ impl View {
             Self::ChatCompact => "chat-compact",
             Self::ChatModelPicker => "chat-model-picker",
             Self::ChatBtw => "chat-btw",
+            Self::ChatWaiting => "chat-waiting",
             Self::ChatDraftClear => "chat-draft-clear",
             Self::Summary => "summary",
             Self::Themes => "themes",
@@ -482,6 +493,7 @@ impl View {
             Self::PhoneSheet => "phone-sheet",
             Self::PhoneSession => "phone-session",
             Self::PhoneSessionSheet => "phone-session-sheet",
+            Self::PhoneSessionWaiting => "phone-session-waiting",
             Self::PhoneComposerEdit => "phone-composer-edit",
             Self::PhoneTerminal => "phone-terminal",
             Self::PhoneLinear => "phone-linear",
@@ -567,6 +579,7 @@ impl View {
             | Self::ChatCompact
             | Self::ChatModelPicker
             | Self::ChatBtw
+            | Self::ChatWaiting
             | Self::ChatDraftClear => CHAT_WINDOW_SIZE,
             Self::SpawnHosts => SPAWN_HOSTS_WINDOW_SIZE,
             Self::PhoneHome
@@ -578,6 +591,7 @@ impl View {
             | Self::PhoneSheet
             | Self::PhoneSession
             | Self::PhoneSessionSheet
+            | Self::PhoneSessionWaiting
             | Self::PhoneComposerEdit
             | Self::PhoneTerminal
             | Self::PhoneLinear
@@ -652,6 +666,7 @@ impl View {
             | Self::PhoneSheet
             | Self::PhoneSession
             | Self::PhoneSessionSheet
+            | Self::PhoneSessionWaiting
             | Self::PhoneComposerEdit
             | Self::PhoneTerminal
             | Self::PhoneLinear
@@ -811,6 +826,11 @@ impl View {
                     && root
                         .chat_card("s-petal")
                         .is_some_and(|(prompt, _)| prompt == BTW_PROMPT)
+            }
+            // The chat of a session waiting on questions the daemon could
+            // not read off the screen.
+            Self::ChatWaiting => {
+                root.pane_shows_chat("p1") && root.chat_waiting_card("s-petal").is_some()
             }
             // The chat over a terminal draft, its Clear armed: the note
             // beside Pull, Send, Confirm clear and Cancel.

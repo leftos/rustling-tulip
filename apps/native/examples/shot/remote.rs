@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use protocol::{DaemonMessage, SessionSnapshot};
 use serde_json::json;
 
-use crate::consts::{BOX_SESSION, LAB_SESSIONS, PHONE_TERMINAL_SESSION};
+use crate::consts::{BOX_SESSION, LAB_SESSIONS, PHONE_TERMINAL_SESSION, PHONE_WAITING_SESSION};
 use crate::fixture::parse_message;
 use crate::rows::{Row, member};
 use crate::view::View;
@@ -152,7 +152,7 @@ impl RemoteFixture {
                 question,
             ),
             (
-                "b-plans",
+                PHONE_WAITING_SESSION,
                 "Release plan check",
                 "awaiting_input",
                 in_repo(BOX_REPO, BOX_REPO_PATH),

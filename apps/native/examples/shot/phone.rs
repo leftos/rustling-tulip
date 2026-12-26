@@ -20,8 +20,8 @@ use rustling_tulip_native::{Connection, NetEvent, PhoneFetched, RootView};
 use crate::capture::{capture, press};
 use crate::consts::{
     DRIVE_WAIT, LAB_SESSIONS, LOAD_WAIT, PHONE_INSET_BOTTOM, PHONE_LINEAR_ISSUE,
-    PHONE_LINEAR_TITLE, PHONE_SHEET_SESSION, PHONE_TERMINAL_SESSION, SHOT_LAB_HOST,
-    SHOT_PHONE_COPIES, SHOT_TAILNET_HOST,
+    PHONE_LINEAR_TITLE, PHONE_SHEET_SESSION, PHONE_TERMINAL_SESSION, PHONE_WAITING_SESSION,
+    SHOT_LAB_HOST, SHOT_PHONE_COPIES, SHOT_TAILNET_HOST,
 };
 use crate::daemon::check_daemon;
 use crate::phone_data::{SHOT_BROWSE_PATH, SHOT_BROWSE_ROWS, shot_phone_local_path};
@@ -248,7 +248,17 @@ async fn open_phone_sheet(handle: WindowHandle<PhoneRoot>, cx: &mut AsyncApp) ->
     Ok(())
 }
 
-/// Opens the fixture's working session the `view` shows over Home, checks
+/// The session whose page the `view` opens: the one waiting on two questions
+/// for `phone-session-waiting`, else the working one.
+fn page_session(view: View) -> &'static str {
+    if view == View::PhoneSessionWaiting {
+        PHONE_WAITING_SESSION
+    } else {
+        PHONE_SHEET_SESSION
+    }
+}
+
+/// Opens the fixture's session the `view` shows over Home, checks
 /// its Chat page draws the fixture's rows, and drives the composer the
 /// view's own shot edits.
 async fn open_phone_session(
@@ -256,11 +266,10 @@ async fn open_phone_session(
     handle: WindowHandle<PhoneRoot>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
-    let opened = handle.update(cx, |phone, _, cx| {
-        phone.open_session_on(PHONE_SHEET_SESSION, cx)
-    })?;
+    let session = page_session(view);
+    let opened = handle.update(cx, |phone, _, cx| phone.open_session_on(session, cx))?;
     if !opened {
-        bail!("the phone-session view's Home does not list {PHONE_SHEET_SESSION}");
+        bail!("the phone-session view's Home does not list {session}");
     }
     cx.background_executor().timer(DRIVE_WAIT).await;
     let toggle = handle.update(cx, |phone, _, cx| phone.session_toggle(cx))?;
@@ -268,11 +277,7 @@ async fn open_phone_session(
         bail!("the phone-session view's toggle reads {toggle:?}, not Terminal");
     }
     let rows = handle.update(cx, |phone, _, cx| {
-        phone
-            .root()
-            .read(cx)
-            .phone_chat_display_rows(PHONE_SHEET_SESSION)
-            .len()
+        phone.root().read(cx).phone_chat_display_rows(session).len()
     })?;
     if rows != PHONE_SESSION_ROWS {
         bail!("the phone-session view's chat draws {rows} rows, not {PHONE_SESSION_ROWS}");
@@ -402,12 +407,22 @@ fn check_phone_linear(
     Ok(())
 }
 
-/// Checks the `phone-session-sheet` view's sheet shows its prompt's card.
+/// Checks the `phone-session-sheet` view's sheet shows its prompt's card, and
+/// the `phone-session-waiting` view's its waiting card.
 fn check_phone_session_sheet(
     view: View,
     handle: WindowHandle<PhoneRoot>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
+    if view == View::PhoneSessionWaiting {
+        let card = handle.update(cx, |phone, _, cx| {
+            let root = phone.root().read(cx);
+            root.chat_waiting_card(PHONE_WAITING_SESSION)
+        })?;
+        if card.is_none() {
+            bail!("the phone-session-waiting view shows no waiting card");
+        }
+    }
     if view != View::PhoneSessionSheet {
         return Ok(());
     }

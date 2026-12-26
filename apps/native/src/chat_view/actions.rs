@@ -57,7 +57,8 @@ impl RootView {
     /// it answers the current card, sends the composer's text, interrupts a
     /// running turn (dropping an armed one-click Stop first), or is
     /// swallowed; Ctrl+Enter does nothing while a send is in flight, and Esc
-    /// interrupts once per screen reading. An Esc the chat would pass on
+    /// interrupts once per screen reading. While the waiting card is up
+    /// neither reaches the session ([`Self::key_over_waiting`]). An Esc the chat would pass on
     /// drops a one-click arm (an armed Stop or draft Clear) when there is
     /// one, since the composer's own Esc binding keeps it from the window.
     /// Returns whether the key was taken.
@@ -72,6 +73,11 @@ impl RootView {
             return false;
         };
         if key == CardKey::CtrlEnter && chat.sends.in_flight(now) {
+            return true;
+        }
+        if matches!(key, CardKey::CtrlEnter | CardKey::Escape) && self.waiting_up(session_id, chat)
+        {
+            self.key_over_waiting(key, cx);
             return true;
         }
         let text = chat.composer_text(cx);
@@ -104,6 +110,16 @@ impl RootView {
         }
         cx.stop_propagation();
         true
+    }
+
+    /// Ctrl+Enter or Esc over the waiting card is swallowed, since an Esc
+    /// typed into the session would cancel a prompt the chat cannot read; Esc
+    /// still drops a one-click arm.
+    fn key_over_waiting(&mut self, key: CardKey, cx: &mut Context<Self>) {
+        if key == CardKey::Escape && self.disarm_escape_arms() {
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 
     /// Sends Esc to the running turn of session `session_id` through its

@@ -1386,6 +1386,12 @@
     },
     {
       "paths": [
+        "apps/native/src/chat_waiting.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^chat_waiting::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_chat|ui_phone_session|ui_summary)::/))"
+    },
+    {
+      "paths": [
         "apps/native/src/activating_press.rs",
         "apps/native/src/chat_cards.rs"
       ],
