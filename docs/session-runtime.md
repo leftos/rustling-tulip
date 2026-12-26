@@ -153,11 +153,39 @@ A `LoadChat` that arrives while the mirror is still on its first read of the tra
 
 The terminal stays the source of truth and each fact has one source: history from the tailed transcript, the open dialog with its numbered options and the composer state from the status watcher's screen grid read by the plugin's dialog parsers, live answer text from the MessageDisplay hook, and "a prompt is pending" from `pending_input`. No fact falls back to a second source, except two: a Plan prompt card whose screen body is empty (the plan box's rules scrolled off) takes the hook's plan text as its body, and its first non-blank line as the subject when that is empty too (a Markdown heading's leading `#` marks dropped, so `# Long smoke plan` reads `Long smoke plan`; `#hashtag` keeps its mark and a lone `#` line is skipped for the next line), only while the record is `AwaitingInput` on a `PlanApproval`; the screen's own body wins when it has one, and the fill comes after the prompt's identity is computed, so the prompt id never depends on it. A question card takes the hook's question text as its subject whenever a held hook question matches the card by its whitespace-stripped text, with or without its tab bar and for a multi-question prompt too, and takes the hook's option descriptions only where the screen's and the hook's texts agree once whitespace is stripped; those fills come after the identity too. With no hook text, the screen join keeps a path or URL that the agent hard-wrapped at the dialog's full width whole, inserting no space. The mirror builds no second grid. The composer reader also takes each row's dim characters (`Screen::dim_rows`, through the seam's `read_chat_screen_styled` and `read_view_styled`): an empty box whose text is drawn dim is the agent's suggested next prompt, composer state `suggestion` with its text, which the status reads as ready; typed or accepted text is not dim and reads as a draft.
 
-The one fact the screen adds to history is the running script card (`live-script:N`, from the plugin's `read_live_cards` over the grid rows, `running_scripts` in `scripts.rs`): the script's description and number, running. Live cards are read from the ui-themes look only: its `λ` row opens a block, a description that wraps sits on its own rows under a bare `λ …` row, and the eval number is the last ` #N` the block's joined text ends in, so a description ending in an issue reference keeps it. Bare Claude Code draws no `λ` row and no eval number, so it gets no live card. The agent writes a message's records only once all its tool calls return, so a script dispatched beside a wait lands in the transcript only when it ends, and the card shows it meanwhile.
+The screen adds two things to history that the transcript does not hold in time: queued messages (below) and the running script card.
+
+That card (`live-script:N`, from the plugin's `read_live_cards` over the grid rows, `running_scripts` in `scripts.rs`) shows the script's description and number, running.
+
+Live cards are read from the ui-themes look only: its `λ` row opens a block, a description that wraps sits on its own rows under a bare `λ …` row, and the eval number is the last ` #N` the block's joined text ends in, so a description ending in an issue reference keeps it.
+
+Bare Claude Code draws no `λ` row and no eval number, so it gets no live card. The agent writes a message's records only once all its tool calls return, so a script dispatched beside a wait lands in the transcript only when it ends, and the card shows it meanwhile.
 
 The card sits after the live answer written before it. It leaves four ways: the transcript's card with the same eval number lands; an at-once script's result lands, ending the turn's card with its description, else the oldest; its turn ends (turn end, a new prompt or an interrupt); a rewind prunes it.
 
 A row leaving the screen does not remove the card. No card is taken while a subagent's view is up, with no turn, or while the first read catches up, and a card whose (number, description) already landed or ended is refused, since script numbers restart in a new agent process.
+
+A chat ends in its pending messages, in order of arrival: each one a chat send typed, and each one queued while the agent works, typed in the terminal or sent from the chat. They are one list (`chat_pending.rs`), so a sent message the transcript then records queued shows once.
+
+Plain and `!` messages come from the transcript's `queue-operation` records: `enqueue` carries their text, `remove` takes one out and `popAll` is Up pulling the queue back, while a `dequeue` names no message and clears nothing. A slash command comes from the screen alone, since its `enqueue` may carry no text and most text-less enqueues are not messages.
+
+The screen also tells which queued message is a shell command, and that entry then reads `! <command>` under the same id. A listed shell command with no entry gets one, since some have no record of being queued.
+
+The plugin's `read_queue` reads both looks. Each waiting message is a run of rows with a background from the first column (`Screen::filled_rows`), above the `⎿  Queued · …` row, or straight above the spinner where Claude Code draws no such row and the box reads `Press up to edit queued messages`; a cut one ends in `…`.
+
+A frame that cannot say (a dialog, an overlay, a subagent's view, no input box, or a box with no `Queued` row that holds a draft or is in bash mode) changes nothing. The queue is read only for a loaded chat.
+
+When the walk up the queue reaches the screen's top row, the queue may go on above it. Such a reading adds and confirms entries and takes none away, and leaves out the message on that row, whose top may be cut off.
+
+An entry leaves when its record lands: a `user` or `queued_command` message, a slash command's own record, or a shell command's, written only once it ends. A queued entry also leaves on its `remove` record, on Up (which pulls no shell command, and leaves a slash command, known only from the screen, until the listing drops it), and when the session stops. A message recorded queued after the stop leaves nothing pending.
+
+The screen ends entries too: an empty box with no queue drops every queued entry (at once when idle, after 2 s of such readings while working), and a slash or shell command missing from the listing for 2 s goes. A conversation switch or a transcript restart drops the whole list.
+
+The screen draws a delivered command as it draws a queued one. So a listed command is not added when it is one of the user messages the chat ends in (thinking, and a live answer with no text yet, do not end that run), or one that landed while still listed. When the listing loses rows of a command, the delivered ones are taken to have left first, since they stand above the queued ones.
+
+A landed shell command is remembered for 2 s only. Its record is written once it has ended, with its output drawn under its row, so a row of it listed later is another one.
+
+A message queued by a line read while the first read catches up may be left from an earlier run. It is unconfirmed: no loader is sent it, and no append, removal or count knows it, until a reading lists it. Such lines touch no entry a chat send typed. When the read ends, the last screen reading is applied before the chat is sent.
 
 The question review step reads without its tab bar too (the bar scrolled off the top with its title, or wrapped in a way the reader does not join): from its `Ready to submit your answers?` row with `Submit answers` as the first option at most two rows below, and nothing under the options but the dialog's own rows, so a review quoted in a reply above the input box stays transcript.
 

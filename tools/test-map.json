@@ -105,6 +105,12 @@
     },
     {
       "paths": [
+        "crates/daemon/src/chat_pending.rs"
+      ],
+      "filter": "package(daemon) & (test(/^chat_pending::/) | test(/^chat_mirror::/) | test(/^server::chat::/))"
+    },
+    {
+      "paths": [
         "crates/daemon/src/screen/dialogs.rs",
         "crates/daemon/src/screen/dialogs/**",
         "crates/daemon/src/screen/fixture_screen.rs"

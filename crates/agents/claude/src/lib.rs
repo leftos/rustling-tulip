@@ -37,9 +37,9 @@ use agent_api::{
     ActivityReader, ActivitySource, Agent, AgentError, AgentProcess, AnswerRecipe, AnswerRefusal,
     CatalogContext, CatalogEntry, ConversationPlan, ConversationQuery, DraftReading, EnvPlan,
     FoundConversation, HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun, KeyLookup,
-    LiveLine, ReadySignal, RecoveredRun, Refusal, ResolvedRows, RunningConversation, ScreenRules,
-    ScreenWork, SpawnCheck, SpawnContext, SummarizerRequest, SummarizerSpec, TracerRun,
-    TranscriptLineFacts, UserHooksState, VersionProbe, ViewGoal, ViewReading, ViewStep,
+    LiveLine, QueueReading, ReadySignal, RecoveredRun, Refusal, ResolvedRows, RunningConversation,
+    ScreenRules, ScreenWork, SpawnCheck, SpawnContext, SummarizerRequest, SummarizerSpec,
+    TracerRun, TranscriptLineFacts, UserHooksState, VersionProbe, ViewGoal, ViewReading, ViewStep,
     hook_vocabulary, workspace_prelude,
 };
 use directories::UserDirs;
@@ -806,6 +806,11 @@ impl Agent for ClaudePlugin {
     /// The subagents and background shells Claude's screen counts.
     fn read_work(&self, rows: &[String]) -> Option<ScreenWork> {
         dialogs::read_work(rows)
+    }
+
+    /// The commands waiting in the queue Claude's screen shows.
+    fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading> {
+        dialogs::read_queue(rows, dim, filled)
     }
 
     /// The cards of the Code Mode scripts Claude's screen shows running.
