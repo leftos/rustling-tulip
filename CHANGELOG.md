@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Fixed
 
 - The chat's running-work line counts every running subagent in a narrow terminal, such as the phone's, not just some of them.
+- Heads up notices show as cards in Chat again on recent Claude Code versions, which draw them indented and without the ✦.
 
 ## v0.23.6-alpha
 

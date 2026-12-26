@@ -1430,7 +1430,7 @@ mod tests {
     fn every_fixture_reads_its_state() {
         use ScreenState::{AwaitingInput, Idle, Working};
         use Verdict::{Keep, State};
-        let cases: [(&str, &str, Verdict); 170] = [
+        let cases: [(&str, &str, Verdict); 182] = [
             (
                 "claude--v2339-ask-solo",
                 include_str!("fixtures/claude--v2339-ask-solo.txt"),
@@ -1859,6 +1859,70 @@ mod tests {
                 "v2319-heads-up-one-moment",
                 include_str!("fixtures/v2319-heads-up-one-moment.txt"),
                 Keep,
+            ),
+            (
+                "claude--v2358-heads-up-offer-inline-59x43",
+                include_str!("fixtures/claude--v2358-heads-up-offer-inline-59x43.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-you-should-know-fullscreen-59x43",
+                include_str!(
+                    "fixtures/claude--v2358-heads-up-you-should-know-fullscreen-59x43.txt"
+                ),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-explanation-inline-59x43",
+                include_str!("fixtures/claude--v2358-heads-up-explanation-inline-59x43.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-one-moment-inline-59x43",
+                include_str!("fixtures/claude--v2358-heads-up-one-moment-inline-59x43.txt"),
+                State(Idle),
+            ),
+            (
+                "claude--v2358-heads-up-dismissed-inline-59x43",
+                include_str!("fixtures/claude--v2358-heads-up-dismissed-inline-59x43.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-dismissed-inline-40x43",
+                include_str!("fixtures/claude--v2358-heads-up-dismissed-inline-40x43.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-explanation-fullscreen-60x20-clipped",
+                include_str!(
+                    "fixtures/claude--v2358-heads-up-explanation-fullscreen-60x20-clipped.txt"
+                ),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-offer-effort-row-59",
+                include_str!("fixtures/claude--v2358-heads-up-offer-effort-row-59.txt"),
+                State(Working),
+            ),
+            (
+                "claude--v2358-heads-up-offer-draft-row-59",
+                include_str!("fixtures/claude--v2358-heads-up-offer-draft-row-59.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-offer-under-mod-row-59",
+                include_str!("fixtures/claude--v2358-heads-up-offer-under-mod-row-59.txt"),
+                Keep,
+            ),
+            (
+                "claude--v2358-heads-up-offer-over-mod-row-59",
+                include_str!("fixtures/claude--v2358-heads-up-offer-over-mod-row-59.txt"),
+                State(Idle),
+            ),
+            (
+                "claude--v2358-heads-up-quoted-in-code-block-59",
+                include_str!("fixtures/claude--v2358-heads-up-quoted-in-code-block-59.txt"),
+                State(Idle),
             ),
             (
                 "v2319-heads-up-explained",
@@ -2306,6 +2370,55 @@ mod tests {
             "captures read the wrong state:\n{}",
             wrong.join("\n")
         );
+    }
+
+    /// `above` over an idle 60-column input box.
+    fn over_idle_box(above: &[&str]) -> String {
+        let rule = "─".repeat(60);
+        let mut lines = above.to_vec();
+        lines.extend([
+            rule.as_str(),
+            "❯ ",
+            rule.as_str(),
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]);
+        capture(&lines)
+    }
+
+    #[test]
+    fn an_indented_notice_holds_the_status_by_its_choice_row() {
+        let toggle = format!("{}[-]", " ".repeat(56));
+        let narrow = format!("{}[-]", " ".repeat(36));
+        let offer = over_idle_box(&[
+            toggle.as_str(),
+            "  Heads up · A note says the drive gets wiped.",
+            "  1: Learn more   2: Knew this already   0: Dismiss",
+            "                 ● high · /effort",
+        ]);
+        let stacked = over_idle_box(&[
+            narrow.as_str(),
+            "  Heads up · A note.",
+            "  1: Learn more",
+            "  2: Knew this already",
+            "  0: Dismiss",
+        ]);
+        for held in [offer, stacked] {
+            let reading = read_claude(&screen_from(&held));
+            assert_eq!(reading.verdict, Verdict::Keep, "{held}");
+            assert_eq!(reading.rule.as_deref(), Some("overlay_heads_up_indented"));
+        }
+        for last in [
+            "  Dismissed.",
+            "  Heads up · the job runs nightly",
+            "  One moment…",
+        ] {
+            let reply = over_idle_box(&["● The job's notes.", "", last]);
+            assert_eq!(
+                read_claude(&screen_from(&reply)).verdict,
+                Verdict::State(ScreenState::Idle),
+                "{last}"
+            );
+        }
     }
 
     #[test]

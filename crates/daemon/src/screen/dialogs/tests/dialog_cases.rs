@@ -278,6 +278,38 @@ pub(super) const FULLSCREEN_TITLE: &str = "Heads up · The nightly sync job you 
         link can open, so the private notes are readable by people outside your team right now \
         (case b).";
 
+/// The title of the indented offer captures.
+pub(super) const SIX_SUBJECT: &str = "Heads up · Note six says a nightly job posts your files to a \
+        shared drive anyone can read.";
+
+/// The same title under the You should know tag.
+pub(super) const SIX_YOU_SHOULD_KNOW: &str = "You should know · Note six says a nightly job posts \
+        your files to a shared drive anyone can read.";
+
+/// The title the clipped band and the draft capture show.
+pub(super) const NIGHTLY_SUBJECT: &str = "Heads up · A nightly job copies this folder, private notes \
+        included, to a shared drive.";
+
+/// The expanded text of the indented explanation capture.
+pub(super) const SIX_BODY: &str = "Why this note matters\n\
+        - The nightly job posts what it finds to a shared\n\
+        \x20 drive.\n\
+        - Anyone with the link can read it there.";
+
+/// The expanded explanation's keys.
+pub(super) const UNDERSTOOD_OPTIONS: [(u32, &str); 3] = [
+    (1, "Understood"),
+    (2, "Chat in main session"),
+    (0, "Dismiss"),
+];
+
+/// The keys of the dismissed step after an explanation.
+pub(super) const HELPFUL_OPTIONS: [(u32, &str); 3] = [
+    (1, "That was helpful"),
+    (2, "Didn’t understand"),
+    (0, "Dismiss"),
+];
+
 /// The collapsed offer's keys.
 pub(super) const OFFER_OPTIONS: [(u32, &str); 3] =
     [(1, "Learn more"), (2, "Knew this already"), (0, "Dismiss")];

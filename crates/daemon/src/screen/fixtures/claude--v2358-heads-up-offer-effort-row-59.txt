@@ -1,0 +1,43 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.6 · Claude Max
+ ▝▝   ▝▝   X:\work\notes
+
+
+❯ [[S:steps:9:300]] [[YSK:short]] Walk the notes.
+
+  Finding *.md
+  ⎿  "*.md"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+* Percolating… (2s · ↓ 29 tokens)
+                                                       [-]
+  Heads up · Note six says a nightly job posts your
+  files to a shared drive anyone can read.
+  1: Learn more   2: Knew this already   0: Dismiss
+                                       ◐ medium · /effort
+───────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on · esc to interrupt · ← for agents

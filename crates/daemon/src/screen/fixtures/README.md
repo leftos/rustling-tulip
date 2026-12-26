@@ -46,6 +46,8 @@ The offer's choices, or the explanation's, sit below the clip row.
 
 `claude--v2330-heads-up-offer-inline-60x40-idle.txt` and `claude--v2330-heads-up-offer-60x40-fullscreen.txt` are an unclipped offer at 60x40, inline and in fullscreen with the turn still running: the `[-]` row, five title rows and the three choices all on screen. Inline never clips the band at any width tried.
 
+`claude--v2358-heads-up-*.txt` are Claude Code 2.1.358's notice at the widths in their names, indented with no `✦`, including the offer with an effort row or an editor hint over the box, above and below another plugin's row, and a reply that quotes the band in a code block; paths neutralised.
+
 `v03-ready-quoting-question-footer--synthesized.txt` is `v03-ready.txt` with a user prompt and a reply quoting a question's footer (`Enter to select · ↑/↓ to navigate · Esc to cancel`) written into the blank rows above the idle box: a quoted footer is transcript, not a dialog.
 
 `claude--synthesized-file-panel-idle.txt` is `v03-ready.txt` and `claude--synthesized-file-panel-working.txt` is `v71-agents-running.txt`, each with the right-hand file panel drawn: every row padded to column 136 and closed with the panel's `│` edge, reading `notes.md` on the rows above the last four and the bare edge on those four.
