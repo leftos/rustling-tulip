@@ -680,9 +680,9 @@ pub enum PaneEvent {
         action: LinkAction,
         at: Point<Pixels>,
     },
-    /// Ctrl+Shift+click picked the path `link`: the root opens the link menu at
-    /// `at`, in window coordinates, whose pick opens it as
-    /// [`PaneEvent::OpenLink`] would.
+    /// Ctrl+Shift+click or Ctrl+right-click picked the path `link`: the root
+    /// opens the link menu at `at`, in window coordinates, whose pick opens
+    /// it as [`PaneEvent::OpenLink`] would.
     LinkMenu {
         link: TerminalLink,
         base_dirs: Vec<String>,
@@ -2258,21 +2258,9 @@ impl TerminalPane {
         {
             return;
         }
-        // Ctrl+click on a URL or a path opens it, and Ctrl+Shift+click on a path
-        // opens the link menu; inside a selection the selected text is the
-        // path. Both go ahead of a selection or a mouse
-        // report; its release then finds no gesture to end. Only the first
-        // press of a multi-click acts; the later ones do nothing.
-        if event.button == MouseButton::Left
-            && event.modifiers.secondary(cx)
-            && let Some(link) = self
-                .cell_within(event.position)
-                .and_then(|cell| self.link_under(cell.row, cell.col))
-        {
-            if event.click_count == 1 {
-                cx.emit(self.link_click(link, event));
-            }
-            cx.notify();
+        // A press on a link goes ahead of a selection, a paste or a mouse
+        // report; its release then finds no gesture to end.
+        if self.link_press(event, cx) {
             return;
         }
         // A right-click outside a gesture pastes this client's clipboard, as
@@ -2357,6 +2345,34 @@ impl TerminalPane {
             None => return,
         }
         cx.notify();
+    }
+
+    /// A Ctrl+click on a URL or a path opens it, and a Ctrl+Shift+click or a
+    /// Ctrl+right-click on a path opens the link menu; inside a selection the
+    /// selected text is the path. Only the first press of a multi-click acts;
+    /// the later ones do nothing. Returns whether `event` was such a press,
+    /// which goes no further.
+    fn link_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        // Ctrl+Shift+right-click stays the program's own right button.
+        let takes = match event.button {
+            MouseButton::Left => true,
+            MouseButton::Right => !event.first_mouse && !event.modifiers.shift && !self.phone_links,
+            _ => false,
+        };
+        if !takes || !event.modifiers.secondary(cx) {
+            return false;
+        }
+        let Some(link) = self
+            .cell_within(event.position)
+            .and_then(|cell| self.link_under(cell.row, cell.col))
+        else {
+            return false;
+        };
+        if event.click_count == 1 {
+            cx.emit(self.link_click(link, event));
+        }
+        cx.notify();
+        true
     }
 
     /// A press in the gutter, which the dots own: it starts no selection
@@ -3574,12 +3590,14 @@ pub(crate) fn link_tip_at(
 
 impl TerminalPane {
     /// What a Ctrl+click `event` on `link` asks the root for: the link menu at
-    /// the click for a Ctrl+Shift+click on a path; else the open itself, a
-    /// path in its default app (VS Code at a `:line`), a URL in the browser.
+    /// the click for a Ctrl+Shift+click or a Ctrl+right-click on a path; else
+    /// the open itself, a path in its default app (VS Code at a `:line`), a
+    /// URL in the browser.
     fn link_click(&self, link: TerminalLink, event: &MouseDownEvent) -> PaneEvent {
         let base_dirs = self.base_dirs.clone();
         let session = self.session_id().map(str::to_owned);
-        if matches!(link.kind, LinkKind::Path) && event.modifiers.shift {
+        let asks_menu = event.modifiers.shift || event.button == MouseButton::Right;
+        if matches!(link.kind, LinkKind::Path) && asks_menu {
             return PaneEvent::LinkMenu {
                 link,
                 base_dirs,

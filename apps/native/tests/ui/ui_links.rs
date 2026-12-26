@@ -1,9 +1,10 @@
 //! Terminal link specs: Ctrl+hover underlines the link under the mouse and
 //! names its gestures; Ctrl+click opens a URL in the browser and a path in
 //! VS Code at its line or its default app, through a recording opener;
-//! Ctrl+Shift+click on a path opens the link menu, whose entries open it in
-//! its app, in the viewer, or in its folder. A file link in a chat answer
-//! opens the same menu on Shift, else its default app.
+//! Ctrl+Shift+click or Ctrl+right-click on a path opens the link menu, whose
+//! entries open it in its app, in the viewer, or in its folder. A file link
+//! in a chat answer opens the same menu on Shift or a Ctrl+right-click, else
+//! its default app.
 
 #![expect(
     clippy::expect_used,
@@ -1260,6 +1261,90 @@ fn a_link_on_a_host_without_file_tail_shows_three_entries(cx: &mut TestAppContex
         row_label(&mut h, "link-menu-folder"),
         Some("Open containing folder".into())
     );
+}
+
+/// The ids and texts of the open link menu's rows, among all it can offer.
+fn menu_rows(h: &mut Harness<'_>) -> Vec<(&'static str, String)> {
+    let ids = FOUR_ROWS.into_iter().chain(["link-menu-sync-open"]);
+    ids.filter_map(|id| row_text(h, id).map(|text| (id, text)))
+        .collect()
+}
+
+#[gpui::test]
+fn ctrl_right_click_on_a_path_opens_the_same_menu_as_ctrl_shift_click(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _, on) = notes_menu(cx, &dir);
+    let expected = menu_rows(&mut h);
+    assert_eq!(expected.len(), 3, "the click's menu: {expected:?}");
+    h.keys("escape");
+    assert!(!h.in_model("link-menu"), "Esc closes it");
+    h.pty("s1", b"\x1b[?1000h\x1b[?1006h");
+    h.set_clipboard("x");
+    h.sent();
+
+    h.right_click_with(on, ctrl());
+
+    assert!(h.in_model("link-menu"), "the menu opens");
+    assert_eq!(menu_rows(&mut h), expected);
+    assert_eq!(
+        h.sent_input("s1"),
+        b"",
+        "nothing is pasted, and the program hears neither press nor release"
+    );
+    assert_eq!(h.opened(), [], "nothing opens yet");
+}
+
+#[gpui::test]
+fn ctrl_right_click_on_a_url_opens_it_and_no_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = attached(cx, &dir, session("s1").build());
+    h.pty("s1", format!("see {URL} here").as_bytes());
+    h.set_clipboard("x");
+    let on = h.cell_center("p1", 10, 0);
+
+    h.right_click_with(on, ctrl());
+
+    assert!(!h.in_model("link-menu"), "a URL opens no menu");
+    assert_eq!(h.opened(), [Opened::Url(URL.to_owned())]);
+    assert_eq!(h.sent_input("s1"), b"", "nothing is pasted");
+}
+
+#[gpui::test]
+fn ctrl_right_click_off_a_link_and_a_plain_right_click_on_one_paste(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = attached(cx, &dir, session("s1").build());
+    h.pty("s1", format!("see {URL} here").as_bytes());
+    h.set_clipboard("x");
+
+    let off = h.cell_center("p1", 1, 0);
+    h.right_click_with(off, ctrl());
+    assert_eq!(h.sent_input("s1"), b"x", "Ctrl+right-click off a link");
+
+    let on = h.cell_center("p1", 10, 0);
+    h.right_click(on);
+    assert_eq!(h.sent_input("s1"), b"x", "a plain right-click on a link");
+    assert!(!h.in_model("link-menu"));
+    assert_eq!(h.opened(), []);
+}
+
+#[gpui::test]
+fn the_menu_on_this_pc_has_no_sync_row(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _, _) = notes_menu(cx, &dir);
+    assert!(h.in_model("link-menu-folder"), "the menu is open");
+    assert!(!h.in_model("link-menu-sync-open"));
+}
+
+#[gpui::test]
+fn the_menu_on_a_host_without_folder_fetch_has_no_sync_row(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let s1 = session("s1").shell("C:/wt/x").build();
+    let mut h = support::remote_in_pane_with_features(cx, &dir, &json!({}), &["r1"], s1, &[]);
+    h.host(&saved_remote()).pty("s1", b"see docs/notes.txt");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl_shift());
+    assert!(h.in_model("link-menu-folder"), "the menu is open");
+    assert!(!h.in_model("link-menu-sync-open"));
 }
 
 #[gpui::test]
@@ -2654,6 +2739,48 @@ fn a_shift_click_on_a_chat_file_link_opens_the_link_menu(cx: &mut TestAppContext
         "the session folder joined with the link's path: {sent:?}"
     );
     assert_eq!(h.opened(), [], "no default app");
+}
+
+/// Ctrl+right-clicks across the first lines of what `selector` tags until the
+/// link menu opens, each point first given a plain right-click, which must
+/// open nothing; whether the menu opened.
+fn right_click_until_menu(h: &mut Harness<'_>, selector: &str) -> bool {
+    let bounds = h.bounds(selector);
+    let bottom = bounds.bottom().min(bounds.top() + px(60.0));
+    let mut y = bounds.top() + px(2.0);
+    while y < bottom {
+        let mut x = bounds.left() + px(2.0);
+        while x < bounds.left() + px(120.0) {
+            h.right_click(point(x, y));
+            assert!(!h.in_model("link-menu"), "a plain right-click at {x}, {y}");
+            h.right_click_with(point(x, y), ctrl());
+            if h.in_model("link-menu") {
+                return true;
+            }
+            x += px(6.0);
+        }
+        y += px(6.0);
+    }
+    false
+}
+
+#[gpui::test]
+fn ctrl_right_click_on_a_chat_file_link_opens_the_link_menu_once(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "logs/app.log");
+    let text = "[the log](logs/app.log) says so";
+    let mut h = chat_in(cx, &dir, dir.path(), false, text);
+
+    assert!(
+        right_click_until_menu(&mut h, "chat-row-p1-a1"),
+        "Ctrl+right-click on the link opens the menu"
+    );
+    assert_eq!(h.opened(), [], "nothing opens yet");
+
+    h.keys("down");
+    h.keys("enter");
+    assert_eq!(viewer_opens(&mut h), [file], "the menu holds the keyboard");
+    assert!(!h.in_model("link-menu"), "no second menu");
 }
 
 #[gpui::test]

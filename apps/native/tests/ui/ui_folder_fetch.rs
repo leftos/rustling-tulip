@@ -1545,9 +1545,12 @@ fn a_fetched_folder_reveals_in_explorer(cx: &mut TestAppContext) {
     );
 }
 
+/// The link menu's Sync containing folder and open file row.
+const SYNC_OPEN: &str = "link-menu-sync-open";
+
 /// Writes `text` to `s1`'s pane `p2`, opens the link menu on column `col`
-/// of its first row with Ctrl+Shift+click, and picks Open containing folder.
-fn pick_containing_folder(h: &mut Harness<'_>, text: &str, col: usize) {
+/// of its first row with Ctrl+Shift+click, and picks its row `row`.
+fn pick_menu_row(h: &mut Harness<'_>, text: &str, col: usize, row: &str) {
     h.host(&saved_remote()).pty("s1", text.as_bytes());
     let on = h.cell_center("p2", col, 0);
     h.click(
@@ -1557,13 +1560,24 @@ fn pick_containing_folder(h: &mut Harness<'_>, text: &str, col: usize) {
             ..support::secondary_key()
         },
     );
-    h.click_on("link-menu-folder");
+    h.click_on(row);
+}
+
+/// [`pick_menu_row`] of Open containing folder.
+fn pick_containing_folder(h: &mut Harness<'_>, text: &str, col: usize) {
+    pick_menu_row(h, text, col, "link-menu-folder");
 }
 
 /// Picks Open containing folder on the file link `docs/notes.txt` (text
 /// `text`, column 6), answers its stat as a file and streams `notes` for it.
 fn contain_notes(h: &mut Harness<'_>, text: &str) {
-    pick_containing_folder(h, text, 6);
+    pick_on_notes(h, text, "link-menu-folder");
+}
+
+/// Picks the menu row `row` on the file link `docs/notes.txt` (text `text`,
+/// column 6), answers its stat as a file and streams `notes` for it.
+fn pick_on_notes(h: &mut Harness<'_>, text: &str, row: &str) {
+    pick_menu_row(h, text, 6, row);
     let stat_id = one_stat(h, "docs/notes.txt");
     stat(h, &stat_id, PathKind::File);
     let id = one_file_fetch(h, "docs/notes.txt");
@@ -1871,5 +1885,285 @@ fn a_fetch_inside_a_folder_being_fetched_names_the_folder(cx: &mut TestAppContex
         1,
         "the refusal names the folder: {:?}",
         toasts(&mut h)
+    );
+}
+
+/// Picks Sync containing folder and open file on the link `text` to
+/// `docs/notes.txt`, waits for the fetch of its folder `docs` and returns
+/// that fetch's id.
+fn sync_notes_folder(h: &mut Harness<'_>, text: &str) -> String {
+    pick_on_notes(h, text, SYNC_OPEN);
+    settle_until(h, "the file's folder to be asked for", |h| {
+        shows(h, &format!("Fetching folder docs from {HOST}"))
+    });
+    assert!(
+        h.opened().is_empty(),
+        "nothing opens before the folder comes"
+    );
+    one_folder_fetch(h, "docs")
+}
+
+#[gpui::test]
+fn sync_and_open_fetches_the_folder_then_opens_the_file(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+
+    let folder = sync_notes_folder(&mut h, "see C:/wt/x/docs/notes.txt");
+    stream_folder(
+        &mut h,
+        &folder,
+        &[("notes.txt", b"notes"), ("other.md", b"# other\n")],
+    );
+    settle_until(&mut h, "the synced file to open", |h| {
+        !h.opened().is_empty()
+    });
+
+    let saved = repo_folder(&root).join("docs").join("notes.txt");
+    assert_eq!(
+        h.opened(),
+        [Opened::DefaultApp(saved.clone())],
+        "the file opens and is not revealed"
+    );
+    assert!(
+        saved.with_file_name("other.md").is_file(),
+        "the rest of the folder lands beside the file"
+    );
+}
+
+#[gpui::test]
+fn sync_and_open_on_a_link_with_a_line_opens_vscode_at_the_line(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+
+    let folder = sync_notes_folder(&mut h, "see C:/wt/x/docs/notes.txt:12:5");
+    stream_folder(&mut h, &folder, &[("notes.txt", b"notes")]);
+    settle_until(&mut h, "the synced file to open", |h| {
+        !h.opened().is_empty()
+    });
+
+    assert_eq!(
+        h.opened(),
+        [Opened::VsCode {
+            path: repo_folder(&root).join("docs").join("notes.txt"),
+            line: 12,
+            column: 5,
+        }]
+    );
+}
+
+#[gpui::test]
+fn sync_and_open_reveals_the_folder_when_the_file_is_not_in_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+
+    let folder = sync_notes_folder(&mut h, "see C:/wt/x/docs/notes.txt");
+    stream_folder(&mut h, &folder, &[("other.md", b"# other\n")]);
+    settle_until(&mut h, "the folder to be revealed", |h| {
+        !h.opened().is_empty()
+    });
+
+    assert_eq!(
+        h.opened(),
+        [Opened::Reveal(repo_folder(&root).join("docs"))]
+    );
+}
+
+#[gpui::test]
+fn sync_and_open_opens_the_copy_when_the_folder_is_already_fetching(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+    fetch_folder(&mut h, "see C:/wt/x/docs/sub", 6, "docs/sub");
+
+    pick_on_notes(&mut h, "\rsee C:/wt/x/docs/notes.txt", SYNC_OPEN);
+    settle_until(&mut h, "the fetched copy to open", |h| {
+        !h.opened().is_empty()
+    });
+
+    assert!(
+        fetch_messages(&mut h).is_empty(),
+        "the folder is not asked for"
+    );
+    assert_eq!(titled(&mut h, "Already fetching docs"), 1);
+    let saved = repo_folder(&root).join("docs").join("notes.txt");
+    assert_eq!(h.opened(), [Opened::DefaultApp(saved)]);
+}
+
+#[gpui::test]
+fn sync_and_open_opens_the_copy_when_the_folder_fetch_fails(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+
+    let folder = sync_notes_folder(&mut h, "see C:/wt/x/docs/notes.txt");
+    h.host(&saved_remote()).send(DaemonMessage::FileFetchError {
+        id: folder,
+        error: "the folder has more than 20000 files".to_owned(),
+    });
+    h.cx.run_until_parked_with_frame();
+
+    assert!(
+        shows(&mut h, "Couldn't fetch docs"),
+        "the folder's failure shows: {:?}",
+        toasts(&mut h)
+    );
+    let saved = repo_folder(&root).join("docs").join("notes.txt");
+    assert_eq!(h.opened(), [Opened::DefaultApp(saved)]);
+}
+
+#[gpui::test]
+fn sync_and_open_opens_nothing_when_the_folder_fetch_is_cancelled(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = linked(cx, &dir);
+
+    let folder = sync_notes_folder(&mut h, "see C:/wt/x/docs/notes.txt");
+    let toast = toast_keyed(&mut h, &folder).expect("the folder's toast shows");
+    h.click_on(&toast_action_selector(toast, "cancel"));
+    h.cx.run_until_parked_with_frame();
+
+    let sent = fetch_messages(&mut h);
+    assert!(
+        matches!(sent.as_slice(), [ClientMessage::CancelFetch { id }] if *id == folder),
+        "the host is told to stop: {sent:?}"
+    );
+    assert!(h.opened().is_empty(), "nothing opens");
+}
+
+#[gpui::test]
+fn sync_and_open_on_a_remote_page_opens_it_from_its_folder_fetched_once(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+    let page: &[u8] = b"<html><img src=\"a.png\"></html>";
+
+    pick_menu_row(&mut h, "see C:/wt/x/docs/report.html", 6, SYNC_OPEN);
+    let stat_id = one_stat(&mut h, "docs/report.html");
+    stat(&mut h, &stat_id, PathKind::File);
+    let id = one_file_fetch(&mut h, "docs/report.html");
+    stream_file(&mut h, &id, page);
+    settle_until(&mut h, "the page's folder to be asked for", |h| {
+        shows(h, &format!("Fetching folder docs from {HOST}"))
+    });
+    // One FetchFolder and no media fetch.
+    let folder = one_folder_fetch(&mut h, "docs");
+    stream_folder(&mut h, &folder, &[("report.html", page), ("a.png", b"png")]);
+    settle_until(&mut h, "the page to open", |h| !h.opened().is_empty());
+
+    let saved = repo_folder(&root).join("docs").join("report.html");
+    assert_eq!(h.opened(), [Opened::DefaultApp(saved.clone())]);
+    assert!(
+        saved.with_file_name("a.png").is_file(),
+        "its image is there"
+    );
+    assert!(
+        fetch_messages(&mut h).is_empty(),
+        "nothing more is asked of the host"
+    );
+}
+
+/// A page naming one image beside it.
+const PAGE: &[u8] = b"<html><img src=\"a.png\"></html>";
+
+/// Picks Sync containing folder and open file on the page link `text` to
+/// `docs/report.html`, answers its stat as a file and streams [`PAGE`].
+fn sync_page(h: &mut Harness<'_>, text: &str) {
+    pick_menu_row(h, text, 6, SYNC_OPEN);
+    let stat_id = one_stat(h, "docs/report.html");
+    stat(h, &stat_id, PathKind::File);
+    let id = one_file_fetch(h, "docs/report.html");
+    stream_file(h, &id, PAGE);
+}
+
+/// [`sync_page`], then waits for the fetch of the page's folder `docs` and
+/// returns that fetch's id.
+fn sync_page_folder(h: &mut Harness<'_>) -> String {
+    sync_page(h, "see C:/wt/x/docs/report.html");
+    settle_until(h, "the page's folder to be asked for", |h| {
+        shows(h, &format!("Fetching folder docs from {HOST}"))
+    });
+    one_folder_fetch(h, "docs")
+}
+
+/// Answers the page's second fetch, then its image's, each the only message
+/// sent, and checks that the page opens once, after the image landed.
+fn page_opens_once_after_its_image(h: &mut Harness<'_>, root: &Path) {
+    let page = one_file_fetch(h, "docs/report.html");
+    assert!(h.opened().is_empty(), "the lone copy does not open");
+    stream_file(h, &page, PAGE);
+    h.cx.run_until_parked_with_frame();
+    let image = one_file_fetch(h, "docs/a.png");
+    assert!(h.opened().is_empty(), "the page waits for its image");
+    stream_file(h, &image, b"png");
+    h.cx.run_until_parked_with_frame();
+
+    let saved = repo_folder(root).join("docs").join("report.html");
+    assert_eq!(h.opened(), [Opened::DefaultApp(saved.clone())]);
+    assert!(
+        saved.with_file_name("a.png").is_file(),
+        "its image is there"
+    );
+    assert!(
+        fetch_messages(h).is_empty(),
+        "nothing more is asked of the host"
+    );
+}
+
+/// The titles of the toasts saying a fetch failed or was refused.
+fn refusals(h: &mut Harness<'_>) -> Vec<String> {
+    toasts(h)
+        .into_iter()
+        .map(|(title, _)| title)
+        .filter(|title| title.starts_with("Couldn't") || title.starts_with("Already"))
+        .collect()
+}
+
+#[gpui::test]
+fn sync_and_open_on_a_page_fetches_its_media_when_the_folder_fetch_fails(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+
+    let folder = sync_page_folder(&mut h);
+    h.host(&saved_remote()).send(DaemonMessage::FileFetchError {
+        id: folder,
+        error: "the folder has more than 20000 files".to_owned(),
+    });
+    h.cx.run_until_parked_with_frame();
+
+    assert_eq!(refusals(&mut h), ["Couldn't fetch docs"]);
+    page_opens_once_after_its_image(&mut h, &root);
+    assert_eq!(refusals(&mut h), ["Couldn't fetch docs"]);
+}
+
+#[gpui::test]
+fn sync_and_open_on_a_page_fetches_its_media_when_a_folder_inside_is_already_fetching(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+    // A folder inside docs is fetching, which refuses the fetch of docs but
+    // not the page's own.
+    fetch_folder(&mut h, "see C:/wt/x/docs/sub", 6, "docs/sub");
+
+    sync_page(&mut h, "\rsee C:/wt/x/docs/report.html");
+    h.cx.run_until_parked_with_frame();
+
+    assert_eq!(refusals(&mut h), ["Already fetching docs"]);
+    page_opens_once_after_its_image(&mut h, &root);
+    assert_eq!(refusals(&mut h), ["Already fetching docs"]);
+}
+
+#[gpui::test]
+fn sync_and_open_on_a_page_opens_the_copy_when_the_host_disconnects(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, root) = linked(cx, &dir);
+
+    sync_page_folder(&mut h);
+    h.host(&saved_remote())
+        .event(NetEvent::State(Connection::for_target(saved_remote())));
+    h.cx.run_until_parked_with_frame();
+
+    assert_eq!(refusals(&mut h), ["Couldn't fetch docs"]);
+    let saved = repo_folder(&root).join("docs").join("report.html");
+    assert_eq!(h.opened(), [Opened::DefaultApp(saved)]);
+    assert!(
+        fetch_messages(&mut h).is_empty(),
+        "nothing is asked of the host"
     );
 }

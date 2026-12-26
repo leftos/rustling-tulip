@@ -389,6 +389,7 @@ impl RootView {
             run_folders: source.folders.is_a_run(),
             host: source.host.clone(),
             follow: self.link_menu_follows(source.host, source.session),
+            sync: false,
             choices: Vec::new(),
             action: source.action,
             at,
@@ -563,7 +564,8 @@ impl RootView {
     /// Opens `action`'s file as `opening` says: for the viewer, a text file
     /// in the viewer, checked on a background thread, and anything else by
     /// the external route; for its folder, revealed there, with no run
-    /// confirm; otherwise every file by the external route, unchecked.
+    /// confirm; for the default app, or from its synced folder, every file
+    /// by the external route, unchecked.
     pub(crate) fn open_text_or_external(
         &mut self,
         action: OpenAction,
@@ -573,7 +575,7 @@ impl RootView {
     ) {
         let origin = opening.origin;
         match opening.action {
-            LinkAction::DefaultApp => {
+            LinkAction::DefaultApp | LinkAction::SyncFolderAndOpen => {
                 self.open_external(action, origin, window, cx);
                 return;
             }

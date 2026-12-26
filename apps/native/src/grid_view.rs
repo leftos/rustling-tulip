@@ -1212,6 +1212,7 @@ impl RootView {
             LinkPick::Menu(at) => at,
         };
         let follow = self.link_menu_follows(&host, session.as_deref());
+        let sync = self.link_menu_syncs(&host);
         let menu = LinkMenu {
             link,
             base_dirs,
@@ -1219,6 +1220,7 @@ impl RootView {
             run_folders,
             host,
             follow,
+            sync,
             choices: Vec::new(),
             action: LinkAction::DefaultApp,
             at,

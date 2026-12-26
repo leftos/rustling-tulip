@@ -4,6 +4,11 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+### Added
+
+- Ctrl+right-click a link for what Ctrl+Shift+click does: a file path's menu, in terminals, transcripts and chat answers.
+- The link menu for another computer's file offers Sync containing folder and open file, which fetches its whole folder and opens the file from there.
+
 ### Fixed
 
 - The chat's running-work line counts every running subagent in a narrow terminal, such as the phone's, not just some of them.

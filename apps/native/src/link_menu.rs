@@ -1,7 +1,7 @@
-//! The menu a Ctrl+Shift+click on a path link opens, and the pick menu a
-//! plain Ctrl+click opens when the same path sits in several of the
-//! session's folders: what it was opened on, where it sits, which row is
-//! highlighted, and the rows it offers.
+//! The menu a Ctrl+Shift+click or a Ctrl+right-click on a path link opens,
+//! and the pick menu a plain Ctrl+click opens when the same path sits in
+//! several of the session's folders: what it was opened on, where it sits,
+//! which row is highlighted, and the rows it offers.
 
 use gpui::{Pixels, Point, SharedString};
 
@@ -24,6 +24,9 @@ pub(crate) struct LinkMenu {
     /// Whether the menu offers "Follow in tab": the pane has a session, on
     /// a host whose daemon follows files.
     pub(crate) follow: bool,
+    /// Whether the menu offers "Sync containing folder and open file": the
+    /// link's host is another computer, whose daemon sends folders.
+    pub(crate) sync: bool,
     /// The files to pick among, one row each, when a plain click found the
     /// path in several session folders; empty for the action menu, whose
     /// rows are its link's actions.
@@ -43,7 +46,7 @@ impl LinkMenu {
     /// link's actions.
     pub(crate) fn rows(&self) -> Vec<LinkMenuRow> {
         if self.choices.is_empty() {
-            rows(self.link.line.is_some(), self.follow)
+            rows(self.link.line.is_some(), self.follow, self.sync)
         } else {
             pick_rows(&self.choices)
         }
@@ -70,9 +73,10 @@ pub(crate) struct LinkMenuRow {
 }
 
 /// The rows of the link menu, top first; `has_line` names VS Code in the
-/// first, which opens a `path:line` link at its line, and `follow` adds
-/// "Follow in tab" before the folder row.
-pub(crate) fn rows(has_line: bool, follow: bool) -> Vec<LinkMenuRow> {
+/// first, which opens a `path:line` link at its line, `follow` adds
+/// "Follow in tab" before the folder row, and `sync` adds "Sync containing
+/// folder and open file" after it.
+pub(crate) fn rows(has_line: bool, follow: bool, sync: bool) -> Vec<LinkMenuRow> {
     let mut rows = vec![
         LinkMenuRow {
             label: if has_line {
@@ -102,6 +106,13 @@ pub(crate) fn rows(has_line: bool, follow: bool) -> Vec<LinkMenuRow> {
         pick: RowPick::Open(LinkAction::Folder),
         id: "link-menu-folder".into(),
     });
+    if sync {
+        rows.push(LinkMenuRow {
+            label: "Sync containing folder and open file".into(),
+            pick: RowPick::Open(LinkAction::SyncFolderAndOpen),
+            id: "link-menu-sync-open".into(),
+        });
+    }
     rows
 }
 
@@ -150,7 +161,7 @@ mod tests {
 
     #[test]
     fn rows_for_a_plain_path() {
-        let rows = rows(false, false);
+        let rows = rows(false, false, false);
         assert_eq!(
             labels(&rows),
             [
@@ -172,7 +183,7 @@ mod tests {
 
     #[test]
     fn rows_for_a_path_with_a_line() {
-        let rows = rows(true, false);
+        let rows = rows(true, false, false);
         assert_eq!(
             labels(&rows),
             [
@@ -194,7 +205,7 @@ mod tests {
 
     #[test]
     fn rows_with_the_follow_row() {
-        let rows = rows(false, true);
+        let rows = rows(false, true, false);
         assert_eq!(
             labels(&rows),
             [
@@ -220,6 +231,53 @@ mod tests {
                 "link-menu-viewer",
                 "link-menu-follow",
                 "link-menu-folder"
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_with_the_sync_row_put_it_after_the_folder_row() {
+        let rows = rows(false, false, true);
+        assert_eq!(
+            labels(&rows),
+            [
+                "Open in default app",
+                "Open in viewer",
+                "Open containing folder",
+                "Sync containing folder and open file"
+            ]
+        );
+        assert_eq!(
+            picks(&rows),
+            [
+                RowPick::Open(LinkAction::DefaultApp),
+                RowPick::Open(LinkAction::Viewer),
+                RowPick::Open(LinkAction::Folder),
+                RowPick::Open(LinkAction::SyncFolderAndOpen)
+            ]
+        );
+        assert_eq!(
+            ids(&rows),
+            [
+                "link-menu-default",
+                "link-menu-viewer",
+                "link-menu-folder",
+                "link-menu-sync-open"
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_with_the_follow_and_sync_rows() {
+        let rows = rows(false, true, true);
+        assert_eq!(
+            ids(&rows),
+            [
+                "link-menu-default",
+                "link-menu-viewer",
+                "link-menu-follow",
+                "link-menu-folder",
+                "link-menu-sync-open"
             ]
         );
     }
