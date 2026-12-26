@@ -125,6 +125,10 @@ The questions are `ask-solo`, `ask-multi-q1`, `ask-multi-q2`, `ask-multi-q2-tick
 
 `plan` is the plan dialog and `transcript` the transcript view. `rewind` is the rewind picker (footer `↑/↓ to navigate · enter to continue · esc to cancel`) and `rewind-restore` its choice screen. `btw-pending` and `btw` are /btw while pending and once answered (footer `c to copy · f to fork · esc to close`).
 
+`claude--v2358-*.txt` are Claude Code 2.1.358 screens taken for RT-2510, each named with its width in columns (`-w45` to `-w90`), and `c2.1.358-*.txt` are the same screens with the owner's `ui-themes` mod loaded. In a narrow terminal that version drops whole key hints from the front of a question's footer and wraps the `Ask` bar between its tabs.
+
+The `ask-` screens are a card of three questions (`three-`), one of four (`four-`), a single question (`single`), a multi-select one (`multi`) and a card with a multi-select second question (`mixed-`), with the cursor on an option, on `Type something else`, on `Submit` or `Next`, or on the review. `permission-bash` is a shell command's permission dialog and `plan-approval` the plan dialog, both at 59 and 90 columns.
+
 `screen/rules.rs` and `screen/dialogs.rs` load each file with `include_str!` as one screen (`screen/fixture_screen.rs`): its lines are the rows, fed to a grid wide enough for the widest of them.
 
 `every_fixture_reads_its_state` pins the state each one must read as, and `every_fixture_reads_its_dialog` the input box and dialog the chat reads off it; a capture whose state changes upstream is replaced with a fresh one, never reinterpreted by editing the rule table or the parsers.

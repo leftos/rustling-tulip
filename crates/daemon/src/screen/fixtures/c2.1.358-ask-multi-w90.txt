@@ -1,0 +1,40 @@
+
+
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
+│  I have a question.                                                                    │
+│                                                                                        │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+• ⏸
+
+● Declined to answer Claude's questions:
+  ⎿  · Which build should run first? (Debug / Release / Nightly)
+
+
+  ask me now
+
+
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
+│  I have a question.                                                                    │
+│                                                                                        │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+• …
+
+
+──────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Checks
+
+  Which checks should run?
+  ❯ 1. [ ] Clippy
+           The clippy way of doing it
+    2. [ ] Format
+           The format way of doing it
+    3. [ ] Tests
+           The tests way of doing it
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel

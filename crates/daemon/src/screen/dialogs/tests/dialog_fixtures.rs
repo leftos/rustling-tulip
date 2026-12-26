@@ -1579,6 +1579,688 @@ fn every_fixture_reads_its_dialog() {
             closable("transcript", "Transcript"),
         ),
         (
+            "claude--v2358-ask-three-q1-w50",
+            include_str!("../../fixtures/claude--v2358-ask-three-q1-w50.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build", false, true),
+                    ("Test tier", false, false),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q1-w59",
+            include_str!("../../fixtures/claude--v2358-ask-three-q1-w59.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build", false, true),
+                    ("Test tier", false, false),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q1-w90",
+            include_str!("../../fixtures/claude--v2358-ask-three-q1-w90.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build", false, true),
+                    ("Test tier", false, false),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-after-answer-w45",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-after-answer-w45.txt"),
+            question(
+                "Which test tier should follow?",
+                &[
+                    (1, "Unit"),
+                    (2, "Smoke"),
+                    (3, "Live"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-after-answer-w59",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-after-answer-w59.txt"),
+            question(
+                "Which test tier should follow?",
+                &[
+                    (1, "Unit"),
+                    (2, "Smoke"),
+                    (3, "Live"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-after-answer-w90",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-after-answer-w90.txt"),
+            question(
+                "Which test tier should follow?",
+                &[
+                    (1, "Unit"),
+                    (2, "Smoke"),
+                    (3, "Live"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-type-empty-w59",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-type-empty-w59.txt"),
+            question(
+                "Which test tier should follow?",
+                &[
+                    (1, "Unit"),
+                    (2, "Smoke"),
+                    (3, "Live"),
+                    (4, "Type something"),
+                ],
+                Some(4),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-type-empty-w90",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-type-empty-w90.txt"),
+            question(
+                "Which test tier should follow?",
+                &[
+                    (1, "Unit"),
+                    (2, "Smoke"),
+                    (3, "Live"),
+                    (4, "Type something"),
+                ],
+                Some(4),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-type-text-w45",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-type-text-w45.txt"),
+            question(
+                "Which test tier should follow?",
+                &[(1, "Unit"), (2, "Smoke"), (3, "Live"), (4, "my own answer")],
+                Some(4),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-type-text-w59",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-type-text-w59.txt"),
+            question(
+                "Which test tier should follow?",
+                &[(1, "Unit"), (2, "Smoke"), (3, "Live"), (4, "my own answer")],
+                Some(4),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-q2-type-text-w90",
+            include_str!("../../fixtures/claude--v2358-ask-three-q2-type-text-w90.txt"),
+            question(
+                "Which test tier should follow?",
+                &[(1, "Unit"), (2, "Smoke"), (3, "Live"), (4, "my own answer")],
+                Some(4),
+                None,
+                &[
+                    ("Build", true, false),
+                    ("Test tier", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-three-review-w50",
+            include_str!("../../fixtures/claude--v2358-ask-three-review-w50.txt"),
+            Expected {
+                tabs: vec![
+                    ("Build", true, false),
+                    ("Test tier", true, false),
+                    ("Report", true, false),
+                ],
+                body: Some("Build -> Debug\nTest tier -> my own answer\nReport -> Chat"),
+                ..dialog(
+                    Review,
+                    "Review your answers",
+                    &[(1, "Submit answers"), (2, "Cancel")],
+                    Some(1),
+                )
+            },
+        ),
+        (
+            "claude--v2358-ask-three-review-w59",
+            include_str!("../../fixtures/claude--v2358-ask-three-review-w59.txt"),
+            Expected {
+                tabs: vec![
+                    ("Build", true, false),
+                    ("Test tier", true, false),
+                    ("Report", true, false),
+                ],
+                body: Some("Build -> Debug\nTest tier -> my own answer\nReport -> Chat"),
+                ..dialog(
+                    Review,
+                    "Review your answers",
+                    &[(1, "Submit answers"), (2, "Cancel")],
+                    Some(1),
+                )
+            },
+        ),
+        (
+            "claude--v2358-ask-three-review-w90",
+            include_str!("../../fixtures/claude--v2358-ask-three-review-w90.txt"),
+            Expected {
+                tabs: vec![
+                    ("Build", true, false),
+                    ("Test tier", true, false),
+                    ("Report", true, false),
+                ],
+                body: Some("Build -> Debug\nTest tier -> my own answer\nReport -> Chat"),
+                ..dialog(
+                    Review,
+                    "Review your answers",
+                    &[(1, "Submit answers"), (2, "Cancel")],
+                    Some(1),
+                )
+            },
+        ),
+        (
+            "claude--v2358-ask-single-w50",
+            include_str!("../../fixtures/claude--v2358-ask-single-w50.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[("Build", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-single-w90",
+            include_str!("../../fixtures/claude--v2358-ask-single-w90.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[("Build", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-single-type-text-w59",
+            include_str!("../../fixtures/claude--v2358-ask-single-type-text-w59.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "my own answer"),
+                ],
+                Some(4),
+                None,
+                &[("Build", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-single-type-text-w90",
+            include_str!("../../fixtures/claude--v2358-ask-single-type-text-w90.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "my own answer"),
+                ],
+                Some(4),
+                None,
+                &[("Build", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-multi-w50",
+            include_str!("../../fixtures/claude--v2358-ask-multi-w50.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                Some(&[]),
+                &[("Checks", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-multi-w90",
+            include_str!("../../fixtures/claude--v2358-ask-multi-w90.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                Some(&[]),
+                &[("Checks", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-multi-type-text-w59",
+            include_str!("../../fixtures/claude--v2358-ask-multi-type-text-w59.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "my own answer"),
+                ],
+                Some(4),
+                Some(&[1, 4]),
+                &[("Checks", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-multi-type-text-w90",
+            include_str!("../../fixtures/claude--v2358-ask-multi-type-text-w90.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "my own answer"),
+                ],
+                Some(4),
+                Some(&[1, 4]),
+                &[("Checks", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-multi-on-submit-w50",
+            include_str!("../../fixtures/claude--v2358-ask-multi-on-submit-w50.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "my own answer"),
+                ],
+                None,
+                Some(&[1, 4]),
+                &[("Checks", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-multi-on-submit-w90",
+            include_str!("../../fixtures/claude--v2358-ask-multi-on-submit-w90.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "my own answer"),
+                ],
+                None,
+                Some(&[1, 4]),
+                &[("Checks", false, true)],
+            ),
+        ),
+        (
+            "claude--v2358-ask-mixed-q2-multi-w50",
+            include_str!("../../fixtures/claude--v2358-ask-mixed-q2-multi-w50.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                Some(&[]),
+                &[
+                    ("Build", true, false),
+                    ("Checks", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-mixed-q2-multi-w59",
+            include_str!("../../fixtures/claude--v2358-ask-mixed-q2-multi-w59.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                Some(&[]),
+                &[
+                    ("Build", true, false),
+                    ("Checks", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-mixed-q2-multi-w90",
+            include_str!("../../fixtures/claude--v2358-ask-mixed-q2-multi-w90.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                Some(&[]),
+                &[
+                    ("Build", true, false),
+                    ("Checks", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-mixed-q2-multi-on-next-w50",
+            include_str!("../../fixtures/claude--v2358-ask-mixed-q2-multi-on-next-w50.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "my own answer"),
+                ],
+                None,
+                Some(&[4]),
+                &[
+                    ("Build", true, false),
+                    ("Checks", true, false),
+                    ("Report", false, true),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-mixed-q2-multi-on-next-w90",
+            include_str!("../../fixtures/claude--v2358-ask-mixed-q2-multi-on-next-w90.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "my own answer"),
+                ],
+                None,
+                Some(&[4]),
+                &[
+                    ("Build", true, false),
+                    ("Checks", true, false),
+                    ("Report", false, true),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-four-q1-w50",
+            include_str!("../../fixtures/claude--v2358-ask-four-q1-w50.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build target", false, true),
+                    ("Test tier no", false, false),
+                    ("Report place", false, false),
+                    ("Who is told?", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-four-q1-w59",
+            include_str!("../../fixtures/claude--v2358-ask-four-q1-w59.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build target", false, true),
+                    ("Test tier no", false, false),
+                    ("Report place", false, false),
+                    ("Who is told?", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-four-q3-after-two-w50",
+            include_str!("../../fixtures/claude--v2358-ask-four-q3-after-two-w50.txt"),
+            question(
+                "Where should the result go?",
+                &[
+                    (1, "Chat"),
+                    (2, "File"),
+                    (3, "Email"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build target", true, false),
+                    ("Test tier no", true, false),
+                    ("Report place", false, true),
+                    ("Who is told?", false, false),
+                ],
+            ),
+        ),
+        (
+            "claude--v2358-ask-four-q3-after-two-w59",
+            include_str!("../../fixtures/claude--v2358-ask-four-q3-after-two-w59.txt"),
+            question(
+                "Where should the result go?",
+                &[
+                    (1, "Chat"),
+                    (2, "File"),
+                    (3, "Email"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build target", true, false),
+                    ("Test tier no", true, false),
+                    ("Report place", false, true),
+                    ("Who is told?", false, false),
+                ],
+            ),
+        ),
+        (
+            "c2.1.358-ask-three-q1-w59",
+            include_str!("../../fixtures/c2.1.358-ask-three-q1-w59.txt"),
+            question(
+                "Which build should run first?",
+                &[
+                    (1, "Debug"),
+                    (2, "Release"),
+                    (3, "Nightly"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build", false, true),
+                    ("Test tier", false, false),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "c2.1.358-ask-three-review-w50",
+            include_str!("../../fixtures/c2.1.358-ask-three-review-w50.txt"),
+            Expected {
+                tabs: vec![
+                    ("Build", true, false),
+                    ("Test tier", true, false),
+                    ("Report", true, false),
+                ],
+                body: Some("Build -> Debug\nTest tier -> my own answer\nReport -> Chat"),
+                ..dialog(
+                    Review,
+                    "Review your answers",
+                    &[(1, "Submit answers"), (2, "Cancel")],
+                    Some(1),
+                )
+            },
+        ),
+        (
+            "c2.1.358-ask-mixed-q2-multi-w59",
+            include_str!("../../fixtures/c2.1.358-ask-mixed-q2-multi-w59.txt"),
+            question(
+                "Which checks should run?",
+                &[
+                    (1, "Clippy"),
+                    (2, "Format"),
+                    (3, "Tests"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                Some(&[]),
+                &[
+                    ("Build", true, false),
+                    ("Checks", false, true),
+                    ("Report", false, false),
+                ],
+            ),
+        ),
+        (
+            "c2.1.358-ask-four-q3-after-two-w59",
+            include_str!("../../fixtures/c2.1.358-ask-four-q3-after-two-w59.txt"),
+            question(
+                "Where should the result go?",
+                &[
+                    (1, "Chat"),
+                    (2, "File"),
+                    (3, "Email"),
+                    (4, "Type something"),
+                ],
+                Some(1),
+                None,
+                &[
+                    ("Build target", true, false),
+                    ("Test tier no", true, false),
+                    ("Report place", false, true),
+                    ("Who is told?", false, false),
+                ],
+            ),
+        ),
+        (
             "v42-ask-review",
             include_str!("../../fixtures/v42-ask-review.txt"),
             Expected {

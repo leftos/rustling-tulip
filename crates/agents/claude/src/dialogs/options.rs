@@ -164,6 +164,23 @@ pub(super) fn options_and_preview(
     Some((options, Some(preview)))
 }
 
+/// Whether `rows`, a question step's options, draw a preview while `footer`
+/// offers no notes, as a footer a narrow terminal has shortened does: a box
+/// whose top edge is right of an option's text, or a `Notes:` row. Keys on
+/// such a step may go to the note, so it is not one to answer.
+pub(super) fn unannounced_preview(rows: &[String], footer: &str) -> bool {
+    if footer.contains(NOTES_HINT) {
+        return false;
+    }
+    let beside_text = |found: PreviewBox| {
+        rows[found.top]
+            .split(PREVIEW_TOP_LEFT)
+            .next()
+            .is_some_and(|before| !before.trim().is_empty())
+    };
+    preview_box(rows).is_some_and(beside_text) || notes_column(rows).is_some()
+}
+
 /// Where a previews step draws its focused option's box: the rows of its
 /// top and bottom edges and the cell columns of its left and right edges.
 struct PreviewBox {

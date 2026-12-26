@@ -137,6 +137,14 @@ More a real-Claude rig needs:
 - Claude Code 2.1.330 no longer shows the "Background this session?" dialog: Left Left opens Claude's own sessions list. Backgrounding hands the session to Claude's own background host (`claude daemon run`), which keeps running after `rustling-tulipd kill`.
 - A task given from the agents view claims the idle spare and fires no `SessionStart`; the copy writes no transcript until its first prompt; `claude daemon stop` needs `--any` for a transient host.
 - 2.1.330 draws the default permission mode as `⏸ manual mode on`; the `claude--v2330-*.txt` fixtures in `crates/daemon/src/screen/fixtures/` are captures of it.
+- In pywinpty, backend 0 is ConPTY and 1 the legacy winpty, which loses colours.
+- Start a fresh session per width: resizing a live pane shows ConPTY's own cropping.
+- Start `claude` with `--permission-mode manual`: the default auto mode shows a notice against a mock. Seed `hasSeenAutoDefaultNotice` too.
+- For a plan dialog, the mock writes the plan to the path named after "create your plan at", then calls `ExitPlanMode`.
+- Send ctrl+u before each new prompt.
+- pyte drops dim text (SGR 2), so a capture harness maps it to an attribute pyte keeps before feeding it.
+- Set `CLAUDE_CODE_TMPDIR`, `TEMP` and `TMP` to a scratch folder, or the rig leaves task output in the user's Temp.
+- A held Bash call does not stay held once a message is queued; a held stream does.
 
 A loopback mock cannot raise Claude Code's Heads up notice; a TLS-intercept rig can: a dummy Max login, the feature flag turned on from the mock. Claude then talks to the real `api.anthropic.com` names, and a local process answers them: `crates/agents/claude/fake/heads-up-intercept/intercept.mjs`, the proxy and mock in one Node script, whose header comment lists its routes. To rebuild the rig from scratch:
 
@@ -282,9 +290,11 @@ Recording a real Claude Code screen with its SGR (for a screen fixture) needs `F
 
 Run the CLI for a capture with `--safe-mode`, in a scratch folder inside an already-trusted tree: a fresh git root asks for folder trust, whose default is "No, exit": a bare Enter quits, so a driven run sends Down, then Enter. `--safe-mode` also turns `--plugin-dir` off, so a themed (`cui`) capture runs `claude --setting-sources "" --strict-mcp-config --plugin-dir X:\dev\ui-themes` instead. A capture run from an agent's shell drops the inherited `RUSTLING_TULIP_*`, `CLAUDE_CODE_MESSAGING_*` and `CLAUDE_CODE_PLUGIN_DIRS` variables first, so the child cannot reach the live daemon or load the session's mods. A dispatched Code Mode script holds the turn open until it ends, so a running script can be snapshotted mid-run; a script with no inner call times out at 30 s, which gives a failed state. A heavy gate run may route to a builder that never receives gitignored `.tmp` files, so a probe test embeds its inputs. A capture harness that feeds the output to pyte drops `CSI > … m` and `CSI ? u` first, since pyte reads Claude Code's keyboard-mode request `CSI > 4 m` as underline.
 
-A change to a Claude screen reader (the rule table in `crates/agents/claude/src/rules.rs`, the readers in its `dialogs.rs`, `dialogs/` and `scripts.rs`, or the client's link stitching in `apps/native/src/links.rs`) is proven against captures of both looks: vanilla `claude`, and `claude --plugin-dir X:\dev\ui-themes`, the owner's themed setup (`cui`). The themed setup redraws user rows, answers, tool rows, the spinner, the turn end and the question card (`docs/spikes/chat-mirror-tui.md` "cui versus vanilla").
+A change to a Claude screen reader (the rule table in `crates/agents/claude/src/rules.rs`, the readers in its `dialogs.rs`, `dialogs/` and `scripts.rs`, or the client's link stitching in `apps/native/src/links.rs`) is proven against captures of both looks: vanilla `claude`, and `claude --plugin-dir X:\dev\ui-themes`, the owner's themed setup (`cui`). The themed setup redraws user rows, answers, tool rows, the spinner and the turn end (`docs/spikes/chat-mirror-tui.md` "cui versus vanilla").
 
-A vanilla capture is named `v…` or `claude--…` and a themed one `c…` (`crates/daemon/src/screen/fixtures/README.md`). A reader that keys on Claude Code's own dialog, footer or mode-line text still gets one themed capture, because ui-themes indents cards and wraps rules. A reader that keys on a mark only one look draws (`●` answers, `❯` user rows, `λ` script rows) needs a capture and a test for each look.
+A vanilla capture is named `v…` or `claude--…` and a themed one `c…` (`crates/daemon/src/screen/fixtures/README.md`). A reader that keys on Claude Code's own dialog, footer or mode-line text still gets one themed capture, because a mod can redraw what the reader keys on. On Claude Code 2.1.358 a question, permission or plan dialog is identical in both looks from its top rule down; only what sits above it differs.
+
+A reader that keys on a mark only one look draws (`●` answers, `❯` user rows, `λ` script rows) needs a capture and a test for each look.
 
 ## Driving a real `claude --bg`
 

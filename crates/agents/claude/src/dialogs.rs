@@ -181,3 +181,7 @@ mod v2339_tests;
 #[cfg(test)]
 #[path = "dialogs_v2346_tests.rs"]
 mod v2346_tests;
+
+#[cfg(test)]
+#[path = "dialogs_v2358_tests.rs"]
+mod v2358_tests;

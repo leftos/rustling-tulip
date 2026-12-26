@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   X:\dev\rustling-tulip.wt\rt-2509-queued-chat\.tmp\queued-rig\runs\ask-sing…
+
+
+❯ ask me now
+
+● I have a question.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Build
+
+  Which build should run first?
+    1. Debug
+       The debug way of doing it
+    2. Release
+       The release way of doing it
+    3. Nightly
+       The nightly way of doing it
+  ❯ 4. my own answer
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Notepad · esc to cancel

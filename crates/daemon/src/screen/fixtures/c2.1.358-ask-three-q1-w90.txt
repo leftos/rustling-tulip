@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   X:\dev\rustling-tulip\.tmp\themed-rig\runs\three-cui-w90\work
+
+
+
+  ask me now
+
+
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
+│  I have a question.                                                                    │
+│                                                                                        │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+• …
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Build   Test tier   Report   Submit
+
+  Which build should run first?
+  ❯ 1. Debug
+       The debug way of doing it
+    2. Release
+       The release way of doing it
+    3. Nightly
+       The nightly way of doing it
+    4. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

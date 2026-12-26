@@ -56,6 +56,7 @@ The goal is each release as soon as possible, through Release 2; this overrides 
 ## Rulings every brief carries
 
 - **Protocol:** additive changes only, the `add-protocol-message` skill's 3-step pattern, no `protocol-version.json` bump for additive changes (CLAUDE.md "When to bump").
+- **Both looks (owner ruling):** anything that reads or draws Claude Code's screen is tested with the owner's `ui-themes` mod loaded (`--plugin-dir X:\dev\ui-themes`) and without it. A capture run asks for both looks from the start, and each new reader has fixtures of both (`docs/testing.md`, "captures of both looks").
 - **Testable core, thin view:** state that a feature adds (sidebar tree, split tree, tab list, key mapping, span building) lives in plain-Rust modules with unit tests; the GPUI view only renders it and forwards events. The proving command is that module's `cargo nextest run -p <crate> --cargo-profile test-release <filter>`, red first.
 
 ## Agents and gates

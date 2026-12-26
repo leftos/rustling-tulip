@@ -108,7 +108,9 @@ All replace the input box and the status and mode lines; the task list (when the
 
 ## cui versus vanilla
 
-Hooks and the transcript are identical; the screen differs in the user message (no `❯`, own background), the answer (box, no `●`), tool rows (icons, description first, chips), the spinner (phase suffix), the turn-end line (rule, no clock) and the question card (2-column indent, wrapped rules). Every dialog's text and keys are Claude Code's own in both. A detector that keys on dialog footers and the input box works for both; one that keys on `●` answers or `❯` user rows does not.
+Hooks and the transcript are identical; the screen differs in the user message (no `❯`, own background), the answer (box, no `●`), tool rows (icons, description first, chips), the spinner (phase suffix) and the turn-end line (rule, no clock).
+
+On Claude Code 2.1.358 a question, permission or plan dialog is identical in both looks from its top rule down; only what sits above it differs (the mod's strip is one coloured cell two rows above). Every dialog's text and keys are Claude Code's own in both. A detector that keys on dialog footers and the input box works for both; one that keys on `●` answers or `❯` user rows does not.
 
 ## The agent in view (CV.23)
 
