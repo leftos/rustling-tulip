@@ -3314,6 +3314,7 @@ impl RootView {
     pub(crate) fn main_window_held(&self) -> bool {
         self.overlay_open()
             || self.menu_open()
+            || self.footer_menu_open()
             || self.sidebar_more_open()
             || self.conn().overlay().is_some()
     }

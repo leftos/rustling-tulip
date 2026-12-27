@@ -20,7 +20,7 @@ use rustling_tulip_native::perf_pills::PillLevel;
 use rustling_tulip_native::target::{HostKey, Target};
 use rustling_tulip_native::{Connection, NetEvent};
 use serde_json::json;
-use support::{Fixture, Harness, TestDir, perf_msg, saved_ui, seed_ui};
+use support::{Fixture, Harness, TestDir, pane, perf_msg, saved_ui, seed_ui, session, tab};
 use tailnet::{Status, TailnetError};
 
 const GIB: u64 = 1_073_741_824;
@@ -482,4 +482,56 @@ fn escape_and_an_outside_click_close_the_menu(cx: &mut TestAppContext) {
     assert!(menu_open(&mut h), "it opens again");
     h.keys("escape");
     assert!(!menu_open(&mut h), "Esc closes it");
+}
+
+#[gpui::test]
+fn an_open_perf_menu_holds_the_jump_palette_shut(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    this_pc_reports_perf(&mut h);
+    h.send(perf_msg(Some(23.4), 8 * GIB, 32 * GIB));
+    h.right_click_on("footer-perf-local");
+    assert!(menu_open(&mut h), "precondition: the menu is open");
+
+    h.keys("ctrl-shift-p");
+    assert!(
+        !h.root(|root, _| root.quick_jump_open()),
+        "the palette stays shut under the perf menu"
+    );
+
+    h.keys("escape");
+    assert!(!menu_open(&mut h), "Esc closes it");
+    h.keys("ctrl-shift-p");
+    assert!(
+        h.root(|root, _| root.quick_jump_open()),
+        "the palette opens once the menu is gone"
+    );
+}
+
+#[gpui::test]
+fn ctrl_tab_switches_tabs_under_the_perf_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = Fixture::single(session("s1").build());
+    fixture.tabs.push(tab("t2", &pane("p2", None)));
+    let mut h = Harness::with(cx, &dir, &fixture);
+    this_pc_reports_perf(&mut h);
+    h.send(perf_msg(Some(23.4), 8 * GIB, 32 * GIB));
+    h.answer_scrollback("s1", b"");
+    let cell = h.cell_center("p1", 0, 0);
+    h.click(cell, Modifiers::none());
+    h.right_click_on("footer-perf-local");
+    assert!(menu_open(&mut h), "precondition: the menu is open");
+    assert!(
+        h.root_update(|root, window, cx| root.pane_terminal_focused("p1", window, cx)),
+        "precondition: the terminal keeps the keyboard"
+    );
+    h.sent();
+
+    h.keys("ctrl-tab");
+    assert_eq!(
+        h.root(|root, _| root.active_tab_id().map(str::to_owned)),
+        Some("t2".to_owned()),
+        "the next tab shows"
+    );
+    assert_eq!(h.sent_input("s1"), [] as [u8; 0]);
 }

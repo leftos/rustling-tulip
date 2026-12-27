@@ -4003,6 +4003,61 @@ fn a_run_menu_closes_when_its_run_goes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_open_run_menu_holds_the_jump_palette_shut(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = with_run(cx, &dir);
+    h.right_click_on("leaf-d1");
+    assert!(
+        h.root(|root, _| root.dispatch_menu_open()),
+        "precondition: the menu is open"
+    );
+
+    h.keys("ctrl-shift-p");
+    assert!(
+        !h.root(|root, _| root.quick_jump_open()),
+        "the palette stays shut under the run menu"
+    );
+
+    h.keys("escape");
+    assert!(
+        !h.root(|root, _| root.dispatch_menu_open()),
+        "Esc closes it"
+    );
+    h.keys("ctrl-shift-p");
+    assert!(
+        h.root(|root, _| root.quick_jump_open()),
+        "the palette opens once the menu is gone"
+    );
+}
+
+#[gpui::test]
+fn an_open_run_menu_holds_ctrl_tab(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut fixture = runs_fixture();
+    fixture.tabs.push(tab("t2", &pane("p2", None)));
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.reconnect_with_features(&[protocol::FEATURE_DISPATCH_RUNS]);
+    h.send(runs_msg());
+    h.answer_scrollback("s1", b"");
+    let cell = h.cell_center("p1", 0, 0);
+    h.click(cell, Modifiers::none());
+    h.right_click_on("leaf-d1");
+    assert!(
+        h.root(|root, _| root.dispatch_menu_open()),
+        "precondition: the menu is open"
+    );
+    h.sent();
+
+    h.keys("ctrl-tab");
+    assert_eq!(
+        h.root(|root, _| root.active_tab_id().map(str::to_owned)),
+        Some("t1".to_owned()),
+        "the tab stays"
+    );
+    assert_eq!(h.sent_input("s1"), [] as [u8; 0]);
+}
+
+#[gpui::test]
 fn stop_is_disabled_for_an_ended_run(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &runs_fixture());

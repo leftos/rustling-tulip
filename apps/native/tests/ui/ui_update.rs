@@ -1486,3 +1486,61 @@ fn closing_this_pc_keeps_a_remote_hosts_countdown(cx: &mut TestAppContext) {
         toasts(&mut h)
     );
 }
+
+#[gpui::test]
+fn an_open_version_menu_holds_the_jump_palette_shut(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = opened(cx, &dir, &updater);
+    h.cx.run_until_parked_with_frame();
+    h.right_click_on(&version_tag());
+    assert!(version_menu_open(&mut h), "precondition: the menu is open");
+
+    h.keys("ctrl-shift-p");
+    assert!(
+        !h.root(|root, _| root.quick_jump_open()),
+        "the palette stays shut under the version menu"
+    );
+
+    h.keys("escape");
+    assert!(!version_menu_open(&mut h), "Esc closes it");
+    h.keys("ctrl-shift-p");
+    assert!(
+        h.root(|root, _| root.quick_jump_open()),
+        "the palette opens once the menu is gone"
+    );
+}
+
+#[gpui::test]
+fn ctrl_tab_switches_tabs_under_the_version_menu(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = Harness::open_with_updater(cx, &dir, None, Arc::clone(&updater));
+    h.load(&Fixture {
+        sessions: vec![session("s1").status("working").build()],
+        tabs: vec![
+            tab("t1", &pane("p1", Some("s1"))),
+            tab("t2", &pane("p2", None)),
+        ],
+        ..Fixture::default()
+    });
+    h.answer_scrollback("s1", b"");
+    h.cx.run_until_parked_with_frame();
+    let cell = h.cell_center("p1", 0, 0);
+    h.click(cell, Modifiers::none());
+    h.right_click_on(&version_tag());
+    assert!(version_menu_open(&mut h), "precondition: the menu is open");
+    assert!(
+        h.root_update(|root, window, cx| root.pane_terminal_focused("p1", window, cx)),
+        "precondition: the terminal keeps the keyboard"
+    );
+    h.sent();
+
+    h.keys("ctrl-tab");
+    assert_eq!(
+        h.root(|root, _| root.active_tab_id().map(str::to_owned)),
+        Some("t2".to_owned()),
+        "the next tab shows"
+    );
+    assert_eq!(h.sent_input("s1"), [] as [u8; 0]);
+}

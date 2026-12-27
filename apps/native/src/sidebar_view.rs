@@ -342,6 +342,7 @@ impl RootView {
     fn header_tips_free(&self) -> bool {
         !(self.overlay_open()
             || self.menu_open()
+            || self.footer_menu_open()
             || self.sidebar_more_open()
             || self.host_menu_open())
     }

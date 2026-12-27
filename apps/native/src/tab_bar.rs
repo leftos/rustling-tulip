@@ -1193,7 +1193,8 @@ impl RootView {
         true
     }
 
-    /// A context menu or a popup Esc closes is open.
+    /// A context menu or a popup Esc closes is open, the footer's two aside
+    /// ([`Self::footer_menu_open`]).
     pub(crate) fn menu_open(&self) -> bool {
         self.tab_menu.is_some()
             || self.open_in_main(Overlay::EmptyPaneMenu)
@@ -1208,6 +1209,13 @@ impl RootView {
             || self.accounts_popover_open()
             || self.viewer_menu.is_some()
             || self.plan_menu_open()
+            || self.dispatch_menu_open()
+    }
+
+    /// The footer's CPU and RAM menu or version menu is open. These two leave
+    /// the keyboard with the pane, so the tab shortcuts still work under them.
+    pub(crate) fn footer_menu_open(&self) -> bool {
+        self.perf_menu_open() || self.version_menu_open()
     }
 
     /// Shows `tab_id` as a click on its pill does.
