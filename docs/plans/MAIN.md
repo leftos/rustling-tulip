@@ -207,6 +207,7 @@
 - [ ] RT-2526 Show a running compaction and its command in Chat · release vNext
   - [ ] RT-2531 Show /compact in Chat while its compaction runs · release vNext
 - [ ] RT-2527 Clear or refresh a stale context figure after a compaction or a lost connection
+- [ ] RT-2538 Warn of high context before Claude's auto-compact, not only near the model's whole window
 
 ## Settings and themes
 
