@@ -211,7 +211,7 @@ These need the phone app from TestFlight on an iPhone with Tailscale signed in a
 - [ ] With two hosts added, scroll Home. **Expect:** each row and Needs you card names its host in a small chip, and the header of the host whose sessions are under the top stays pinned there, swapping when the next host's header arrives.
 - [ ] Send a message to a session from another Claude Code session, then open the session's Chat on the phone. **Expect:** it shows as a left-aligned bubble naming the sender, with no tags.
 - [ ] Open a session in a folder whose `.mcp.json` names two new servers. **Expect:** the phone shows a card with a toggle per server, ticked as on the host's screen, and an `Enable selected` button, and no reject-all button.
-- [ ] Open a Claude session's page. **Expect:** the header shows `ctx NN%` beside the status once the session has used some context, red above 80%.
+- [ ] Open a Claude session's page. **Expect:** the header shows `ctx NN%` beside the status once the session has used some context, red above 80% (a model whose window is not known shows its tokens, like `ctx 52k`, never red).
 
 ### Files from the host
 

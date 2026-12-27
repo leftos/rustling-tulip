@@ -208,7 +208,8 @@ pub(crate) fn agents_summary(agents: &[AgentNode]) -> String {
 /// A row's context figure: its text and whether it reads hot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContextFigure {
-    /// The percentage, or `—` before the first assistant record.
+    /// The percentage; the tokens for a model whose window is not known; or
+    /// `—` before the first assistant record.
     pub(crate) text: String,
     /// True past 80 percent, the point the bar turns to the danger colour.
     pub(crate) hot: bool,
@@ -217,24 +218,37 @@ pub(crate) struct ContextFigure {
 /// The context use past which a figure reads hot, in percent.
 const CONTEXT_HOT_ABOVE: u8 = 80;
 
-/// The context column: a percentage that reads hot past 80, else `—`.
-pub(crate) fn context(percent: Option<u8>) -> ContextFigure {
-    percent.map_or_else(
-        || ContextFigure {
+/// The context column: the figure `facts` give, else `—`.
+pub(crate) fn context(facts: Option<&SessionFacts>) -> ContextFigure {
+    facts
+        .and_then(context_figure)
+        .unwrap_or_else(|| ContextFigure {
             text: DASH.to_owned(),
             hot: false,
-        },
-        |percent| ContextFigure {
-            text: format!("{percent}%"),
-            hot: percent > CONTEXT_HOT_ABOVE,
-        },
-    )
+        })
 }
 
-/// A chat header's context label: `ctx 41%` and whether it reads hot.
+/// The context figure `facts` give: a percentage that reads hot past 80, else
+/// the tokens, never hot; `None` when they hold neither.
+fn context_figure(facts: &SessionFacts) -> Option<ContextFigure> {
+    if let Some(percent) = facts.context_percent {
+        return Some(ContextFigure {
+            text: format!("{percent}%"),
+            hot: percent > CONTEXT_HOT_ABOVE,
+        });
+    }
+    facts.context_tokens.map(|tokens| ContextFigure {
+        text: format_tokens(tokens),
+        hot: false,
+    })
+}
+
+/// A chat header's context label: `ctx 41%`, or `ctx 52k` for a model whose
+/// window is not known, and whether it reads hot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContextLabel {
-    /// `ctx {n}%`, the figure as the daemon sent it, over 100 included.
+    /// `ctx {n}%`, the figure as the daemon sent it, over 100 included, or
+    /// `ctx {tokens}`.
     pub(crate) text: String,
     /// True past 80 percent, as the Dashboard's context column.
     pub(crate) hot: bool,
@@ -251,10 +265,10 @@ impl ContextLabel {
 /// The context label of a session with `facts`: `None` before its facts
 /// arrive or before its first assistant record gives a figure.
 pub(crate) fn context_label(facts: Option<&SessionFacts>) -> Option<ContextLabel> {
-    let percent = facts?.context_percent?;
+    let figure = context_figure(facts?)?;
     Some(ContextLabel {
-        text: format!("ctx {percent}%"),
-        hot: percent > CONTEXT_HOT_ABOVE,
+        text: format!("ctx {}", figure.text),
+        hot: figure.hot,
     })
 }
 
@@ -309,7 +323,7 @@ pub(crate) fn format_cost(cost: Option<f64>) -> String {
     )
 }
 
-/// Input tokens: plain under a thousand, then `842k`, then `3.1M`.
+/// A token count: plain under a thousand, then `842k`, then `3.1M`.
 pub(crate) fn format_tokens(tokens: u64) -> String {
     if tokens < 1_000 {
         return tokens.to_string();
@@ -495,12 +509,20 @@ pub struct RowCells {
     pub track: Option<Track>,
 }
 
+impl RowCells {
+    /// Whether the context column draws its bar: for a percentage and for `—`,
+    /// not for a token figure, which fills no known share.
+    pub(crate) fn has_context_bar(&self) -> bool {
+        self.context_percent.is_some() || self.context == DASH
+    }
+}
+
 /// What the row of `input`, listed in group `kind`, draws at `now`. A
 /// session without facts reads dashes and quiet bars, and only a Working
 /// row, or a row whose drawer is open, carries nested rows.
 pub(crate) fn row_cells(input: &RowInput<'_>, kind: GroupKind, now: DateTime<Utc>) -> RowCells {
     let facts = input.facts;
-    let figure = context(facts.and_then(|facts| facts.context_percent));
+    let figure = context(facts);
     let window = facts
         .map(|facts| facts.activity.as_slice())
         .filter(|activity| !activity.is_empty())
@@ -2098,10 +2120,11 @@ mod tests {
                 hot: false
             }
         );
-        assert_eq!(context(Some(80)).text, "80%");
-        assert!(!context(Some(80)).hot);
-        assert_eq!(context(Some(81)).text, "81%");
-        assert!(context(Some(81)).hot);
+        let at_percent = |percent| context(Some(&with_context(Some(percent))));
+        assert_eq!(at_percent(80).text, "80%");
+        assert!(!at_percent(80).hot);
+        assert_eq!(at_percent(81).text, "81%");
+        assert!(at_percent(81).hot);
     }
 
     fn with_context(percent: Option<u8>) -> SessionFacts {
@@ -2141,6 +2164,62 @@ mod tests {
             }),
             "a figure over 100 shows as given"
         );
+    }
+
+    fn with_context_tokens(percent: Option<u8>, tokens: u64) -> SessionFacts {
+        SessionFacts {
+            context_tokens: Some(tokens),
+            ..with_context(percent)
+        }
+    }
+
+    #[test]
+    fn context_label_without_a_percent_reads_the_tokens_and_is_never_hot() {
+        for (tokens, text) in [
+            (842, "ctx 842"),
+            (52_300, "ctx 52k"),
+            (1_200_000, "ctx 1.2M"),
+        ] {
+            assert_eq!(
+                context_label(Some(&with_context_tokens(None, tokens))),
+                Some(ContextLabel {
+                    text: text.to_owned(),
+                    hot: false
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn context_label_prefers_the_percent_over_the_tokens() {
+        assert_eq!(
+            context_label(Some(&with_context_tokens(Some(81), 810_000))),
+            Some(ContextLabel {
+                text: "ctx 81%".to_owned(),
+                hot: true
+            })
+        );
+    }
+
+    #[test]
+    fn row_cells_draw_a_context_token_figure_without_a_bar() {
+        let cells = |facts: &SessionFacts| session_with_drawer_in(GroupKind::Working, facts, false);
+
+        let tokens = cells(&with_context_tokens(None, 52_300));
+        assert_eq!(
+            (tokens.context.as_str(), tokens.context_hot),
+            ("52k", false)
+        );
+        assert_eq!(tokens.context_percent, None);
+        assert!(!tokens.has_context_bar(), "a token figure has no bar");
+
+        let percent = cells(&with_context_tokens(Some(41), 410_000));
+        assert_eq!(percent.context, "41%");
+        assert!(percent.has_context_bar(), "a percent fills its bar");
+
+        let none = cells(&with_context(None));
+        assert_eq!(none.context, "—");
+        assert!(none.has_context_bar(), "a dash keeps the empty track");
     }
 
     #[test]

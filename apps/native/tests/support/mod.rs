@@ -919,6 +919,11 @@ impl FactsBuilder {
         self.set("context_percent", json!(percent))
     }
 
+    /// The tokens the newest reply's context held.
+    pub fn context_tokens(self, tokens: u64) -> Self {
+        self.set("context_tokens", json!(tokens))
+    }
+
     pub fn cost(self, usd: f64) -> Self {
         self.set("cost_usd", json!(usd))
     }

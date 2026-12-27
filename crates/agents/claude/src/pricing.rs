@@ -1,12 +1,14 @@
 //! The Claude models' API list prices and context windows, for the
 //! Dashboard's cost and context figures.
 //!
-//! Both tables are copied from ops-tower: the prices and model matching from
+//! The prices and their model matching are copied from ops-tower's
 //! `src/costs/transcripts.rs`, which took them from Anthropic's model table in
 //! the bundled claude-api skill (cached 2026-10-06), with the cache-write
-//! multipliers of that skill's `shared/prompt-caching.md`; the context window
-//! from `src/agents/models.rs`, the one Claude Code's statusline payload
-//! reports for the model.
+//! multipliers of that skill's `shared/prompt-caching.md`. The context windows
+//! are a rule over the model id ([`context_window`]), from Anthropic's model
+//! table and Claude Code's model configuration page.
+
+use crate::activity::{is_date, is_digits};
 
 /// The model families a `claude-` model whose id is not in [`MODEL_RATES`]
 /// is priced by: the family's first row.
@@ -54,8 +56,12 @@ const fn rates(id: &'static str, input: f64, output: f64, cache_read: f64) -> Mo
     }
 }
 
-/// Each model id whose context window is known, with that window in tokens.
-const CONTEXT_WINDOWS: [(&str, u64); 1] = [("claude-opus-5-5", 1_000_000)];
+/// The context window of the current models, in tokens.
+const LARGE_WINDOW: u64 = 1_000_000;
+/// The context window of the older models, in tokens.
+const SMALL_WINDOW: u64 = 200_000;
+/// What ends the id of a model run at [`LARGE_WINDOW`] by choice.
+const LARGE_WINDOW_SUFFIX: &str = "[1m]";
 
 /// One message's token usage, as its `message.usage` gives it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,13 +119,57 @@ pub(crate) fn cost_usd(model: &str, usage: &Usage) -> Option<f64> {
     Some(per_million / 1_000_000.0)
 }
 
-/// The context window of `model`, in tokens; `None` for a model the table
-/// does not know.
+/// The context window of `model`, in tokens, by its family and version;
+/// `None` for a model whose window is not known. Opus 4.6 and Sonnet 4.6 are
+/// among those: they run at 200k or at 1M, which the id a transcript records
+/// does not say. A `[1m]` suffix does say it, for any Claude model.
 pub(crate) fn context_window(model: &str) -> Option<u64> {
-    CONTEXT_WINDOWS
-        .iter()
-        .find(|(known, _)| *known == model)
-        .map(|(_, window)| *window)
+    if matches!(model, "deepseek-flash" | "deepseek-pro") {
+        return Some(LARGE_WINDOW);
+    }
+    let id = model.strip_prefix("claude-")?;
+    if id.ends_with(LARGE_WINDOW_SUFFIX) {
+        return Some(LARGE_WINDOW);
+    }
+    let (family, version) = family_and_version(id)?;
+    let (small_through, large_from) = match family {
+        "fable" | "mythos" => (None, (0, 0)),
+        "opus" => (Some((4, 5)), (4, 7)),
+        "sonnet" => (None, (5, 0)),
+        "haiku" => (Some((4, 5)), (5, 5)),
+        _ => return None,
+    };
+    if version >= large_from {
+        return Some(LARGE_WINDOW);
+    }
+    small_through
+        .is_some_and(|last| version <= last)
+        .then_some(SMALL_WINDOW)
+}
+
+/// The family and the (major, minor) version of `id`, a model id without its
+/// `claude-`: `{family}-{major}`, then optionally `-{minor}`, a `-` and an
+/// 8-digit date, and an `@` or `[` suffix. A missing minor is 0; `None` for
+/// an id of any other shape.
+fn family_and_version(id: &str) -> Option<(&str, (u32, u32))> {
+    let named = id.split(['@', '[']).next()?;
+    let parts: Vec<&str> = named.split('-').collect();
+    let (family, major, minor) = match parts.as_slice() {
+        [family, major] => (*family, *major, "0"),
+        [family, major, date] if is_date(date) => (*family, *major, "0"),
+        [family, major, minor] => (*family, *major, *minor),
+        [family, major, minor, date] if is_date(date) => (*family, *major, *minor),
+        _ => return None,
+    };
+    Some((family, (version_number(major)?, version_number(minor)?)))
+}
+
+/// A version segment's number; `None` for a date or anything but digits.
+fn version_number(segment: &str) -> Option<u32> {
+    if is_date(segment) || !is_digits(segment) {
+        return None;
+    }
+    segment.parse().ok()
 }
 
 /// The percent of a `window`-token context window that `tokens` fill, as a
@@ -228,11 +278,70 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_claude_model_falls_back_to_its_family_for_cost_only() {
+    fn an_unnamed_claude_model_falls_back_to_its_family_for_cost_and_window() {
         assert_eq!(cost_usd("claude-sonnet-9", &million("input")), Some(2.0));
         assert_eq!(cost_usd("claude-opus-9-9", &million("input")), Some(4.0));
-        assert_eq!(context_window("claude-sonnet-9"), None);
-        assert_eq!(context_window("claude-sonnet-5-5"), None);
+        assert_eq!(context_window("claude-sonnet-9"), Some(1_000_000));
+        assert_eq!(context_window("claude-sonnet-5-5"), Some(1_000_000));
+    }
+
+    #[test]
+    fn a_context_window_follows_the_family_and_version() {
+        const LARGE: Option<u64> = Some(1_000_000);
+        const SMALL: Option<u64> = Some(200_000);
+        for (model, window) in [
+            ("claude-opus-4-6[1m]", LARGE),
+            ("claude-sonnet-4-5-20250929[1m]", LARGE),
+            ("claude-unknown-1[1m]", LARGE),
+            ("claude-fable-5", LARGE),
+            ("claude-fable-5-1", LARGE),
+            ("claude-mythos-5-1-20261001", LARGE),
+            ("claude-opus-4-7", LARGE),
+            ("claude-opus-4-8", LARGE),
+            ("claude-opus-5", LARGE),
+            ("claude-opus-5-20260801", LARGE),
+            ("claude-opus-5-5", LARGE),
+            ("claude-opus-5-5-20261001", LARGE),
+            ("claude-opus-5-5@20261001", LARGE),
+            ("claude-opus-5-6", LARGE),
+            ("claude-opus-9-9", LARGE),
+            ("claude-sonnet-5", LARGE),
+            ("claude-sonnet-5@20260801", LARGE),
+            ("claude-sonnet-5-5", LARGE),
+            ("claude-sonnet-5-6", LARGE),
+            ("claude-sonnet-9", LARGE),
+            ("claude-haiku-5-5", LARGE),
+            ("claude-haiku-6", LARGE),
+            ("claude-opus-4-5", SMALL),
+            ("claude-opus-4-5-20251101", SMALL),
+            ("claude-opus-4-5@20251101", SMALL),
+            ("claude-opus-4-1", SMALL),
+            ("claude-opus-4", SMALL),
+            ("claude-opus-4-20250514", SMALL),
+            ("claude-haiku-4-5", SMALL),
+            ("claude-haiku-4-5-20251001", SMALL),
+            ("deepseek-flash", LARGE),
+            ("deepseek-pro", LARGE),
+            ("deepseek-pro-2", None),
+            ("claude-opus-4-6", None),
+            ("claude-opus-4-6-20260205", None),
+            ("claude-sonnet-4", None),
+            ("claude-sonnet-4-5", None),
+            ("claude-sonnet-4-6", None),
+            ("claude-haiku-5", None),
+            ("claude-haiku-5-20260801", None),
+            ("claude-3-5-sonnet-20241022", None),
+            ("claude-opus", None),
+            ("claude-opus-20250514", None),
+            ("claude-opus-5-5-latest", None),
+            ("claude-unknown-1", None),
+            ("deepseek-chat", None),
+            ("<synthetic>", None),
+            ("gpt-5", None),
+            ("", None),
+        ] {
+            assert_eq!(context_window(model), window, "{model:?}");
+        }
     }
 
     #[test]

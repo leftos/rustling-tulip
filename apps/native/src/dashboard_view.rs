@@ -1557,7 +1557,8 @@ pub(crate) fn stuck_flag(
 }
 
 /// The context bar and its figure, tagged `dashboard-ctx-{id}`, and
-/// `dashboard-ctx-{id}-hot` on the bar's fill past 80%.
+/// `dashboard-ctx-{id}-hot` on the bar's fill past 80%; a token figure stands
+/// alone.
 pub(crate) fn context_cell(offset: i8, cells: &RowCells, t: &UiTheme) -> Div {
     let base = format!("dashboard-ctx-{}", cells.session_id);
     let hot = format!("{base}-hot");
@@ -1569,6 +1570,24 @@ pub(crate) fn context_cell(offset: i8, cells: &RowCells, t: &UiTheme) -> Div {
     let fill = cells
         .context_percent
         .map(|percent| BAR_W * f32::from(percent.min(100)) / 100.0);
+    let bar = cells.has_context_bar().then(|| {
+        div()
+            .flex_none()
+            .w(px(BAR_W))
+            .h(px(BAR_H))
+            .rounded(px(3.0))
+            .overflow_hidden()
+            .bg(gpui::rgb(t.chip))
+            .when_some(fill, |bar, fill| {
+                bar.child(
+                    div()
+                        .h_full()
+                        .w(px(fill))
+                        .bg(gpui::rgb(colour))
+                        .when(cells.context_hot, |fill| fill.driver_id(move || hot)),
+                )
+            })
+    });
     div()
         .flex()
         .items_center()
@@ -1576,24 +1595,7 @@ pub(crate) fn context_cell(offset: i8, cells: &RowCells, t: &UiTheme) -> Div {
         .text_size(crate::fonts::ui_px_at(offset, SMALL_TEXT))
         .text_color(gpui::rgb(colour))
         .driver_id(move || base)
-        .child(
-            div()
-                .flex_none()
-                .w(px(BAR_W))
-                .h(px(BAR_H))
-                .rounded(px(3.0))
-                .overflow_hidden()
-                .bg(gpui::rgb(t.chip))
-                .when_some(fill, |bar, fill| {
-                    bar.child(
-                        div()
-                            .h_full()
-                            .w(px(fill))
-                            .bg(gpui::rgb(colour))
-                            .when(cells.context_hot, |fill| fill.driver_id(move || hot)),
-                    )
-                }),
-        )
+        .children(bar)
         .child(cells.context.clone())
 }
 

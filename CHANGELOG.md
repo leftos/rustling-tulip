@@ -23,6 +23,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - On the phone, a session with background work still running shows a blue ring and word instead of the grey an idle one has.
 - Chat shows messages queued while Claude works, in order, until Claude picks them up, including commands and ones typed in the terminal.
 - Chat no longer shows an answer twice, one copy stuck at "writing", after a shell command or a finished background task.
+- Chat and the Dashboard show how full the context is for every Claude model, and tokens used where the limit isn't known.
 
 ## v0.23.7-alpha
 
