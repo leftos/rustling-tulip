@@ -32,7 +32,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use agent_api::{
@@ -104,6 +104,12 @@ pub struct ChatMirror {
 }
 
 struct Inner {
+    /// Held from before a session's record is read to after what it said is
+    /// applied, so reads are applied in the order they were made. The outermost
+    /// lock: it is taken before the record's, the screen's and [`Self::sessions`],
+    /// so nothing that holds one of those may take it, and nothing that holds
+    /// it awaits.
+    reads: Mutex<()>,
     /// The mirrored sessions, by session id: the one lock that orders every
     /// send to a loader.
     sessions: Mutex<HashMap<String, SessionMirror>>,
@@ -127,6 +133,10 @@ struct Inner {
     /// locks.
     #[cfg(test)]
     load_gap: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run once by the next read of a record that finds another one being
+    /// applied, before it waits for that one.
+    #[cfg(test)]
+    read_wait: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Counts one running live-line follower until it is dropped.
@@ -173,16 +183,6 @@ struct Conversation {
     on_fallback: bool,
 }
 
-/// Whether taking `next` over `held` would move a chat already on a
-/// conversation's own transcript back to the transcript it forked from: the
-/// same id, `held` on its own path and `next` on a fallback. A fork copies
-/// a transcript that exists, and a copy's own transcript never disappears, so
-/// such a `next` was read before the copy's file existed and is stale.
-fn regresses_to_fallback(held: Option<&Conversation>, next: Option<&Conversation>) -> bool {
-    matches!((held, next), (Some(held), Some(next))
-        if held.id == next.id && held.path.is_some() && !held.on_fallback && next.on_fallback)
-}
-
 /// A compaction the screen showed running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Compacting {
@@ -211,6 +211,7 @@ impl ChatMirror {
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
+                reads: Mutex::new(()),
                 sessions: Mutex::new(HashMap::new()),
                 registry,
                 live_lines,
@@ -223,6 +224,8 @@ impl ChatMirror {
                 summary_jobs: Arc::default(),
                 #[cfg(test)]
                 load_gap: Mutex::new(None),
+                #[cfg(test)]
+                read_wait: Mutex::new(None),
             }),
         }
     }
@@ -313,6 +316,7 @@ impl ChatMirror {
         out_tx: &Outbox,
     ) -> Result<(), LoadError> {
         self.follow_registry();
+        let reads = self.lock_reads();
         let found = Found::read(&self.inner.registry, session_id).ok_or_else(|| LoadError {
             message: format!("unknown session: {session_id}"),
             code: protocol::error_codes::NOT_FOUND,
@@ -356,6 +360,7 @@ impl ChatMirror {
             }
         }
         drop(grid);
+        drop(reads);
         // The record was read before the lock: a conversation change or a
         // removal handled since found no mirror to act on.
         self.refresh(session_id);
@@ -392,10 +397,10 @@ impl ChatMirror {
     }
 
     /// Put `session_id`'s `mirror` on `conversation`, whose id forked from
-    /// `earlier`: a stale move of the same id back to a fallback is refused
-    /// (see [`regresses_to_fallback`]), a new id on the transcript file the
-    /// chat already tails is taken in place, and any other change switches.
-    /// Returns whether it switched.
+    /// `earlier`: a new id on the transcript file the chat already tails is
+    /// taken in place, and any other change switches. Returns whether it
+    /// switched. The caller read `conversation` under [`Inner::reads`], so it
+    /// is never older than the one held.
     fn take_conversation(
         &self,
         session_id: &str,
@@ -404,9 +409,6 @@ impl ChatMirror {
         earlier: &[String],
     ) -> bool {
         if mirror.conversation == conversation {
-            return false;
-        }
-        if regresses_to_fallback(mirror.conversation.as_ref(), conversation.as_ref()) {
             return false;
         }
         if let (Some(held), Some(next)) = (mirror.conversation.as_mut(), conversation.as_ref())
@@ -582,6 +584,25 @@ impl ChatMirror {
         if let Some(hook) = hook {
             hook();
         }
+    }
+
+    /// Run `hook` when the next read of a record has to wait for another.
+    #[cfg(test)]
+    pub fn before_read_waits(&self, hook: impl FnOnce() + Send + 'static) {
+        *lock(&self.inner.read_wait) = Some(Box::new(hook));
+    }
+
+    /// Take the turn to read a session's record and apply what it says
+    /// ([`Inner::reads`]).
+    fn lock_reads(&self) -> MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if self.inner.reads.try_lock().is_err() {
+            let hook = lock(&self.inner.read_wait).take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        lock(&self.inner.reads)
     }
 
     /// Start `session_id`'s chat over on `conversation`: the old tail stops,
@@ -853,6 +874,7 @@ impl ChatMirror {
         if !lock(&self.inner.sessions).contains_key(session_id) {
             return;
         }
+        let _reads = self.lock_reads();
         let Some(record) = self.inner.registry.get(session_id) else {
             return;
         };
@@ -877,6 +899,7 @@ impl ChatMirror {
     /// the record names ([`Self::take_conversation`]), taking the work it
     /// holds; a record that is gone drops its mirror.
     fn refresh(&self, session_id: &str) {
+        let _reads = self.lock_reads();
         let Some(found) = Found::read(&self.inner.registry, session_id) else {
             self.drop_session(session_id);
             return;
@@ -3729,62 +3752,6 @@ pub(crate) mod tests {
             },
             place,
         }
-    }
-
-    #[test]
-    fn a_chat_on_a_copys_own_transcript_never_falls_back() {
-        let conv = |id: &str, path: Option<&str>, on_fallback: bool| Conversation {
-            id: id.to_owned(),
-            path: path.map(PathBuf::from),
-            on_fallback,
-        };
-        let cases: Vec<(Option<Conversation>, Option<Conversation>, bool)> = vec![
-            (
-                Some(conv("conv-c", Some("c.jsonl"), false)),
-                Some(conv("conv-c", Some("o.jsonl"), true)),
-                true,
-            ),
-            (
-                Some(conv("conv-c", Some("o.jsonl"), true)),
-                Some(conv("conv-c", Some("c.jsonl"), false)),
-                false,
-            ),
-            (
-                Some(conv("conv-c", Some("c.jsonl"), false)),
-                Some(conv("conv-n", Some("o.jsonl"), true)),
-                false,
-            ),
-            (None, Some(conv("conv-c", Some("o.jsonl"), true)), false),
-            (Some(conv("conv-c", Some("c.jsonl"), false)), None, false),
-            (
-                Some(conv("conv-c", Some("o.jsonl"), true)),
-                Some(conv("conv-c", Some("o.jsonl"), true)),
-                false,
-            ),
-            (
-                Some(conv("conv-c", None, false)),
-                Some(conv("conv-c", Some("o.jsonl"), true)),
-                false,
-            ),
-        ];
-        let wrong: Vec<String> = cases
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (held, next, expected))| {
-                let read = regresses_to_fallback(held.as_ref(), next.as_ref());
-                (read != *expected).then(|| {
-                    format!(
-                        "row {}: held {held:?}, next {next:?}: read {read}, expected {expected}",
-                        i + 1
-                    )
-                })
-            })
-            .collect();
-        assert!(
-            wrong.is_empty(),
-            "rows read the wrong result:\n{}",
-            wrong.join("\n")
-        );
     }
 
     #[test]

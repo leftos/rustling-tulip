@@ -2349,6 +2349,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_chat_on_a_copy_with_no_file_takes_the_original_once_it_appears() {
+        let fx = Fixture::new("chat-fork-late-original", Some("conv-o"));
+        fork_to(&fx, "conv-c", &["conv-o"]);
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        fx.load(1, &a_tx, "ra").await;
+        let (entries, ..) = next_chat(&mut a_rx).await;
+        assert_eq!(entries, [], "neither transcript exists");
+        fx.append("conv-o", &[user(1)]);
+        let (b_tx, mut b_rx) = mpsc::unbounded_channel();
+        fx.load(2, &b_tx, "rb").await;
+        assert_eq!(ids_until(&mut b_rx, "u-1").await, ["u-1"]);
+        assert_eq!(ids_until(&mut a_rx, "u-1").await, ["u-1"]);
+        fx.append("conv-c", &[user(1), user(2)]);
+        fx.hub.sessions.update("s1", |_| {});
+        assert_eq!(ids_until(&mut a_rx, "u-2").await, ["u-1", "u-2"]);
+        fx.append("conv-o", &[user(3)]);
+        fx.append("conv-c", &[user(4)]);
+        assert_eq!(
+            ids_until(&mut b_rx, "u-4").await,
+            ["u-1", "u-2", "u-4"],
+            "the chat is on the copy's own transcript"
+        );
+    }
+
+    /// The entries a loader shows once `last` arrives, and the id of every
+    /// entry it was sent until then.
+    async fn shown_until(inbox: &mut Inbox, last: &str) -> (Vec<ChatEntry>, HashSet<String>) {
+        let mut shown: Vec<ChatEntry> = Vec::new();
+        let mut sent = HashSet::new();
+        while !shown.iter().any(|entry| id_of(entry) == last) {
+            match next_message(inbox).await {
+                DaemonMessage::Chat { entries, .. } => shown = entries,
+                DaemonMessage::ChatAppend {
+                    entries, removed, ..
+                } => {
+                    shown.retain(|entry| !removed.contains(&id_of(entry)));
+                    shown.extend(entries);
+                }
+                DaemonMessage::ChatScreenChanged { .. } => {}
+                other => panic!("expected chat messages, got {other:?}"),
+            }
+            sent.extend(shown.iter().map(id_of));
+        }
+        (shown, sent)
+    }
+
+    #[tokio::test]
+    async fn loads_around_a_clear_apply_their_reads_in_order() {
+        let fx = Fixture::new("chat-reads-in-order", Some("conv-o"));
+        fx.append("conv-o", &[user(1)]);
+        fx.append("conv-n", &[user(2), enqueued("also run clippy")]);
+        let (capture, filled, _) = QUEUED_THREE[0];
+        let queued = screen_from(&with_backgrounds(capture, filled));
+        fx.hub.sessions.update("s1", |record| {
+            record.screen = Some(Arc::new(Mutex::new(queued)));
+        });
+        let load_on_a_thread = |connection: u64, out_tx: Outbox| {
+            let mirror = fx.hub.chat_mirror.clone();
+            tokio::task::spawn_blocking(move || {
+                let loaded = mirror.load("s1", None, connection, &out_tx);
+                assert!(loaded.is_ok(), "load {connection} was refused");
+            })
+        };
+
+        let (parked_tx, mut parked_rx) = mpsc::unbounded_channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        fx.hub.chat_mirror.before_load_locks(move || {
+            parked_tx.send(()).expect("the test waits for the park");
+            release_rx
+                .recv_timeout(HANG)
+                .expect("hung: the first load was never released");
+        });
+        let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+        let first = load_on_a_thread(1, a_tx);
+        tokio::time::timeout(HANG, parked_rx.recv())
+            .await
+            .expect("hung: the first load never read the record");
+        fx.hub.sessions.update("s1", |record| {
+            record.conversation_id = Some("conv-n".to_owned());
+        });
+
+        // The second load either waits for the parked one or overtakes it.
+        let (moved_tx, mut moved_rx) = mpsc::unbounded_channel();
+        let waits_tx = moved_tx.clone();
+        fx.hub.chat_mirror.before_read_waits(move || {
+            let _ = waits_tx.send("waits");
+        });
+        let (b_tx, mut b_rx) = mpsc::unbounded_channel();
+        let second = load_on_a_thread(2, b_tx);
+        let finished = tokio::spawn(async move {
+            second.await.expect("the second load ends");
+            let _ = moved_tx.send("done");
+        });
+        tokio::time::timeout(HANG, moved_rx.recv())
+            .await
+            .expect("hung: the second load neither waits nor ends");
+        release_tx.send(()).expect("the first load is parked");
+        for load in [first, finished] {
+            tokio::time::timeout(HANG, load)
+                .await
+                .expect("hung: a load never ended")
+                .expect("the load ends");
+        }
+
+        fx.append("conv-n", &[user(3)]);
+        for inbox in [&mut a_rx, &mut b_rx] {
+            let (shown, sent) = shown_until(inbox, "u-3").await;
+            assert!(!sent.contains("cleared:conv-o"), "{sent:?}");
+            assert!(shown.iter().any(|entry| id_of(entry) == "u-2"), "{shown:?}");
+            let waiting: Vec<String> = pending_of(&shown)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect();
+            assert_eq!(waiting, ["also run clippy", "/prepare-release now"]);
+        }
+    }
+
+    #[tokio::test]
     async fn the_screen_yields_its_chat_screen_and_its_changes() {
         let fx = Fixture::new("chat-screen", None);
         fx.hub.sessions.update("s1", |record| {
