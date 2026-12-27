@@ -1266,6 +1266,7 @@ fn empty_facts(session_id: &str) -> SessionFacts {
         },
         agents: Vec::new(),
         context_percent: None,
+        context_tokens: None,
         tokens_in: 0,
         tokens_out: 0,
         cost_usd: 0.0,
@@ -1319,6 +1320,7 @@ fn build_facts(
         .context
         .as_ref()
         .and_then(|context| context.percent);
+    facts.context_tokens = snapshot.context.as_ref().map(|context| context.tokens);
     facts.tokens_in = snapshot.tokens_in;
     facts.tokens_out = snapshot.tokens_out;
     facts.cost_usd = snapshot.cost_usd;
@@ -2159,6 +2161,28 @@ mod tests {
                 StuckReason::ContextHigh
             ]
         );
+    }
+
+    #[test]
+    fn a_context_with_no_known_window_gives_its_tokens_and_no_percent() {
+        let snapshot = ActivitySnapshot {
+            context: Some(ContextReading {
+                model: "m".to_owned(),
+                tokens: 52_300,
+                percent: None,
+            }),
+            ..ActivitySnapshot::default()
+        };
+        let facts = build_facts(
+            &listed(SessionStatus::Working),
+            Some(&snapshot),
+            None,
+            &[],
+            at(10),
+        );
+        assert_eq!(facts.context_percent, None);
+        assert_eq!(facts.context_tokens, Some(52_300));
+        assert_eq!(facts.stuck, Vec::<StuckReason>::new());
     }
 
     #[test]

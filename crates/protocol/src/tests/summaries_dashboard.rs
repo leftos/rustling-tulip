@@ -386,6 +386,7 @@ fn sample_session_facts() -> SessionFacts {
         },
         agents: vec![dispatch],
         context_percent: Some(81),
+        context_tokens: Some(810_000),
         tokens_in: 120_000,
         tokens_out: 9_000,
         cost_usd: 1.25,
@@ -506,6 +507,7 @@ fn bare_dashboard_facts_take_their_defaults() {
     assert_eq!(facts.now.since, None);
     assert_eq!(facts.agents, Vec::<AgentNode>::new());
     assert_eq!(facts.context_percent, None);
+    assert_eq!(facts.context_tokens, None);
     assert_eq!(facts.activity, Vec::<u16>::new());
     assert_eq!(facts.stuck, Vec::<StuckReason>::new());
     assert_eq!(facts.last_activity_at, None);

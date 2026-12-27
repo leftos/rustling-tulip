@@ -5,8 +5,10 @@
 //!
 //! A first read of a file longer than [`TAIL_BYTES`] starts at the first
 //! whole line of its last [`TAIL_BYTES`], and the first prompt is then looked
-//! for in the file's first [`HEAD_BYTES`]. A line still being written (no
-//! `\n` yet) is left for the next read. A file whose length and creation time
+//! for in the file's first [`HEAD_BYTES`]. When that read met no main-thread
+//! reply, the main transcript's context reading is looked for further back, up
+//! to the last of [`LOOK_BACK_BYTES`]. A line still being written (no `\n`
+//! yet) is left for the next read. A file whose length and creation time
 //! are unchanged is not read; one that shrank or was replaced is read again
 //! from scratch.
 
@@ -36,6 +38,16 @@ const TAIL_BYTES: u64 = 1024 * 1024;
 /// How much of a file's start is searched for the first prompt when the first
 /// read began past it.
 const HEAD_BYTES: u64 = 256 * 1024;
+/// How much of a file's end each step of the look back for a context reading
+/// reaches, a step reading only what the one before it did not.
+const LOOK_BACK_BYTES: [u64; 4] = [
+    2 * TAIL_BYTES,
+    4 * TAIL_BYTES,
+    8 * TAIL_BYTES,
+    16 * TAIL_BYTES,
+];
+/// The bytes a line holds when its record carries a `usage` object.
+const USAGE_KEY: &[u8] = b"\"usage\"";
 /// The longest first prompt kept, in bytes.
 const PROMPT_BYTES: usize = 2048;
 /// The longest last assistant text kept, in bytes.
@@ -110,7 +122,7 @@ impl TranscriptReader {
     fn refresh(&mut self) -> io::Result<()> {
         self.main.refresh()?;
         self.missing_logged = false;
-        Ok(())
+        self.main.look_back_for_context()
     }
 
     /// Logs a transcript that cannot be read: a missing one once until it
@@ -161,6 +173,20 @@ impl Transcript {
         self.state.read_new(&self.path, identity)?;
         Ok(meta)
     }
+
+    /// Once after a first read that began past the file's start, and only
+    /// when it met no main-thread reply, looks before that read's start for
+    /// the context reading; a failure is not tried again.
+    fn look_back_for_context(&mut self) -> io::Result<()> {
+        let Some(cut) = self.state.first_read_cut.take() else {
+            return Ok(());
+        };
+        if self.state.context.is_none() {
+            let mut file = File::open(&self.path)?;
+            self.state.context = context_before(&mut file, cut, self.state.identity.0)?;
+        }
+        Ok(())
+    }
 }
 
 /// The newest task notification a transcript holds for one task.
@@ -190,6 +216,9 @@ pub(crate) struct State {
     /// The byte just past the last whole line read.
     offset: u64,
     read_once: bool,
+    /// Where the first read began, when it began past the file's start and
+    /// nothing has looked before it yet.
+    first_read_cut: Option<u64>,
     identity: Identity,
     /// Whether the reads began at the file's start, so the first prompt is
     /// the first one they meet.
@@ -243,6 +272,7 @@ impl State {
             if identity.0 > TAIL_BYTES {
                 self.offset = next_line_start(&mut file, identity.0 - TAIL_BYTES - 1)?;
                 self.first_prompt = first_prompt_in_head(&mut file)?;
+                self.first_read_cut = Some(self.offset);
             } else {
                 self.prompt_from_lines = true;
             }
@@ -387,10 +417,8 @@ impl State {
         let Some(usage) = usage_of(&message["usage"]) else {
             return;
         };
-        if let Some(model) = model.filter(|model| *model != SYNTHETIC_MODEL)
-            && record["isSidechain"] != true
-        {
-            self.context = Some((model.to_owned(), context_tokens(&usage)));
+        if let Some(context) = context_of(record, &usage) {
+            self.context = Some(context);
         }
         let (before, after) = self.grow_usage(message["id"].as_str(), usage);
         self.tokens_in = self
@@ -704,12 +732,12 @@ pub(crate) fn model_display(id: &str) -> String {
 }
 
 /// Whether `text` is all ASCII digits.
-fn is_digits(text: &str) -> bool {
+pub(crate) fn is_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether `text` looks like the eight-digit date on a model id.
-fn is_date(text: &str) -> bool {
+pub(crate) fn is_date(text: &str) -> bool {
     text.len() == 8 && is_digits(text)
 }
 
@@ -760,6 +788,64 @@ fn usage_of(usage: &Value) -> Option<Usage> {
 /// writes, not its output.
 fn context_tokens(usage: &Usage) -> u64 {
     usage.tokens_in()
+}
+
+/// The model and context tokens of an assistant `record` whose usage is
+/// `usage`; `None` unless it is a main-thread reply (no sidechain, no made-up
+/// model).
+fn context_of(record: &Value, usage: &Usage) -> Option<(String, u64)> {
+    let model = record["message"]["model"]
+        .as_str()
+        .filter(|model| *model != SYNTHETIC_MODEL)?;
+    (record["isSidechain"] != true).then(|| (model.to_owned(), context_tokens(usage)))
+}
+
+/// The context reading a transcript `line` gives; `None` for any line but a
+/// main-thread reply's with usage. Only a line that holds [`USAGE_KEY`] is
+/// parsed.
+fn context_in_line(line: &[u8]) -> Option<(String, u64)> {
+    if !line
+        .windows(USAGE_KEY.len())
+        .any(|window| window == USAGE_KEY)
+    {
+        return None;
+    }
+    let record: Value = serde_json::from_slice(line).ok()?;
+    if record["type"] != "assistant" {
+        return None;
+    }
+    context_of(&record, &usage_of(&record["message"]["usage"])?)
+}
+
+/// The newest context reading before `cut` in a file of `length` bytes,
+/// within the reach of [`LOOK_BACK_BYTES`]. A record that straddles a step's
+/// start is left whole to the next step.
+fn context_before(file: &mut File, cut: u64, length: u64) -> io::Result<Option<(String, u64)>> {
+    let mut end = cut;
+    for reach in LOOK_BACK_BYTES {
+        let start = if length > reach {
+            next_line_start(file, length - reach - 1)?
+        } else {
+            0
+        };
+        if start < end {
+            let mut part = Vec::new();
+            file.seek(SeekFrom::Start(start))?;
+            file.by_ref().take(end - start).read_to_end(&mut part)?;
+            let newest = part
+                .split(|byte| *byte == b'\n')
+                .rev()
+                .find_map(context_in_line);
+            if newest.is_some() {
+                return Ok(newest);
+            }
+            end = start;
+        }
+        if start == 0 {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 /// The last `text` block of an assistant message's `content` whose text is
@@ -1314,8 +1400,113 @@ pub(crate) mod tests {
         let context = snapshot.context.expect("a context reading");
         assert_eq!(context.model, "fake-model");
         assert_eq!(context.percent, None);
+        assert!(context.tokens > 0, "its tokens are known all the same");
         assert!(snapshot.cost_usd.abs() < f64::EPSILON);
         assert_eq!(snapshot.tokens_in, 4);
+    }
+
+    /// One KiB and one MiB, for bodies measured against the reads' bounds.
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+
+    /// A reply record whose context held `tokens`.
+    fn reply(id: &str, tokens: u64, sidechain: bool) -> String {
+        let record = serde_json::json!({
+            "type": "assistant",
+            "isSidechain": sidechain,
+            "timestamp": "2026-09-27T10:00:05.000Z",
+            "message": {
+                "id": id,
+                "role": "assistant",
+                "model": "claude-opus-5-5",
+                "content": [{ "type": "text", "text": "Done." }],
+                "usage": { "input_tokens": tokens, "output_tokens": 7 },
+            },
+        });
+        format!("{record}\n")
+    }
+
+    /// One user record holding `bytes` bytes of text.
+    fn user_record(bytes: usize) -> String {
+        let record = serde_json::json!({
+            "type": "user",
+            "isSidechain": false,
+            "timestamp": "2026-09-27T10:00:10.000Z",
+            "message": { "role": "user", "content": "x".repeat(bytes) },
+        });
+        format!("{record}\n")
+    }
+
+    /// User records of 64 KiB each, `bytes` bytes of text in all.
+    fn user_records(bytes: usize) -> String {
+        user_record(64 * KIB).repeat(bytes / (64 * KIB))
+    }
+
+    fn context_tokens_of(snapshot: &ActivitySnapshot) -> Option<u64> {
+        snapshot.context.as_ref().map(|context| context.tokens)
+    }
+
+    #[test]
+    fn a_reply_before_the_first_read_gives_the_context_only() {
+        let body = reply("msg_1", 410_000, false) + &user_records(MIB + MIB / 2);
+        let snapshot = read_whole("back-context", &body, "2026-09-27T10:01:00Z");
+
+        let context = snapshot.context.expect("a context reading");
+        assert_eq!(context.model, "claude-opus-5-5");
+        assert_eq!(context.tokens, 410_000);
+        assert_eq!(context.percent, Some(41));
+        assert_eq!((snapshot.tokens_in, snapshot.tokens_out), (0, 0));
+        assert!(snapshot.cost_usd.abs() < f64::EPSILON);
+        assert_eq!(snapshot.last_assistant_text, None);
+    }
+
+    #[test]
+    fn the_newer_of_two_replies_before_the_first_read_is_the_context() {
+        let body = reply("msg_1", 100_000, false)
+            + &reply("msg_2", 200_000, false)
+            + &user_records(MIB + MIB / 2);
+        let snapshot = read_whole("back-newer", &body, "2026-09-27T10:01:00Z");
+
+        assert_eq!(context_tokens_of(&snapshot), Some(200_000));
+    }
+
+    #[test]
+    fn a_reply_more_than_16_mib_before_the_end_gives_no_context() {
+        let body = reply("msg_1", 100_000, false) + &user_records(16 * MIB + MIB / 2);
+        let snapshot = read_whole("back-too-far", &body, "2026-09-27T10:01:00Z");
+
+        assert_eq!(snapshot.context, None);
+    }
+
+    #[test]
+    fn a_sidechain_reply_before_the_first_read_is_not_the_context() {
+        let body = reply("msg_1", 100_000, true) + &user_records(MIB + MIB / 2);
+        let snapshot = read_whole("back-sidechain", &body, "2026-09-27T10:01:00Z");
+
+        assert_eq!(snapshot.context, None);
+    }
+
+    #[test]
+    fn a_record_longer_than_a_look_back_step_does_not_hide_the_reply_before_it() {
+        let body = reply("msg_1", 100_000, false) + &user_record(2 * MIB + MIB / 2);
+        let snapshot = read_whole("back-long-record", &body, "2026-09-27T10:01:00Z");
+
+        assert_eq!(context_tokens_of(&snapshot), Some(100_000));
+    }
+
+    #[test]
+    fn a_reply_appended_after_the_look_back_replaces_the_context() {
+        let scratch = Scratch::new("back-appended");
+        scratch.write(&(reply("msg_1", 100_000, false) + &user_records(MIB + MIB / 2)));
+        let mut reader = scratch.reader(None);
+        let now = at("2026-09-27T10:01:00Z");
+        assert_eq!(context_tokens_of(&reader.read(now)), Some(100_000));
+
+        scratch.append(&reply("msg_2", 300_000, false));
+        let after = reader.read(now);
+
+        assert_eq!(context_tokens_of(&after), Some(300_000));
+        assert_eq!(after.tokens_in, 300_000);
     }
 
     #[test]

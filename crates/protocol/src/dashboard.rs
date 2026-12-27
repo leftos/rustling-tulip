@@ -14,9 +14,14 @@ pub struct SessionFacts {
     /// The agents, shells, monitors and gate holds it runs, as a tree.
     #[serde(default)]
     pub agents: Vec<AgentNode>,
-    /// `None` until the first assistant record.
+    /// `None` until the first assistant record, and for a model whose window
+    /// is not known.
     #[serde(default)]
     pub context_percent: Option<u8>,
+    /// The tokens the newest reply's context held; `None` until the first
+    /// assistant record, and from a daemon that does not send it.
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
     #[serde(default)]
     pub tokens_in: u64,
     #[serde(default)]

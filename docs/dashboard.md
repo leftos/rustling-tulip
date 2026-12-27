@@ -107,7 +107,7 @@ A sticky column header, then one group heading per group (`Needs you 2`), then o
 | Now | the state word (Question, Permission, Working, In gate, Idle, Finished, Exited 0, Error) and the time in it, then any stuck flags (`⚑ 3 tool calls failed in a row`) | the **now line** (below) |
 | Summary | the newest summary line | the one before it, after its window label (`5–15m`) |
 | Agents | `1 sub (1 live) · 1 dispatch · 2 bg`, or `—` | |
-| Context | a bar and the percentage, drawn hot past 80% | |
+| Context | a bar and the percentage, drawn hot past 80%; for a model whose window is not known, the tokens alone (`842`, `52k`, `1.2M`), with no bar or empty track and never hot; `—` before the first reply | |
 | 10 min | ten one-minute bars of tool calls, oldest first; a quiet session draws them faint | |
 | Last 2 h | the session's activity track | its short caption |
 | Run · last | the runtime since the session started | time since its last activity |
@@ -228,7 +228,7 @@ What each field comes from. Fields the client already holds (label, repo, branch
 
 One incremental reader of the agent's transcripts, in the Claude plugin (`crates/agents/claude/src/activity.rs`, behind an `Agent::activity_reader` trait method in `crates/agents/api/src/lib.rs`), supplies every transcript-derived field. The daemon never parses a Claude transcript itself, so the seam rule holds.
 
-Per transcript it keeps the byte offset past the last whole line and parses only appended lines; a first read takes the last 1 MiB and drops the cut first line; a file that shrank is read again. It yields:
+Per transcript it keeps the byte offset past the last whole line and parses only appended lines; a first read takes the last 1 MiB and drops the cut first line; a file that shrank is read again. When the main transcript's first read began past the file's start and met no main-thread reply, the reader looks further back, up to the last 16 MiB, for the context reading alone; tokens, cost and the minute counts keep the rule above. It yields:
 
 - open tool calls (a `tool_use` block with no `tool_result` yet), ignoring calls stamped before the session's current process started;
 - running background tasks (`toolUseResult.backgroundTaskId`, a background `Agent` launch's `agentId`) until a `<task-notification>` names them;
@@ -236,10 +236,10 @@ Per transcript it keeps the byte offset past the last whole line and parses only
   - a subagent sidecar joins the main transcript's agent call by `toolUseId` (any `toolUseId` once the main transcript was read from its tail); one with no `toolUseId` joins through its background launch (a forked skill), else it is listed only while rule 5 says it runs and its file is newer than the process start;
   - nested subagents hang under their launcher by `parentAgentId`; killed, stopped and `stoppedByUser` map to `Failed`, completed to `Finished`;
   - only a `queue-operation` with `operation == "enqueue"` counts as a task notification, and `records::task_notifications` ends a task only on a whole `<task-notification>` element;
-- the newest assistant record's `usage` (input, cache creation and cache read tokens) and `model`, giving the context percentage over the plugin's context-window table;
+- the newest main-thread assistant record's `usage` (input, cache creation and cache read tokens) and `model`, giving the context tokens and, where the plugin knows the model's window (`context_window` in `pricing.rs`), their percentage of the whole window, not of the auto-compact window. Opus 4.6 and Sonnet 4.x run at more than one window size, which the transcript does not say, so they give tokens alone unless the id ends in `[1m]`;
 - tokens and cost: every assistant record of the session and its subagents, a streamed message counted once at its largest usage, priced by the plugin's list-price table; the Dashboard labels the sum `API-equiv`, since a subscription is not billed per token;
 - ten one-minute counts of `tool_use` blocks ending now;
-- the run of failed `tool_result`s (`is_error: true`; a denial or an interrupt neither counts nor resets), three giving the `tool_failures` stuck reason, and the context past 80% giving `context_high`. Waiting on permission is the pending prompt itself, not a third reason on the wire;
+- the run of failed `tool_result`s (`is_error: true`; a denial or an interrupt neither counts nor resets), three giving the `tool_failures` stuck reason, and the context percentage past 80% giving `context_high` (a token count alone never does). Waiting on permission is the pending prompt itself, not a third reason on the wire;
 - the first real user record (slash commands as their command line, `/clear` and local-command output skipped), cut at 2 KB, for the drawer's Prompt;
 - the newest record's time, for last activity;
 - the last assistant text, for the working refresh.
@@ -252,7 +252,7 @@ A session's cost includes its subagents, so subagent rows show none. Context and
 
 - While at least one connection has sent `WatchDashboard { on: true }`, a task ticks every 2 s: for each listed session it asks the plugin's reader for what changed, builds the now line (rules above), the agent tree, context, tokens, cost, activity counts and stuck reasons, and sends `DashboardFacts` with the changed entries to the watchers.
 
-  `WatchDashboard { on: true }` is answered at once with every entry (an empty list when no session is listed), and afterwards a watcher gets only the changed entries, at most every 2 s. `on: false` or closing the connection ends the watch (`server/connection.rs`).
+  `WatchDashboard { on: true }` is answered with every entry (an empty list when no session is listed), the first watcher's after a read pass and a later one's from the facts already held, and afterwards a watcher gets only the changed entries, at most every 2 s. `on: false` or closing the connection ends the watch (`server/connection.rs`).
 - With no watcher the task parks and reads nothing, as the git watcher parks at `Hub.client_count` 0 ([session-runtime.md](./session-runtime.md)). The facts cache is emptied when the last watcher leaves, so the next first watch reads every transcript afresh.
 - `GetSessionDetail` answers one session's drawer from the facts cache with `SessionDetail { lines, prompt, work, started_at, worktrees, request_id }`, or `Error "unknown session: <id>"` echoing the `request_id`; `lines` is the session's whole summary ring, `work` is read from git ("Recent work" below), `started_at` is the session's start and `worktrees` the worktree path of each member in member order.
 - Facts are runtime-only; a restarted daemon rebuilds them from the transcripts on its first tick.
@@ -409,7 +409,7 @@ Types live in `crates/protocol/src/{dashboard,summary,session,daemon_message,cli
 
   `DaemonMessage::SummarizerStatus { settings, providers, keys, spend_today_usd, cap_reached }`, sent on connect, on every settings change, key set, delete or rejection, on every billed call and after the startup key check when it changes a key state, and resent to a lagged connection.
 - `ClientMessage::WatchDashboard { on }`; `DaemonMessage::DashboardFacts { facts: Vec<SessionFacts>, totals: DayTotals, linear_synced_at }`, to watchers only.
-- `SessionFacts { session_id, now: NowLine, agents: Vec<AgentNode>, context_percent, tokens_in, tokens_out, cost_usd, activity: Vec<u16>, stuck: Vec<StuckReason>, last_activity_at, issue: Option<String>, model }`. Its `issue` is the detected identifier. `AgentNode { key, kind, name, task, activity, state, started_at, stuck, model, effort, children }`, `kind` one of subagent, dispatch, shell, monitor, gate. `DayTotals { cost_usd, tokens, commits, issues_done, releases }`.
+- `SessionFacts { session_id, now: NowLine, agents: Vec<AgentNode>, context_percent, context_tokens, tokens_in, tokens_out, cost_usd, activity: Vec<u16>, stuck: Vec<StuckReason>, last_activity_at, issue: Option<String>, model }`. Its `issue` is the detected identifier. `AgentNode { key, kind, name, task, activity, state, started_at, stuck, model, effort, children }`, `kind` one of subagent, dispatch, shell, monitor, gate. `DayTotals { cost_usd, tokens, commits, issues_done, releases }`.
 - `ClientMessage::GetSessionDetail { session_id, request_id }`; `DaemonMessage::SessionDetail { session_id, lines, prompt, work: RecentWork, started_at, worktrees, request_id }`.
 - `DaemonMessage::ActivityTracks { now, hours, segments: Vec<ActivitySegment> }`, `ActivitySegment { repo, key, kind, label, activity, from, to: Option<DateTime<Utc>> }`, `kind` one of session, dispatch, hold, gap: to watchers only.
 - `ClientMessage::AnswerPrompt { session_id, since, choice, request_id }`, answered with no reply on success and refused with an `Error` carrying the `request_id` (codes under "Inline answers").

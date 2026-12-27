@@ -5604,6 +5604,18 @@ fn a_session_without_a_context_figure_draws_no_label(cx: &mut TestAppContext) {
     assert!(!drawn(&mut h, "phone-session-context"));
 }
 
+#[gpui::test]
+fn a_session_with_context_tokens_and_no_percent_draws_them_in_the_label(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir, "a");
+    h.host(&saved_remote()).send(facts_message(vec![
+        facts("a").context_tokens(52_300).build(),
+    ]));
+
+    assert!(drawn(&mut h, "phone-session-context=ctx 52k"));
+    assert!(!drawn(&mut h, "phone-session-context-hot"));
+}
+
 const SHOW_ALL_PHONE: &str = "chat-show-all-t1";
 
 /// A finished `Read` call `id` whose result the agent cut at its cap.
