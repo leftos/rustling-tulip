@@ -179,6 +179,14 @@ impl RootView {
         }));
     }
 
+    /// `host`'s connection closed: its chats' strips stop counting their
+    /// compactions.
+    pub(crate) fn drop_host_compactions(&mut self, host: &HostKey, cx: &mut Context<Self>) {
+        self.chat.drop_compactions(host);
+        self.arm_work_strip_repaint(cx);
+        cx.notify();
+    }
+
     /// The timer fired: repaint the strips and go again while one shows.
     fn repaint_work_strips(&mut self, cx: &mut Context<Self>) {
         if !self.chat.shows_work() {

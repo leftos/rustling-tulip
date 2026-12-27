@@ -1,0 +1,29 @@
+│  sky. The cap at the top of the tower can be  │
+│  rotated so the sails face into the wind,     │
+│  and a long pole or tail vane at the back     │
+│  keeps them aligned. Inside, a creaking       │
+│  wooden shaft carries the motion down         │
+│  through a set of heavy gears to the          │
+│  millstones on the ground floor, where grain  │
+│  is slowly ground into flour. Dust hangs in   │
+│  the shafts of sunlight that fall through     │
+│  the small windows, and the air smells of     │
+│  wheat and old timber. On windy afternoons    │
+│  the sails rise and fall with a steady,       │
+│  rhythmic sound, and the whole structure      │
+│  seems to breathe with the weather.           │
+│                                               │
+╰───────────────────────────────────────────────╯
+──── Churned for 1s ────────────────────────────…
+
+
+  /compact
+
+
+✢ Compacting conversation… · responding (0s)
+  ⎿  Tip: Drag and drop images into your terminal
+
+─────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────
+  ⏵⏵ auto mode on · esc to interrupt

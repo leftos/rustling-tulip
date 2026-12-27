@@ -1,7 +1,8 @@
 //! The running-work strip a session's chat and summary loaders are sent: the
 //! background tasks its agent's last `Stop` listed, less those whose task
 //! notification the transcript holds, the screen's counts standing in for
-//! work no `Stop` has reported yet, and the earliest pending wakeup.
+//! work no `Stop` has reported yet, the earliest pending wakeup, and the
+//! compaction now running.
 //!
 //! The record names each task and knows when it started, so it is what the
 //! strip lists; the screen only counts, so it can add placeholder items but
@@ -11,6 +12,7 @@ use std::collections::HashSet;
 
 use agent_api::ScreenWork;
 use agent_api::hook_vocabulary::StopTaskKind;
+use chrono::{DateTime, Utc};
 use protocol::{DaemonMessage, WorkShell, WorkSubagent};
 
 use crate::background_work::BackgroundWork;
@@ -23,12 +25,14 @@ use crate::background_work::BackgroundWork;
 /// difference. The wakeup is `work`'s earliest one, past or not: a one-shot
 /// fires only once the agent is idle, so the `Stop` that still lists it can
 /// come after its time, and it leaves only when a later `Stop` no longer
-/// lists it. A past time means it is due.
+/// lists it. A past time means it is due. `compacting_since` is when the
+/// compaction now running began.
 pub(crate) fn chat_work(
     session_id: &str,
     work: &BackgroundWork,
     ended: &HashSet<String>,
     screen: Option<ScreenWork>,
+    compacting_since: Option<DateTime<Utc>>,
 ) -> DaemonMessage {
     let mut subagents = Vec::new();
     let mut shells = Vec::new();
@@ -72,6 +76,7 @@ pub(crate) fn chat_work(
         subagents,
         shells,
         wakeup_at: work.wakeup_at(),
+        compacting_since,
     }
 }
 
@@ -90,7 +95,7 @@ fn pad<T>(items: &mut Vec<T>, count: u32, placeholder: impl FnMut() -> T) {
 mod tests {
     use super::*;
     use crate::background_work::{WorkTask, WorkWakeup};
-    use chrono::{DateTime, Duration, Utc};
+    use chrono::Duration;
 
     fn now() -> DateTime<Utc> {
         "2026-10-30T12:00:00Z"
@@ -140,6 +145,7 @@ mod tests {
                 subagents,
                 shells,
                 wakeup_at,
+                compacting_since: _,
             } => {
                 assert_eq!(session_id, "s1");
                 (subagents, shells, wakeup_at)
@@ -154,7 +160,7 @@ mod tests {
         screen: Option<ScreenWork>,
     ) -> (Vec<WorkSubagent>, Vec<WorkShell>, Option<DateTime<Utc>>) {
         let ended: HashSet<String> = ended.iter().map(|&id| id.to_owned()).collect();
-        parts(chat_work("s1", work, &ended, screen))
+        parts(chat_work("s1", work, &ended, screen, None))
     }
 
     fn placeholder_shell() -> WorkShell {
@@ -289,6 +295,18 @@ mod tests {
             strip(&wakeup_work(passed), &[], None).2,
             Some(passed),
             "a passed wakeup is due"
+        );
+    }
+
+    #[test]
+    fn the_compactions_start_is_passed_on() {
+        let msg = chat_work("s1", &work_of(vec![]), &HashSet::new(), None, Some(now()));
+        assert!(
+            matches!(
+                msg,
+                DaemonMessage::ChatWork { compacting_since, .. } if compacting_since == Some(now())
+            ),
+            "{msg:?}"
         );
     }
 

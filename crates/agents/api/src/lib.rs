@@ -35,8 +35,8 @@ pub use activity::{
     MINUTE_COLUMNS, OpenCall, SubagentNode,
 };
 pub use dialogs::{
-    AnswerRecipe, AnswerRefusal, DraftReading, Key, KeyHolder, QueueReading, QueuedItem,
-    RecipeStep, ScreenExpect, ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
+    AnswerRecipe, AnswerRefusal, CompactionRow, DraftReading, Key, KeyHolder, QueueReading,
+    QueuedItem, RecipeStep, ScreenExpect, ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
 };
 pub use screen_rules::{
     LineMatcher, ReadySignal, RuleError, ScreenRegion, ScreenRule, ScreenRules, ScreenVerdict,
@@ -358,6 +358,9 @@ pub struct TranscriptLineFacts {
     /// rewound (a Restore) to an earlier point, which drops the turns after
     /// that point: the chat mirror then goes back to the restored turn.
     pub rewound: bool,
+    /// Whether the line is the agent's own record that a compaction of the
+    /// conversation ended: done, canceled or failed.
+    pub ends_compaction: bool,
     /// Whether the line carries an answer the agent never sent as live lines:
     /// it takes the place of no [`LiveLine`] message, so it must not be
     /// counted among the turn's streamed answers.
@@ -1281,6 +1284,14 @@ pub trait Agent: Send + Sync + 'static {
         None
     }
 
+    /// What the screen whose visible rows, top to bottom, are `rows` says
+    /// of a running compaction; `None` for an agent whose screen does not
+    /// tell, or a frame that does not say (a dialog is up, or a subagent is
+    /// in view), which leaves what the daemon holds as it is.
+    fn read_compaction(&self, _rows: &[String]) -> Option<CompactionRow> {
+        None
+    }
+
     /// The queue of messages waiting for the agent that the screen shows. `dim`
     /// is `rows` with every character not drawn dim replaced by a space, and
     /// `filled` says of each row whether its first cell has a background of its
@@ -1595,6 +1606,9 @@ pub trait AgentPlugin: Send + Sync {
 
     /// See [`Agent::read_work`].
     fn read_work(&self, rows: &[String]) -> Option<ScreenWork>;
+
+    /// See [`Agent::read_compaction`].
+    fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow>;
 
     /// See [`Agent::read_queue`].
     fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading>;
@@ -1939,6 +1953,10 @@ impl<A: Agent> AgentPlugin for A {
 
     fn read_work(&self, rows: &[String]) -> Option<ScreenWork> {
         Agent::read_work(self, rows)
+    }
+
+    fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow> {
+        Agent::read_compaction(self, rows)
     }
 
     fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading> {

@@ -1,5 +1,6 @@
 //! Tests of the dialog readers and recipes, one file per dialog or subject.
 
+mod compaction;
 mod composer;
 mod draft;
 mod heads_up;

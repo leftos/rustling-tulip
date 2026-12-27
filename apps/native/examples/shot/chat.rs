@@ -584,6 +584,7 @@ pub(super) fn chat_work(now: DateTime<Utc>, session_id: &str) -> DaemonMessage {
             from_screen: false,
         }],
         wakeup_at: Some(now + chrono::Duration::minutes(4)),
+        compacting_since: None,
     }
 }
 

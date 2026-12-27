@@ -18,6 +18,7 @@
 //! background, since nothing else marks a waiting message. Claude Code 2.1.319 also draws a named session's name in a rule
 //! under a permission dialog, the screen's last row.
 
+mod compaction;
 mod composer;
 mod confirm;
 mod heads_up;
@@ -48,6 +49,7 @@ use question::parse_question;
 use rows::after_last_rule;
 use side_panel::{left_of_side_panel, panel_cut, without_side_panel};
 
+pub(crate) use compaction::read_compaction;
 pub(crate) use composer::{clear_draft_recipe, read_draft};
 pub(crate) use queue::read_queue;
 pub(crate) use recipes::recipe;

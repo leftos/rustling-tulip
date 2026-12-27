@@ -5592,6 +5592,7 @@ impl RootView {
         if !conn.is_open() {
             self.on_host_closed(host, window, cx);
             self.remote_update_dropped(host, window, cx);
+            self.drop_host_compactions(host, cx);
         }
         if !conn.is_open() && *host == HostKey::Local {
             self.agent_tabs.forget_applies(&HostKey::Local);

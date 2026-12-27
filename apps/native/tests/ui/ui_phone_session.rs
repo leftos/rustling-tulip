@@ -4911,6 +4911,7 @@ fn a_hold_on_the_work_strip_shows_its_tooltip(cx: &mut TestAppContext) {
         subagents: Vec::new(),
         shells: vec![counted],
         wakeup_at: None,
+        compacting_since: None,
     });
     assert!(drawn(&mut h, "work-item-0"), "the strip shows the shell");
     let tip = "tooltip=Counted from the screen; no details reported yet";
@@ -4924,6 +4925,28 @@ fn a_hold_on_the_work_strip_shows_its_tooltip(cx: &mut TestAppContext) {
     assert!(drawn(&mut h, tip), "the held segment shows its tooltip");
     h.touch(TouchPhase::Ended, at);
     assert_eq!(selected_text(&mut h), "", "and the chat selects nothing");
+}
+
+#[gpui::test]
+fn the_work_strip_counts_a_running_compaction(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded(cx, &dir, vec![user("u1")]);
+    let now = h.root(|root, _| root.wall_now());
+    h.host(&saved_remote()).send(DaemonMessage::ChatWork {
+        session_id: "a".to_owned(),
+        subagents: Vec::new(),
+        shells: Vec::new(),
+        wakeup_at: None,
+        compacting_since: Some(now - chrono::TimeDelta::seconds(12)),
+    });
+    assert!(drawn(&mut h, "work-item-0"), "the strip shows it");
+    let text = h.root(|root, _| root.chat_strip("a").map(|strip| strip.text));
+    assert_eq!(text.as_deref(), Some("Compacting\u{2026} 12s"));
+
+    h.host(&saved_remote())
+        .event(NetEvent::State(Connection::for_target(saved_remote())));
+    let strip = h.root(|root, _| root.chat_strip("a"));
+    assert_eq!(strip, None, "a lost host's compaction counts no more");
 }
 
 #[gpui::test]

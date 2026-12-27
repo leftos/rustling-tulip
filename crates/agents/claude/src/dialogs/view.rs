@@ -180,7 +180,7 @@ fn agent_in_view(rows: &[String], rules: &[usize]) -> Option<String> {
 
 /// The mode line: the last row of the block directly under the box, which
 /// a status line may head.
-fn mode_line(under: &[String]) -> Option<&str> {
+pub(super) fn mode_line(under: &[String]) -> Option<&str> {
     under
         .iter()
         .map(|row| row.trim())

@@ -12,8 +12,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use agent_api::{
-    AnswerRecipe, AnswerRefusal, DraftReading, QueueReading, ScreenExpect, ScreenWork, ViewGoal,
-    ViewReading, ViewRefusal, ViewStep,
+    AnswerRecipe, AnswerRefusal, CompactionRow, DraftReading, QueueReading, ScreenExpect,
+    ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
 };
 use protocol::{
     AgentId, ChatAnswerKind, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState,
@@ -137,6 +137,21 @@ pub fn read_work(agent: &AgentId, screen: &Screen) -> Option<ScreenWork> {
         return None;
     };
     plugin.read_work(&screen.rows())
+}
+
+/// What `screen` says of a running compaction, as `agent`'s plugin reads
+/// it; `None` for an agent with no registered plugin, one whose screen does
+/// not tell, or a frame that does not say.
+#[must_use]
+pub fn read_compaction(agent: &AgentId, screen: &Screen) -> Option<CompactionRow> {
+    let Some(plugin) = agent_registry::plugin(agent) else {
+        tracing::debug!(
+            "no agent plugin `{}` is registered; its screen tells no compaction",
+            agent.0
+        );
+        return None;
+    };
+    plugin.read_compaction(&screen.rows())
 }
 
 /// The queue of messages waiting for the agent that `screen` shows, as

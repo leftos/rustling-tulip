@@ -1,0 +1,43 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · Claude subscription
+ ▝▝   ▝▝   ~\dev\probe-repo
+
+⚠ Code Mode (experimental) is off for this session, as you chose. To stop being asked, remove
+  CLAUDE_CODE_EXPERIMENTAL_CODE_MODE from your shell or settings.json.
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+∷ cc-plugin-agents-md: session.compact hook skipped: threw cc-plugin-agents-md: next() passed an argument with
+  an empty messages (a compaction leaves at least one)
+
+❯ /compact
+  ⎿  Not enough messages to compact.
+
+❯ Read boats.txt with the Read tool and say in one line how many boats have a red sail in the first ten rows.
+
+  Read 1 file
+
+● Two boats in the first ten rows have a red sail: Boat 5 and Boat 10.
+
+✻ Churned for 2s · done 8:03 PM
+
+❯ Say only the word plum.
+
+
+
+
+
+
+
+
+
+
+
+· Thundering…
+  ⎿  Tip: Use /color and /rename to tell your sessions apart
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt

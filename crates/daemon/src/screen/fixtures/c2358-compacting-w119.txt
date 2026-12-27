@@ -1,0 +1,29 @@
+│  By mid-morning the catch is landed. Buyers gather at the fish shed, bidding quickly as crates are                  │
+│  weighed and sorted, and the stacked boxes of silver fish glisten under the lights. Nearby, a                       │
+│  harbourmaster ties off a late arrival, and a few tourists stop to photograph the colourful hulls.                  │
+│                                                                                                                     │
+│  Around noon the harbour slows. Café tables spill onto the boardwalk, where sailors share bread and                 │
+│  coffee and children dangle their feet from the pier. Small waves slap against the stone wall, and a                │
+│  dog naps in a patch of sun.                                                                                        │
+│                                                                                                                     │
+│  In the afternoon, the rhythm turns to repair. A boatbuilder sands a wooden hull, a mechanic bends                  │
+│  over an outboard motor, and someone patches a torn sail on the dock.                                               │
+│                                                                                                                     │
+│  As the light softens, the boats return one by one, their wakes shining gold. Lanterns flicker on,                  │
+│  the nets are hung to dry, and the day ends with the quiet clink of moorings and the soft hum of                    │
+│  voices from the harbour bar.                                                                                       │
+│                                                                                                                     │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+──── Cooked for 3s ───────────────────────────────────────────────────────────────────────────────────────────────────…
+
+
+  /compact
+
+
+· Compacting conversation… · responding (0s)
+  ⎿  Tip: Use /memory to view and manage Claude memory
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt

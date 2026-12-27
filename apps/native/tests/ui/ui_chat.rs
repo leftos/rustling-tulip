@@ -1349,6 +1349,18 @@ fn work(
         subagents,
         shells,
         wakeup_at,
+        compacting_since: None,
+    }
+}
+
+/// A `ChatWork` for `session_id` with a compaction that began `since`.
+fn compacting(session_id: &str, since: DateTime<Utc>) -> DaemonMessage {
+    DaemonMessage::ChatWork {
+        session_id: session_id.to_owned(),
+        subagents: Vec::new(),
+        shells: Vec::new(),
+        wakeup_at: None,
+        compacting_since: Some(since),
     }
 }
 
@@ -1405,6 +1417,87 @@ fn the_strip_shows_running_work(cx: &mut TestAppContext) {
     );
     assert!(drawn_now(&mut h, "work-strip"), "the strip is drawn");
     assert!(painted(&mut h, "chat-row-p1-u1"), "under the rows");
+}
+
+#[gpui::test]
+fn the_strip_counts_a_running_compaction(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = opened(cx, &dir);
+    h.send(reply(Some(&id), vec![user("u1")]));
+    let now = h.root(|root, _| root.wall_now());
+    h.send(compacting("s1", now - TimeDelta::seconds(12)));
+    assert_eq!(
+        strip_text(&mut h).as_deref(),
+        Some("Compacting\u{2026} 12s")
+    );
+    assert!(painted(&mut h, "work-item-0"), "its segment is drawn");
+    let before = work_repaints(&mut h);
+    h.advance(std::time::Duration::from_secs(3));
+    assert_eq!(
+        strip_text(&mut h).as_deref(),
+        Some("Compacting\u{2026} 15s")
+    );
+    assert!(work_repaints(&mut h) > before, "the strip's timer ticked");
+    h.send(work(vec![], vec![], None));
+    assert!(!drawn_now(&mut h, "work-strip"), "it ended");
+}
+
+#[gpui::test]
+fn a_new_connection_drops_the_strips_compaction(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h =
+        support::remote_in_pane(cx, &dir, &serde_json::json!({}), &[], session("b1").build());
+    h.click_on("pane-view-chat-p2");
+    let id = remote_load_request(&mut h).expect("the pane asks its host for the chat");
+    h.host(&support::saved_remote()).send(remote_reply(&id));
+    let since = h.root(|root, _| root.wall_now()) - TimeDelta::seconds(12);
+    let strip =
+        |h: &mut Harness<'_>| h.root(|root, _| root.chat_strip("b1").map(|strip| strip.text));
+    h.host(&support::saved_remote())
+        .send(compacting("b1", since));
+    assert_eq!(strip(&mut h).as_deref(), Some("Compacting\u{2026} 12s"));
+    h.host(&support::saved_remote()).connect();
+    support::remote_lists(&mut h, &["b1"]);
+    assert_eq!(strip(&mut h), None, "the stale chat counts nothing");
+    let again = remote_load_request(&mut h).expect("the new connection asks again");
+    h.host(&support::saved_remote()).send(remote_reply(&again));
+    h.host(&support::saved_remote())
+        .send(compacting("b1", since));
+    assert!(strip(&mut h).is_some(), "the reload's strip brings it back");
+}
+
+#[gpui::test]
+fn a_lost_connection_drops_the_strips_compaction(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = opened(cx, &dir);
+    h.send(reply(Some(&id), vec![user("u1")]));
+    let now = h.root(|root, _| root.wall_now());
+    h.send(compacting("s1", now - TimeDelta::seconds(12)));
+    assert!(painted(&mut h, "work-strip"), "the compaction shows");
+    h.lose_connection();
+    assert_eq!(strip_text(&mut h), None, "nothing counts on");
+    assert!(!drawn_now(&mut h, "work-strip"), "the strip is gone");
+}
+
+#[gpui::test]
+fn a_lost_host_drops_only_its_own_strips_compaction(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h =
+        support::remote_in_pane(cx, &dir, &serde_json::json!({}), &[], session("b1").build());
+    h.click_on("pane-view-chat-p2");
+    let id = remote_load_request(&mut h).expect("the pane asks its host for the chat");
+    h.host(&support::saved_remote()).send(remote_reply(&id));
+    let since = h.root(|root, _| root.wall_now()) - TimeDelta::seconds(12);
+    h.host(&support::saved_remote())
+        .send(compacting("b1", since));
+    let strip = |h: &mut Harness<'_>| h.root(|root, _| root.chat_strip("b1"));
+    h.lose_connection();
+    assert!(strip(&mut h).is_some(), "This PC's loss is not the host's");
+    h.host(&support::saved_remote())
+        .event(NetEvent::State(Connection::for_target(
+            support::saved_remote(),
+        )));
+    assert_eq!(strip(&mut h), None, "nothing counts on");
 }
 
 #[gpui::test]

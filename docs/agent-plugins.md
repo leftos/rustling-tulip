@@ -97,6 +97,8 @@ A failed decode of `OptionValues` into `Self::Options` is a conformance bug: on 
 
 For messages queued while the agent works, `chat_line_facts` reports a line's change to the queue (`TranscriptLineFacts.queue`, a `QueueChange`), and `read_queue` reads what the screen shows waiting (a `QueueReading`: slash commands, shell commands and other messages in one list, top to bottom, and whether the queue may go on above the screen; none by default).
 
+For a running compaction, `read_compaction` reads what the screen's spinner row says (a `CompactionRow`; none by default), and `chat_line_facts` marks the line that records its end (`TranscriptLineFacts.ends_compaction`).
+
 | Capability | Method | What the app does with it |
 |---|---|---|
 | Identity and display | `descriptor` | Sends it to clients in `Agents`; validates options against its schema; logs with its id |

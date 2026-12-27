@@ -35,12 +35,12 @@ pub use transcripts::encode_project_dir;
 
 use agent_api::{
     ActivityReader, ActivitySource, Agent, AgentError, AgentProcess, AnswerRecipe, AnswerRefusal,
-    CatalogContext, CatalogEntry, ConversationPlan, ConversationQuery, DraftReading, EnvPlan,
-    FoundConversation, HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun, KeyLookup,
-    LiveLine, QueueReading, ReadySignal, RecoveredRun, Refusal, ResolvedRows, RunningConversation,
-    ScreenRules, ScreenWork, SpawnCheck, SpawnContext, SummarizerRequest, SummarizerSpec,
-    TracerRun, TranscriptLineFacts, UserHooksState, VersionProbe, ViewGoal, ViewReading, ViewStep,
-    hook_vocabulary, workspace_prelude,
+    CatalogContext, CatalogEntry, CompactionRow, ConversationPlan, ConversationQuery, DraftReading,
+    EnvPlan, FoundConversation, HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun,
+    KeyLookup, LiveLine, QueueReading, ReadySignal, RecoveredRun, Refusal, ResolvedRows,
+    RunningConversation, ScreenRules, ScreenWork, SpawnCheck, SpawnContext, SummarizerRequest,
+    SummarizerSpec, TracerRun, TranscriptLineFacts, UserHooksState, VersionProbe, ViewGoal,
+    ViewReading, ViewStep, hook_vocabulary, workspace_prelude,
 };
 use directories::UserDirs;
 use options::{ClaudeProvider, Effort, PermissionMode};
@@ -806,6 +806,11 @@ impl Agent for ClaudePlugin {
     /// The subagents and background shells Claude's screen counts.
     fn read_work(&self, rows: &[String]) -> Option<ScreenWork> {
         dialogs::read_work(rows)
+    }
+
+    /// What Claude's spinner row says of a running compaction.
+    fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow> {
+        dialogs::read_compaction(rows)
     }
 
     /// The commands waiting in the queue Claude's screen shows.

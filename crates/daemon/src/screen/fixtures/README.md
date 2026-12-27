@@ -133,6 +133,10 @@ The `ask-` screens are a card of three questions (`three-`), one of four (`four-
 
 Each of these `.txt` files has a `.filled` sidecar: one line with a `#` or `.` for each row, saying whether the row's first cell has a background of its own, which the queue reader needs and plain text loses. The tests in the Claude plugin's `dialogs/tests/queue.rs` read the pair.
 
+`claude--v2358-compact*` (Claude Code alone) and `c2358-compacting-*` (with the ui-themes mod) are Claude Code 2.1.358 screens of a `/compact`, at 49 or 119 columns: its spinner row while it runs, `-compacting-retry-` while an API error is retried, `-compacting-auto-verb-` the ordinary verb an automatic one ends on, and `-compacted-idle-` the prompt box once it is done.
+
+The tests in the Claude plugin's `dialogs/tests/compaction.rs` read them.
+
 `screen/rules.rs` and `screen/dialogs.rs` load each file with `include_str!` as one screen (`screen/fixture_screen.rs`): its lines are the rows, fed to a grid wide enough for the widest of them.
 
 `every_fixture_reads_its_state` pins the state each one must read as, and `every_fixture_reads_its_dialog` the input box and dialog the chat reads off it; a capture whose state changes upstream is replaced with a fresh one, never reinterpreted by editing the rule table or the parsers.

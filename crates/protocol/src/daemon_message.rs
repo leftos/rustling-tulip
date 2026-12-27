@@ -1415,11 +1415,11 @@ pub enum DaemonMessage {
         lines: Vec<StretchLine>,
     },
     /// The work still running beside the session's chat, for the strip over
-    /// its composer: the subagents, the background shells and the earliest
-    /// pending wakeup. Sent to chat and summary loaders only, once per
+    /// its composer: the running compaction, the subagents, the background shells
+    /// and the earliest pending wakeup. Sent to chat and summary loaders only, once per
     /// loader: to a new loader right after its `Chat` or `Summary` reply, and
-    /// to every loader when it changes. Empty lists and no wakeup hide the
-    /// strip.
+    /// to every loader when it changes. Empty lists, no compaction
+    /// and no wakeup hide the strip.
     ChatWork {
         session_id: String,
         #[serde(default)]
@@ -1429,6 +1429,9 @@ pub enum DaemonMessage {
         /// When the earliest pending wakeup fires.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wakeup_at: Option<DateTime<Utc>>,
+        /// When the compaction now running began; none while none runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compacting_since: Option<DateTime<Utc>>,
     },
     /// The model the session's main agent answers with, as its transcript's
     /// newest main-thread reply names it. Sent to chat loaders only: to a new

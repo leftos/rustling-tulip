@@ -1389,21 +1389,25 @@ const STRIP_SLOW_REPAINT: Duration = Duration::from_secs(30);
 /// What separates the strip's parts.
 pub const STRIP_SEPARATOR: &str = " \u{b7} ";
 
+/// The tooltip of the running compaction's item.
+pub const COMPACTION_TIP: &str = "The agent is summarizing the conversation to free up context";
+
 /// The tooltip of an item only the screen's count shows.
 pub const SCREEN_READ_TIP: &str = "Counted from the screen; no details reported yet";
 
 /// The work still running beside a session's chat, as the daemon's last
-/// `ChatWork` reported it: its subagents, its background shells and its
-/// earliest pending wakeup.
+/// `ChatWork` reported it: its running compaction, its subagents, its
+/// background shells and its earliest pending wakeup.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunningWork {
     subagents: Vec<WorkSubagent>,
     shells: Vec<WorkShell>,
     wakeup_at: Option<DateTime<Utc>>,
+    compacting_since: Option<DateTime<Utc>>,
 }
 
 /// The running-work strip at one moment: its text, the parts that text
-/// joins, and one item per subagent, shell and wakeup.
+/// joins, and one item per compaction, subagent, shell and wakeup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strip {
     /// The parts joined with [`STRIP_SEPARATOR`].
@@ -1415,17 +1419,19 @@ pub struct Strip {
 /// What a strip item stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripKind {
+    Compaction,
     Subagent,
     Shell,
     Wakeup,
 }
 
-/// One subagent, shell or wakeup on the strip.
+/// One compaction, subagent, shell or wakeup on the strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripItem {
     pub kind: StripKind,
     /// Its short name: a subagent's description or type, a shell's command
-    /// or description as the strip cuts it, the wakeup's part.
+    /// or description as the strip cuts it, the compaction's or the
+    /// wakeup's part.
     pub label: String,
     pub tooltip: Option<String>,
     /// Whether a click on it does anything; nothing does yet.
@@ -1441,16 +1447,27 @@ impl RunningWork {
         subagents: Vec<WorkSubagent>,
         shells: Vec<WorkShell>,
         wakeup_at: Option<DateTime<Utc>>,
+        compacting_since: Option<DateTime<Utc>>,
     ) {
         self.subagents = subagents;
         self.shells = shells;
         self.wakeup_at = wakeup_at;
+        self.compacting_since = compacting_since;
+    }
+
+    /// Forgets the running compaction: the connection that told of it is
+    /// gone, and with it the word that it ended.
+    pub fn drop_compaction(&mut self) {
+        self.compacting_since = None;
     }
 
     /// Whether nothing runs and no wakeup is pending: the strip is hidden.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.subagents.is_empty() && self.shells.is_empty() && self.wakeup_at.is_none()
+        self.subagents.is_empty()
+            && self.shells.is_empty()
+            && self.wakeup_at.is_none()
+            && self.compacting_since.is_none()
     }
 
     /// The strip as of `now`, or `None` when nothing runs.
@@ -1458,6 +1475,20 @@ impl RunningWork {
     pub fn strip(&self, now: DateTime<Utc>) -> Option<Strip> {
         let mut parts = Vec::new();
         let mut items = Vec::new();
+        if let Some(since) = self.compacting_since {
+            let text = format!(
+                "Compacting\u{2026} {}",
+                crate::needs_you::waited(now, since)
+            );
+            items.push(StripItem {
+                kind: StripKind::Compaction,
+                label: text.clone(),
+                tooltip: Some(COMPACTION_TIP.to_owned()),
+                tappable: false,
+                part: parts.len(),
+            });
+            parts.push(text);
+        }
         if !self.subagents.is_empty() {
             let part = parts.len();
             parts.push(counted(self.subagents.len(), "subagent"));
@@ -1517,13 +1548,13 @@ impl RunningWork {
     /// seconds.
     #[must_use]
     pub fn counts_seconds(&self, now: DateTime<Utc>) -> bool {
-        let young_shell = self
-            .oldest_shell()
-            .is_some_and(|since| (now - since).num_seconds() < 60);
+        let young = |since: DateTime<Utc>| (now - since).num_seconds() < 60;
+        let young_compaction = self.compacting_since.is_some_and(young);
+        let young_shell = self.oldest_shell().is_some_and(young);
         let near_wakeup = self
             .wakeup_at
             .is_some_and(|at| at > now && countdown_seconds(now, at) < 60);
-        young_shell || near_wakeup
+        young_compaction || young_shell || near_wakeup
     }
 
     /// "1 background shell (cmd, 3m)", "1 background shell" for one only
@@ -3310,7 +3341,7 @@ mod strip_tests {
         wakeup_at: Option<DateTime<Utc>>,
     ) -> Option<Strip> {
         let mut work = RunningWork::default();
-        work.set(subagents, shells, wakeup_at);
+        work.set(subagents, shells, wakeup_at, None);
         work.strip(now())
     }
 
@@ -3436,6 +3467,80 @@ mod strip_tests {
         }
     }
 
+    /// A strip of `subagents` and a compaction that began `age` ago.
+    fn compacting(subagents: Vec<WorkSubagent>, age: TimeDelta) -> RunningWork {
+        let mut work = RunningWork::default();
+        work.set(subagents, vec![], None, Some(now() - age));
+        work
+    }
+
+    #[test]
+    fn a_compaction_heads_the_strip_with_its_age() {
+        let work = compacting(
+            vec![subagent("Sleeper A", None), subagent("Sleeper B", None)],
+            TimeDelta::seconds(12),
+        );
+        let strip = work.strip(now());
+        assert_eq!(
+            strip.as_ref().map(|strip| strip.text.as_str()),
+            Some("Compacting\u{2026} 12s \u{b7} 2 subagents")
+        );
+        let items = strip.map_or_default(|strip| strip.items);
+        let parts: Vec<(StripKind, usize)> =
+            items.iter().map(|item| (item.kind, item.part)).collect();
+        assert_eq!(
+            parts,
+            [
+                (StripKind::Compaction, 0),
+                (StripKind::Subagent, 1),
+                (StripKind::Subagent, 1)
+            ]
+        );
+        assert_eq!(items[0].label, "Compacting\u{2026} 12s");
+        assert_eq!(
+            items[0].tooltip.as_deref(),
+            Some("The agent is summarizing the conversation to free up context")
+        );
+        assert!(!items[0].tappable);
+    }
+
+    #[test]
+    fn a_compactions_age_reads_as_the_strips_other_ages_do() {
+        let text = |age| compacting(vec![], age).strip(now()).map(|strip| strip.text);
+        let shown = |age: &str| Some(format!("Compacting\u{2026} {age}"));
+        assert_eq!(text(TimeDelta::zero()), shown("0s"));
+        assert_eq!(text(TimeDelta::seconds(63)), shown("1m"));
+        assert_eq!(
+            text(TimeDelta::seconds(-5)),
+            shown("0s"),
+            "the daemon's clock is ahead"
+        );
+    }
+
+    #[test]
+    fn a_compaction_repaints_each_second_while_it_shows_seconds() {
+        let next = |age| compacting(vec![], age).next_repaint(now());
+        let second = Some(std::time::Duration::from_secs(1));
+        assert_eq!(next(TimeDelta::seconds(12)), second);
+        assert_eq!(next(TimeDelta::seconds(-5)), second);
+        assert_eq!(
+            next(minutes(2)),
+            Some(std::time::Duration::from_secs(30)),
+            "an age in minutes"
+        );
+    }
+
+    #[test]
+    fn a_dropped_compaction_leaves_the_rest_of_the_strip() {
+        let mut work = compacting(vec![subagent("Sleeper A", None)], TimeDelta::seconds(12));
+        assert!(!compacting(vec![], TimeDelta::zero()).is_empty());
+        work.drop_compaction();
+        assert_eq!(
+            work.strip(now()).map(|strip| strip.text).as_deref(),
+            Some("1 subagent")
+        );
+    }
+
     #[test]
     fn nothing_running_gives_no_strip() {
         assert_eq!(strip(vec![], vec![], None), None);
@@ -3536,7 +3641,7 @@ mod strip_tests {
         wakeup_at: Option<DateTime<Utc>>,
     ) -> Option<std::time::Duration> {
         let mut work = RunningWork::default();
-        work.set(vec![], shells, wakeup_at);
+        work.set(vec![], shells, wakeup_at, None);
         work.next_repaint(now())
     }
 
@@ -3578,13 +3683,19 @@ mod strip_tests {
     #[test]
     fn ages_and_countdowns_under_a_minute_count_seconds() {
         let mut work = RunningWork::default();
-        work.set(vec![], vec![shell(Some("a"), "", Some(minutes(3)))], None);
+        work.set(
+            vec![],
+            vec![shell(Some("a"), "", Some(minutes(3)))],
+            None,
+            None,
+        );
         assert!(!work.counts_seconds(now()));
-        work.set(vec![], vec![], Some(now() + TimeDelta::seconds(30)));
+        work.set(vec![], vec![], Some(now() + TimeDelta::seconds(30)), None);
         assert!(work.counts_seconds(now()));
         work.set(
             vec![],
             vec![shell(Some("a"), "", Some(TimeDelta::seconds(10)))],
+            None,
             None,
         );
         assert!(work.counts_seconds(now()));

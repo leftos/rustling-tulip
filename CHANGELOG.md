@@ -7,6 +7,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 ### Added
 
 - A wrap checkbox in a diff's header breaks long lines onto more rows instead of cutting them off, in every open diff at once.
+- While Claude compacts a conversation, Chat shows "Compacting…" with the time so far, on the desktop and the phone.
 
 ### Fixed
 

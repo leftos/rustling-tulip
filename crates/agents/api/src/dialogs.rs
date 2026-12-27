@@ -194,6 +194,22 @@ pub struct ScreenWork {
     pub shells: u32,
 }
 
+/// What the row an agent draws while it works says of a compaction, as the
+/// agent's plugin reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionRow {
+    /// The row says the conversation is being compacted.
+    Running {
+        /// How long it has run, by the row's own count; none when the row
+        /// shows no count that reads.
+        seconds: Option<u64>,
+    },
+    /// The agent works, and its row says something else.
+    OtherSpinner,
+    /// No such row shows: the agent does not work.
+    NoSpinner,
+}
+
 /// The queue of messages a session's screen shows waiting for the agent, as
 /// the agent's plugin reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

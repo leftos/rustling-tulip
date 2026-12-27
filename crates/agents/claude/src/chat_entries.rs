@@ -134,11 +134,39 @@ pub(crate) fn record_facts(record: &Value) -> TranscriptLineFacts {
         effort: reply_effort(record),
         model_switch: model_switch(record),
         rewound: rewound_marker(record),
+        ends_compaction: ends_compaction(record),
         unstreamed_answer: unstreamed_answer(record),
         uuid: main_thread_id(record, "uuid"),
         parent_uuid: main_thread_id(record, "parentUuid"),
         queue: queue_change(record),
     }
+}
+
+/// Whether `record` is a main-thread record that a compaction ended: the
+/// boundary one that worked leaves, or the `/compact` command's word that it
+/// was canceled, had too little to work on, or failed.
+fn ends_compaction(record: &Value) -> bool {
+    if str_at(record, "type") != Some("system") || flag(record, "isSidechain") {
+        return false;
+    }
+    match str_at(record, "subtype") {
+        Some("compact_boundary") => true,
+        Some("local_command") => str_at(record, "content").is_some_and(says_compaction_ended),
+        _ => false,
+    }
+}
+
+/// Whether `content`, a local command's output, says a compaction ended
+/// with no boundary.
+fn says_compaction_ended(content: &str) -> bool {
+    let output = |tag| tag_text(content, tag).map(|text| strip_sgr(text).trim().to_owned());
+    output("local-command-stdout").is_some_and(|text| {
+        matches!(
+            text.as_str(),
+            "Compaction canceled." | "Not enough messages to compact."
+        )
+    }) || output("local-command-stderr")
+        .is_some_and(|text| text.starts_with("Error during compaction:"))
 }
 
 /// The change to the user's queued messages a `queue-operation` record tells:
@@ -2003,12 +2031,79 @@ mod tests {
                 effort: None,
                 model_switch: None,
                 rewound: false,
+                ends_compaction: false,
                 unstreamed_answer: false,
                 uuid: Some(uid("01")),
                 parent_uuid: None,
                 queue: None,
             }
         );
+    }
+
+    #[test]
+    fn a_compactions_end_is_told_from_other_records() {
+        let command = |content: &str| {
+            json!({
+                "parentUuid": uid("01"), "isSidechain": false, "type": "system",
+                "subtype": "local_command", "content": content, "level": "info",
+                "timestamp": "2026-12-27T03:57:06.186Z", "uuid": uid("02"), "isMeta": false,
+            })
+        };
+        let boundary = |trigger: &str, sidechain: bool| {
+            json!({
+                "parentUuid": null, "logicalParentUuid": uid("01"), "isSidechain": sidechain,
+                "type": "system", "subtype": "compact_boundary",
+                "content": "Conversation compacted", "level": "info",
+                "compactMetadata": {"trigger": trigger, "preTokens": 36854, "durationMs": 5231},
+                "uuid": uid("03"), "timestamp": "2026-12-27T03:55:41.167Z",
+            })
+        };
+        let cases = [
+            ("manual boundary", boundary("manual", false), true),
+            ("automatic boundary", boundary("auto", false), true),
+            (
+                "canceled",
+                command("<local-command-stdout>Compaction canceled.</local-command-stdout>"),
+                true,
+            ),
+            (
+                "too few messages",
+                command(
+                    "<local-command-stdout>Not enough messages to compact.</local-command-stdout>",
+                ),
+                true,
+            ),
+            (
+                "failed",
+                command(
+                    "<local-command-stderr>Error during compaction: API Error: Connection refused\
+                     </local-command-stderr>",
+                ),
+                true,
+            ),
+            ("a subagent's boundary", boundary("auto", true), false),
+            (
+                "another command's output",
+                command("<local-command-stdout>Set model to Haiku 5.5</local-command-stdout>"),
+                false,
+            ),
+            (
+                "a prompt quoting the output",
+                json!({
+                    "type": "user", "uuid": uid("04"),
+                    "message": {"role": "user", "content":
+                        "<local-command-stdout>Compaction canceled.</local-command-stdout>"},
+                }),
+                false,
+            ),
+        ];
+        for (name, record, ends) in cases {
+            assert_eq!(
+                line_facts(&record.to_string()).ends_compaction,
+                ends,
+                "{name}"
+            );
+        }
     }
 
     /// A `queue-operation` record of `operation` carrying `more`.

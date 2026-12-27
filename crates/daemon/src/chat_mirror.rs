@@ -35,8 +35,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use agent_api::{AgentPlugin, LiveLine, QueueReading, ScreenWork, TranscriptLineFacts};
-use chrono::{DateTime, Utc};
+use agent_api::{
+    AgentPlugin, CompactionRow, LiveLine, QueueReading, ScreenWork, TranscriptLineFacts,
+};
+use chrono::{DateTime, TimeDelta, Utc};
 use protocol::{
     AgentId, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState, DaemonMessage,
     PendingInput, PendingQuestion, SessionStatus, StretchLine, SummarySource, ToolKind,
@@ -70,6 +72,15 @@ const OPEN_QUIET: Duration = Duration::from_secs(30);
 /// the end of a read asks the summarizer for; older ones keep their
 /// template.
 const FIRST_READ_LIMIT: usize = 20;
+
+/// How long after its words last showed a compaction is still taken to run
+/// while the spinner says something else, as it does in a compaction's last
+/// seconds.
+const COMPACTING_WORDS_GAP: TimeDelta = TimeDelta::seconds(10);
+
+/// How much older than a compaction's start its ending record may be: the
+/// start is worked out from a count of whole seconds.
+const COMPACTING_COUNT_SLACK: TimeDelta = TimeDelta::seconds(2);
 
 /// The shortest gap between two sends of the live answers still growing.
 const LIVE_FLUSH_GAP: Duration = Duration::from_millis(100);
@@ -170,6 +181,24 @@ struct Conversation {
 fn regresses_to_fallback(held: Option<&Conversation>, next: Option<&Conversation>) -> bool {
     matches!((held, next), (Some(held), Some(next))
         if held.id == next.id && held.path.is_some() && !held.on_fallback && next.on_fallback)
+}
+
+/// A compaction the screen showed running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Compacting {
+    /// When it began: see [`SessionMirror::note_compaction`].
+    since: DateTime<Utc>,
+    /// When the row last said the conversation is being compacted.
+    words_seen_at: DateTime<Utc>,
+}
+
+/// The time `seconds` before `now`, or `now` when no time is that early.
+fn seconds_before(now: DateTime<Utc>, seconds: u64) -> DateTime<Utc> {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(TimeDelta::try_seconds)
+        .and_then(|age| now.checked_sub_signed(age))
+        .unwrap_or(now)
 }
 
 impl ChatMirror {
@@ -310,7 +339,7 @@ impl ChatMirror {
             mirror.take_hook(session_id, found.plan.clone(), found.questions.clone());
             mirror.take_stopped(session_id, found.stopped);
             if let Some(screen) = grid.as_deref() {
-                mirror.take_first_screen(session_id, &found.agent, screen);
+                mirror.take_first_screen(session_id, &found.agent, screen, Utc::now());
             }
             mirror.work.clone_from(&found.work);
             mirror.update_work(session_id);
@@ -589,6 +618,7 @@ impl ChatMirror {
         mirror.model = None;
         mirror.effort = None;
         mirror.switched = None;
+        mirror.forget_compaction();
         mirror.update_model(session_id);
         if let Some(writer) = mirror.writer.as_mut() {
             writer.clear();
@@ -652,6 +682,7 @@ impl ChatMirror {
                 self.seed_live(session_id, mirror);
                 mirror.pending.drop_all();
                 mirror.pending_rewind.clear();
+                mirror.forget_compaction();
             }
             TailEvent::CaughtUp => {
                 mirror.finish_read(session_id);
@@ -1493,6 +1524,11 @@ struct SessionMirror {
     /// The running work the screen counted at its last reading that showed
     /// a count.
     screen_work: Option<ScreenWork>,
+    /// The compaction now running; none while none runs.
+    compacting: Option<Compacting>,
+    /// What the screen's spinner row said of a compaction at its last
+    /// reading; none before the first.
+    compaction_row: Option<CompactionRow>,
     /// The `ChatWork` the loaders were last sent.
     work_shown: DaemonMessage,
     /// The model the transcript's newest main-thread reply names; none
@@ -1546,11 +1582,14 @@ impl SessionMirror {
             pending_questions: Vec::new(),
             ended_tasks: HashSet::new(),
             screen_work: None,
+            compacting: None,
+            compaction_row: None,
             work_shown: DaemonMessage::ChatWork {
                 session_id: session_id.to_owned(),
                 subagents: Vec::new(),
                 shells: Vec::new(),
                 wakeup_at: None,
+                compacting_since: None,
             },
             model: None,
             model_shown: None,
@@ -1563,7 +1602,8 @@ impl SessionMirror {
     }
 
     /// Apply one transcript line: send each loader what it changed once the
-    /// first read is over, and the strip when the line ended a task.
+    /// first read is over, and the strip when the line ended a task or the
+    /// compaction.
     fn apply_line(
         &mut self,
         session_id: &str,
@@ -1572,6 +1612,7 @@ impl SessionMirror {
         facts: &TranscriptLineFacts,
     ) {
         self.ended_tasks.extend(facts.ended_tasks.iter().cloned());
+        let work_moved = self.end_compaction(facts) || !facts.ended_tasks.is_empty();
         // Kept while the first read catches up too; sent once it ends.
         let model_moved = self.take_model_facts(facts);
         let mut change = self.chat.apply_line(plugin, line, facts);
@@ -1593,7 +1634,7 @@ impl SessionMirror {
         if changed {
             self.send_change(session_id, &change);
         }
-        if !facts.ended_tasks.is_empty() {
+        if work_moved {
             self.update_work(session_id);
         }
         if model_moved {
@@ -1676,23 +1717,38 @@ impl SessionMirror {
         self.send_pending(session_id);
     }
 
-    /// Take whether the session's agent has ended, which ends its queue.
+    /// Take whether the session's agent has ended, which ends its queue and
+    /// its compaction.
     fn take_stopped(&mut self, session_id: &str, stopped: bool) {
         self.stopped = stopped;
         if stopped {
+            let compacted = self.compacting.is_some();
+            self.forget_compaction();
+            if compacted {
+                self.update_work(session_id);
+            }
             self.pending.drop_queued();
             self.send_pending(session_id);
         }
     }
 
-    /// Take what `agent`'s `screen` shows as a loader registers, before its
-    /// reply.
-    fn take_first_screen(&mut self, session_id: &str, agent: &AgentId, screen: &Screen) {
+    /// Take what `agent`'s `screen` shows at `now` as a loader registers,
+    /// before its reply.
+    fn take_first_screen(
+        &mut self,
+        session_id: &str,
+        agent: &AgentId,
+        screen: &Screen,
+        now: DateTime<Utc>,
+    ) {
         if let Some(reading) = dialogs::read(agent, screen) {
             self.observe(session_id, reading);
         }
         if let Some(counted) = dialogs::read_work(agent, screen) {
             self.screen_work = Some(counted);
+        }
+        if let Some(row) = dialogs::read_compaction(agent, screen) {
+            self.note_compaction(row, now);
         }
         if let Some(queue) = dialogs::read_queue(agent, screen) {
             self.take_queue(session_id, queue);
@@ -1847,9 +1903,88 @@ impl SessionMirror {
         }
     }
 
+    /// Take what the screen's spinner `row` says at `now` of a compaction,
+    /// telling the loaders of a changed strip.
+    fn take_compaction(&mut self, session_id: &str, row: CompactionRow, now: DateTime<Utc>) {
+        let before = self.compacting_since();
+        self.note_compaction(row, now);
+        if self.compacting_since() != before {
+            self.update_work(session_id);
+        }
+    }
+
+    /// Hold the compaction `row` says runs at `now`: its start stays where
+    /// it was first seen, so its age never restarts. It ends with the
+    /// spinner, or once the spinner has said something else for
+    /// [`COMPACTING_WORDS_GAP`]. None runs in a session whose agent has
+    /// ended.
+    ///
+    /// The row counts from the start of the turn, so a compaction that
+    /// follows another spinner, one inside a turn, starts at `now`; any other
+    /// one starts where its count says. A chat opened in the middle of a
+    /// compaction inside a turn cannot tell, and shows the turn's age.
+    fn note_compaction(&mut self, row: CompactionRow, now: DateTime<Utc>) {
+        if self.stopped {
+            self.forget_compaction();
+            return;
+        }
+        let before = self.compaction_row.replace(row);
+        match (row, &mut self.compacting) {
+            (CompactionRow::Running { .. }, Some(held)) => held.words_seen_at = now,
+            (CompactionRow::Running { seconds }, held) => {
+                let counted = match before {
+                    Some(CompactionRow::OtherSpinner) => 0,
+                    _ => seconds.unwrap_or(0),
+                };
+                *held = Some(Compacting {
+                    since: seconds_before(now, counted),
+                    words_seen_at: now,
+                });
+            }
+            (CompactionRow::OtherSpinner, Some(held))
+                if now - held.words_seen_at < COMPACTING_WORDS_GAP => {}
+            (CompactionRow::OtherSpinner | CompactionRow::NoSpinner, held) => *held = None,
+        }
+    }
+
+    /// Forget the compaction held and what the screen last said of one: what
+    /// follows is another conversation, transcript or run of the agent.
+    fn forget_compaction(&mut self) {
+        self.compacting = None;
+        self.compaction_row = None;
+    }
+
+    /// End the compaction held when a line's `facts` say one ended, and
+    /// return whether they did. A record older than the compaction is one a
+    /// forked conversation copied, which ends nothing.
+    fn end_compaction(&mut self, facts: &TranscriptLineFacts) -> bool {
+        let Some(held) = self.compacting else {
+            return false;
+        };
+        let ended = facts.ends_compaction
+            && facts
+                .timestamp
+                .is_none_or(|at| at >= held.since - COMPACTING_COUNT_SLACK);
+        if ended {
+            self.compacting = None;
+        }
+        ended
+    }
+
+    /// When the compaction now running began.
+    fn compacting_since(&self) -> Option<DateTime<Utc>> {
+        self.compacting.map(|held| held.since)
+    }
+
     /// Work out the strip again and send it to every loader when it changed.
     fn update_work(&mut self, session_id: &str) {
-        let work = chat_work(session_id, &self.work, &self.ended_tasks, self.screen_work);
+        let work = chat_work(
+            session_id,
+            &self.work,
+            &self.ended_tasks,
+            self.screen_work,
+            self.compacting_since(),
+        );
         if !same_work(&work, &self.work_shown) {
             self.tell_all(&work);
             self.work_shown = work;
@@ -2130,6 +2265,9 @@ impl ChatTap {
         if let Some(counted) = dialogs::read_work(&self.agent, screen) {
             mirror.take_screen_work(&self.session_id, counted);
         }
+        if let Some(row) = dialogs::read_compaction(&self.agent, screen) {
+            mirror.take_compaction(&self.session_id, row, Utc::now());
+        }
         if let Some(queue) = dialogs::read_queue(&self.agent, screen) {
             mirror.take_queue(&self.session_id, queue);
         }
@@ -2156,15 +2294,22 @@ fn same_work(a: &DaemonMessage, b: &DaemonMessage) -> bool {
                 subagents,
                 shells,
                 wakeup_at,
+                compacting_since,
                 ..
             },
             DaemonMessage::ChatWork {
                 subagents: other_subagents,
                 shells: other_shells,
                 wakeup_at: other_wakeup,
+                compacting_since: other_compacting,
                 ..
             },
-        ) => subagents == other_subagents && shells == other_shells && wakeup_at == other_wakeup,
+        ) => {
+            subagents == other_subagents
+                && shells == other_shells
+                && wakeup_at == other_wakeup
+                && compacting_since == other_compacting
+        }
         _ => false,
     }
 }
@@ -5812,6 +5957,309 @@ pub(crate) mod tests {
                 ["u1", "a1", "s1", "u2c"],
                 "a sidechain's entry has no place to drop by"
             );
+        }
+    }
+
+    mod compaction {
+        use super::*;
+        use crate::screen::fixture_screen::screen_from;
+
+        const RUNNING: &str = include_str!("screen/fixtures/claude--v2358-compacting-w119.txt");
+        const IDLE: &str = include_str!("screen/fixtures/claude--v2358-compacted-idle-w119.txt");
+        const DIALOG: &str = include_str!("screen/fixtures/v21-perm-bash.txt");
+        const VERB: &str =
+            include_str!("screen/fixtures/claude--v2358-compacting-auto-verb-w119.txt");
+
+        /// Second `n` of the test's day.
+        fn at(n: usize) -> DateTime<Utc> {
+            stamp(n).parse().expect("a valid time")
+        }
+
+        fn running(seconds: u64) -> CompactionRow {
+            CompactionRow::Running {
+                seconds: Some(seconds),
+            }
+        }
+
+        /// The compaction start of each strip `sent` holds.
+        fn strips(sent: &mut mpsc::UnboundedReceiver<DaemonMessage>) -> Vec<Option<DateTime<Utc>>> {
+            let mut starts = Vec::new();
+            while let Ok(msg) = sent.try_recv() {
+                if let DaemonMessage::ChatWork {
+                    compacting_since, ..
+                } = msg
+                {
+                    starts.push(compacting_since);
+                }
+            }
+            starts
+        }
+
+        /// A loaded mirror whose first read is over, with a compaction held
+        /// that its row, seen at second 100, counted 10 seconds of.
+        fn compacting() -> (SessionMirror, mpsc::UnboundedReceiver<DaemonMessage>) {
+            let (mut mirror, mut sent) = loaded_mirror();
+            mirror.take_compaction("s1", running(10), at(100));
+            assert_eq!(strips(&mut sent), [Some(at(90))], "back-dated by the count");
+            (mirror, sent)
+        }
+
+        fn boundary(n: Option<usize>) -> String {
+            let mut record = serde_json::json!({
+                "type": "system", "subtype": "compact_boundary", "uuid": "b-1",
+                "content": "Conversation compacted",
+            });
+            if let Some(n) = n {
+                record["timestamp"] = serde_json::json!(stamp(n));
+            }
+            record.to_string()
+        }
+
+        fn command_output(n: usize, content: &str) -> String {
+            serde_json::json!({
+                "type": "system", "subtype": "local_command", "uuid": "c-1",
+                "timestamp": stamp(n), "content": content,
+            })
+            .to_string()
+        }
+
+        /// A chat mirror that holds `mirror` as `s1`'s.
+        fn holding(mirror: SessionMirror) -> ChatMirror {
+            let chat = ChatMirror::new(
+                SessionRegistry::new(crate::history::test_support::scratch_dirs("compaction")),
+                LiveLines::default(),
+                Arc::new(watch::channel(0_usize).0),
+            );
+            lock(&chat.inner.sessions).insert("s1".to_owned(), mirror);
+            chat
+        }
+
+        #[tokio::test]
+        async fn a_row_with_no_count_starts_now() {
+            let (mut mirror, mut sent) = loaded_mirror();
+            mirror.take_compaction("s1", CompactionRow::Running { seconds: None }, at(100));
+            assert_eq!(strips(&mut sent), [Some(at(100))]);
+        }
+
+        /// The start of the compaction held once `rows`, each with the
+        /// second it was seen at, were taken; the last at second 100.
+        fn start_after(rows: &[(CompactionRow, usize)]) -> Option<DateTime<Utc>> {
+            let (mut mirror, _sent) = loaded_mirror();
+            for &(row, n) in rows {
+                mirror.take_compaction("s1", row, at(n));
+            }
+            mirror.compacting_since()
+        }
+
+        #[tokio::test]
+        async fn a_compaction_from_an_idle_box_uses_the_rows_count() {
+            let rows = [(CompactionRow::NoSpinner, 95), (running(3), 100)];
+            assert_eq!(start_after(&rows), Some(at(97)));
+        }
+
+        #[tokio::test]
+        async fn a_compaction_seen_first_uses_the_rows_count() {
+            assert_eq!(start_after(&[(running(3), 100)]), Some(at(97)));
+        }
+
+        /// In the middle of a turn the row counts the turn's age.
+        #[tokio::test]
+        async fn a_compaction_inside_a_turn_starts_at_zero() {
+            let rows = [(CompactionRow::OtherSpinner, 99), (running(723), 100)];
+            assert_eq!(start_after(&rows), Some(at(100)));
+        }
+
+        #[tokio::test]
+        async fn a_frame_that_does_not_say_keeps_the_last_reading() {
+            let (mirror, _sent) = loaded_mirror();
+            let chat = holding(mirror);
+            let tap = chat.tap("s1", &agent_registry::default_agent());
+            tap.observe(&screen_from(VERB));
+            tap.observe(&screen_from(DIALOG));
+            lock(&chat.inner.sessions)
+                .get_mut("s1")
+                .expect("the mirror is held")
+                .take_compaction("s1", running(723), at(100));
+            let since = lock(&chat.inner.sessions)["s1"].compacting_since();
+            assert_eq!(since, Some(at(100)));
+        }
+
+        #[tokio::test]
+        async fn words_back_after_another_spinner_keep_the_start() {
+            let (mut mirror, mut sent) = compacting();
+            mirror.take_compaction("s1", CompactionRow::OtherSpinner, at(104));
+            mirror.take_compaction("s1", running(15), at(105));
+            assert_eq!(strips(&mut sent), []);
+            assert_eq!(mirror.compacting_since(), Some(at(90)));
+        }
+
+        #[tokio::test]
+        async fn a_switch_a_restart_and_a_stop_forget_the_last_reading() {
+            let turning = || {
+                let (mut mirror, _) = loaded_mirror();
+                mirror.take_compaction("s1", CompactionRow::OtherSpinner, at(99));
+                mirror
+            };
+            let start = |mirror: &mut SessionMirror| {
+                mirror.take_compaction("s1", running(3), at(100));
+                mirror.compacting_since()
+            };
+
+            let mut switched = turning();
+            holding(turning()).switch("s1", &mut switched, None, false);
+            assert_eq!(start(&mut switched), Some(at(97)), "a switch");
+
+            let mirror = turning();
+            let epoch = mirror.epoch;
+            let chat = holding(mirror);
+            chat.tail_event("s1", epoch, claude(), TailEvent::Restarted);
+            let mut restarted = lock(&chat.inner.sessions)
+                .remove("s1")
+                .expect("the mirror is held");
+            assert_eq!(start(&mut restarted), Some(at(97)), "a restart");
+
+            let mut stopped = turning();
+            stopped.take_stopped("s1", true);
+            stopped.take_stopped("s1", false);
+            assert_eq!(start(&mut stopped), Some(at(97)), "a stop");
+        }
+
+        #[tokio::test]
+        async fn a_boundary_from_earlier_in_the_turn_does_not_end_it() {
+            let (mut mirror, _sent) = loaded_mirror();
+            mirror.take_compaction("s1", CompactionRow::OtherSpinner, at(799));
+            mirror.take_compaction("s1", running(723), at(800));
+            tail(&mut mirror, &boundary(Some(400)));
+            assert_eq!(mirror.compacting_since(), Some(at(800)));
+        }
+
+        #[tokio::test]
+        async fn a_held_compaction_does_not_restart() {
+            let (mut mirror, mut sent) = compacting();
+            mirror.take_compaction("s1", running(11), at(102));
+            mirror.take_compaction("s1", running(0), at(103));
+            assert_eq!(strips(&mut sent), [], "no strip while nothing changed");
+            assert_eq!(mirror.compacting_since(), Some(at(90)));
+        }
+
+        #[tokio::test]
+        async fn its_ending_records_end_it() {
+            let cases = [
+                ("a boundary", boundary(Some(105))),
+                ("within the count's slack", boundary(Some(88))),
+                ("no time", boundary(None)),
+                (
+                    "canceled",
+                    command_output(
+                        105,
+                        "<local-command-stdout>Compaction canceled.</local-command-stdout>",
+                    ),
+                ),
+                (
+                    "failed",
+                    command_output(
+                        105,
+                        "<local-command-stderr>Error during compaction: API Error</local-command-stderr>",
+                    ),
+                ),
+            ];
+            for (name, line) in cases {
+                let (mut mirror, mut sent) = compacting();
+                tail(&mut mirror, &line);
+                assert_eq!(strips(&mut sent), [None], "{name}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_boundary_a_fork_copied_does_not_end_it() {
+            let (mut mirror, mut sent) = compacting();
+            tail(&mut mirror, &boundary(Some(87)));
+            assert_eq!(strips(&mut sent), []);
+            assert_eq!(mirror.compacting_since(), Some(at(90)));
+        }
+
+        #[tokio::test]
+        async fn another_spinner_keeps_it_for_ten_seconds_after_its_words() {
+            let (mut mirror, mut sent) = compacting();
+            mirror.take_compaction("s1", running(15), at(105));
+            mirror.take_compaction("s1", CompactionRow::OtherSpinner, at(114));
+            assert_eq!(strips(&mut sent), [], "9 s after its words");
+            mirror.take_compaction("s1", CompactionRow::OtherSpinner, at(115));
+            assert_eq!(strips(&mut sent), [None], "10 s after them");
+            mirror.take_compaction("s1", CompactionRow::OtherSpinner, at(116));
+            assert_eq!(strips(&mut sent), [], "an ordinary turn starts none");
+        }
+
+        #[tokio::test]
+        async fn no_spinner_ends_it() {
+            let (mut mirror, mut sent) = compacting();
+            mirror.take_compaction("s1", CompactionRow::NoSpinner, at(101));
+            assert_eq!(strips(&mut sent), [None]);
+        }
+
+        #[tokio::test]
+        async fn a_stopped_session_compacts_nothing() {
+            let (mut mirror, mut sent) = compacting();
+            mirror.take_stopped("s1", true);
+            assert_eq!(strips(&mut sent), [None]);
+            mirror.take_compaction("s1", running(12), at(102));
+            assert_eq!(strips(&mut sent), [], "the last frame starts it again");
+        }
+
+        #[tokio::test]
+        async fn a_conversation_switch_ends_it() {
+            let (mut mirror, mut sent) = compacting();
+            let (other, _) = loaded_mirror();
+            holding(other).switch("s1", &mut mirror, None, false);
+            assert_eq!(strips(&mut sent), [None]);
+        }
+
+        #[tokio::test]
+        async fn a_transcript_restart_ends_it() {
+            let (mirror, mut sent) = compacting();
+            let epoch = mirror.epoch;
+            let chat = holding(mirror);
+            chat.tail_event("s1", epoch, claude(), TailEvent::Restarted);
+            chat.tail_event("s1", epoch, claude(), TailEvent::CaughtUp);
+            assert_eq!(strips(&mut sent), [None]);
+        }
+
+        #[tokio::test]
+        async fn a_loader_joining_midway_gets_it_from_its_first_screen() {
+            let (mut mirror, _sent) = loaded_mirror();
+            let agent = agent_registry::default_agent();
+            mirror.take_first_screen("s1", &agent, &screen_from(RUNNING), at(100));
+            mirror.update_work("s1");
+            assert!(
+                matches!(
+                    &mirror.work_shown,
+                    DaemonMessage::ChatWork { compacting_since, .. }
+                        if *compacting_since == Some(at(99))
+                ),
+                "the strip a new loader is sent: {:?}",
+                mirror.work_shown
+            );
+        }
+
+        #[tokio::test]
+        async fn the_screens_frames_start_keep_and_end_it() {
+            let (mirror, mut sent) = loaded_mirror();
+            let tap = holding(mirror).tap("s1", &agent_registry::default_agent());
+            let before = Utc::now();
+            tap.observe(&screen_from(RUNNING));
+            let after = Utc::now();
+            let shown = strips(&mut sent);
+            assert_eq!(shown.len(), 1, "one strip: {shown:?}");
+            let since = shown[0].expect("a compaction runs");
+            let second = TimeDelta::seconds(1);
+            assert!(
+                (before - second..=after - second).contains(&since),
+                "back-dated by the row's one second"
+            );
+            tap.observe(&screen_from(DIALOG));
+            assert_eq!(strips(&mut sent), [], "a dialog's frame does not say");
+            tap.observe(&screen_from(IDLE));
+            assert_eq!(strips(&mut sent), [None]);
         }
     }
 
