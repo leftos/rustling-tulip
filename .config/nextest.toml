@@ -26,3 +26,10 @@ test-group = "serial-live"
 # Their own waits run up to 300 s (a cold daemon start, the recover hang
 # guard), so their guard sits above that: 6 periods of 120 s.
 slow-timeout = { period = "120s", terminate-after = 6 }
+
+# These work on a process left suspended before it records its console host.
+# While it exists, a Stop test running beside them could count it as one it
+# failed to match to its own tree, so nothing else of the run is beside them.
+[[profile.default.overrides]]
+filter = "package(proc-tree) & (test(=windows::tests::an_orphan_with_no_console_decision_yet_is_never_a_whole_stop) | test(=windows::tests::an_orphan_that_records_its_host_between_two_listings_is_ended))"
+threads-required = "num-test-threads"

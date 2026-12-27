@@ -497,6 +497,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Unconfirmed turn**: a `Working` the screen promoted on a hook-driven session while no main-agent hook has confirmed it, such as a `/compact`'s spinner; `SessionSnapshot.turn_unconfirmed` carries it to the `Idle` that ends it, and the Finished toast and push skip that `Idle` (`docs/session-runtime.md` "Session status").
 - **Unexpected end**: a session whose tracer was lost (killed or crashed) rather than one that exited or was closed; these are pre-ticked for recovery.
 - **Unseen turn**: an agent session whose turn ended while this client wasn't showing it focused; it shows the waiting ring until focused.
+- **Unsettled process**: a process a `proc-tree` Stop could not tell from the tree's own, such as an orphaned console program that has not recorded its console host, or a re-walk whose process list failed; it is not ended and counts as a failure (`docs/session-runtime.md`).
 - **Unsummarized reports**: a session's pending `Stop` messages (at most 12, each capped at 8 KiB), waiting for the summarizer's next call.
 - **Untouched (picked) layout**: a tab whose layout type was last chosen by a pick (Rearrange or the first-connect chooser) and has not been hand-resized (a divider drag) or hand-arranged since; the daemon rebuilds that type as panes come and go, and the per-client flag is `TabEntry.picked_layout`; see `docs/native-client.md` ("Tab layouts").
 

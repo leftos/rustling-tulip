@@ -5,6 +5,7 @@
 //! group is ever signalled.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
@@ -48,20 +49,31 @@ pub fn created(pid: u32) -> Option<u64> {
         .filter(|&start| start != 0)
 }
 
-/// The tree of `root` (see [`select`]), or `None` when `root` is not
+/// The tree of `root` (see [`select`]), or `Ok(None)` when `root` is not
 /// running or its start time does not match `root_stamp` (see
 /// [`stamp_matches`]).
 ///
 /// Every process is listed with its parent, its start time in whole seconds
 /// since the epoch and its session id; a member is recorded with the row it
 /// was selected by.
-#[must_use]
-pub fn snapshot(root: u32, root_stamp: u64, protected: &[Protected]) -> Option<Snapshot> {
+///
+/// # Errors
+///
+/// None here: the process table read reports no failure. The signature is the
+/// Windows side's, so a caller is the same on both.
+pub fn snapshot(
+    root: u32,
+    root_stamp: u64,
+    protected: &[Protected],
+) -> io::Result<Option<Snapshot>> {
     let rows = list();
-    let root_row = *rows.iter().find(|row| row.pid == root)?;
-    if !stamp_matches(root_row.created, root_stamp) {
-        return None;
-    }
+    let Some(root_row) = rows
+        .iter()
+        .find(|row| row.pid == root && stamp_matches(row.created, root_stamp))
+        .copied()
+    else {
+        return Ok(None);
+    };
     let mut tree = Snapshot {
         root,
         members: vec![root_row],
@@ -70,7 +82,7 @@ pub fn snapshot(root: u32, root_stamp: u64, protected: &[Protected]) -> Option<S
     };
     let pids = select(&rows, root, protected);
     tree.add(&rows, pids.into_iter());
-    Some(tree)
+    Ok(Some(tree))
 }
 
 impl Snapshot {
@@ -86,12 +98,17 @@ impl Snapshot {
     /// afresh from the root. The members keep the rows they were selected
     /// by, exited or not; none is dropped or added twice. The listing is
     /// kept for [`Self::release`].
-    pub fn rewalk(&mut self, protected: &[Protected]) {
+    ///
+    /// # Errors
+    ///
+    /// None here, as for [`snapshot`].
+    pub fn rewalk(&mut self, protected: &[Protected]) -> io::Result<()> {
         let rows = list();
         let anchors = still_running(&self.members, &rows);
         let pids = grow(&rows, &anchors, protected);
         self.add(&rows, pids.into_iter());
         self.listed = rows;
+        Ok(())
     }
 
     /// Drops every member the selection from the root over the members,
@@ -144,6 +161,7 @@ impl Snapshot {
             ended: running.len() - failed,
             gone: gone.len(),
             failed,
+            unsettled: 0,
         }
     }
 
@@ -230,6 +248,7 @@ fn list() -> Vec<Row> {
             created: process.start_time(),
             console_host: None,
             session: session_of(pid.as_u32()),
+            undecided: false,
         })
         .collect()
 }
@@ -379,6 +398,7 @@ mod tests {
             created,
             console_host: None,
             session: None,
+            undecided: false,
         };
         let members = [row(40, 2, 100), row(50, 40, 110)];
         let rows = [
@@ -409,8 +429,11 @@ mod tests {
         };
         rig.marker = Some(marker);
 
-        assert!(snapshot(root.pid, root.created + 3, &[]).is_none());
-        let tree = snapshot(root.pid, root.created, &[]).expect("the root is proven");
+        let unproven = snapshot(root.pid, root.created + 3, &[]).expect("the process list");
+        assert!(unproven.is_none());
+        let tree = snapshot(root.pid, root.created, &[])
+            .expect("the process list")
+            .expect("the root is proven");
         assert!(
             tree.pids().contains(&marker.pid),
             "marker {} not in {:?}",

@@ -130,7 +130,7 @@ fn stop_process(runs: &DispatchRuns, run_id: &str, target: StopTarget, marker: &
     }
     let counts = held
         .created()
-        .and_then(|created| kill_tree(target.child_pid, created));
+        .and_then(|created| kill_tree(run_id, target.child_pid, created));
     let killed = kill_verdict(counts, || {
         held.current_exit_code()
             .is_some_and(|code| code != guard::STILL_ACTIVE)
@@ -170,7 +170,8 @@ fn stop_process(runs: &DispatchRuns, run_id: &str, target: StopTarget, marker: &
     if let Err(detail) = write_marker(marker) {
         return settle(runs, run_id, target.generation, Err(detail));
     }
-    let killed = unix_verdict(kill_tree(target.child_pid, process.start_time()), &target);
+    let counts = kill_tree(run_id, target.child_pid, process.start_time());
+    let killed = unix_verdict(counts, &target);
     settle(runs, run_id, target.generation, killed)
 }
 
@@ -208,18 +209,25 @@ fn write_marker(marker: &Path) -> Result<(), String> {
 /// [`protected`] names, ended; then the agents' processes read afresh, the
 /// tree grown by what joined its members since, those now spared dropped
 /// with all under them, and ended again, for any a dying parent started.
-/// `None` when `root` is no longer that process.
-fn kill_tree(root: u32, root_stamp: u64) -> Option<proc_tree::Counts> {
-    let mut tree = run_tree::snapshot(root, root_stamp, &protected(root))?;
+/// `None` when `root` is no longer that process or the processes could not be
+/// listed; a second reading that failed counts as one unsettled process.
+fn kill_tree(run_id: &str, root: u32, root_stamp: u64) -> Option<proc_tree::Counts> {
+    let mut tree = run_tree::snapshot(root, root_stamp, &protected(root)).unwrap_or_else(|err| {
+        warn!(%run_id, root, %err, "dispatch_runs: the processes could not be listed to stop the run");
+        None
+    })?;
     let first = tree.kill(true);
     let spared = protected(root);
-    tree.rewalk(&spared);
+    if let Err(err) = tree.rewalk(&spared) {
+        warn!(%run_id, root, %err, "dispatch_runs: the processes could not be listed again while stopping the run");
+    }
     tree.release(&spared);
     let second = tree.kill(true);
     Some(proc_tree::Counts {
         ended: first.ended + second.ended,
         gone: first.gone,
         failed: second.failed,
+        unsettled: second.unsettled,
     })
 }
 
@@ -237,7 +245,8 @@ fn protected(root: u32) -> Vec<proc_tree::Protected> {
         .collect()
 }
 
-/// Whether the kill stopped the run: every member it found ended, or, when
+/// Whether the kill stopped the run: never when a process was left unsettled,
+/// which may be the run's own; else every member it found ended, or, when
 /// one could not be ended or no tree was found (`counts` `None`), the run's
 /// child has exited (`child_exited`, read through the held guard on
 /// Windows).
@@ -245,6 +254,9 @@ fn kill_verdict(
     counts: Option<proc_tree::Counts>,
     child_exited: impl FnOnce() -> bool,
 ) -> Result<(), String> {
+    if counts.is_some_and(|counts| counts.unsettled > 0) {
+        return Err("a process started during the stop could not be matched to the run".to_owned());
+    }
     if counts.is_some_and(|counts| counts.failed == 0) {
         return Ok(());
     }
@@ -371,6 +383,7 @@ mod tests {
                 ended: 2,
                 gone: 0,
                 failed,
+                unsettled: 0,
             })
         };
         assert_eq!(kill_verdict(counts(0), || false), Ok(()));
@@ -384,6 +397,20 @@ mod tests {
             kill_verdict(None, || false),
             Err("the run's process could not be read for its kill".to_owned())
         );
+    }
+
+    #[test]
+    fn a_process_that_could_not_be_matched_fails_the_stop_even_when_the_child_has_exited() {
+        let counts = Some(proc_tree::Counts {
+            ended: 2,
+            gone: 0,
+            failed: 1,
+            unsettled: 1,
+        });
+        let unmatched =
+            Err("a process started during the stop could not be matched to the run".to_owned());
+        assert_eq!(kill_verdict(counts, || true), unmatched);
+        assert_eq!(kill_verdict(counts, || false), unmatched);
     }
 
     #[tokio::test]
@@ -734,6 +761,7 @@ mod tests {
             // can only list the ping through its console host.
             let pid = marker_ping(marker)?;
             proc_tree::windows::snapshot(root, root_start, &[])
+                .expect("the process list")
                 .is_some_and(|tree| tree.pids().contains(&pid))
                 .then_some(pid)
         }
@@ -750,7 +778,7 @@ mod tests {
         impl Drop for LeafRig {
             fn drop(&mut self) {
                 if let Some((pid, created)) = self.marker
-                    && let Some(leaf) = proc_tree::windows::snapshot(pid, created, &[])
+                    && let Ok(Some(leaf)) = proc_tree::windows::snapshot(pid, created, &[])
                 {
                     let _ = leaf.kill(true);
                 }

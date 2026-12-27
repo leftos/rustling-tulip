@@ -576,7 +576,7 @@ async fn stop_session_copies(batch: CopiesToStop, deadline: tokio::time::Instant
 /// What stopping one copy did: whether its program confirmed the stop, how
 /// many of its tasks were ended, and how many were left running: one for a
 /// copy whose tasks were not ended (no proven tree, or an unconfirmed stop),
-/// else those that failed to end.
+/// else those that failed to end or could not be matched to the copy.
 struct CopyOutcome {
     confirmed: bool,
     ended: usize,
@@ -646,7 +646,8 @@ impl CopyTrees {
 /// process in `listed` whose conversation is `copy_id`, live with the
 /// creation stamp listed; the processes [`protected_for`] names are spared
 /// with all under them. `None` when no single background process is listed
-/// for the copy, it records no stamp, or it is not live with that stamp.
+/// for the copy, it records no stamp, it is not live with that stamp, or the
+/// processes could not be listed.
 fn snapshot_copy(listed: &[agent_api::AgentProcess], copy_id: &str) -> Option<CopyTree> {
     let mut roots = listed.iter().filter(|process| is_copy(process, copy_id));
     let root = roots.next()?;
@@ -654,7 +655,15 @@ fn snapshot_copy(listed: &[agent_api::AgentProcess], copy_id: &str) -> Option<Co
         return None;
     }
     let protected = protected_for(listed, copy_id);
-    copy_tree::snapshot(root.pid, root.started?, &protected)
+    copy_tree::snapshot(root.pid, root.started?, &protected).unwrap_or_else(|err| {
+        warn!(
+            %copy_id,
+            root = root.pid,
+            %err,
+            "the processes could not be listed to stop the background copy's tasks"
+        );
+        None
+    })
 }
 
 /// Whether `process` is copy `copy_id`'s own background process.
@@ -680,8 +689,9 @@ fn protected_for(listed: &[agent_api::AgentProcess], copy_id: &str) -> Vec<proc_
 /// processes afresh, adds to `tree` what joined its members since, drops
 /// from it every member those [`protected_for`] now names with all under it,
 /// and ends every member left. Answers how many it ended and how many it
-/// failed to end; a copy still running at `deadline` is logged and its
-/// tasks ended all the same.
+/// failed to end or could not match to the copy (the latter logged too); a
+/// copy still running at `deadline` is logged and its tasks ended all the
+/// same.
 async fn end_copy_tasks(
     batch: &CopiesToStop,
     copy_id: String,
@@ -692,22 +702,29 @@ async fn end_copy_tasks(
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     let plugin = batch.plugin;
     let rows = batch.rows.clone();
-    let id = copy_id.clone();
+    let (id, session) = (copy_id.clone(), session_id.to_owned());
     let ended = tokio::task::spawn_blocking(move || {
         let exited = tree.wait_root(remaining);
         let mut round = || {
             let protected = protected_for(&plugin.agent_processes(&rows), &id);
-            tree.rewalk(&protected);
+            if let Err(err) = tree.rewalk(&protected) {
+                warn!(
+                    session_id = %session,
+                    copy_id = %id,
+                    %err,
+                    "the processes could not be listed again while stopping the background copy's tasks"
+                );
+            }
             tree.release(&protected);
             tree.kill(false)
         };
         let first = round();
         let second = round();
-        (exited, first.ended + second.ended, second.failed)
+        (exited, first.ended + second.ended, second)
     })
     .await;
     match ended {
-        Ok((exited, ended, failed)) => {
+        Ok((exited, ended, last)) => {
             if !exited {
                 warn!(
                     %session_id,
@@ -715,7 +732,16 @@ async fn end_copy_tasks(
                     "the background copy still ran at the stop's limit; its tasks were ended without it"
                 );
             }
-            (ended, failed)
+            if last.unsettled > 0 {
+                warn!(
+                    %session_id,
+                    %copy_id,
+                    failed = last.failed,
+                    unsettled = last.unsettled,
+                    "a process started during the stop could not be matched to the background copy"
+                );
+            }
+            (ended, last.failed)
         }
         Err(err) => {
             warn!(%session_id, %copy_id, %err, "could not end the background copy's tasks");
@@ -4996,7 +5022,9 @@ mod tests {
                     })
                     .map(|(pid, _)| pid.as_u32())
                     .collect();
-                let Some(tree) = proc_tree::windows::snapshot(self.root, self.created, &[]) else {
+                let Some(tree) = proc_tree::windows::snapshot(self.root, self.created, &[])
+                    .expect("the process list")
+                else {
                     return false;
                 };
                 let ping_parent = |pid: u32| {

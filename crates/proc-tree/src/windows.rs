@@ -5,9 +5,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::time::Duration;
+use std::io;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_NO_MORE_FILES, FILETIME, HANDLE, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -18,7 +21,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{s, w};
 
-use crate::{Counts, Protected, Row, grow, release, select, stamp_matches};
+use crate::{
+    Counts, Known, Protected, Row, candidates, grow, release_from, remember, select, stamp_matches,
+};
 
 /// The rights a member is pinned with: its times, its end, and a wait on it.
 const PIN_ACCESS: PROCESS_ACCESS_RIGHTS = PROCESS_ACCESS_RIGHTS(
@@ -26,7 +31,7 @@ const PIN_ACCESS: PROCESS_ACCESS_RIGHTS = PROCESS_ACCESS_RIGHTS(
 );
 
 /// `ProcessConsoleHostProcess`, an undocumented `PROCESSINFOCLASS` value: the
-/// pid of the process's console host, its two low bits used as flags.
+/// value [`console`] decodes.
 const PROCESS_CONSOLE_HOST_PROCESS: u32 = 49;
 
 /// `ProcessBasicInformation`, the `PROCESSINFOCLASS` value whose answer is a
@@ -45,12 +50,87 @@ struct BasicInformation {
     inherited_from_unique_process_id: usize,
 }
 
+/// `ProcessImageInformation`, an undocumented `PROCESSINFOCLASS` value whose
+/// answer is an [`ImageInformation`].
+const PROCESS_IMAGE_INFORMATION: u32 = 37;
+
+/// `SECTION_IMAGE_INFORMATION` as ntdll lays it out.
+#[repr(C)]
+#[derive(Default)]
+struct ImageInformation {
+    transfer_address: usize,
+    zero_bits: u32,
+    maximum_stack_size: usize,
+    committed_stack_size: usize,
+    subsystem: u32,
+    subsystem_version: u32,
+    operating_system_version: u32,
+    image_characteristics: u16,
+    dll_characteristics: u16,
+    machine: u16,
+    image_contains_code: u8,
+    image_flags: u8,
+    loader_flags: u32,
+    image_file_size: u32,
+    checksum: u32,
+}
+
+/// `IMAGE_SUBSYSTEM_WINDOWS_CUI`: a console program's subsystem.
+const CONSOLE_SUBSYSTEM: u32 = 3;
+
+/// The most listings one re-walk takes while a process is a candidate (see
+/// [`candidates`]).
+const MAX_LISTINGS: usize = 40;
+
+/// How long a re-walk waits before it lists again, for a candidate to record
+/// its console host.
+const LISTING_GAP: Duration = Duration::from_millis(10);
+
+/// How long after its start a re-walk lists again at the latest, whatever the
+/// machine's load.
+const REWALK_BACKSTOP: Duration = Duration::from_secs(5);
+
 /// The exit code a member ended here exits with.
 const ENDED_EXIT_CODE: u32 = 1;
 
 /// `NtQueryInformationProcess` as `ntdll.dll` exports it.
 type NtQueryInformationProcess =
     unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
+
+/// What a process's console host value says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Console {
+    /// Nothing yet: a console program records its host a moment after it
+    /// starts. A program of another kind can stay so for good.
+    Undecided,
+    /// It is on no console.
+    None,
+    /// The pid of the console host it is on.
+    Host(u32),
+}
+
+impl Console {
+    /// The console host's pid, when the process has recorded one.
+    fn host(self) -> Option<u32> {
+        match self {
+            Self::Host(pid) => Some(pid),
+            Self::Undecided | Self::None => None,
+        }
+    }
+}
+
+/// What `value`, a process's `ProcessConsoleHostProcess` answer, says. Its
+/// low bit is set once the process has decided; before that the rest is its
+/// creator's pid. The two low bits are flags, no part of the host's pid.
+fn console(value: usize) -> Console {
+    if value & 1 == 0 {
+        return Console::Undecided;
+    }
+    match u32::try_from(value & !3) {
+        Ok(pid) if pid != 0 => Console::Host(pid),
+        _ => Console::None,
+    }
+}
 
 /// An open handle, closed on drop.
 struct Handle(HANDLE);
@@ -102,10 +182,9 @@ impl Handle {
         (unsafe { WaitForSingleObject(self.0, 0) }) == WAIT_OBJECT_0
     }
 
-    /// The process's console host pid, masked with `& !3`; `None` when the
-    /// query fails, the process has no console host, or the value is a
-    /// console host's link back to its creator (low bits 2).
-    fn console_host(&self, query: NtQueryInformationProcess) -> Option<u32> {
+    /// What the process has recorded of its console host; `None` when the
+    /// query fails.
+    fn console(&self, query: NtQueryInformationProcess) -> Option<Console> {
         let mut value: usize = 0;
         let mut written = 0u32;
         let size = u32::try_from(size_of::<usize>()).ok()?;
@@ -120,10 +199,30 @@ impl Handle {
                 &raw mut written,
             )
         };
-        if status < 0 || value & 3 == 2 {
-            return None;
-        }
-        u32::try_from(value & !3).ok().filter(|&pid| pid != 0)
+        (status >= 0).then(|| console(value))
+    }
+
+    /// Whether the process runs a console program; `false` when the query
+    /// fails.
+    fn is_console_program(&self, query: NtQueryInformationProcess) -> bool {
+        let mut info = ImageInformation::default();
+        let mut written = 0u32;
+        let Ok(size) = u32::try_from(size_of::<ImageInformation>()) else {
+            return false;
+        };
+        // SAFETY: the handle is open with query rights; `info` is a live,
+        // writable `SECTION_IMAGE_INFORMATION` of `size` bytes and `written`
+        // a live local.
+        let status = unsafe {
+            query(
+                self.0,
+                PROCESS_IMAGE_INFORMATION,
+                (&raw mut info).cast(),
+                size,
+                &raw mut written,
+            )
+        };
+        status >= 0 && info.subsystem == CONSOLE_SUBSYSTEM
     }
 
     /// The pid of the process this one was created by
@@ -183,11 +282,14 @@ struct Pinned {
 /// A proven root's tree, every member pinned with an open handle, top down.
 pub struct Snapshot {
     root: u32,
+    root_created: u64,
     members: Vec<Pinned>,
-    /// Every process the snapshot listed.
-    seen: Vec<Row>,
-    /// Every process the last re-walk listed; empty before one.
-    listed: Vec<Row>,
+    /// Every process any listing of the snapshot's life held: links for
+    /// [`Self::release`] only, never pinned or ended for being here.
+    known: Known,
+    /// How many candidates the last re-walk left (see [`candidates`]); 1 when
+    /// it failed, 0 before one.
+    unsettled: usize,
 }
 
 /// The creation `FILETIME` of the process `pid` names, as one number: the
@@ -199,20 +301,30 @@ pub fn created(pid: u32) -> Option<u64> {
     Handle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?.created()
 }
 
-/// The tree of `root` (see [`select`]) pinned with handles, or `None` when
+/// The tree of `root` (see [`select`]) pinned with handles, or `Ok(None)` when
 /// `root` cannot be opened or its creation time is not `root_created`.
 ///
 /// Every live process is listed with its parent, creation time and console
 /// host, all read through a handle held while they are read (one that cannot
 /// be opened is left out). A selected member is kept only when it opens and
 /// its creation time still matches.
-#[must_use]
-pub fn snapshot(root: u32, root_created: u64, protected: &[Protected]) -> Option<Snapshot> {
-    let handle = Handle::open(root, PIN_ACCESS)?;
-    if !stamp_matches(handle.created()?, root_created) {
-        return None;
-    }
-    let mut rows = list();
+///
+/// # Errors
+///
+/// When the processes cannot be listed; the error names the call that failed.
+pub fn snapshot(
+    root: u32,
+    root_created: u64,
+    protected: &[Protected],
+) -> io::Result<Option<Snapshot>> {
+    let Some(handle) = Handle::open(root, PIN_ACCESS).filter(|handle| {
+        handle
+            .created()
+            .is_some_and(|created| stamp_matches(created, root_created))
+    }) else {
+        return Ok(None);
+    };
+    let mut rows = list()?;
     let row = rows
         .iter()
         .find(|row| row.pid == root)
@@ -223,18 +335,21 @@ pub fn snapshot(root: u32, root_created: u64, protected: &[Protected]) -> Option
             created: root_created,
             console_host: None,
             session: None,
+            undecided: false,
         });
     rows.retain(|other| other.pid != root);
     rows.push(row);
     let mut tree = Snapshot {
         root,
+        root_created,
         members: vec![Pinned { row, handle }],
-        seen: rows.clone(),
-        listed: Vec::new(),
+        known: Known::new(),
+        unsettled: 0,
     };
     let pids = select(&rows, root, protected);
     tree.pin(&rows, pids.into_iter().filter(|&pid| pid != root));
-    Some(tree)
+    remember(&mut tree.known, &rows);
+    Ok(Some(tree))
 }
 
 impl Snapshot {
@@ -248,23 +363,71 @@ impl Snapshot {
     /// member (see [`grow`]), pruned by `protected`; nothing is selected
     /// afresh from the root. The pinned members keep the rows they were
     /// selected by, exited or not; none is dropped or pinned twice. The
-    /// listing is kept for [`Self::release`].
-    pub fn rewalk(&mut self, protected: &[Protected]) {
-        let rows = list();
-        let members: Vec<Row> = self.members.iter().map(|member| member.row).collect();
-        let pids = grow(&rows, &members, protected);
-        self.pin(&rows, pids.into_iter());
-        self.listed = rows;
+    /// listing is remembered for [`Self::release`].
+    ///
+    /// While a listing holds candidates (see [`candidates`]) it lists again,
+    /// up to [`MAX_LISTINGS`] times, [`LISTING_GAP`] apart, and no more once
+    /// [`REWALK_BACKSTOP`] has passed. A candidate is never pinned for being
+    /// one; those left are counted by [`Self::kill`].
+    ///
+    /// # Errors
+    ///
+    /// When the processes cannot be listed; the error names the call that
+    /// failed. The members and the last listing stay as they were, and
+    /// [`Self::kill`] counts one unsettled process.
+    pub fn rewalk(&mut self, protected: &[Protected]) -> io::Result<()> {
+        self.rewalk_with(protected, || std::thread::sleep(LISTING_GAP))
     }
 
-    /// Unpins every member the selection from the root over the pinned
-    /// members, the snapshot's listing and the last re-walk's listing
-    /// leaves out with `protected`
-    /// (see [`release`]): fenced, under a fenced row, on the path to one, or
+    /// [`Self::rewalk`] with `between` run between two listings.
+    fn rewalk_with(
+        &mut self,
+        protected: &[Protected],
+        mut between: impl FnMut(),
+    ) -> io::Result<()> {
+        let started = Instant::now();
+        let mut listings = 0;
+        loop {
+            let left = self.list_again(protected);
+            self.unsettled = unsettled_after(&left);
+            left?;
+            listings += 1;
+            if self.unsettled == 0
+                || listings >= MAX_LISTINGS
+                || started.elapsed() >= REWALK_BACKSTOP
+            {
+                return Ok(());
+            }
+            between();
+        }
+    }
+
+    /// One listing of a re-walk: pins what joins the pinned members and
+    /// answers how many candidates are left.
+    fn list_again(&mut self, protected: &[Protected]) -> io::Result<usize> {
+        Ok(self.take_listing(&list()?, protected))
+    }
+
+    /// [`Self::list_again`] with `rows` as the listing.
+    fn take_listing(&mut self, rows: &[Row], protected: &[Protected]) -> usize {
+        let members: Vec<Row> = self.members.iter().map(|member| member.row).collect();
+        let pids = grow(rows, &members, protected);
+        self.pin(rows, pids.into_iter());
+        remember(&mut self.known, rows);
+        let members: Vec<Row> = self.members.iter().map(|member| member.row).collect();
+        candidates(rows, self.root_created, &members, protected).len()
+    }
+
+    /// Unpins every member the selection from the root over every process
+    /// listed so far leaves out with `protected`
+    /// (see [`release_from`]): fenced, under a fenced row, on the path to one, or
     /// its console host; the root stays unless it is fenced itself.
+    ///
+    /// Once pinned, a process leaves the tree only because a protected
+    /// process claims it, never because a row that linked it is gone.
     pub fn release(&mut self, protected: &[Protected]) {
         let rows: Vec<Row> = self.members.iter().map(|member| member.row).collect();
-        let kept: HashSet<u32> = release(&rows, &self.seen, &self.listed, self.root, protected)
+        let kept: HashSet<u32> = release_from(&rows, &self.known, self.root, protected)
             .into_iter()
             .collect();
         self.members.retain(|member| kept.contains(&member.row.pid));
@@ -288,7 +451,8 @@ impl Snapshot {
     }
 
     /// Ends every pinned member through its handle, top down, the root only
-    /// when `include_root`.
+    /// when `include_root`. What the last re-walk left unsettled is counted
+    /// too, and is not ended.
     #[must_use]
     pub fn kill(&self, include_root: bool) -> Counts {
         let mut counts = Counts::default();
@@ -302,7 +466,7 @@ impl Snapshot {
                 End::Failed => counts.failed += 1,
             }
         }
-        counts
+        counts.with_unsettled(self.unsettled)
     }
 
     /// Pins each of `pids` listed in `rows` and not pinned yet, only when
@@ -323,48 +487,69 @@ impl Snapshot {
     }
 }
 
+/// How many processes a re-walk's listing leaves unsettled: the candidates it
+/// answered, or one when it failed, since what it would have found is unknown.
+fn unsettled_after(left: &io::Result<usize>) -> usize {
+    left.as_ref().map_or(1, |&left| left)
+}
+
 /// Every live process that opens for a query, with its creation time, its
-/// parent and its console host, each read through the handle held while it
+/// parent, its console host and whether it is a console program still
+/// undecided about one, each read through the handle held while it
 /// is read, so a pid reused after the process list was taken is read whole as
 /// the new process. A process whose parent or console host cannot be read has
-/// no such link.
-fn list() -> Vec<Row> {
+/// no such link. An error when the process list cannot be read whole.
+fn list() -> io::Result<Vec<Row>> {
     let mut pids = Vec::new();
-    walk(|entry| pids.push(entry.th32ProcessID));
+    walk(|entry| pids.push(entry.th32ProcessID))?;
     let query = nt_query();
-    pids.into_iter()
+    let rows = pids
+        .into_iter()
         .filter_map(|pid| {
             let handle = Handle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+            let console = query.and_then(|query| handle.console(query));
             Some(Row {
                 pid,
                 parent: query.and_then(|query| handle.parent(query)),
                 created: handle.created()?,
-                console_host: query.and_then(|query| handle.console_host(query)),
+                console_host: console.and_then(Console::host),
                 session: None,
+                undecided: console == Some(Console::Undecided)
+                    && query.is_some_and(|query| handle.is_console_program(query)),
             })
         })
-        .collect()
+        .collect();
+    Ok(rows)
 }
 
-/// Calls `each` with every entry of a `ToolHelp` process list; nothing when the
-/// list cannot be taken.
-fn walk(mut each: impl FnMut(&PROCESSENTRY32W)) {
+/// Calls `each` with every entry of a `ToolHelp` process list; an error naming
+/// the call that failed when the list cannot be taken or read to its end.
+fn walk(mut each: impl FnMut(&PROCESSENTRY32W)) -> io::Result<()> {
     // SAFETY: plain values in; the returned handle is owned and closed on drop.
-    let Ok(list) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-        return;
-    };
+    let list = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map_err(|err| failed_call("CreateToolhelp32Snapshot", &err))?;
     let list = Handle(list);
     let mut entry = PROCESSENTRY32W {
         dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0),
         ..PROCESSENTRY32W::default()
     };
     // SAFETY: the list handle is live; `entry` is a live local with its size set.
-    let mut more = unsafe { Process32FirstW(list.0, &raw mut entry) }.is_ok();
-    while more {
+    unsafe { Process32FirstW(list.0, &raw mut entry) }
+        .map_err(|err| failed_call("Process32FirstW", &err))?;
+    loop {
         each(&entry);
         // SAFETY: as for `Process32FirstW` above.
-        more = unsafe { Process32NextW(list.0, &raw mut entry) }.is_ok();
+        match unsafe { Process32NextW(list.0, &raw mut entry) } {
+            Ok(()) => {}
+            Err(err) if err.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(()),
+            Err(err) => return Err(failed_call("Process32NextW", &err)),
+        }
     }
+}
+
+/// The error of the Windows call named `call`.
+fn failed_call(call: &str, err: &windows::core::Error) -> io::Error {
+    io::Error::other(format!("{call} failed: {err}"))
 }
 
 /// `NtQueryInformationProcess`, resolved from `ntdll.dll` at run time;
@@ -391,12 +576,19 @@ fn nt_query() -> Option<NtQueryInformationProcess> {
     reason = "the test spawns its rig and opens its processes with expect"
 )]
 mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
     use std::os::windows::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
     use windows::Win32::Foundation::WAIT_OBJECT_0;
-    use windows::Win32::System::Threading::{CREATE_NO_WINDOW, WaitForSingleObject};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        WaitForSingleObject,
+    };
 
     use super::*;
 
@@ -428,6 +620,14 @@ mod tests {
         }
     }
 
+    /// The tree of `root`, which must still be the process created at
+    /// `created`.
+    fn proven(root: u32, created: u64, protected: &[Protected]) -> Snapshot {
+        snapshot(root, created, protected)
+            .expect("the process list")
+            .expect("the root is proven")
+    }
+
     /// The pids of every running ping.exe.
     fn pings() -> Vec<u32> {
         let mut pings = Vec::new();
@@ -440,7 +640,8 @@ mod tests {
             if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("ping.exe") {
                 pings.push(entry.th32ProcessID);
             }
-        });
+        })
+        .expect("the process list");
         pings
     }
 
@@ -449,7 +650,7 @@ mod tests {
     /// ping the rig's inner `cmd` started with `start /b`.
     fn marker_ping(root: u32, root_created: u64) -> Option<u32> {
         let pings = pings();
-        let rows = list();
+        let rows = list().expect("the process list");
         let listed = |pid: u32| rows.iter().find(|row| row.pid == pid);
         rows.iter()
             .filter(|row| {
@@ -472,6 +673,7 @@ mod tests {
     fn child_ping(root: u32, root_created: u64) -> Option<u32> {
         let pings = pings();
         list()
+            .expect("the process list")
             .iter()
             .find(|row| {
                 pings.contains(&row.pid) && row.parent == Some(root) && row.created >= root_created
@@ -519,13 +721,206 @@ mod tests {
         (rig, created, marker)
     }
 
+    /// What the helper process prints before its leaf's pid.
+    const LEAF: &str = "leaf=";
+
+    /// The helper process's test, by its full name.
+    const HELPER_TEST: &str = "windows::tests::helper_parent_that_exits_before_its_leaf_runs";
+
+    /// Set for the helper process only, so a run of every ignored test leaves
+    /// no process behind.
+    const HELPER: &str = "PROC_TREE_TEST_HELPER";
+
+    #[test]
+    #[ignore = "a helper process of suspended_orphan, which starts it with HELPER set"]
+    #[expect(
+        clippy::zombie_processes,
+        reason = "the leaf must outlive this process; the test that started it ends the leaf"
+    )]
+    fn helper_parent_that_exits_before_its_leaf_runs() {
+        if std::env::var_os(HELPER).is_none() {
+            return;
+        }
+        let leaf = Command::new("ping.exe")
+            .args(["-n", "601", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_SUSPENDED.0)
+            .spawn()
+            .expect("the leaf is created");
+        writeln!(std::io::stdout(), "\n{LEAF}{}", leaf.id()).expect("the leaf is named");
+    }
+
+    /// A root whose console holds a leaf created suspended by a process that
+    /// has exited: the rig with the leaf pinned, the root's creation time and
+    /// the leaf's pid.
+    fn suspended_orphan() -> (Rig, u64, u32) {
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let child = Command::new("cmd.exe")
+            .raw_arg(format!(
+                r#"/d /c ""{}" --exact {HELPER_TEST} --ignored --nocapture & echo parent-exited& ping -n 601 127.0.0.1 >nul""#,
+                exe.display()
+            ))
+            .env(HELPER, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .expect("cmd.exe starts");
+        let mut rig = Rig {
+            child,
+            pings: Vec::new(),
+        };
+        let mut lines = BufReader::new(rig.child.stdout.take().expect("the root's output"))
+            .lines()
+            .map(|line| line.expect("a line of text"));
+        let leaf: u32 = lines
+            .find_map(|line| line.strip_prefix(LEAF)?.trim().parse().ok())
+            .expect("the helper names the leaf");
+        rig.pings
+            .push(Handle::open(leaf, PIN_ACCESS).expect("the leaf opens"));
+        assert!(
+            lines.any(|line| line.trim() == "parent-exited"),
+            "the leaf's parent exited"
+        );
+        let root = rig.child.id();
+        let created = Handle::open(root, PIN_ACCESS)
+            .and_then(|handle| handle.created())
+            .expect("the root's creation time");
+        (rig, created, leaf)
+    }
+
+    /// An orphan that has not recorded a console host yet has no link to the
+    /// tree. A Stop that ends without it must say so, never report a whole
+    /// kill. The leaf is created suspended, so it stays undecided for as long
+    /// as the Stop looks.
+    #[test]
+    fn an_orphan_with_no_console_decision_yet_is_never_a_whole_stop() {
+        let (rig, created, leaf) = suspended_orphan();
+        let mut tree = proven(rig.child.id(), created, &[]);
+        let first = tree.kill(true);
+        tree.rewalk(&[]).expect("the process list");
+        tree.release(&[]);
+        let second = tree.kill(true);
+
+        assert_eq!(first.failed, 0, "{first:?}");
+        assert!(!rig.pings[0].exited(), "the suspended leaf was not ended");
+        assert_eq!(
+            second.failed, 1,
+            "leaf {leaf} still exists and the Stop reports {second:?}"
+        );
+    }
+
+    #[test]
+    fn a_console_value_is_undecided_until_its_low_bit_is_set() {
+        assert_eq!(console(0), Console::Undecided);
+        assert_eq!(console(0x0001_2994), Console::Undecided);
+        assert_eq!(console(0x0001_2994 | 2), Console::Undecided);
+        assert_eq!(console(1), Console::None);
+        assert_eq!(console(0x0001_2994 | 1), Console::Host(0x0001_2994));
+        assert_eq!(console(0x0001_2994 | 3), Console::Host(0x0001_2994));
+    }
+
+    /// The marker ping stands for a child whose starter was listed once,
+    /// exited before it could be pinned, and is in no later listing.
+    #[test]
+    fn a_member_whose_starter_was_listed_once_and_never_pinned_is_ended() {
+        const STARTER: u32 = 0xFFFF_FFF0;
+        let (rig, created, marker) = start_rig();
+        let mut tree = proven(rig.child.id(), created, &[]);
+        let root = tree.members[0].row;
+        tree.members.truncate(1);
+        tree.known.clear();
+        remember(&mut tree.known, &[root]);
+        let starter = Row {
+            pid: STARTER,
+            parent: Some(root.pid),
+            console_host: None,
+            ..root
+        };
+        let child = Row {
+            pid: marker,
+            parent: Some(STARTER),
+            created: rig.pings[0].created().expect("the ping's creation time"),
+            console_host: None,
+            session: None,
+            undecided: true,
+        };
+
+        tree.take_listing(&[root, starter, child], &[]);
+        assert_eq!(tree.pids(), [root.pid, marker]);
+        tree.take_listing(&[root, child], &[]);
+        tree.release(&[]);
+
+        assert_eq!(tree.pids(), [root.pid, marker]);
+        // The root is left to the rig, which ends what the test's rows leave out.
+        let counts = tree.kill(false);
+        assert_eq!((counts.ended, counts.failed), (1, 0), "{counts:?}");
+    }
+
+    #[test]
+    fn a_failed_listing_leaves_one_process_unsettled() {
+        assert_eq!(unsettled_after(&Ok(0)), 0);
+        assert_eq!(unsettled_after(&Ok(2)), 2);
+        let failed = failed_call("Process32NextW", &windows::core::Error::empty());
+        assert!(failed.to_string().starts_with("Process32NextW failed"));
+        assert_eq!(unsettled_after(&Err(failed)), 1);
+    }
+
+    #[test]
+    fn an_orphan_that_records_its_host_between_two_listings_is_ended() {
+        let (rig, created, leaf) = suspended_orphan();
+        let mut tree = proven(rig.child.id(), created, &[]);
+        let host = tree.members[0].row.console_host;
+        assert!(host.is_some(), "the root's console host");
+        let mut resumed = false;
+        tree.rewalk_with(&[], || {
+            if !std::mem::replace(&mut resumed, true) {
+                resume(leaf);
+                wait_for("the leaf recorded no console host", || {
+                    let console = rig.pings[0].console(nt_query()?)?;
+                    console.host().filter(|&pid| Some(pid) == host)
+                });
+            }
+        })
+        .expect("the process list");
+        assert!(tree.pids().contains(&leaf), "the leaf joined the tree");
+        let counts = tree.kill(true);
+        assert_eq!(counts.failed, 0, "{counts:?}");
+    }
+
+    /// Lets the suspended process `pid` run.
+    fn resume(pid: u32) {
+        let mut entry = THREADENTRY32 {
+            dwSize: u32::try_from(size_of::<THREADENTRY32>()).expect("a small size"),
+            ..THREADENTRY32::default()
+        };
+        // SAFETY: plain values in; each handle is owned and closed on drop,
+        // and `entry` is a live local with its size set.
+        unsafe {
+            let threads =
+                Handle(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).expect("the thread list"));
+            let mut more = Thread32First(threads.0, &raw mut entry);
+            while more.is_ok() && entry.th32OwnerProcessID != pid {
+                more = Thread32Next(threads.0, &raw mut entry);
+            }
+            more.expect("the leaf's only thread");
+            let thread = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID);
+            let thread = Handle(thread.expect("the leaf's thread opens"));
+            assert_eq!(ResumeThread(thread.0), 1, "the leaf was suspended once");
+        }
+    }
+
     #[test]
     fn a_tree_is_pinned_and_ended_with_its_orphan_found_through_its_console_host() {
         let (rig, created, marker) = start_rig();
         let root = rig.child.id();
 
-        assert!(snapshot(root, created + 1, &[]).is_none());
-        let tree = snapshot(root, created, &[]).expect("the root is proven");
+        let unproven = snapshot(root, created + 1, &[]).expect("the process list");
+        assert!(unproven.is_none());
+        let tree = proven(root, created, &[]);
         assert!(
             tree.pids().contains(&marker),
             "marker {marker} not in {:?}",
@@ -557,12 +952,13 @@ mod tests {
         let stamp = ping.created().expect("the ping's creation time");
         rig.pings.push(ping);
         let host = list()
+            .expect("the process list")
             .iter()
             .find(|row| row.pid == root)
             .and_then(|row| row.console_host)
             .expect("the root's console host");
 
-        let tree = snapshot(root, created, &[(sibling, Some(stamp))]).expect("the root is proven");
+        let tree = proven(root, created, &[(sibling, Some(stamp))]);
 
         let pids = tree.pids();
         assert!(pids.contains(&root), "root {root} not in {pids:?}");

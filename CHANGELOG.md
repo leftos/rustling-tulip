@@ -15,6 +15,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - On the phone, the Desktop tabs order tells unnamed tabs on the same repo apart, as the desktop does.
 - Stopping a background copy or a dispatch run no longer ends a program that shares a console with another running Claude session.
 - Stopping a headless session also ends the commands and servers it started, which used to keep running.
+- Stopping a run or a session no longer leaves behind a program it had just started, or says when it could not tell.
 - The daemon no longer writes to disk about once a second for every working session.
 - The app's own permission toast shows the command it asks about in a readable colour.
 - The jump palette no longer opens over the menu of a dispatch run, the CPU and RAM pill or the version.

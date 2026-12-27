@@ -266,7 +266,7 @@ struct TreeStop {
 
 impl TreeStop {
     /// Ends `child`'s process tree, and the child alone when no tree is found
-    /// or a member could not be ended.
+    /// or a member could not be ended or a process was left unsettled.
     async fn end(&self, child: &mut Child, session_id: &str) {
         match self.end_tree(child, session_id).await {
             Some(counts) if counts.failed == 0 => return,
@@ -275,6 +275,7 @@ impl TreeStop {
                 ended = counts.ended,
                 gone = counts.gone,
                 failed = counts.failed,
+                unsettled = counts.unsettled,
                 "some of the headless child's processes could not be ended"
             ),
             None => warn!(
@@ -300,8 +301,9 @@ impl TreeStop {
         let stamp = run_tree::created(pid)?;
         let (plugin, rows) = (self.plugin, self.rows.clone());
         let own = crate::sync::lock(&self.conversation).clone();
+        let id = session_id.to_owned();
         let mut ending = tokio::task::spawn_blocking(move || {
-            kill_tree(pid, stamp, || {
+            kill_tree(&id, pid, stamp, || {
                 spared(&plugin.agent_processes(&rows), pid, own.as_deref())
             })
         });
@@ -320,22 +322,36 @@ impl TreeStop {
 /// the process `root_stamp` names, sparing what `protected` gives; then
 /// `protected` is read afresh, the tree grown by what joined its members
 /// since, those now spared dropped with all under them, and ended again, for
-/// any a dying parent started. `None` when `root` is no longer that process.
+/// any a dying parent started. `None` when `root` is no longer that process or
+/// the processes could not be listed; a second reading that failed counts as
+/// one unsettled process.
 fn kill_tree(
+    session_id: &str,
     root: u32,
     root_stamp: u64,
     protected: impl Fn() -> Vec<proc_tree::Protected>,
 ) -> Option<proc_tree::Counts> {
-    let mut tree = run_tree::snapshot(root, root_stamp, &protected())?;
+    let mut tree = run_tree::snapshot(root, root_stamp, &protected()).unwrap_or_else(|err| {
+        warn!(%session_id, root, %err, "the processes could not be listed to stop the headless child");
+        None
+    })?;
     let first = tree.kill(true);
     let protected = protected();
-    tree.rewalk(&protected);
+    if let Err(err) = tree.rewalk(&protected) {
+        warn!(
+            %session_id,
+            root,
+            %err,
+            "the processes could not be listed again while stopping the headless child"
+        );
+    }
     tree.release(&protected);
     let second = tree.kill(true);
     Some(proc_tree::Counts {
         ended: first.ended + second.ended,
         gone: first.gone,
         failed: second.failed,
+        unsettled: second.unsettled,
     })
 }
 
@@ -444,7 +460,7 @@ pub(crate) mod test_support {
     impl Drop for EndOnDrop {
         fn drop(&mut self) {
             for &(pid, stamp) in &self.0 {
-                if let Some(tree) = run_tree::snapshot(pid, stamp, &[]) {
+                if let Ok(Some(tree)) = run_tree::snapshot(pid, stamp, &[]) {
                     let _ = tree.kill(true);
                 }
             }
@@ -462,7 +478,7 @@ pub(crate) mod test_support {
     /// `parent_runs` says.
     pub(crate) fn task_of(root: Started, arg: &str, parent_runs: bool) -> Option<Started> {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-        let tree = run_tree::snapshot(root.0, root.1, &[])?;
+        let tree = run_tree::snapshot(root.0, root.1, &[]).expect("the process list")?;
         let mut sys = System::new();
         sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -534,6 +550,7 @@ pub(crate) mod test_support {
     /// Ends `process` through its proven tree; it must still run.
     pub(crate) fn end_running(process: Started) {
         let ended = run_tree::snapshot(process.0, process.1, &[])
+            .expect("the process list")
             .expect("the process still runs")
             .kill(true);
         assert_eq!((ended.ended, ended.gone, ended.failed), (1, 0, 0));
