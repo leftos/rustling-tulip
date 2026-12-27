@@ -212,6 +212,8 @@ These need the phone app from TestFlight on an iPhone with Tailscale signed in a
 - [ ] Send a message to a session from another Claude Code session, then open the session's Chat on the phone. **Expect:** it shows as a left-aligned bubble naming the sender, with no tags.
 - [ ] Open a session in a folder whose `.mcp.json` names two new servers. **Expect:** the phone shows a card with a toggle per server, ticked as on the host's screen, and an `Enable selected` button, and no reject-all button.
 - [ ] Open a Claude session's page. **Expect:** the header shows `ctx NN%` beside the status once the session has used some context, red above 80% (a model whose window is not known shows its tokens, like `ctx 52k`, never red).
+- [ ] Let a session's turn end with a background task still running. **Expect:** on Home its ring and its word `Background` are blue, and an idle session's are grey.
+- [ ] While a Claude session works, queue a message from the phone, then a message, `/context` and `! echo hi` in the terminal on the desktop. **Expect:** the session's Chat on the phone lists them in that order, and each one leaves once Claude picks it up.
 
 ### Files from the host
 
