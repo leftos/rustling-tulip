@@ -297,7 +297,7 @@ impl RootView {
                             .children(back)
                             .child(header_line(identifier, known, t, cx))
                             .children(title.map(|issue| title_view(issue, cx)))
-                            .children(self.meta_slot(held, loading && known.is_some(), scene, cx))
+                            .children(self.meta_slot(held, known.is_some(), scene, cx))
                             .children(known.map(|issue| self.actions(identifier, issue, t, cx)))
                             .children(form)
                             .children(ui.error().map(|words| error_line(words, t)))
@@ -309,8 +309,8 @@ impl RootView {
     }
 
     /// The meta line's slot: the line once `held` is, and with `reserve` (while
-    /// a known issue loads) a line's room for it, so the actions below it stay
-    /// put when it arrives.
+    /// a known issue has no detail held) a line's room for it, so the actions
+    /// below it stay put when it arrives or its request is refused.
     fn meta_slot(
         &self,
         held: Option<&HeldDetail>,

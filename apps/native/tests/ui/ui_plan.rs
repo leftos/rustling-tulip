@@ -1122,6 +1122,26 @@ fn the_start_button_stays_put_when_the_detail_arrives(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_start_button_stays_put_when_the_issue_request_fails(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = detail_open(cx, &dir);
+    let before = h.bounds("plan-detail-start");
+    refuse(&mut h, &id, "busy");
+    assert!(drawn(&mut h, "plan-detail-error=busy"), "the error shows");
+    let refused = h.bounds("plan-detail-start");
+    assert_eq!(refused, before, "Start stays where it was on an error");
+
+    send_board(&mut h, dated_board(1));
+    let id = one_ask(&mut h, "RT-1");
+    let mut issue = dated("RT-1", "todo", 1);
+    issue["labels"] = json!(["Bug"]);
+    answer_detail(&mut h, &id, &issue, &json!({ "description": "Some words" }));
+    assert!(drawn(&mut h, "plan-detail-meta"), "the meta line arrives");
+    let after = h.bounds("plan-detail-start");
+    assert_eq!(after, before, "Start stays where it was on the retry");
+}
+
+#[gpui::test]
 fn a_backlog_issues_project_shows_from_the_detail(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, id) = detail_open(cx, &dir);
