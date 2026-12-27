@@ -9,17 +9,22 @@
 use crate::paths::Dirs;
 use crate::session::{SessionRecord, SessionRegistry, push_recent_action};
 use crate::stream_state::apply_event;
-use agent_api::HeadlessEvent;
+use agent_api::{AgentPlugin, AgentProcess, HeadlessEvent, ResolvedRows};
 use anyhow::{Context as _, anyhow};
 use protocol::{AgentId, SessionStatus};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tracing::warn;
+
+#[cfg(unix)]
+use proc_tree::unix as run_tree;
+#[cfg(windows)]
+use proc_tree::windows as run_tree;
 
 /// Which arm of the exit waiter's `select!` fired first.
 enum Woke {
@@ -63,21 +68,36 @@ pub struct HeadlessHandle {
     /// block until the child exited on its own — and by then the waiter has
     /// already reaped it, leaving nothing to signal.
     kill_tx: AsyncMutex<Option<oneshot::Sender<()>>>,
+    /// Turns `true` once a requested kill has ended the child's process
+    /// tree; the waiter drops its sender when the child has exited, whatever
+    /// the reason. Every `kill` waits on it.
+    ended: watch::Receiver<bool>,
     pid: Option<u32>,
 }
 
 impl HeadlessHandle {
-    /// Ask the exit waiter to terminate the child. Fire-and-forget, mirroring
-    /// `PtyHandle::kill`: this returns as soon as the request is queued, and
-    /// the waiter reports the resulting exit status through the registry.
-    /// Repeat calls after the first are no-ops.
+    /// Ask the exit waiter to end the child and everything it started, and
+    /// wait until it has (see [`TreeStop`]). The child's own exit is not
+    /// waited for: the waiter reports its status through the registry. Only
+    /// the first call sends the request; a call while the tree is being ended
+    /// waits for the same end, and one after it, or after the child exited on
+    /// its own, returns at once.
     pub async fn kill(&self) {
         let sender = self.kill_tx.lock().await.take();
         if let Some(tx) = sender {
-            // `Err` means the waiter already finished — the child is gone and
+            // `Err` means the waiter already finished: the child is gone and
             // there is nothing left to kill.
             let _ = tx.send(());
         }
+        // `Err` means the waiter finished without a kill.
+        let _ = self.ended.clone().wait_for(|ended| *ended).await;
+    }
+
+    /// Whether a kill has nothing left to wait for: the child's process tree
+    /// has been ended, or the child has exited. Always so before the exit is
+    /// recorded.
+    pub(crate) fn finished(&self) -> bool {
+        *self.ended.borrow() || self.ended.has_changed().is_err()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -117,9 +137,11 @@ pub fn spawn(
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     let stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;
 
-    let (kill_tx, kill_rx) = oneshot::channel::<()>();
+    let (kill_tx, kill_rx) = oneshot::channel();
+    let (ended_tx, ended) = watch::channel(false);
     let handle = Arc::new(HeadlessHandle {
         kill_tx: AsyncMutex::new(Some(kill_tx)),
+        ended,
         pid,
     });
 
@@ -131,6 +153,8 @@ pub fn spawn(
     let session_for_stdout = session_id.clone();
     let dirs_for_stdout = dirs;
     let gate = registry.scrollback_gate(&session_id);
+    let conversation = Arc::new(Mutex::new(None));
+    let conversation_for_stdout = Arc::clone(&conversation);
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout).lines();
         loop {
@@ -150,6 +174,11 @@ pub fn spawn(
                         gate.trim().await;
                     }
                     let events = plugin.parse_headless_line(&line);
+                    for event in &events {
+                        if let HeadlessEvent::SessionId(id) = event {
+                            *crate::sync::lock(&conversation_for_stdout) = Some(id.clone());
+                        }
+                    }
                     if !events.is_empty() {
                         registry_for_stdout.update(&session_for_stdout, |rec| {
                             for event in events {
@@ -182,32 +211,148 @@ pub fn spawn(
         }
     });
 
-    // Exit waiter. Owns the `Child` outright and races its natural exit against
-    // a kill request, so `HeadlessHandle::kill` never reaches for the child.
+    let stop = TreeStop {
+        plugin,
+        rows: ResolvedRows::new(spec.env.clone()),
+        conversation,
+    };
     let registry_for_exit = Arc::clone(registry);
-    let session_for_exit = session_id;
     tokio::spawn(async move {
-        let mut child = child;
-        let mut kill_rx = kill_rx;
-        let woke = tokio::select! {
-            status = child.wait() => Woke::Exited(status.ok().and_then(|s| s.code())),
-            // `Err` means the handle was dropped without ever requesting a
-            // kill; that must not terminate the child, so only `Ok` kills.
-            recv = &mut kill_rx => Woke::KillRequested(recv.is_ok()),
-        };
-        let exit = match woke {
-            Woke::Exited(code) => code,
-            Woke::KillRequested(requested) => {
-                if requested && let Err(err) = child.start_kill() {
-                    warn!(?err, "failed to kill headless child");
-                }
-                child.wait().await.ok().and_then(|s| s.code())
-            }
-        };
-        record_exit(&registry_for_exit, &session_for_exit, exit);
+        let exit = wait_for_exit(child, kill_rx, ended_tx, &stop, &session_id).await;
+        record_exit(&registry_for_exit, &session_id, exit);
     });
 
     Ok(handle)
+}
+
+/// The exit waiter's wait: races the `child`'s natural exit, which ends
+/// nothing, against a kill request, so [`HeadlessHandle::kill`] never reaches
+/// for the child. A request is answered once the child's tree has been ended,
+/// before the child's own exit is seen through, by `ended`, which is dropped
+/// on return and so before the exit is recorded. Gives the child's exit code.
+async fn wait_for_exit(
+    mut child: Child,
+    kill_rx: oneshot::Receiver<()>,
+    ended: watch::Sender<bool>,
+    stop: &TreeStop,
+    session_id: &str,
+) -> Option<i32> {
+    let woke = tokio::select! {
+        status = child.wait() => Woke::Exited(status.ok().and_then(|s| s.code())),
+        // `Err` means the handle was dropped without ever requesting a
+        // kill; that must not terminate the child, so only `Ok` kills.
+        recv = kill_rx => Woke::KillRequested(recv.is_ok()),
+    };
+    match woke {
+        Woke::Exited(code) => return code,
+        Woke::KillRequested(true) => {
+            stop.end(&mut child, session_id).await;
+            ended.send_replace(true);
+        }
+        Woke::KillRequested(false) => {}
+    }
+    child.wait().await.ok().and_then(|s| s.code())
+}
+
+/// What a requested kill needs to end a headless child with everything it
+/// started. Not `Debug`: `rows` can hold resolved secrets.
+struct TreeStop {
+    plugin: &'static dyn AgentPlugin,
+    /// The child's environment, which says where its agent keeps its records.
+    rows: ResolvedRows,
+    /// The child's own conversation id, once its output reported one.
+    conversation: Arc<Mutex<Option<String>>>,
+}
+
+impl TreeStop {
+    /// Ends `child`'s process tree, and the child alone when no tree is found
+    /// or a member could not be ended.
+    async fn end(&self, child: &mut Child, session_id: &str) {
+        match self.end_tree(child, session_id).await {
+            Some(counts) if counts.failed == 0 => return,
+            Some(counts) => warn!(
+                %session_id,
+                ended = counts.ended,
+                gone = counts.gone,
+                failed = counts.failed,
+                "some of the headless child's processes could not be ended"
+            ),
+            None => warn!(
+                %session_id,
+                "the headless child's process tree was not found; only the child is ended"
+            ),
+        }
+        if !matches!(child.try_wait(), Ok(Some(_)))
+            && let Err(err) = child.start_kill()
+        {
+            warn!(%session_id, ?err, "failed to kill headless child");
+        }
+    }
+
+    /// Ends `child`'s process tree in a blocking task, sparing what
+    /// [`spared`] names; `None` when no tree is found.
+    ///
+    /// The child is waited on meanwhile: on Unix it stays a zombie until it
+    /// is reaped, which the kill would otherwise wait out.
+    async fn end_tree(&self, child: &mut Child, session_id: &str) -> Option<proc_tree::Counts> {
+        // Read while the child is unreaped, so the pid is still its own.
+        let pid = child.id()?;
+        let stamp = run_tree::created(pid)?;
+        let (plugin, rows) = (self.plugin, self.rows.clone());
+        let own = crate::sync::lock(&self.conversation).clone();
+        let mut ending = tokio::task::spawn_blocking(move || {
+            kill_tree(pid, stamp, || {
+                spared(&plugin.agent_processes(&rows), pid, own.as_deref())
+            })
+        });
+        let ended = tokio::select! {
+            ended = &mut ending => ended,
+            _ = child.wait() => ending.await,
+        };
+        ended.unwrap_or_else(|err| {
+            warn!(%session_id, %err, "ending the headless child's process tree failed");
+            None
+        })
+    }
+}
+
+/// End the process tree of `root`, itself included, found while it runs as
+/// the process `root_stamp` names, sparing what `protected` gives; then
+/// `protected` is read afresh, the tree grown by what joined its members
+/// since, those now spared dropped with all under them, and ended again, for
+/// any a dying parent started. `None` when `root` is no longer that process.
+fn kill_tree(
+    root: u32,
+    root_stamp: u64,
+    protected: impl Fn() -> Vec<proc_tree::Protected>,
+) -> Option<proc_tree::Counts> {
+    let mut tree = run_tree::snapshot(root, root_stamp, &protected())?;
+    let first = tree.kill(true);
+    let protected = protected();
+    tree.rewalk(&protected);
+    tree.release(&protected);
+    let second = tree.kill(true);
+    Some(proc_tree::Counts {
+        ended: first.ended + second.ended,
+        gone: first.gone,
+        failed: second.failed,
+    })
+}
+
+/// What a headless child's tree spares: every process in `listed`, each only
+/// while its creation time is the stamp it records (by pid alone when it
+/// records none), and this daemon. Not spared are the session's own: the
+/// child `root`, and a process that holds the session's conversation `own`
+/// and is no background copy, the program itself when `root` is a shim that
+/// started it.
+fn spared(listed: &[AgentProcess], root: u32, own: Option<&str>) -> Vec<proc_tree::Protected> {
+    listed
+        .iter()
+        .filter(|process| process.pid != root)
+        .filter(|process| process.background || own != Some(process.conversation_id.as_str()))
+        .map(|process| (process.pid, process.started))
+        .chain(std::iter::once((std::process::id(), None)))
+        .collect()
 }
 
 /// Mark `session_id` stopped once its child exited with `exit`, then drop
@@ -220,6 +365,7 @@ fn record_exit(registry: &SessionRegistry, session_id: &str, exit: Option<i32>) 
     registry.update(session_id, |rec| {
         user_stopped = rec.headless.is_none() && rec.status == SessionStatus::Stopped;
         rec.status = SessionStatus::Stopped;
+        rec.headless_stopping = None;
         if !user_stopped {
             rec.exit_code = exit;
         }
@@ -251,6 +397,189 @@ fn apply_headless_event(rec: &mut SessionRecord, event: HeadlessEvent) {
     }
 }
 
+/// Real headless children for tests, each found through its own pid and
+/// creation stamp and ended when the test is over.
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "tests assert preconditions with expect; failure messages aid debugging"
+)]
+pub(crate) mod test_support {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A passing run never reaches this; it fires only when `kill` waits for the
+    /// child's own exit or the exit waiter never runs. Sized in minutes, far above
+    /// the longest scheduler stall measured here (31.8 s): raising a hang guard is
+    /// free, while raising a must-beat bound only moves the flake.
+    pub(crate) const HANG_GUARD: Duration = Duration::from_secs(120);
+
+    /// A headless child that runs `command` in the platform's shell, with
+    /// what that shell needs to find programs.
+    pub(crate) fn shell_spec(command: &str) -> HeadlessSpec {
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/d", "/c", command])
+        } else {
+            ("sh", vec!["-c", command])
+        };
+        HeadlessSpec {
+            program: program.to_owned(),
+            args: args.into_iter().map(str::to_owned).collect(),
+            cwd: std::env::temp_dir(),
+            env: ["PATH", "PATHEXT", "SystemRoot"]
+                .into_iter()
+                .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
+                .collect(),
+            agent: agent_registry::default_agent(),
+        }
+    }
+
+    /// A process the test started, by pid and creation stamp.
+    pub(crate) type Started = (u32, u64);
+
+    /// Ends each process it holds, with its proven tree, when dropped, so a
+    /// failed test leaves none of its own running.
+    pub(crate) struct EndOnDrop(pub(crate) Vec<Started>);
+
+    impl Drop for EndOnDrop {
+        fn drop(&mut self) {
+            for &(pid, stamp) in &self.0 {
+                if let Some(tree) = run_tree::snapshot(pid, stamp, &[]) {
+                    let _ = tree.kill(true);
+                }
+            }
+        }
+    }
+
+    /// The headless child behind `handle`, still running.
+    pub(crate) fn started_root(handle: &HeadlessHandle) -> Started {
+        let pid = handle.pid().expect("child reports a pid");
+        (pid, run_tree::created(pid).expect("the child's stamp"))
+    }
+
+    /// The process in `root`'s proven tree, `root` aside, that has `arg` as
+    /// one of its arguments and whose parent is running or not as
+    /// `parent_runs` says.
+    pub(crate) fn task_of(root: Started, arg: &str, parent_runs: bool) -> Option<Started> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let tree = run_tree::snapshot(root.0, root.1, &[])?;
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
+        );
+        let pid = tree.pids().into_iter().find(|&pid| {
+            pid != root.0
+                && sys.process(Pid::from_u32(pid)).is_some_and(|process| {
+                    let parent = process.parent().and_then(|parent| sys.process(parent));
+                    parent.is_some() == parent_runs
+                        && process.cmd().iter().any(|found| found == arg)
+                })
+        })?;
+        Some((pid, run_tree::created(pid)?))
+    }
+
+    /// What `find` gives once it gives something, failing as "hung" when it
+    /// never does.
+    pub(crate) async fn wait_for<T>(what: &str, find: impl Fn() -> Option<T>) -> T {
+        let deadline = Instant::now() + HANG_GUARD;
+        loop {
+            if let Some(found) = find() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "hung: {what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    pub(crate) fn runs((pid, stamp): Started) -> bool {
+        pid_is_alive(pid) && run_tree::created(pid) == Some(stamp)
+    }
+
+    /// The argument that names [`ChildWithTask`]'s task.
+    pub(crate) const TASK_ARG: &str = "602";
+
+    /// A headless child running one task, which exits with code 3 once the
+    /// task is gone.
+    pub(crate) struct ChildWithTask {
+        pub(crate) handle: Arc<HeadlessHandle>,
+        pub(crate) root: Started,
+        pub(crate) task: Started,
+        pub(crate) _guard: EndOnDrop,
+    }
+
+    impl ChildWithTask {
+        /// Waits for the child and its task to be gone.
+        pub(crate) async fn gone(&self) {
+            for process in [self.root, self.task] {
+                wait_for(&format!("process {} still runs", process.0), || {
+                    (!runs(process)).then_some(())
+                })
+                .await;
+            }
+        }
+
+        /// Ends the task alone, which was still running.
+        pub(crate) fn end_task(&self) {
+            end_running(self.task);
+        }
+    }
+
+    /// The creation stamp of `pid`, a process the test holds.
+    pub(crate) fn stamp_of(pid: u32) -> u64 {
+        run_tree::created(pid).expect("the process's stamp")
+    }
+
+    /// Ends `process` through its proven tree; it must still run.
+    pub(crate) fn end_running(process: Started) {
+        let ended = run_tree::snapshot(process.0, process.1, &[])
+            .expect("the process still runs")
+            .kill(true);
+        assert_eq!((ended.ended, ended.gone, ended.failed), (1, 0, 0));
+    }
+
+    /// Spawns a [`ChildWithTask`] as session `id`.
+    pub(crate) async fn child_with_task(
+        registry: &Arc<SessionRegistry>,
+        dirs: &Dirs,
+        id: &str,
+    ) -> ChildWithTask {
+        let command = if cfg!(windows) {
+            "ping -n 602 127.0.0.1 >nul & exit 3"
+        } else {
+            "sleep 602; exit 3"
+        };
+        let handle = spawn(&shell_spec(command), registry, id.to_owned(), dirs.clone())
+            .expect("spawn the headless child");
+        let root = started_root(&handle);
+        let mut guard = EndOnDrop(vec![root]);
+        let task = wait_for("the child started no task", || {
+            task_of(root, TASK_ARG, true)
+        })
+        .await;
+        guard.0.push(task);
+        ChildWithTask {
+            handle,
+            root,
+            task,
+            _guard: guard,
+        }
+    }
+
+    pub(crate) fn pid_is_alive(pid: u32) -> bool {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::new(),
+        );
+        sys.process(pid).is_some()
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
@@ -258,6 +587,7 @@ fn apply_headless_event(rec: &mut SessionRecord, event: HeadlessEvent) {
     reason = "tests assert preconditions with expect/panic; failure messages aid debugging"
 )]
 mod tests {
+    use super::test_support::*;
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
@@ -279,6 +609,40 @@ mod tests {
         assert!(!shown.contains("hunter2"), "{shown}");
     }
 
+    #[test]
+    fn a_kill_spares_listed_agents_but_the_sessions_own_process() {
+        let process = |pid, conversation: &str, background, started| AgentProcess {
+            pid,
+            conversation_id: conversation.to_owned(),
+            background,
+            started,
+        };
+        let listed = [
+            process(100, "own", false, Some(1)),
+            process(101, "own", false, Some(2)),
+            process(102, "own", true, Some(3)),
+            process(103, "other", false, Some(4)),
+            process(104, "other", true, None),
+        ];
+        let daemon = (std::process::id(), None);
+        assert_eq!(
+            spared(&listed, 100, Some("own")),
+            [(102, Some(3)), (103, Some(4)), (104, None), daemon]
+        );
+        // Before the child names its conversation only its pid is its own.
+        assert_eq!(
+            spared(&listed, 100, None),
+            [
+                (101, Some(2)),
+                (102, Some(3)),
+                (103, Some(4)),
+                (104, None),
+                daemon
+            ]
+        );
+        assert_eq!(spared(&[], 100, Some("own")), [daemon]);
+    }
+
     /// Per-test scratch config dir so sidecar writes don't collide.
     fn scratch_dirs() -> Dirs {
         static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -297,12 +661,6 @@ mod tests {
             bin_templates: None,
         }
     }
-
-    /// A passing run never reaches this; it fires only when `kill` waits for the
-    /// child's own exit or the exit waiter never runs. Sized in minutes, far above
-    /// the longest scheduler stall measured here (31.8 s): raising a hang guard is
-    /// free, while raising a must-beat bound only moves the flake.
-    const HANG_GUARD: Duration = Duration::from_secs(120);
 
     /// The child must outlive every bound below. `spawn` gives it
     /// `Stdio::null()`, so `cmd /c pause` and `timeout` exit immediately; `ping`
@@ -506,15 +864,119 @@ mod tests {
         handle.kill().await;
     }
 
-    fn pid_is_alive(pid: u32) -> bool {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let pid = Pid::from_u32(pid);
-        let mut sys = System::new();
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            ProcessRefreshKind::new(),
+    /// Kills through `handle`, then waits for every one of `started` to be
+    /// gone.
+    async fn kill_and_wait_gone(handle: &HeadlessHandle, started: &[Started]) {
+        tokio::time::timeout(HANG_GUARD, handle.kill())
+            .await
+            .expect("hung: kill() did not return");
+        for &process in started {
+            wait_for(&format!("process {} still runs", process.0), || {
+                (!runs(process)).then_some(())
+            })
+            .await;
+        }
+    }
+
+    /// The marker ping's parent has exited, so only the console it shares
+    /// with the child links it to the child.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn kill_ends_the_childs_tasks_and_one_whose_parent_has_exited() {
+        let dirs = scratch_dirs();
+        let registry = SessionRegistry::new(dirs.clone());
+        let spec = shell_spec(
+            "cmd /d /c start /b ping -n 600 -w 24763 127.0.0.1 >nul & ping -n 601 127.0.0.1 >nul",
         );
-        sys.process(pid).is_some()
+        let handle = spawn(&spec, &registry, "headless-tree".to_owned(), dirs)
+            .expect("spawn the headless child");
+        let root = started_root(&handle);
+        let mut rig = EndOnDrop(vec![root]);
+        let marker = wait_for("no marker ping without its parent", || {
+            task_of(root, "24763", false)
+        })
+        .await;
+        rig.0.push(marker);
+        let sibling = wait_for("the child started no ping", || task_of(root, "601", true)).await;
+        rig.0.push(sibling);
+
+        kill_and_wait_gone(&handle, &[root, sibling, marker]).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_ends_the_childs_tasks() {
+        let dirs = scratch_dirs();
+        let registry = SessionRegistry::new(dirs.clone());
+        let handle = spawn(
+            &shell_spec("sleep 600 & wait"),
+            &registry,
+            "headless-tree".to_owned(),
+            dirs,
+        )
+        .expect("spawn the headless child");
+        let root = started_root(&handle);
+        let mut rig = EndOnDrop(vec![root]);
+        let task = wait_for("the child started no sleep", || task_of(root, "600", true)).await;
+        rig.0.push(task);
+
+        kill_and_wait_gone(&handle, &[root, task]).await;
+    }
+
+    /// A second caller during the kill waits for the same end, and one after
+    /// it returns at once.
+    #[tokio::test]
+    async fn every_kill_waits_for_the_same_end() {
+        let dirs = scratch_dirs();
+        let registry = SessionRegistry::new(dirs.clone());
+        let child = child_with_task(&registry, &dirs, "headless-two-kills").await;
+        let mut first = Box::pin(child.handle.kill());
+        assert!(futures::poll!(&mut first).is_pending(), "the first waits");
+        let mut second = Box::pin(child.handle.kill());
+        assert!(futures::poll!(&mut second).is_pending(), "the second waits");
+        assert!(!child.handle.finished());
+
+        tokio::time::timeout(HANG_GUARD, second)
+            .await
+            .expect("hung: the second kill() did not return");
+        child.gone().await;
+        assert!(futures::poll!(&mut first).is_ready(), "the first is over");
+        assert!(child.handle.finished());
+        let mut third = Box::pin(child.handle.kill());
+        assert!(futures::poll!(&mut third).is_ready(), "nothing to wait for");
+    }
+
+    /// The test ends the task itself, which lets the child exit with a code
+    /// of its own: a task already gone, or another code, means the drop ended
+    /// something.
+    #[tokio::test]
+    async fn dropping_the_handle_ends_neither_the_child_nor_its_task() {
+        use crate::history::test_support::{record, sidecar_gone, write_meta_for};
+        let dirs = scratch_dirs();
+        let registry = SessionRegistry::new(dirs.clone());
+        registry.insert(record("headless-drop", protocol::SessionMode::Headless));
+        write_meta_for(&dirs, "headless-drop");
+        let ChildWithTask {
+            handle,
+            root,
+            task,
+            _guard,
+        } = child_with_task(&registry, &dirs, "headless-drop").await;
+
+        drop(handle);
+        // The exit waiter takes its turn, and has the time several listings
+        // take, before the task is looked at.
+        for _ in 0..3 {
+            let listed = tokio::task::spawn_blocking(move || task_of(root, TASK_ARG, true))
+                .await
+                .expect("the listing runs");
+            assert_eq!(listed, Some(task), "the drop ended the child or its task");
+        }
+
+        end_running(task);
+        sidecar_gone(&dirs, "headless-drop").await;
+        let rec = registry.get("headless-drop").expect("still listed");
+        assert_eq!(crate::sync::lock(&rec).exit_code, Some(3));
+        let _ = std::fs::remove_dir_all(&dirs.config);
     }
 }

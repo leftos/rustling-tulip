@@ -270,6 +270,7 @@ mod tests {
             recent_actions: Vec::new(),
             pty: None,
             headless: None,
+            headless_stopping: None,
             workspace_id: None,
             agent: agent_registry::default_agent(),
             terminal_title: None,

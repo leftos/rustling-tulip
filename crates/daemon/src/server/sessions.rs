@@ -1568,7 +1568,8 @@ fn resync_messages(registry: &SessionRegistry, connection: u64) -> Vec<DaemonMes
         .collect()
 }
 
-/// Kill the session's process if still alive, then mark it `is_inactive =
+/// Kill the session's process if still alive, or wait for the stop already
+/// ending its headless child, then mark it `is_inactive =
 /// true` in the registry so the sidebar shows it as parked. The session
 /// record stays in the registry — the user can Resume it later.
 async fn park_session(hub: &Hub, session_id: &str) {
@@ -1584,13 +1585,17 @@ async fn park_session(hub: &Hub, session_id: &str) {
     // never reads a tracer lost during the kill as an unexpected loss.
     let mut pty = None;
     let mut headless_handle = None;
+    let mut stopping = None;
     hub.sessions.update(session_id, |r| {
         r.is_inactive = true;
         // A parked session has nothing left waiting on it.
         r.clear_pending();
         r.background = false;
         pty = r.pty.take();
-        headless_handle = r.headless.take();
+        headless_handle = r.take_headless();
+        if pty.is_none() && headless_handle.is_none() {
+            stopping.clone_from(&r.headless_stopping);
+        }
         r.input_notifier = None;
         if !matches!(
             r.status,
@@ -1604,7 +1609,7 @@ async fn park_session(hub: &Hub, session_id: &str) {
     if let Some(pty) = pty {
         pty.kill();
     }
-    if let Some(h) = headless_handle {
+    if let Some(h) = headless_handle.or(stopping) {
         h.kill().await;
     }
     // A conversation whose copy still runs cannot be resumed.
@@ -1993,7 +1998,7 @@ pub(crate) async fn stop_session_if_live(hub: &Hub, session_id: &str) -> bool {
         r.clear_pending();
         r.background = false;
         pty = r.pty.take();
-        headless_handle = r.headless.take();
+        headless_handle = r.take_headless();
         r.input_notifier = None;
         r.is_inactive = false;
         push_recent_action(r, "stopped by user".to_string());
@@ -2033,7 +2038,8 @@ fn drop_stopped_files(hub: &Hub, session_id: &str) {
 }
 
 /// Mark session `session_id` stopped and kill its process, answering whether
-/// that ended a live one.
+/// that ended a live one. While another stop or a park is still ending its
+/// headless child, only waits for that end, and answers `false`.
 async fn kill_session(hub: &Hub, session_id: &str) -> anyhow::Result<bool> {
     if hub.sessions.get(session_id).is_none() {
         return Err(anyhow!("unknown session: {session_id}"));
@@ -2058,13 +2064,17 @@ async fn kill_session(hub: &Hub, session_id: &str) -> anyhow::Result<bool> {
     // during the kill never reads as an unexpected loss.
     let mut pty = None;
     let mut headless_handle = None;
+    let mut stopping = None;
     hub.sessions.update(session_id, |r| {
         r.status = protocol::SessionStatus::Stopped;
         // A stopped session has nothing left waiting on it.
         r.clear_pending();
         r.background = false;
         pty = r.pty.take();
-        headless_handle = r.headless.take();
+        headless_handle = r.take_headless();
+        if pty.is_none() && headless_handle.is_none() {
+            stopping.clone_from(&r.headless_stopping);
+        }
         r.input_notifier = None;
         r.is_inactive = false;
         push_recent_action(r, "stopped by user".to_string());
@@ -2075,6 +2085,12 @@ async fn kill_session(hub: &Hub, session_id: &str) -> anyhow::Result<bool> {
     }
     if let Some(h) = headless_handle {
         h.kill().await;
+    }
+    if let Some(h) = stopping {
+        // Another stop or a park is ending this child's process tree: ending
+        // the child alone here would let its tasks escape that.
+        h.kill().await;
+        return Ok(false);
     }
     let mut ended_live = had_live_handle;
     if !had_live_handle {
@@ -2129,6 +2145,165 @@ mod tests {
     use protocol::{SessionKind, SessionMode};
     use std::collections::HashMap;
     use tokio::sync::Mutex as AsyncMutex;
+
+    /// A stop, a park or a drain that meets another one still ending the
+    /// same headless child's processes.
+    mod headless_overlap {
+        use super::*;
+        use crate::headless::test_support::{
+            ChildWithTask, EndOnDrop, HANG_GUARD, child_with_task, runs, stamp_of,
+        };
+        use crate::history::test_support::{record, sidecar_gone, write_meta_for};
+
+        /// Session `id`'s sidecar naming process `pid`, a `program`, which
+        /// an orphan stop would end.
+        fn write_sidecar(hub: &Hub, id: &str, pid: u32, program: &str) {
+            write_meta_for(&hub.dirs, id);
+            let mut meta = orphan::load_meta(&hub.dirs, id).expect("load meta");
+            meta.pid = pid;
+            meta.program_name = Some(program.to_owned());
+            orphan::write_meta(&hub.dirs, &meta).expect("write meta");
+        }
+
+        /// A live headless session `id`, its child running one task.
+        async fn live(hub: &Hub, id: &str) -> ChildWithTask {
+            hub.sessions.insert(record(id, SessionMode::Headless));
+            let child = child_with_task(&hub.sessions, &hub.dirs, id).await;
+            hub.sessions
+                .update(id, |r| r.headless = Some(Arc::clone(&child.handle)));
+            let shell = if cfg!(windows) { "cmd" } else { "sh" };
+            write_sidecar(hub, id, child.root.0, shell);
+            child
+        }
+
+        /// Whether session `id` still holds the handle a stop took.
+        fn stopping(hub: &Hub, id: &str) -> bool {
+            let rec = hub.sessions.get(id).expect("still listed");
+            crate::sync::lock(&rec).headless_stopping.is_some()
+        }
+
+        async fn in_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+            let done = tokio::time::timeout(HANG_GUARD, wait).await;
+            assert!(done.is_ok(), "hung: {what}");
+            done.expect("it ended in time")
+        }
+
+        #[tokio::test]
+        async fn a_second_stop_waits_for_the_first_and_ends_nothing_itself() {
+            let (hub, _scratch) = test_hub("headless-stop-stop");
+            let child = live(&hub, "s1").await;
+            let mut first = Box::pin(stop_session(&hub, "s1"));
+            assert!(futures::poll!(&mut first).is_pending(), "the first waits");
+            assert!(stopping(&hub, "s1"));
+
+            let mut second = Box::pin(kill_session(&hub, "s1"));
+            assert!(futures::poll!(&mut second).is_pending(), "the second waits");
+            assert!(runs(child.root), "the second ended the child alone");
+            let ended_live = in_time("the second stop", second).await.expect("stop");
+            assert!(!ended_live, "the first stop ended it");
+            child.gone().await;
+
+            in_time("the first stop", first).await.expect("stop");
+            wait_until("the exit is recorded", || !stopping(&hub, "s1")).await;
+            let rec = hub.sessions.get("s1").expect("still listed");
+            assert_eq!(crate::sync::lock(&rec).exit_code, None);
+        }
+
+        #[tokio::test]
+        async fn a_drain_waits_for_a_stop_under_way() {
+            let (hub, _scratch) = test_hub("headless-stop-drain");
+            let child = live(&hub, "s1").await;
+            let mut stop = Box::pin(stop_session(&hub, "s1"));
+            assert!(futures::poll!(&mut stop).is_pending(), "the stop waits");
+
+            let mut drain = Box::pin(shutdown_all(&hub));
+            assert!(futures::poll!(&mut drain).is_pending(), "the drain waits");
+            in_time("the drain", drain).await;
+            child.gone().await;
+            in_time("the stop", stop).await.expect("stop");
+        }
+
+        #[tokio::test]
+        async fn a_park_and_a_stop_wait_for_each_other_in_either_order() {
+            let (hub, _scratch) = test_hub("headless-park-stop");
+            let child = live(&hub, "s1").await;
+            let mut park = Box::pin(park_session(&hub, "s1"));
+            assert!(futures::poll!(&mut park).is_pending(), "the park waits");
+            assert!(stopping(&hub, "s1"));
+            let mut stop = Box::pin(kill_session(&hub, "s1"));
+            assert!(futures::poll!(&mut stop).is_pending(), "the stop waits");
+            assert!(!in_time("the stop", stop).await.expect("stop"));
+            child.gone().await;
+            in_time("the park", park).await;
+
+            let child = live(&hub, "s2").await;
+            let mut stop = Box::pin(stop_session(&hub, "s2"));
+            assert!(futures::poll!(&mut stop).is_pending(), "the stop waits");
+            let mut park = Box::pin(park_session(&hub, "s2"));
+            assert!(futures::poll!(&mut park).is_pending(), "the park waits");
+            in_time("the park", park).await;
+            child.gone().await;
+            in_time("the stop", stop).await.expect("stop");
+        }
+
+        /// Once the exit is recorded a stop ends what the sidecar names, as
+        /// for any session without a handle.
+        #[tokio::test]
+        async fn a_stop_after_the_exit_was_recorded_ends_the_sidecars_process() {
+            let (hub, _scratch) = test_hub("headless-stop-orphan");
+            let child = live(&hub, "s1").await;
+            in_time("the stop", stop_session(&hub, "s1"))
+                .await
+                .expect("stop");
+            child.gone().await;
+            wait_until("the exit is recorded", || !stopping(&hub, "s1")).await;
+            sidecar_gone(&hub.dirs, "s1").await;
+
+            let (program, args) = if cfg!(windows) {
+                ("ping", ["-n", "603", "127.0.0.1"].as_slice())
+            } else {
+                ("sleep", ["603"].as_slice())
+            };
+            let mut left = std::process::Command::new(program)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn the orphan");
+            let pid = left.id();
+            let stamp = stamp_of(pid);
+            let _guard = EndOnDrop(vec![(pid, stamp)]);
+            write_sidecar(&hub, "s1", pid, program);
+            assert!(kill_session(&hub, "s1").await.expect("stop"));
+            tokio::task::spawn_blocking(move || left.wait())
+                .await
+                .expect("the wait runs")
+                .expect("the orphan is waited on");
+        }
+
+        #[tokio::test]
+        async fn a_stop_racing_or_after_the_childs_own_exit_returns_and_leaves_no_handle() {
+            let (hub, _scratch) = test_hub("headless-exit-stop");
+            let racing = live(&hub, "s1").await;
+            racing.end_task();
+            in_time("the racing stop", stop_session(&hub, "s1"))
+                .await
+                .expect("stop");
+            racing.gone().await;
+            wait_until("the racing stop's handle is let go", || {
+                !stopping(&hub, "s1")
+            })
+            .await;
+
+            let exited = live(&hub, "s2").await;
+            exited.end_task();
+            sidecar_gone(&hub.dirs, "s2").await;
+            in_time("the stop after the exit", stop_session(&hub, "s2"))
+                .await
+                .expect("stop");
+            assert!(!stopping(&hub, "s2"), "nothing is left to clear it");
+        }
+    }
 
     /// A discard that removes worktrees leaves a plain member's folder, the
     /// user's own, in place, even when the session's list names it, and

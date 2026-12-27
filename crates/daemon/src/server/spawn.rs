@@ -1456,6 +1456,7 @@ fn interactive_record(
         recent_actions: Vec::new(),
         pty,
         headless: None,
+        headless_stopping: None,
         workspace_id: new.workspace_id,
         agent: new.agent,
         terminal_title: None,
@@ -1551,6 +1552,7 @@ fn plain_shell_record(
         recent_actions: Vec::new(),
         pty,
         headless: None,
+        headless_stopping: None,
         workspace_id: new.workspace_id,
         // Plain-shell sessions have no agent CLI in the picture; the record
         // still needs an agent, so it carries the default one. A recovered
@@ -2810,6 +2812,7 @@ impl HeadlessRecord<'_> {
             recent_actions: Vec::new(),
             pty: None,
             headless: None,
+            headless_stopping: None,
             workspace_id: self.workspace_id,
             agent: self.cfg.agent.clone(),
             terminal_title: None,

@@ -270,6 +270,12 @@ pub struct SessionRecord {
     pub recent_actions: Vec<String>,
     pub pty: Option<Arc<PtyHandle>>,
     pub headless: Option<Arc<HeadlessHandle>>,
+    /// The headless handle a stop or a park took ([`Self::take_headless`])
+    /// while its child's exit is still to be recorded, so a later stop waits
+    /// for the same end of the child's process tree. Cleared as the exit is
+    /// recorded. Runtime-only: neither mirrored into the sidecar nor sent on
+    /// the wire.
+    pub headless_stopping: Option<Arc<HeadlessHandle>>,
     /// Workspace this session belongs to (`Some` iff `kind == Workspace`).
     /// Used by clients to group sessions in the sidebar tree.
     pub workspace_id: Option<String>,
@@ -745,6 +751,18 @@ impl SessionRecord {
         self.hook_agent = Some(self.agent.clone());
         self.start_agent_in_shell();
         ShownAgent::Promoted
+    }
+
+    /// Take the headless handle to end its child, leaving it in
+    /// [`Self::headless_stopping`] until the child's exit is recorded; one
+    /// whose child is already gone is not left there, since its exit may
+    /// have been recorded before.
+    pub fn take_headless(&mut self) -> Option<Arc<HeadlessHandle>> {
+        let handle = self.headless.take()?;
+        if !handle.finished() {
+            self.headless_stopping = Some(Arc::clone(&handle));
+        }
+        Some(handle)
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
@@ -2331,6 +2349,7 @@ impl SessionRegistry {
             recent_actions: meta.recent_actions_tail.clone(),
             pty: None,
             headless: None,
+            headless_stopping: None,
             workspace_id: meta.workspace_id.clone(),
             agent: meta.agent.clone().unwrap_or_else(default_agent),
             terminal_title: meta.terminal_title.clone(),
@@ -2435,6 +2454,7 @@ impl SessionRegistry {
             recent_actions: meta.recent_actions_tail.clone(),
             pty: Some(pty),
             headless: None,
+            headless_stopping: None,
             workspace_id: meta.workspace_id.clone(),
             agent: meta.agent.clone().unwrap_or_else(default_agent),
             terminal_title: meta.terminal_title.clone(),
@@ -2516,6 +2536,7 @@ impl SessionRegistry {
             recent_actions: meta.recent_actions_tail.clone(),
             pty: None,
             headless: None,
+            headless_stopping: None,
             workspace_id: meta.workspace_id.clone(),
             agent: meta.agent.clone().unwrap_or_else(default_agent),
             terminal_title: meta.terminal_title.clone(),
@@ -2650,6 +2671,7 @@ mod tests {
             recent_actions: Vec::new(),
             pty: None,
             headless: None,
+            headless_stopping: None,
             workspace_id: None,
             agent: agent_registry::default_agent(),
             terminal_title: None,

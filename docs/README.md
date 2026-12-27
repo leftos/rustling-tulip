@@ -38,7 +38,7 @@ crates/
   daemon-client/ - client-side daemon supervision shared by the clients
   dev-daemon/   - an isolated daemon under a `.tmp` folder for the live tests and the driver tools; never shipped
   load-clock/   - a load-adjusted clock, a deadline with a wall-time backstop and a stall watch for driver ceilings; never shipped
-  proc-tree/    - a proven descendant process tree, pinned by handle (Windows) or checked by start time (Unix) and ended top-down, for a stopped background copy's tasks and a stopped dispatch run; never shipped
+  proc-tree/    - a proven descendant process tree, pinned by handle (Windows) or checked by start time (Unix) and ended top-down, for a stopped background copy's tasks, headless session and dispatch run; never shipped
   tailnet/      - Tailscale CLI wrapper and the owner rule for tailnet peers
   update-core/  - the updater's release feed, download, verify and update lock, shared by the client and the daemon; no GPUI
   agents/api/   - the agent plugin trait and its context types
@@ -154,6 +154,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Composer state**: what a session's terminal input area can take right now, read from its screen: ready, working, suggestion (the box shows only the agent's suggested next prompt, drawn dim), draft (the box holds text), dialog or overlay; the chat mirror refuses a message the state cannot take.
 - **Confirmation window**: how long a plain shell's screen must keep showing an agent before the shell runs the screen check or is promoted to an agent session, and how long its prompt must be back before the agent counts as ended (`pty_state.rs`, `CONFIRM_*`; `docs/session-runtime.md`).
 - **Connection origin**: the `Welcome.origin` field (`Local` or `Remote`), decided by the listener that accepted the connection: the loopback listener, the SSH bridge and the CLI verbs are `Local`, the tailnet listener is `Remote`. It is a UI hint only, since the daemon's checks use the connection's auth; account administration is local only (`docs/architecture.md` "Claude accounts").
+- **Console host**: the Windows process (`conhost.exe`) behind a console; ending it ends every program on that console. `proc-tree` also links an orphan to a tree through it.
 - **Container menu**: the native client's right-click menu on a repo's or workspace's sidebar row (`Spawn session ▸`, `Launch last again ▸`, `Appearance…`, `Launch preset…`, the open rows, Remove); see `docs/native-client.md`.
 - **Contested**: a conversation id that two or more waiting sessions in one folder were each eligible for, so discovery gave it to nobody; kept in `contested/<agent id>.json` for 7 days and never claimed meanwhile (`crates/daemon/src/conversations/contested.rs`).
 - **Conversation id**: Claude Code's own id for a session's conversation (`conversation_id` on the snapshot and history entry), which `claude --resume` takes; distinct from the rustling-tulip session id.
@@ -204,6 +205,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Fan-out ledger**: the parent's event log for one fan-out, in the repo's git common dir.
 - **Feature marker**: `branch: feat/<name>` in a plan project's content; every item in that project lands on the `feat/<name>` branch instead of `main` (user-level `nextup` §3, "Feature branches").
 - **Feature PR**: the draft pull request from a marker's `feat/<name>` into `main`, opened with the first item under the marker and merged with `--rebase` by `/ship` once every item under the marker has landed.
+- **Fenced**: a `proc-tree` row a protected entry names with a matching creation stamp (by pid alone when it has none); it and everything under it stay out of the tree being ended.
 - **Fetched copy**: the file a remote-host fetch saved under the download root, which opens in the viewer or an external app in place of the host's file. See `docs/native-client.md` ("Fetched files").
 - **Final look**: the last discovery pass for a session still without a conversation id, run inline in `history::record_session_end` before the history entry is built, so an id found late reaches the entry.
 - **File reference**: how a prompt names a repo-relative file so an agent reads it (`Agent::file_reference`; Claude's is `@<path>`, the default the bare path); a folder preset's prompt files use it.
@@ -328,6 +330,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Parity checklist**: `docs/plans/native-client-parity.md`, every user-visible Tauri feature with its source file (paths on the `tauri-last` tag); the native client reaches parity when it is all ticked.
 - **Passthrough variables**: the extra daemon-environment variables an agent plugin asks to reach its child beside the keep-list (`Agent::passthrough_vars`; Claude's are `ANTHROPIC_API_KEY` and `CLAUDE_CONFIG_DIR`).
 - **Paste control**: on iOS 16 and later the system `UIPasteControl` laid over a phone Paste button or key (the composer's Paste, the Keys dock's Paste key, the composer's edit bar's Paste item, the terminal key bar's Paste key), one per spot (`PasteSpot` in `apps/native/src/phone/pasteboard.rs`), so a tap pastes with no "Allow Paste" refusal; the composer's Paste draws its own label whenever no control shows over it (`docs/native-client.md` "Phone shape").
+- **Path member**: a `proc-tree` member on the way from the root down to a fenced row; it is left out of the kill and taints no session or console host.
 - **Paused reason**: `AutoState.paused_reason` (`auto` in `Accounts`), the text saying why auto-switch is not running: the engine lease's holder, the store's refusal, or an unreadable accounts `settings.json` (the defaults then stand in).
 - **Peer identity**: the tailnet peer's whois identity (node, user and stable id) attached to a connection that arrives on the tailnet listener.
 - **Pending create**: the native client's ordered queue of request ids for tabs it asked to create and will make active on arrival; a refusing `Error` or a new `Welcome` removes ids from it.
@@ -363,6 +366,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **Prompt owner**: who a pending `AwaitingInput` prompt belongs to, `PromptOwner` `Main`, `Subagent` or `Unknown` (`SessionRecord.pending_owner`); it decides whether a main `Stop` (for a `Main` prompt, only one that names no tool) or a subagent's view may end the prompt (`docs/session-runtime.md` "Session status").
 - **Prompt source**: where a preset launch takes its prompts from: a prompts file, a folder of `.md` files, inline text or GitHub issue ranges, limited to the sources the preset allows.
 - **Prompt stash**: the TUI's one-slot draft store (ctrl+s), shared by every view.
+- **Protected process**: a process the caller of a `proc-tree` kill names to be spared, such as another listed agent process or the daemon.
 - **Protected profile**: an elevated daemon's own config, binaries, worktrees, `daemon-id`, tailnet and summarizer folders, kept under the protected root so no lower-integrity process can read or write them; it starts empty (`docs/on-disk.md`, "An elevated daemon's protected profile").
 - **Protected root**: the `data\elevated\` folder under the data-local dir, owned by Administrators with a protected DACL and a High no-read-up, no-write-up label; an elevated daemon checks it at start and holds it open (`crates/daemon-client/src/protected_root.rs`).
 - **Provider table**: a built-in, not user-editable list of providers. The Claude plugin's lists the environment variables each non-Anthropic provider sets, removes and locks (`crates/agents/claude/src/providers.rs`); the summarizer's lists each provider's endpoint, model and prices (`crates/daemon/src/summarizer/providers.rs`).
