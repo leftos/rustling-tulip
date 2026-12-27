@@ -1213,7 +1213,8 @@ pub enum DaemonMessage {
     /// Chat rows that arrived after the load, sent to loaders only. An entry
     /// whose id is already known replaces it. `removed` names the entries
     /// that leave the chat: a live answer the transcript's answer, sent in
-    /// the same message, takes the place of.
+    /// the same message, takes the place of. An id in both lists moves to the
+    /// end.
     ChatAppend {
         session_id: String,
         #[serde(default)]

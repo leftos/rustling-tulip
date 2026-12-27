@@ -198,23 +198,27 @@ pub struct ScreenWork {
 /// the agent's plugin reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueueReading {
-    /// The slash commands waiting, top to bottom, as typed (`/x args`). One
-    /// the screen cuts ends in `…`, and a delivered one drawn right above the
-    /// queue is among them, since the screen draws both alike.
-    pub commands: Vec<String>,
-    /// The shell commands waiting, top to bottom, without their `! `; a cut
-    /// one ends in `…`.
-    pub bangs: Vec<String>,
-    /// The other messages listed, top to bottom, without the prompt mark; a
-    /// cut one ends in `…`, and delivered ones drawn right above the queue
-    /// are among them.
-    pub messages: Vec<String>,
-    /// Whether the screen shows that anything waits; `false` leaves the lists
+    /// What the screen lists as waiting, top to bottom. Delivered ones drawn
+    /// right above the queue are among them, since the screen draws both
+    /// alike.
+    pub items: Vec<QueuedItem>,
+    /// Whether the screen shows that anything waits; `false` leaves the list
     /// empty.
     pub shown: bool,
-    /// Whether the queue may go on above the screen's top row, so the lists
+    /// Whether the queue may go on above the screen's top row, so the list
     /// may lack its first messages.
     pub partial: bool,
+}
+
+/// One item of a [`QueueReading`]. A text the screen cuts ends in `…`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueuedItem {
+    /// A slash command, as typed (`/x args`).
+    Command(String),
+    /// A shell command, without its `! `.
+    Bang(String),
+    /// Any other message, without the prompt mark.
+    Message(String),
 }
 
 /// The view a run of keys is to bring up.
