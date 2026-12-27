@@ -58,12 +58,13 @@ It is alpha software.
 - A tool result cut at 8 KB offers Show all, and a message from another agent session or a subagent shows as its own bubble naming the sender.
 - The message box lists the session's commands and skills as you type /, marking those that open in the terminal, and its files to mention as you type @. Paste an image, drop files on the chat or pick them with Attach, and their paths join your message.
 - Under the message box, the session's model and effort, such as Opus 5.5 · high, open a model picker in the chat that switches this session's model or steps its effort, and Quick replies such as "continue" or "yes" send in one click.
+- Messages you queue while Claude works, slash and shell commands and ones typed in the terminal included, show in the chat in order until Claude picks them up.
 - A strip under the chat shows what is still running: subagents, background shells and the next wakeup, with their ages.
 - A Bash or PowerShell card shows its command one statement per line, and a command that writes a log offers Tail: a scrolling box under the card that follows the file as it grows, wherever the file is. A file path in an answer or a question card is a link in its own colour that opens the file, and Ctrl+Shift+click on it offers the same menu as the terminal's.
 - Pull a draft left in the terminal's prompt box into the message box to edit, send it as it stands or clear it once you confirm, and send or edit Claude's suggested next prompt with one click.
 - Each Code Mode script shows as one line with its description, time and the calls it ran, and a failed script's error under it.
 - The Summary view (Ctrl+Shift+U) shows a session as one line per stretch of work, each opening into its messages.
-- The pane header shows how much of the session's context is used, coloured as the Dashboard colours it.
+- The pane header shows how much of the session's context is used, coloured as the Dashboard colours it, or the tokens used when the model's limit isn't known.
 - Long replies written as expandable text open a short phrase into its longer form with a click, one level at a time.
 - Compact mode, on by default, folds a run of reads, searches and commands into one line you can open. The chat column keeps a readable width on wide panes, and each turn's final answer sits in its own box.
 
@@ -117,16 +118,16 @@ It is alpha software.
 
 ![The Connections picker with a saved tailnet host and the Add host form set to SSH after a passing Test connection](docs/images/connections-ssh.png)
 
-![The source control panel beside the session panes: staged and unstaged changes by folder, stashes and history](docs/images/source-control.png)
-
 ### Source control and diffs
 
 - Each worktree's changes, staging, commit, discard, stashes, history and commit details, with a link to the commit on your forge.
 - A plain shell that changes folder into another registered repo takes Source Control and its pane's repo chip with it.
-- Side-by-side diffs with word-level changes, syntax colours, an overview ruler and F7 / Shift+F7 to step through changes.
+- Side-by-side diffs with word-level changes, syntax colours, an overview ruler, F7 / Shift+F7 to step through changes, and a wrap checkbox that breaks long lines onto more rows in every open diff.
 - Deleting a worktree deletes its branch only when its commits have already landed; otherwise it asks, branch by branch.
 
-![A side-by-side diff of a Rust file with word-level changes and the overview ruler](docs/images/diff.png)
+![The source control panel beside the session panes: staged and unstaged changes by folder, stashes and history](docs/images/source-control.png)
+
+![A side-by-side diff of a Rust file with word-level changes, the wrap checkbox in its header and the overview ruler](docs/images/diff.png)
 
 ### Text and Markdown viewer
 
