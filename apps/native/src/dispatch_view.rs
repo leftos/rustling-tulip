@@ -296,12 +296,12 @@ pub(crate) struct TranscriptSelect {
 }
 
 /// A link Ctrl+hover underlines in a transcript: the (entry key, index) of
-/// its unit, its bytes there, its kind, and where its tip goes.
+/// its unit, its bytes there, the link, and where its tip goes.
 #[derive(Debug, Clone, PartialEq)]
 struct HoveredLink {
     line: (String, u32),
     bytes: Range<usize>,
-    kind: LinkKind,
+    link: TerminalLink,
     tip_at: Point<Pixels>,
 }
 
@@ -945,10 +945,11 @@ impl RootView {
         }
         let (registry, tip) = {
             let select = scroll.select.borrow();
-            let tip = select
-                .hover
-                .as_ref()
-                .map(|hover| crate::term_view::link_tip_at(pane_id, hover.kind, hover.tip_at, cx));
+            let tip = select.hover.as_ref().map(|hover| {
+                let follows = self.transcript_click_follows(&scroll.key, &hover.link);
+                let text = links::tip_text(hover.link.kind, follows);
+                crate::term_view::link_tip_at(pane_id, text, hover.tip_at, cx)
+            });
             (select.registry.clone(), tip)
         };
         let column = column.child(painted_mark(registry)).children(tip);
@@ -1398,7 +1399,7 @@ impl RootView {
         let hover = HoveredLink {
             line,
             bytes,
-            kind: link.kind,
+            link: link.clone(),
             tip_at: point(left, layout.bounds().bottom()),
         };
         Some(LinkHit { link, hover })
@@ -1461,7 +1462,8 @@ impl RootView {
     /// Opens `link`, Ctrl+clicked by `event` in pane `pane_id`'s transcript,
     /// as a terminal's Ctrl+click does: the link menu at the click for a
     /// Ctrl+Shift+click or a Ctrl+right-click on a path, else the link in its
-    /// default app (VS Code at a `:line`) or the browser.
+    /// default app (VS Code at a `:line`), a follow tab (a remote log) or the
+    /// browser.
     fn open_transcript_link(
         &mut self,
         pane_id: &str,
@@ -1539,6 +1541,17 @@ impl RootView {
             pick,
         };
         self.open_link_click(pane_id, click, window, cx);
+    }
+
+    /// Whether a Ctrl+click on `link` in the transcript `key` names on
+    /// `host` follows its file in a tab.
+    fn transcript_click_follows(
+        &self,
+        (host, key): &(HostKey, TranscriptKey),
+        link: &TerminalLink,
+    ) -> bool {
+        let (_, session) = self.transcript_link_base(host, key);
+        self.link_click_follows(host, session.as_deref(), link)
     }
 
     /// The folders a path in `key`'s transcript on `host` resolves against,

@@ -68,6 +68,7 @@ fn ui_state_round_trips() {
         general: GeneralSettings {
             copy_on_select: false,
             click_through_inactive_pane: false,
+            focus_follows_pointer: true,
             leaf_density: LeafDensity::Compact,
             show_finished_subagents: false,
             subagent_rows: SubagentRows::FinishedCompact,
@@ -111,6 +112,27 @@ fn ui_state_round_trips() {
     save_ui_state(&dir.0, &state).expect("save over the existing file");
     assert_eq!(load_ui_state(&dir.0), state);
     assert!(!dir.0.join(format!("{UI_FILE}.tmp")).exists());
+}
+
+#[test]
+fn a_file_without_focus_follows_pointer_loads_it_off_and_keeps_the_rest() {
+    let dir = TestDir::new("without-focus-follows-pointer");
+    std::fs::write(
+        dir.0.join(UI_FILE),
+        json!({
+            "sidebar_width": 333.0,
+            "general": { "copy_on_select": false, "click_through_inactive_pane": false },
+        })
+        .to_string(),
+    )
+    .expect("write");
+
+    let state = load_ui_state(&dir.0);
+
+    assert!(!state.general.focus_follows_pointer);
+    assert!(!state.general.copy_on_select);
+    assert!(!state.general.click_through_inactive_pane);
+    assert!((state.sidebar_width - 333.0).abs() < f32::EPSILON);
 }
 
 #[test]

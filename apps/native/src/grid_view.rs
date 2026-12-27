@@ -10,9 +10,10 @@ use crate::driver_id::DriverId as _;
 use crate::fonts::{ui_px, ui_px_at};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ElementId,
-    Entity, ExternalPaths, FocusHandle, FontWeight, HighlightStyle, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Stateful, StyledText, Subscription, Window, WindowId, anchored,
-    canvas, deferred, div, point, prelude::*, px, relative, svg,
+    Entity, ExternalPaths, FocusHandle, Focusable as _, FontWeight, HighlightStyle, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Stateful, StyledText,
+    Subscription, Window, WindowId, anchored, canvas, deferred, div, point, prelude::*, px,
+    relative, svg,
 };
 use protocol::{
     AgentDescriptor, ClientMessage, GridNode, PaneDropEdge, PaneFollow, RepoEntry, SessionFacts,
@@ -39,6 +40,7 @@ use crate::mouse::ClickThrough;
 use crate::open::LinkAction;
 use crate::open_view::{LinkFolders, LinkSource};
 use crate::pane_header_fit;
+use crate::pointer_focus::{self, MoveFacts};
 use crate::popouts::{self, PopoutKey};
 use crate::runtime_icon::{RuntimeIcon, runtime_icon, runtime_icon_view};
 use crate::session_actions::StopPlace;
@@ -55,6 +57,7 @@ use crate::tabs::{self, PaneBinding, SessionRef, TabsModel};
 use crate::target::{HostKey, Target};
 use crate::term::prompt_nav::Dir;
 use crate::term_view::{PaneEvent, ScrollbackReply, TerminalPane};
+use crate::text_input::TextInput;
 use crate::transcript_view::TranscriptView;
 use crate::ui_theme::{UiTheme, theme};
 use crate::{Drag, PANE_GUTTER, RootView, UI_TEXT_SIZE, new_request_id, tip_box, tooltip};
@@ -661,10 +664,12 @@ impl RootView {
         };
         let request_id = self.retries.start(target);
         let issues = self.issue_context_of(&target.host);
+        let follows_logs = self.host_follows_logs(&target.host);
         let mut attached = false;
         for slot in self.panes.values_mut().filter(|slot| slot.shows(target)) {
             slot.view.update(cx, |pane, cx| {
                 pane.set_issue_context(issues.clone(), cx);
+                pane.set_follows_logs(follows_logs, cx);
                 pane.attach(&session, self.sidebar.agents(&target.host), cx);
             });
             slot.attached = true;
@@ -1168,8 +1173,8 @@ impl RootView {
     /// Opens the link a Ctrl+click in pane `pane_id` picked, a terminal's or
     /// a followed transcript's: the link menu at the click, or the link as
     /// its action asks, a path resolved against the click's folders on the
-    /// pane's host (fetched from a remote one). A pane whose host has gone
-    /// opens nothing.
+    /// pane's host (fetched from a remote one, or followed in a tab when it
+    /// is a log). A pane whose host has gone opens nothing.
     pub(crate) fn open_link_click(
         &mut self,
         pane_id: &str,
@@ -1206,7 +1211,9 @@ impl RootView {
                     folders: LinkFolders::of(run_folders, &dirs),
                     at,
                 };
-                self.open_link(&link, base_dirs, &source, window, cx);
+                if !self.follow_clicked_log(&link, &source, Some(pane_id), cx) {
+                    self.open_link(&link, base_dirs, &source, window, cx);
+                }
                 return;
             }
             LinkPick::Menu(at) => at,
@@ -2325,6 +2332,7 @@ impl RootView {
             .filter(|(target, _)| target == pane_id)
             .map(|(_, edge)| drop_overlay(pane_id, edge, colors.accent_line, cx, &t));
         let frame = format!("pane-frame-{pane_id}");
+        let ids = (tab_id.to_owned(), pane_id.to_owned());
         let parts = session
             .and_then(|_| self.pane_session_in(tab_id, pane_id))
             .map(|(host, session)| self.session_header_parts(&host, session));
@@ -2352,6 +2360,11 @@ impl RootView {
             .rounded(px(PANE_RADIUS))
             .border_1()
             .border_color(gpui::rgb(colors.border))
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    this.focus_pane_under_pointer((&ids.0, &ids.1), event, window, cx);
+                }),
+            )
             .child(header)
             .child(body)
             .children(overlay)
@@ -2386,6 +2399,96 @@ impl RootView {
         self.close_quick_jump(window, cx);
         self.focus_pane_in(&tab_id, pane_id, window, cx);
         cx.stop_propagation();
+    }
+
+    /// The pointer moved over pane `pane_id` of `tab_id`: with the General
+    /// setting on, the pane takes its tab's focus and the keyboard as a
+    /// click gives them, its chat's composer included, unless
+    /// [`pointer_focus::focuses`] keeps focus where it is. With it off, only
+    /// where the pointer is counts.
+    fn focus_pane_under_pointer(
+        &mut self,
+        (tab_id, pane_id): (&str, &str),
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = window.window_handle().window_id();
+        let moved = self.last_pointer.note(here, event.position);
+        let enabled = self.sidebar.focus_follows_pointer();
+        if !enabled {
+            return;
+        }
+        let facts = MoveFacts {
+            enabled,
+            moved,
+            window_active: window.is_window_active(),
+            button_held: event.pressed_button.is_some(),
+            pane_focused: self.tabs.focused_pane(tab_id).as_deref() == Some(pane_id)
+                && self.keyboard_on_pane_target(pane_id, window, cx),
+            covered: self.panes_covered(here),
+            keyboard_in_panes: self.keyboard_in_panes(window, cx),
+        };
+        if !pointer_focus::focuses(facts) {
+            return;
+        }
+        self.pane_focused(pane_id, window, cx);
+        self.focus_pane_view(pane_id, window, cx);
+        if let Some(composer) = self.pane_composer(pane_id) {
+            composer.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether `window`'s keyboard is where a move onto pane `pane_id` puts
+    /// it: the composer or the card box of a chat that takes text, else what
+    /// [`Self::focus_pane_view`] focuses. A pane that takes no keyboard in
+    /// `window` has nothing to be given.
+    fn keyboard_on_pane_target(&self, pane_id: &str, window: &Window, cx: &App) -> bool {
+        let Some(slot) = self
+            .panes
+            .get(pane_id)
+            .filter(|_| self.pane_takes_focus_in(pane_id, window))
+        else {
+            return true;
+        };
+        let Some(focus) = window.focused(cx) else {
+            return false;
+        };
+        if self.pane_composer(pane_id).is_some() {
+            return slot
+                .session()
+                .is_some_and(|session| self.is_chat_input(session, &focus, cx));
+        }
+        if self.pane_view(pane_id).hides_terminal() {
+            focus == self.root_focus
+        } else {
+            focus == slot.view.read(cx).focus_handle()
+        }
+    }
+
+    /// The composer pane `pane_id`'s chat takes text in, while the pane
+    /// shows its chat.
+    fn pane_composer(&self, pane_id: &str) -> Option<Entity<TextInput>> {
+        let session = self.panes.get(pane_id)?.session()?;
+        (self.pane_view(pane_id) == PaneView::Chat)
+            .then(|| self.chat_composer_taking_text(session))
+            .flatten()
+    }
+
+    /// Whether `window`'s keyboard is on nothing, on the window itself, or
+    /// on a pane: its terminal, its body or its chat's own input.
+    fn keyboard_in_panes(&self, window: &Window, cx: &App) -> bool {
+        let Some(focus) = window.focused(cx) else {
+            return true;
+        };
+        focus == self.root_focus
+            || self.panes.values().any(|slot| {
+                slot.view.read(cx).focus_handle() == focus
+                    || slot
+                        .session()
+                        .is_some_and(|session| self.is_chat_input(session, &focus, cx))
+            })
     }
 
     /// What pane `pane_id` of `tab_id` draws as its body: its session's

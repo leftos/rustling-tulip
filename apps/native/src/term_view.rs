@@ -33,8 +33,8 @@ use crate::hosts::HostSender;
 use crate::linear_card::Card;
 use crate::linear_card_view::{self, CardActions};
 use crate::links::{
-    IssueContext, LinkKind, LinkSegment, TerminalLink, issue_identifier, selection_link,
-    selection_reaches_beyond,
+    FollowFacts, IssueContext, LinkKind, LinkSegment, TerminalLink, click_follows,
+    issue_identifier, selection_link, selection_reaches_beyond, tip_text,
 };
 use crate::mouse::{self, CellSize, ClickThrough, CopyOnSelect, Gesture, Tracker, ViewportCell};
 use crate::net::NetCommand;
@@ -155,6 +155,9 @@ pub struct TerminalPane {
     base_dirs: Vec<String>,
     /// The pane's host's Linear context, which issue links are read against.
     issues: IssueContext,
+    /// Whether a Ctrl+click on a log of the pane's host follows it in a tab,
+    /// as the root last said.
+    follows_logs: bool,
     /// Link mode and the link under the mouse.
     links: LinkHover,
     /// The issue link under the pointer, its rest timer and the Linear
@@ -784,6 +787,7 @@ impl TerminalPane {
             family: None,
             base_dirs: Vec::new(),
             issues: IssueContext::default(),
+            follows_logs: false,
             links: LinkHover::default(),
             card: IssueCard::default(),
             phone_links: false,
@@ -1300,6 +1304,15 @@ impl TerminalPane {
         if self.issues != context {
             self.issues = context;
             self.content_changed();
+            cx.notify();
+        }
+    }
+
+    /// Takes in whether a Ctrl+click on a log of the pane's host follows it
+    /// in a tab, which the link tip says.
+    pub(crate) fn set_follows_logs(&mut self, follows: bool, cx: &mut Context<Self>) {
+        if self.follows_logs != follows {
+            self.follows_logs = follows;
             cx.notify();
         }
     }
@@ -3560,16 +3573,15 @@ impl Render for TerminalPane {
     }
 }
 
-/// The tip naming the gestures of a hovered link of `kind` in pane
-/// `pane_id`, at window point `at` and kept inside the window: a
-/// terminal's, or a followed transcript's.
+/// The tip `text` naming the gestures of a hovered link in pane `pane_id`,
+/// at window point `at` and kept inside the window: a terminal's, or a
+/// followed transcript's.
 pub(crate) fn link_tip_at(
     pane_id: &str,
-    kind: LinkKind,
+    text: &'static str,
     at: Point<Pixels>,
     cx: &App,
 ) -> AnyElement {
-    let text = crate::links::tip_text(kind);
     let pane = pane_id.to_owned();
     let t = ui_theme::theme(cx);
     let tip = div()
@@ -3629,7 +3641,15 @@ impl TerminalPane {
                 px(col as f32 * cell.width),
                 px((row + 1) as f32 * cell.height),
             );
-        Some(link_tip_at(&self.pane_id, link.kind, at, cx))
+        // The root folds the host's and the client's part into one flag.
+        let follows = click_follows(&FollowFacts {
+            link: &link,
+            remote: self.follows_logs,
+            followable: self.session_id().is_some(),
+            desktop: self.follows_logs,
+        });
+        let text = tip_text(link.kind, follows);
+        Some(link_tip_at(&self.pane_id, text, at, cx))
     }
 }
 

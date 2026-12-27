@@ -280,7 +280,7 @@ impl Notice {
 impl Card {
     /// The line at the card's foot, the Ctrl tip's.
     pub(crate) fn foot() -> &'static str {
-        tip_text(LinkKind::Issue)
+        tip_text(LinkKind::Issue, false)
     }
 
     /// The card with its notice replaced by [`Notice::Connecting`]: the

@@ -270,6 +270,16 @@ impl SidebarModel {
         self.ui.general.click_through_inactive_pane = on;
     }
 
+    /// Whether moving the pointer onto a pane focuses it.
+    pub fn focus_follows_pointer(&self) -> bool {
+        self.ui.general.focus_follows_pointer
+    }
+
+    /// Sets whether moving the pointer onto a pane focuses it.
+    pub fn set_focus_follows_pointer(&mut self, on: bool) {
+        self.ui.general.focus_follows_pointer = on;
+    }
+
     /// Whether the client checks for updates on its own.
     pub fn set_check_updates(&mut self, on: bool) {
         self.ui.general.check_updates = on;

@@ -289,11 +289,56 @@ fn slice_columns(row: &TerminalRow, start: usize, end: usize, cols: usize) -> Ve
     columns
 }
 
+/// What decides whether a Ctrl+click on `link` follows its file in a tab.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FollowFacts<'a> {
+    pub(crate) link: &'a TerminalLink,
+    /// The link's files are another computer's.
+    pub(crate) remote: bool,
+    /// The host follows files for the session the link is of.
+    pub(crate) followable: bool,
+    /// The client is the desktop app, which has follow tabs.
+    pub(crate) desktop: bool,
+}
+
+/// Whether a Ctrl+click follows the link in a tab rather than opening it: a
+/// remote host's log, named without a line, that the host can follow.
+pub(crate) fn click_follows(facts: &FollowFacts<'_>) -> bool {
+    facts.remote && facts.followable && facts.desktop && names_a_log(facts.link)
+}
+
+/// Whether `link`'s first reading is a path ending in `.log`, `.out` or
+/// `.output`, in any case, with no line.
+fn names_a_log(link: &TerminalLink) -> bool {
+    let first = link
+        .candidates
+        .first()
+        .filter(|_| link.kind == LinkKind::Path && link.line.is_none());
+    first.is_some_and(|reading| reading.line.is_none() && is_log(&reading.path))
+}
+
+/// Whether `path` ends in one of [`LOG_EXTENSIONS`], in any case.
+pub(crate) fn is_log(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            LOG_EXTENSIONS
+                .iter()
+                .any(|log| extension.eq_ignore_ascii_case(log))
+        })
+}
+
+/// The extensions of the files a Ctrl+click follows on a remote host.
+const LOG_EXTENSIONS: [&str; 3] = ["log", "out", "output"];
+
 /// What the tip over a hovered link of `kind` says, in a terminal or a
-/// transcript: a path opens or offers its menu, a URL only opens.
+/// transcript: a path opens, or with `follows` is followed in a tab, or
+/// offers its menu; a URL only opens.
 #[must_use]
-pub fn tip_text(kind: LinkKind) -> &'static str {
+pub fn tip_text(kind: LinkKind, follows: bool) -> &'static str {
     match kind {
+        LinkKind::Path if follows => "Ctrl+click to follow · Ctrl+Shift+click for options",
         LinkKind::Path => "Ctrl+click to open · Ctrl+Shift+click for options",
         LinkKind::Url | LinkKind::Issue => "Ctrl+click to open",
     }
@@ -4401,6 +4446,103 @@ mod tests {
                 },
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::{FollowFacts, click_follows, detect_links, path_link, tip_text};
+
+    /// Whether a click on `path` at `line` follows it, on a remote host that
+    /// follows files.
+    fn follows(path: &str, line: Option<u32>) -> bool {
+        click_follows(&FollowFacts {
+            link: &path_link(path, line, None),
+            remote: true,
+            followable: true,
+            desktop: true,
+        })
+    }
+
+    #[test]
+    fn a_click_follows_a_log_an_out_and_an_output_file_in_any_case() {
+        for path in ["logs/build.log", "build.OUT", "/tmp/task.output", "a.Log"] {
+            assert!(follows(path, None), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_click_follows_no_other_file() {
+        for path in [
+            "notes.txt",
+            "build.log.gz",
+            "build",
+            "logs.log/a",
+            "log",
+            ".log",
+        ] {
+            assert!(!follows(path, None), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_click_follows_no_log_at_a_line() {
+        assert!(!follows("build.log", Some(12)));
+        let link = &detect_links("see logs/build.log:12")[0];
+        assert!(!click_follows(&FollowFacts {
+            link,
+            remote: true,
+            followable: true,
+            desktop: true,
+        }));
+    }
+
+    #[test]
+    fn a_click_follows_no_web_address_ending_in_log() {
+        let link = &detect_links("see https://example.com/build.log")[0];
+        assert!(!click_follows(&FollowFacts {
+            link,
+            remote: true,
+            followable: true,
+            desktop: true,
+        }));
+    }
+
+    #[test]
+    fn a_click_follows_a_log_only_with_every_fact() {
+        let link = path_link("build.log", None, None);
+        let all = FollowFacts {
+            link: &link,
+            remote: true,
+            followable: true,
+            desktop: true,
+        };
+        assert!(click_follows(&all));
+        let here = FollowFacts {
+            remote: false,
+            ..all
+        };
+        assert!(!click_follows(&here), "a file of This PC");
+        let unfollowable = FollowFacts {
+            followable: false,
+            ..all
+        };
+        assert!(!click_follows(&unfollowable), "no session or no file_tail");
+        let phone = FollowFacts {
+            desktop: false,
+            ..all
+        };
+        assert!(!click_follows(&phone), "the phone has no follow tabs");
+    }
+
+    #[test]
+    fn only_a_path_link_tips_a_follow() {
+        use super::LinkKind;
+        assert_eq!(
+            tip_text(LinkKind::Path, true),
+            "Ctrl+click to follow · Ctrl+Shift+click for options"
+        );
+        assert_eq!(tip_text(LinkKind::Url, true), "Ctrl+click to open");
     }
 }
 

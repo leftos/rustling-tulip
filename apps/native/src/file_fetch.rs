@@ -1298,8 +1298,32 @@ pub struct PendingStat {
     readings: Vec<FetchRequest>,
     /// The index in `readings` of the one the host is asked about now.
     at: usize,
-    /// The phone's tap the link came from; `None` on the desktop.
-    tap: Option<PhoneTap>,
+    /// The click the link came from.
+    asker: LinkAsker,
+}
+
+/// The click a link's lookup came from, carried through the ask for its
+/// session's folders and every stat of its readings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkAsker {
+    /// The phone's tap; `None` on the desktop.
+    pub(crate) tap: Option<PhoneTap>,
+    /// The Ctrl+click that follows the file found in a tab; `None` for one
+    /// that fetches it.
+    pub(crate) follow: Option<FollowClick>,
+}
+
+/// A Ctrl+click on a log, which follows the first of the link's readings
+/// the host finds in a tab, and fetches the link when that is no log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowClick {
+    /// The pane clicked in; `None` for a link in the session's chat, which
+    /// every pane showing the session may draw.
+    pub(crate) pane: Option<String>,
+    /// The session the tab follows the file through.
+    pub(crate) session: String,
+    /// The clicked link's candidates, which tell one link from another.
+    pub(crate) link: Vec<TerminalLinkCandidate>,
 }
 
 /// A path tapped on the phone, carried with its own fetch through the ask
@@ -1318,7 +1342,12 @@ impl PendingStat {
     /// The phone's tap the link came from; `None` on the desktop.
     #[must_use]
     pub fn tap(&self) -> Option<&PhoneTap> {
-        self.tap.as_ref()
+        self.asker.tap.as_ref()
+    }
+
+    /// The click the link came from.
+    pub(crate) fn asker(&self) -> &LinkAsker {
+        &self.asker
     }
 
     /// The host the link's pane is on.
@@ -1363,8 +1392,8 @@ pub struct PendingAsk {
     pub(crate) own_roots: Vec<Root>,
     /// How the saved copy opens, as the link's click asked.
     pub(crate) action: LinkAction,
-    /// The phone's tap the link came from; `None` on the desktop.
-    pub(crate) tap: Option<PhoneTap>,
+    /// The click the link came from.
+    pub(crate) asker: LinkAsker,
 }
 
 /// What a fetch's done toast offers once the fetch has ended.
@@ -1469,17 +1498,26 @@ impl FetchRegistry {
                 host,
                 readings,
                 at: 0,
-                tap: None,
+                asker: LinkAsker::default(),
             },
         );
         Some((id, reading))
     }
 
-    /// Ties the stat `id` to the phone's `tap` it came from.
-    pub fn tap_stat(&mut self, id: &str, tap: Option<PhoneTap>) {
+    /// Ties the stat `id` to the click `asker` it came from.
+    pub(crate) fn note_asker(&mut self, id: &str, asker: LinkAsker) {
         if let Some(stat) = self.stats.get_mut(id) {
-            stat.tap = tap;
+            stat.asker = asker;
         }
+    }
+
+    /// Whether `click`'s link is still being looked up on `host`.
+    pub(crate) fn looks_up(&self, host: &HostKey, click: &FollowClick) -> bool {
+        let stats = self.stats.values().map(|stat| (&stat.host, &stat.asker));
+        let asks = self.folder_asks.values().map(|ask| (&ask.host, &ask.asker));
+        stats
+            .chain(asks)
+            .any(|(on, asker)| on == host && asker.follow.as_ref() == Some(click))
     }
 
     /// Records a link's ask `ask` under a new id and returns it.
@@ -1534,22 +1572,21 @@ impl FetchRegistry {
     }
 
     /// Drops every stat and folder ask from `host`, returning the dropped
-    /// asks' ids, each with the phone's tap it carried: the toast keyed by
-    /// the id goes with it, and a tap says on its session's page why it
-    /// never got its answer.
-    pub fn drop_stats_of(&mut self, host: &HostKey) -> Vec<(String, Option<PhoneTap>)> {
+    /// asks' ids, each with the click it came from: the toast keyed by the
+    /// id goes with it, and the click says why it never got its answer.
+    pub fn drop_stats_of(&mut self, host: &HostKey) -> Vec<(String, LinkAsker)> {
         let mut dropped = Vec::new();
         self.stats.retain(|id, stat| {
             let keep = stat.host != *host;
             if !keep {
-                dropped.push((id.clone(), stat.tap.clone()));
+                dropped.push((id.clone(), stat.asker.clone()));
             }
             keep
         });
         self.folder_asks.retain(|id, ask| {
             let keep = ask.host != *host;
             if !keep {
-                dropped.push((id.clone(), ask.tap.clone()));
+                dropped.push((id.clone(), ask.asker.clone()));
             }
             keep
         });

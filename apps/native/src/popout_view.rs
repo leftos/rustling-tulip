@@ -309,6 +309,11 @@ impl RootView {
     /// Whether `overlay` is open and the main window draws it: the main
     /// window's own checks count only what covers it.
     pub(crate) fn open_in_main(&self, overlay: Overlay) -> bool {
+        self.open_in(overlay, self.layouts.main())
+    }
+
+    /// Whether `overlay` is open and window `here` draws it.
+    fn open_in(&self, overlay: Overlay, here: WindowId) -> bool {
         let open = match overlay {
             Overlay::SessionMenu => self.menu.is_some(),
             Overlay::ShellMenu => self.shell_menu.is_some(),
@@ -317,7 +322,19 @@ impl RootView {
             Overlay::PaneOverflowMenu => self.pane_ui.overflow.is_some(),
             Overlay::PaneClose => self.pane_ui.close.is_some(),
         };
-        open && self.overlays.shows(overlay, self.layouts.main())
+        open && self.overlays.shows(overlay, here)
+    }
+
+    /// Whether a menu, a dialog or another overlay is open over the panes
+    /// window `here` draws: in the main window whatever holds it, the gates
+    /// menu and a host header's menu; in a pop-out only its own overlays.
+    pub(crate) fn panes_covered(&self, here: WindowId) -> bool {
+        if here == self.layouts.main() {
+            return self.main_window_held() || self.gates_menu_open() || self.host_menu_open();
+        }
+        Overlay::ALL
+            .into_iter()
+            .any(|overlay| self.open_in(overlay, here))
     }
 
     /// Whether `window` is the main window.

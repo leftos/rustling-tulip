@@ -150,6 +150,7 @@ mod plan_detail;
 mod plan_start;
 mod plan_tab;
 mod plan_view;
+mod pointer_focus;
 mod popout_view;
 mod popouts;
 mod presence;
@@ -1187,6 +1188,8 @@ pub struct RootView {
     /// The window each menu, dialog and toast draws in, and the window the
     /// user last pressed a mouse button or a key in.
     overlays: OverlayOwners,
+    /// Where each window's pointer last was, for the focus that follows it.
+    last_pointer: pointer_focus::LastPointer,
     /// The tab whose name is being edited.
     renaming: Option<Rename>,
     /// Where the sidebar layout is saved; `None` when the config dir could
@@ -2057,6 +2060,7 @@ impl RootView {
             pane_drop: None,
             pane_drag: None,
             pane_drag_session: None,
+            last_pointer: pointer_focus::LastPointer::default(),
             header_tips: header_tip::HeaderTips::default(),
             header_tip_timer: None,
             tab_drop: None,
@@ -5116,6 +5120,9 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let event_window = window.window_handle().window_id();
+        // A move outside every pane counts too: a pane that then slides
+        // under the resting pointer was not moved onto.
+        self.last_pointer.note(event_window, event.position);
         if !self.drag_started_in(event_window) {
             return;
         }
@@ -5613,6 +5620,7 @@ impl RootView {
         }
         let state = conn.state().clone();
         self.set_conn(host, conn);
+        self.refresh_follows_logs(host, cx);
         // A sidebar leaf's drag outlives its host's connection, but the
         // marks it puts up follow it: an overlay over a pane goes once the
         // leaf's host stops being online, and a run's or a subagent's leaf
@@ -5728,6 +5736,7 @@ impl RootView {
         ) {
             self.refresh_popout_titles(cx);
             self.refresh_host_rebind(host, cx);
+            self.refresh_follows_logs(host, cx);
             self.follow_waits(cx);
         }
     }

@@ -2839,3 +2839,487 @@ fn the_desktop_chat_does_not_link_an_issue_identifier(cx: &mut TestAppContext) {
         .count();
     assert_eq!(asked, 0, "the desktop chat asks nothing");
 }
+
+// ── Following a remote log ─────────────────────────────────────────────────
+
+/// The tip over a link a Ctrl+click follows, in pane `p2`.
+const FOLLOW_TIP: &str = "pane-link-tip-p2=Ctrl+click to follow · Ctrl+Shift+click for options";
+/// The tip over any other path, in pane `p2`.
+const OPEN_TIP: &str = "pane-link-tip-p2=Ctrl+click to open · Ctrl+Shift+click for options";
+
+/// The features of a remote host that lists a session's folders and
+/// follows files.
+const FOLLOWING: [&str; 3] = [
+    FEATURE_FILE_TAIL,
+    protocol::FEATURE_FOLDER_FETCH,
+    protocol::FEATURE_SESSION_FOLDERS,
+];
+
+/// The log most specs click, on the remote host, as they compare paths.
+const BUILD_LOG: &str = "C:/wt/x/logs/build.log";
+/// [`BUILD_LOG`] as its follow names it.
+const FOLLOWED_LOG: &str = r"C:\wt\x\logs\build.log";
+
+/// Shell `s1` of the saved remote host, which lists `features`, in pane
+/// `p2` with `text` on its first row.
+fn remote_row<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TestDir,
+    features: &[&str],
+    text: &str,
+) -> Harness<'a> {
+    let s1 = session("s1").shell("C:/wt/x").worktree("r1").build();
+    remote_row_of(cx, dir, (s1, features), text)
+}
+
+/// [`remote_row`] showing the shell `s1` in place of its own.
+fn remote_row_of<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TestDir,
+    (s1, features): (SessionSnapshot, &[&str]),
+    text: &str,
+) -> Harness<'a> {
+    let repos = ["r1", "r2"];
+    let mut h = support::remote_in_pane_with_features(cx, dir, &json!({}), &repos, s1, features);
+    save_fetches_under(&mut h, dir);
+    h.host(&saved_remote()).pty("s1", text.as_bytes());
+    h.sent();
+    h.host(&saved_remote()).sent();
+    h
+}
+
+/// Saves fetched files under `dir`, so a fetch is not refused for want of
+/// a folder.
+fn save_fetches_under(h: &mut Harness<'_>, dir: &TestDir) {
+    let root = dir.path().join("remote-files");
+    h.root_update(move |view, _, _| view.set_remote_files_root(root));
+}
+
+/// What the saved remote host was asked while a link was looked up.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Asked {
+    /// The absolute paths asked about, with `/`, in order.
+    looked_up: Vec<String>,
+    /// How many files were fetched.
+    fetches: usize,
+}
+
+/// `path` under the worktree `worktree`, with `/`.
+fn under(worktree: Option<&str>, path: &str) -> String {
+    let root = worktree.map_or_else(String::new, |root| format!("{root}/"));
+    format!("{root}{path}").replace('\\', "/")
+}
+
+/// What `path` names on a host holding only the files `files`.
+fn kind_among(files: &[&str], path: &str) -> protocol::PathKind {
+    if files.contains(&path) {
+        protocol::PathKind::File
+    } else {
+        protocol::PathKind::Missing
+    }
+}
+
+/// The answer of a host holding only the files `files` to `msg`, noted in
+/// `asked`; `None` for a message that is no lookup. A session's folders are
+/// the worktree `C:/wt/x` alone.
+fn lookup_answer(msg: &ClientMessage, files: &[&str], asked: &mut Asked) -> Option<DaemonMessage> {
+    let mut stat = |id: &str, path: String| {
+        let kind = kind_among(files, &path);
+        asked.looked_up.push(path);
+        DaemonMessage::PathStat {
+            id: id.to_owned(),
+            kind,
+            size: 0,
+            modified: None,
+        }
+    };
+    match msg {
+        ClientMessage::ListSessionFolders { id, .. } => Some(DaemonMessage::SessionFolders {
+            id: id.clone(),
+            folders: vec![protocol::SessionFolder {
+                repo_id: "r1".to_owned(),
+                repo_name: "r1".to_owned(),
+                path: "C:/wt/x".to_owned(),
+            }],
+            error: None,
+        }),
+        ClientMessage::StatPath {
+            id,
+            worktree_path,
+            path,
+            ..
+        } => Some(stat(id, under(worktree_path.as_deref(), path))),
+        ClientMessage::StatHostPath { id, path } => Some(stat(id, under(None, path))),
+        ClientMessage::FetchFile { .. } | ClientMessage::FetchHostFile { .. } => {
+            asked.fetches += 1;
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Answers the saved remote host's lookups, as a host holding only the
+/// files `files` (absolute, with `/`), until it is asked no more.
+fn answer_lookups(h: &mut Harness<'_>, files: &[&str]) -> Asked {
+    let mut asked = Asked::default();
+    loop {
+        let sent = h.host(&saved_remote()).sent();
+        let answers: Vec<_> = sent
+            .iter()
+            .filter_map(|msg| lookup_answer(msg, files, &mut asked))
+            .collect();
+        if answers.is_empty() {
+            return asked;
+        }
+        for answer in answers {
+            h.host(&saved_remote()).send(answer);
+        }
+    }
+}
+
+/// The follow tabs asked of This PC once the saved remote host, holding
+/// only the files `files`, answered every lookup, and whether a file was
+/// fetched.
+fn follows_and_fetches(
+    h: &mut Harness<'_>,
+    files: &[&str],
+) -> (Vec<(FollowSource, Option<String>)>, bool) {
+    let asked = answer_lookups(h, files);
+    (follow_opens(&h.sent()), asked.fetches > 0)
+}
+
+/// A follow of `path` in `s1` of the saved remote host.
+fn remote_follow(path: &str) -> (FollowSource, Option<String>) {
+    let host = HostKey::of(&saved_remote()).wire().map(str::to_owned);
+    (s1_file(path), host)
+}
+
+/// Ctrl+clicks `see <path>` in a pane of a remote host listing `features`
+/// that holds `file`; what [`follows_and_fetches`] then reads.
+fn ctrl_click_remote(
+    cx: &mut TestAppContext,
+    features: &[&str],
+    (path, file): (&str, &str),
+) -> (Vec<(FollowSource, Option<String>)>, bool) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, features, &format!("see {path}"));
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+    assert_eq!(h.opened(), [], "nothing opens on This PC");
+    follows_and_fetches(&mut h, &[file])
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_remote_log_follows_it_in_a_tab(cx: &mut TestAppContext) {
+    let read = ctrl_click_remote(cx, &FOLLOWING, ("logs/build.log", BUILD_LOG));
+    assert_eq!(read, (vec![remote_follow(FOLLOWED_LOG)], false));
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_remote_out_file_in_capitals_follows_it(cx: &mut TestAppContext) {
+    let read = ctrl_click_remote(cx, &FOLLOWING, ("logs/build.OUT", "C:/wt/x/logs/build.OUT"));
+    let followed = remote_follow(r"C:\wt\x\logs\build.OUT");
+    assert_eq!(read, (vec![followed], false));
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_remote_output_file_follows_it(cx: &mut TestAppContext) {
+    let features = [&FOLLOWING[..], &[protocol::FEATURE_HOST_PATHS]].concat();
+    let read = ctrl_click_remote(cx, &features, ("/tmp/task.output", "/tmp/task.output"));
+    assert_eq!(read, (vec![remote_follow("/tmp/task.output")], false));
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_remote_log_at_a_line_fetches_it(cx: &mut TestAppContext) {
+    let read = ctrl_click_remote(cx, &FOLLOWING, ("logs/build.log:12", BUILD_LOG));
+    assert_eq!(read, (Vec::new(), true));
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_remote_text_file_fetches_it(cx: &mut TestAppContext) {
+    let read = ctrl_click_remote(cx, &FOLLOWING, ("docs/notes.txt", "C:/wt/x/docs/notes.txt"));
+    assert_eq!(read, (Vec::new(), true));
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_remote_packed_log_fetches_it(cx: &mut TestAppContext) {
+    let read = ctrl_click_remote(
+        cx,
+        &FOLLOWING,
+        ("logs/build.log.gz", "C:/wt/x/logs/build.log.gz"),
+    );
+    assert_eq!(read, (Vec::new(), true));
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_log_of_a_host_without_file_tail_fetches_it(cx: &mut TestAppContext) {
+    let read = ctrl_click_remote(cx, &FOLLOWING[1..], ("logs/build.log", BUILD_LOG));
+    assert_eq!(read, (Vec::new(), true));
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_log_of_this_pc_opens_the_default_app(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "logs/build.log");
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    file_tail_daemon(&mut h);
+    h.sent();
+    h.pty("s1", b"see logs/build.log");
+    let on = h.cell_center("p1", 6, 0);
+    h.hover(on, ctrl());
+    assert!(drawn(&mut h, BOTH_GESTURES), "the tip says it opens");
+
+    h.click(on, ctrl());
+
+    assert_eq!(h.opened(), [Opened::DefaultApp(file)]);
+    assert_eq!(follow_opens(&h.sent()), [], "no follow tab");
+}
+
+#[gpui::test]
+fn the_menus_default_app_row_on_a_remote_log_fetches_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl_shift());
+    h.click_on("link-menu-default");
+    assert_eq!(
+        follows_and_fetches(&mut h, &[BUILD_LOG]),
+        (Vec::new(), true)
+    );
+}
+
+#[gpui::test]
+fn a_second_ctrl_click_on_a_remote_log_asks_for_the_same_follow(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    for click in ["first", "second"] {
+        h.click(on, ctrl());
+        assert_eq!(
+            follows_and_fetches(&mut h, &[BUILD_LOG]),
+            (vec![remote_follow(FOLLOWED_LOG)], false),
+            "the {click} click"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_tip_over_a_remote_log_says_follow_while_its_host_follows_files(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING[1..], "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.hover(on, ctrl());
+    assert!(drawn(&mut h, OPEN_TIP), "a host without file_tail fetches");
+
+    let mut features = support::daemon_features();
+    features.extend(FOLLOWING.map(str::to_owned));
+    let mut conn = Connection::for_target(saved_remote());
+    conn.on_connecting();
+    conn.on_socket_open(8787);
+    conn.on_welcome(support::PROTOCOL, features, None);
+    h.host(&saved_remote()).event(NetEvent::State(conn));
+    assert!(drawn(&mut h, FOLLOW_TIP), "its Welcome now lists file_tail");
+    assert!(!drawn(&mut h, OPEN_TIP));
+
+    let lost = Connection::for_target(saved_remote());
+    h.host(&saved_remote()).event(NetEvent::State(lost));
+    assert!(!drawn(&mut h, FOLLOW_TIP), "a lost host follows nothing");
+}
+
+#[gpui::test]
+fn the_tip_over_a_remote_text_file_says_open(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, "see docs/notes.txt");
+    let on = h.cell_center("p2", 6, 0);
+    h.hover(on, ctrl());
+    assert!(drawn(&mut h, OPEN_TIP));
+}
+
+#[gpui::test]
+fn a_click_on_a_remote_log_in_a_chat_follows_it_and_one_at_a_line_fetches(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let s1 = session("s1").cwd("C:/wt/x").worktree("r1").build();
+    let mut h =
+        support::remote_in_pane_with_features(cx, &dir, &json!({}), &["r1"], s1, &FOLLOWING);
+    save_fetches_under(&mut h, &dir);
+    h.root_update(|root, window, cx| root.toggle_pane_view("p2", window, cx));
+    assert!(
+        chat_load_request(&h.host(&saved_remote()).sent()).is_some(),
+        "the chat is the remote host's"
+    );
+    h.sent();
+
+    chat_link_click(&mut h, "logs/app.log", None, false);
+    let files = ["C:/wt/x/logs/app.log"];
+    assert_eq!(
+        follows_and_fetches(&mut h, &files),
+        (vec![remote_follow(r"C:\wt\x\logs\app.log")], false)
+    );
+
+    chat_link_click(&mut h, "logs/app.log", Some("L7"), false);
+    assert_eq!(follows_and_fetches(&mut h, &files), (Vec::new(), true));
+}
+
+#[gpui::test]
+fn after_a_cd_a_click_on_a_log_follows_it_in_the_new_folder(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, "see ./build.log");
+    let moved = session("s1").shell("C:/wt/x/logs").worktree("r1").build();
+    h.host(&saved_remote()).send(DaemonMessage::Sessions {
+        sessions: vec![moved],
+    });
+    h.host(&saved_remote()).sent();
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+
+    let asked = answer_lookups(&mut h, &[BUILD_LOG, "C:/wt/x/build.log"]);
+
+    assert_eq!(asked.looked_up, [BUILD_LOG], "the shell's folder first");
+    assert_eq!(asked.fetches, 0);
+    assert_eq!(follow_opens(&h.sent()), [remote_follow(FOLLOWED_LOG)]);
+}
+
+#[gpui::test]
+fn a_log_only_in_the_second_members_worktree_is_followed_there(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let s1 = session("s1")
+        .shell("C:/wt/a")
+        .members(&[("r1", "feat", "C:/wt/a"), ("r2", "feat", "C:/wt/b")])
+        .build();
+    let mut h = remote_row_of(cx, &dir, (s1, &FOLLOWING), "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+
+    let asked = answer_lookups(&mut h, &["C:/wt/b/logs/build.log"]);
+
+    assert_eq!(
+        asked.looked_up,
+        ["C:/wt/a/logs/build.log", "C:/wt/b/logs/build.log"]
+    );
+    assert_eq!(asked.fetches, 0);
+    assert_eq!(
+        follow_opens(&h.sent()),
+        [remote_follow(r"C:\wt\b\logs\build.log")]
+    );
+}
+
+#[gpui::test]
+fn a_log_found_by_one_batch_lookup_is_followed(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let features = [&FOLLOWING[..], &[protocol::FEATURE_STAT_BATCH]].concat();
+    let s1 = session("s1").shell("C:/wt/x/sub").worktree("r1").build();
+    let mut h = remote_row_of(cx, &dir, (s1, &features), "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+    let sent = h.host(&saved_remote()).sent();
+    let (id, readings) = sent
+        .into_iter()
+        .find_map(|msg| match msg {
+            ClientMessage::StatPaths { id, targets } => Some((id, targets.len())),
+            _ => None,
+        })
+        .expect("the readings are asked about in one batch");
+    assert_eq!(readings, 2, "under the shell's folder, then the worktree");
+    let entry = |kind| protocol::PathStatEntry {
+        kind,
+        size: 0,
+        modified: None,
+    };
+    h.host(&saved_remote()).send(DaemonMessage::PathStats {
+        id,
+        stats: vec![
+            entry(protocol::PathKind::Missing),
+            entry(protocol::PathKind::File),
+        ],
+    });
+
+    assert_eq!(follow_opens(&h.sent()), [remote_follow(FOLLOWED_LOG)]);
+}
+
+#[gpui::test]
+fn a_clicked_log_the_host_does_not_find_is_fetched(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+
+    let asked = answer_lookups(&mut h, &[]);
+
+    assert_eq!(asked.looked_up, [BUILD_LOG]);
+    assert_eq!(asked.fetches, 1, "the fetch says what is wrong");
+    assert_eq!(follow_opens(&h.sent()), []);
+}
+
+#[gpui::test]
+fn a_clicked_log_whose_folders_the_host_cannot_list_says_the_fetchs_error(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, r"see D:\other\build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+    let sent = h.host(&saved_remote()).sent();
+    let id = sent
+        .iter()
+        .find_map(|msg| match msg {
+            ClientMessage::ListSessionFolders { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .expect("the host is asked for the session's folders");
+    h.host(&saved_remote()).send(DaemonMessage::SessionFolders {
+        id,
+        folders: Vec::new(),
+        error: Some("git failed".to_owned()),
+    });
+
+    assert_eq!(follow_opens(&h.sent()), []);
+    assert!(toasted(&mut h, "Couldn't fetch build.log"));
+}
+
+/// Whether a toast titled `title` shows.
+fn toasted(h: &mut Harness<'_>, title: &str) -> bool {
+    h.root(|root, _| root.toasts().iter().any(|toast| toast.title == title))
+}
+
+#[gpui::test]
+fn two_quick_clicks_on_a_log_look_it_up_once_and_open_one_tab(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+    h.click(on, ctrl());
+
+    let asked = answer_lookups(&mut h, &[BUILD_LOG]);
+
+    assert_eq!(asked.looked_up, [BUILD_LOG], "one lookup");
+    assert_eq!(follow_opens(&h.sent()), [remote_follow(FOLLOWED_LOG)]);
+}
+
+#[gpui::test]
+fn a_clicked_log_found_after_its_pane_closed_opens_nothing(cx: &mut TestAppContext) {
+    for files in [&[BUILD_LOG][..], &[]] {
+        let dir = TestDir::new();
+        let mut h = remote_row(cx, &dir, &FOLLOWING, "see logs/build.log");
+        let on = h.cell_center("p2", 6, 0);
+        h.click(on, ctrl());
+        h.send(DaemonMessage::Tabs {
+            tabs: vec![tab("t1", &pane("p1", Some("a1")))],
+        });
+
+        let asked = answer_lookups(&mut h, files);
+
+        assert_eq!(asked.fetches, 0, "{files:?}");
+        assert_eq!(follow_opens(&h.sent()), [], "{files:?}");
+    }
+}
+
+#[gpui::test]
+fn a_host_lost_while_a_clicked_log_is_looked_up_says_so(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_row(cx, &dir, &FOLLOWING, "see logs/build.log");
+    let on = h.cell_center("p2", 6, 0);
+    h.click(on, ctrl());
+    let lost = Connection::for_target(saved_remote());
+    h.host(&saved_remote()).event(NetEvent::State(lost));
+
+    assert_eq!(follow_opens(&h.sent()), []);
+    assert!(toasted(&mut h, "Couldn't fetch build.log"));
+}

@@ -1624,3 +1624,162 @@ fn ctrl_click_on_a_folded_cwd_opens_nothing(cx: &mut TestAppContext) {
         "the rest of the line keeps its link, against the worktree"
     );
 }
+
+/// The tip pane `f2` draws over a link a Ctrl+click follows.
+const FOLLOW_TIP: &str = "pane-link-tip-f2=Ctrl+click to follow · Ctrl+Shift+click for options";
+
+/// Pane `f2` following run `r1` on [`REMOTE`], which serves host paths and
+/// follows files, its transcript holding `wrote logs/run.log`; session `s9`
+/// dispatched the run when `dispatched`.
+fn remote_run_with_log<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TestDir,
+    dispatched: bool,
+) -> Harness<'a> {
+    let follow = PaneFollow::DispatchRun {
+        run_id: "r1".to_owned(),
+    };
+    let features = [&SERVING[..], &[protocol::FEATURE_FILE_TAIL]].concat();
+    let mut h = remote_pane_following(cx, dir, follow, &features);
+    let run = r1().worktree(RUN_WORKTREE).main_checkout(RUN_MAIN);
+    let run = if dispatched {
+        run.session_id("s9")
+    } else {
+        run
+    };
+    let mut host = h.host(&remote_target());
+    host.send(DaemonMessage::Sessions {
+        sessions: vec![session("s9").shell("/home/dev/other").build()],
+    });
+    host.send(DaemonMessage::DispatchRuns {
+        runs: vec![run.build()],
+    });
+    let entries = vec![answer("a1", "wrote logs/run.log")];
+    answer_remote_follow(&mut h, &source(), entries);
+    h
+}
+
+/// The `(session, path, host)` of every file follow asked of This PC since
+/// the last look.
+fn file_follows(h: &mut Harness<'_>) -> Vec<(String, String, Option<String>)> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::OpenFollowTab {
+                source: protocol::FollowSource::File { session_id, path },
+                host,
+                ..
+            } => Some((session_id, path, host)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ctrl+clicks the log in [`remote_run_with_log`]'s transcript and answers
+/// [`REMOTE`]'s lookups as a host holding only the file `file`; returns
+/// the paths asked about, in order, and how many files were fetched.
+fn click_log_on_a_host_holding(h: &mut Harness<'_>, file: &str) -> (Vec<String>, usize) {
+    let (at, _) = on_line(h, ("a1", 0), 8..10);
+    h.click(at, ctrl());
+    let (mut asked, mut fetches) = (Vec::new(), 0);
+    loop {
+        let mut answers = Vec::new();
+        for msg in h.host(&remote_target()).sent() {
+            match msg {
+                ClientMessage::StatHostPath { id, path } => {
+                    let kind = if path == file {
+                        protocol::PathKind::File
+                    } else {
+                        protocol::PathKind::Missing
+                    };
+                    asked.push(path);
+                    answers.push(DaemonMessage::PathStat {
+                        id,
+                        kind,
+                        size: 0,
+                        modified: None,
+                    });
+                }
+                ClientMessage::FetchHostFile { .. } => fetches += 1,
+                _ => {}
+            }
+        }
+        if answers.is_empty() {
+            return (asked, fetches);
+        }
+        for answer in answers {
+            h.host(&remote_target()).send(answer);
+        }
+    }
+}
+
+/// The follow of `path` through run `r1`'s session on [`REMOTE`].
+fn run_follow(path: &str) -> (String, String, Option<String>) {
+    ("s9".to_owned(), path.to_owned(), Some(REMOTE.to_owned()))
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_log_in_a_remote_runs_transcript_follows_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_run_with_log(cx, &dir, true);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
+    h.hover(at, ctrl());
+    assert!(drawn(&mut h, FOLLOW_TIP), "the tip names the follow");
+
+    let log = "/home/dev/wt/run/logs/run.log";
+    let (asked, fetches) = click_log_on_a_host_holding(&mut h, log);
+
+    assert_eq!(asked, [log], "the run's worktree is looked in first");
+    assert_eq!(fetches, 0);
+    assert_eq!(file_follows(&mut h), [run_follow(log)]);
+}
+
+#[gpui::test]
+fn a_runs_log_only_in_its_main_checkout_is_followed_there(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_run_with_log(cx, &dir, true);
+
+    let log = "/home/dev/main/logs/run.log";
+    let (asked, fetches) = click_log_on_a_host_holding(&mut h, log);
+
+    assert_eq!(asked, ["/home/dev/wt/run/logs/run.log", log]);
+    assert_eq!(fetches, 0);
+    assert_eq!(file_follows(&mut h), [run_follow(log)]);
+}
+
+#[gpui::test]
+fn a_log_of_a_run_whose_session_is_gone_is_fetched(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_run_with_log(cx, &dir, true);
+    let copies = dir.path().join("copies");
+    h.root_update(move |root, _, _| root.set_remote_files_root(copies));
+    h.host(&remote_target())
+        .send(DaemonMessage::SessionRemoved {
+            session_id: "s9".to_owned(),
+        });
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
+    h.hover(at, ctrl());
+    assert!(drawn(&mut h, BOTH_GESTURES), "the tip says it opens");
+    assert!(!drawn(&mut h, FOLLOW_TIP));
+
+    let log = "/home/dev/wt/run/logs/run.log";
+    let (asked, fetches) = click_log_on_a_host_holding(&mut h, log);
+
+    assert_eq!(asked, [log]);
+    assert_eq!(fetches, 1);
+    assert_eq!(file_follows(&mut h), [], "no follow tab");
+}
+
+#[gpui::test]
+fn ctrl_click_on_a_log_in_a_transcript_with_no_session_fetches_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = remote_run_with_log(cx, &dir, false);
+    let (at, _) = on_line(&mut h, ("a1", 0), 8..10);
+    h.hover(at, ctrl());
+    assert!(drawn(&mut h, BOTH_GESTURES), "the tip says it opens");
+
+    let (stats, _) = ctrl_click_remote_notes(&mut h);
+
+    assert_eq!(stats, ["/home/dev/wt/run/logs/run.log"]);
+    assert_eq!(file_follows(&mut h), [], "no follow tab");
+}

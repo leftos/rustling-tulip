@@ -130,7 +130,7 @@ fn viewer_verdict(action: &OpenAction) -> std::io::Result<Verdict> {
 /// candidates: a remote pane cannot check them before the click, so the
 /// host's probe tries those [`spaced_goes_first`] picks first and the rest
 /// after the link's own, each group in that same order.
-fn with_spaced_first(link: &TerminalLink) -> TerminalLink {
+pub(crate) fn with_spaced_first(link: &TerminalLink) -> TerminalLink {
     let mut link = link.clone();
     let (first, after): (Vec<_>, Vec<_>) = crate::links::spaced_candidates(&link.spaced)
         .into_iter()
@@ -242,7 +242,7 @@ impl RootView {
             // they go first, unchecked.
             LinkKind::Path if !opens_here => {
                 let link = with_spaced_first(link);
-                self.fetch_path_link(&link, source, cx);
+                self.fetch_path_link(&link, source, None, cx);
             }
             LinkKind::Path => {
                 let candidates = link.candidates.clone();

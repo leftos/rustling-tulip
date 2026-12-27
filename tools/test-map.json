@@ -1545,6 +1545,12 @@
     },
     {
       "paths": [
+        "apps/native/tests/ui/ui_focus_follows_pointer.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native::ui) & test(/^(ui_focus_follows_pointer)::/))"
+    },
+    {
+      "paths": [
         "apps/native/tests/ui/ui_font_size.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native::ui) & test(/^(ui_font_size)::/))"
@@ -1938,6 +1944,12 @@
         "apps/native/src/overlay_owner.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^overlay_owner::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_popout)::/))"
+    },
+    {
+      "paths": [
+        "apps/native/src/pointer_focus.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^pointer_focus::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_focus_follows_pointer)::/))"
     },
     {
       "paths": [

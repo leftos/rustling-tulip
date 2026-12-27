@@ -15,12 +15,12 @@ use protocol::{ClientMessage, DaemonMessage, PathKind, PathStatEntry, SessionFol
 use crate::RootView;
 use crate::fetch_link;
 use crate::file_fetch::{
-    self, AfterFolder, DoneAction, FetchEntry, FetchRequest, MediaEnd, ProbeGroup, WriteOutcome,
-    WriteStep, Writer, display_host_path, is_under_resolved,
+    self, AfterFolder, DoneAction, FetchEntry, FetchRequest, FollowClick, LinkAsker, MediaEnd,
+    ProbeGroup, WriteOutcome, WriteStep, Writer, display_host_path, is_under_resolved,
 };
 use crate::folder_unpack::{self, Announced};
 use crate::html_media;
-use crate::links::TerminalLink;
+use crate::links::{self, TerminalLink};
 use crate::notices::{ToastAction, ToastKind, ToastSpec};
 use crate::open::{LinkAction, OpenAction, OpenJob};
 use crate::open_view::{COULD_NOT_OPEN, LinkFolders, LinkSource, Opening, Origin, Route, Then};
@@ -261,11 +261,13 @@ impl RootView {
     /// names: fetched from the source's folders, its session's
     /// ([`Self::fetch_session_link`]) or a dispatch run's own
     /// ([`Self::fetch_run_link`]); the copy opens as the source's action
-    /// asks.
+    /// asks. With `follow`, the file the host finds is followed in a tab
+    /// instead ([`Self::follow_found`]).
     pub(crate) fn fetch_path_link(
         &mut self,
         link: &TerminalLink,
         source: &LinkSource<'_>,
+        follow: Option<FollowClick>,
         cx: &mut Context<Self>,
     ) {
         // On the phone the tap travels with its own fetch, so its outcome
@@ -275,9 +277,10 @@ impl RootView {
             path: link.target.clone(),
             host_label: self.host_label_of(source.host),
         });
+        let asker = LinkAsker { tap, follow };
         match source.folders {
-            LinkFolders::Session => self.fetch_session_link(link, source, tap, cx),
-            LinkFolders::Run(dirs) => self.fetch_run_link(link, source, dirs, tap, cx),
+            LinkFolders::Session => self.fetch_session_link(link, source, asker, cx),
+            LinkFolders::Run(dirs) => self.fetch_run_link(link, source, dirs, asker, cx),
         }
     }
 
@@ -290,7 +293,7 @@ impl RootView {
         link: &TerminalLink,
         source: &LinkSource<'_>,
         dirs: &[String],
-        tap: Option<file_fetch::PhoneTap>,
+        asker: LinkAsker,
         cx: &mut Context<Self>,
     ) {
         let mut readings = self.run_link_readings(source.host, &link.candidates, dirs);
@@ -302,7 +305,7 @@ impl RootView {
             );
             self.warn_tap(
                 source.host,
-                tap.as_ref(),
+                asker.tap.as_ref(),
                 &failed_title(file_fetch::file_name(&link.target)),
                 Some(NOT_INSIDE.to_owned()),
                 cx,
@@ -312,7 +315,7 @@ impl RootView {
         for reading in &mut readings {
             reading.action = source.action;
         }
-        self.start_link_readings(readings, source.host, tap, cx);
+        self.start_link_readings(readings, source.host, asker, cx);
     }
 
     /// The readings of a link's `candidates` on `host` under a dispatch
@@ -381,7 +384,7 @@ impl RootView {
         &mut self,
         link: &TerminalLink,
         source: &LinkSource<'_>,
-        tap: Option<file_fetch::PhoneTap>,
+        asker: LinkAsker,
         cx: &mut Context<Self>,
     ) {
         let (host, session, action) = (source.host, source.session, source.action);
@@ -412,7 +415,7 @@ impl RootView {
                     cwd,
                     own_roots,
                     action,
-                    tap,
+                    asker,
                 },
                 session,
                 cx,
@@ -422,7 +425,7 @@ impl RootView {
         if readings.is_empty() {
             let outside = self.host_link_readings(host, &link.candidates, cwd.as_deref(), action);
             if !outside.is_empty() {
-                self.start_link_readings(outside, host, tap, cx);
+                self.start_link_readings(outside, host, asker, cx);
                 return;
             }
             tracing::warn!(
@@ -432,7 +435,7 @@ impl RootView {
             );
             self.warn_tap(
                 host,
-                tap.as_ref(),
+                asker.tap.as_ref(),
                 &failed_title(file_fetch::file_name(&link.target)),
                 Some(NOT_INSIDE.to_owned()),
                 cx,
@@ -442,15 +445,17 @@ impl RootView {
         for reading in &mut readings {
             reading.action = action;
         }
-        self.start_link_readings(readings, host, tap, cx);
+        self.start_link_readings(readings, host, asker, cx);
     }
 
     /// Records a link's ask `ask` under a new id, asks `host` for its
-    /// session's folders, and shows the fetch's toast keyed by the ask; its
-    /// reply is [`Self::on_session_folders`]'s.
+    /// session's folders, and shows the fetch's toast keyed by the ask, but
+    /// none for a click that follows; its reply is
+    /// [`Self::on_session_folders`]'s.
     fn ask_folders(&mut self, ask: file_fetch::PendingAsk, session: &str, cx: &mut Context<Self>) {
         let name = file_fetch::file_name(&ask.target).to_owned();
         let host = ask.host.clone();
+        let follows = ask.asker.follow.is_some();
         let id = self.fetches.begin_folder_ask(ask);
         self.send_to(
             &host,
@@ -459,6 +464,9 @@ impl RootView {
                 session_id: session.to_owned(),
             },
         );
+        if follows {
+            return;
+        }
         let title = format!("Fetching {name} from {}", self.host_label_of(&host));
         self.push_fetch_toast(
             ToastSpec {
@@ -480,14 +488,14 @@ impl RootView {
         &mut self,
         readings: Vec<FetchRequest>,
         host: &HostKey,
-        tap: Option<file_fetch::PhoneTap>,
+        asker: LinkAsker,
         cx: &mut Context<Self>,
     ) {
         if self.host_sends_folders(host) {
             let Some((id, first)) = self.fetches.begin_stat(host.clone(), readings) else {
                 return;
             };
-            self.fetches.tap_stat(&id, tap);
+            self.fetches.note_asker(&id, asker);
             // The toast shows at once, keyed by the stat: the file fetch
             // updates it in place, and a folder's toast or a warning
             // replaces it.
@@ -506,9 +514,10 @@ impl RootView {
         let Some(root) = readings.first().map(|r| r.repo_name.clone()) else {
             return;
         };
-        if !self.start_file_flow(readings, None, tap.as_ref(), cx) {
+        let tap = asker.tap.as_ref();
+        if !self.start_file_flow(readings, None, tap, cx) {
             tracing::info!(host = ?host, "the host cannot send the folder a link names");
-            self.push_too_old(host, &root, tap.as_ref(), cx);
+            self.push_too_old(host, &root, tap, cx);
         }
     }
 
@@ -526,6 +535,10 @@ impl RootView {
         let Some(ask) = self.fetches.take_folder_ask(id) else {
             return false;
         };
+        if self.asker_gone(&ask.host, &ask.asker) {
+            tracing::debug!(id, "a followed link's pane closed; not looked up further");
+            return true;
+        }
         self.dismiss_toast_key(id, cx);
         let roots: Vec<fetch_link::Root> = folders.iter().map(fetch_link::Root::from).collect();
         let read = if self.host_serves_paths(&ask.host) {
@@ -544,7 +557,7 @@ impl RootView {
             let (host, cwd) = (ask.host.clone(), ask.cwd.as_deref());
             let outside = self.host_link_readings(&host, &ask.candidates, cwd, ask.action);
             if !outside.is_empty() {
-                self.start_link_readings(outside, &host, ask.tap, cx);
+                self.start_link_readings(outside, &host, ask.asker, cx);
                 return true;
             }
             let label = self.host_label_of(&ask.host);
@@ -561,7 +574,7 @@ impl RootView {
             );
             self.warn_tap(
                 &ask.host,
-                ask.tap.as_ref(),
+                ask.asker.tap.as_ref(),
                 &failed_title(file_fetch::file_name(&ask.target)),
                 Some(detail),
                 cx,
@@ -571,7 +584,7 @@ impl RootView {
         for reading in &mut readings {
             reading.action = ask.action;
         }
-        self.start_link_readings(readings, &ask.host, ask.tap, cx);
+        self.start_link_readings(readings, &ask.host, ask.asker, cx);
         true
     }
 
@@ -757,7 +770,7 @@ impl RootView {
 
     /// Shows the stat `id`'s toast, keyed by it, naming `reading` on `host`,
     /// the reading the host is asked about or was found: a toast already
-    /// keyed by `id` is retitled in place.
+    /// keyed by `id` is retitled in place. A click that follows shows none.
     fn push_stat_toast(
         &mut self,
         id: &str,
@@ -765,6 +778,13 @@ impl RootView {
         reading: &FetchRequest,
         cx: &mut Context<Self>,
     ) {
+        let follows = self
+            .fetches
+            .get_stat(id)
+            .is_some_and(|stat| stat.asker().follow.is_some());
+        if follows {
+            return;
+        }
         let title = format!(
             "Fetching {} from {}",
             file_fetch::fetch_name(reading),
@@ -803,17 +823,78 @@ impl RootView {
     /// fetched as one (on the phone, a host path opens the browser at it), a
     /// missing path moves on to the next reading (on the phone, the last one
     /// says the path is not on the host), and anything else is fetched as a
-    /// file. Returns whether `id` was a stat.
+    /// file, or followed ([`Self::follow_found`]). Returns whether `id` was a
+    /// stat.
     fn on_path_stat(&mut self, id: &str, kind: PathKind, cx: &mut Context<Self>) -> bool {
         let Some(stat) = self.fetches.get_stat(id) else {
             return false;
         };
         let host = stat.host().clone();
-        match kind {
-            PathKind::Dir => self.on_stat_dir(id, &host, cx),
-            PathKind::Missing => self.on_stat_missing(id, &host, cx),
-            PathKind::File | PathKind::Other | PathKind::Unknown => self.on_stat_file(id, cx),
+        if self.drop_gone_stat(id) {
+            return true;
         }
+        match kind {
+            PathKind::Missing => self.on_stat_missing(id, &host, cx),
+            found => self.on_stat_found(id, &host, found, cx),
+        }
+        true
+    }
+
+    /// The host said the stat `id`'s reading on `host` is there, as `kind`:
+    /// a folder, or a file or something else, fetched as such unless its
+    /// click follows it.
+    fn on_stat_found(&mut self, id: &str, host: &HostKey, kind: PathKind, cx: &mut Context<Self>) {
+        match kind {
+            PathKind::Dir => self.on_stat_dir(id, host, cx),
+            PathKind::File if self.follow_found(id) => {}
+            _ => self.on_stat_file(id, cx),
+        }
+    }
+
+    /// Ends the stat `id` when its click follows and the pane clicked in has
+    /// closed; returns whether it did.
+    fn drop_gone_stat(&mut self, id: &str) -> bool {
+        let gone = self
+            .fetches
+            .get_stat(id)
+            .is_some_and(|stat| self.asker_gone(stat.host(), stat.asker()));
+        if gone {
+            tracing::debug!(id, "a followed link's pane closed; nothing opens");
+            self.fetches.take_stat(id);
+        }
+        gone
+    }
+
+    /// Whether `asker` is a click that follows, on `host`, from a pane that
+    /// has closed since.
+    fn asker_gone(&self, host: &HostKey, asker: &LinkAsker) -> bool {
+        asker
+            .follow
+            .as_ref()
+            .is_some_and(|click| !self.follow_click_shown(host, click))
+    }
+
+    /// Follows the file the stat `id`'s reading names, by its absolute path,
+    /// when its click follows and the file is a log the host can still
+    /// follow. Returns whether it did, ending the stat; else the file is the
+    /// fetch's.
+    fn follow_found(&mut self, id: &str) -> bool {
+        let Some(stat) = self.fetches.get_stat(id) else {
+            return false;
+        };
+        let Some(click) = stat.asker().follow.clone() else {
+            return false;
+        };
+        let (host, reading) = (stat.host().clone(), stat.reading());
+        let logs = reading.line.is_none() && links::is_log(&reading.rel_path);
+        if !logs || !self.logs_followable(&host, Some(&click.session)) {
+            return false;
+        }
+        let Some(path) = self.reading_host_path(&host, reading) else {
+            return false;
+        };
+        self.fetches.take_stat(id);
+        self.open_follow_tab(&host, &click.session, &path);
         true
     }
 
@@ -828,6 +909,12 @@ impl RootView {
             return false;
         };
         let host = stat.host().clone();
+        if self.drop_gone_stat(id) {
+            return true;
+        }
+        let Some(stat) = self.fetches.get_stat(id) else {
+            return true;
+        };
         let found = stats
             .iter()
             .take(stat.readings().len())
@@ -844,11 +931,7 @@ impl RootView {
         if at > 0 {
             self.push_stat_toast(id, &host, &reading, cx);
         }
-        if kind == PathKind::Dir {
-            self.on_stat_dir(id, &host, cx);
-        } else {
-            self.on_stat_file(id, cx);
-        }
+        self.on_stat_found(id, &host, kind, cx);
         true
     }
 
@@ -2430,9 +2513,12 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for (id, tap) in self.fetches.drop_stats_of(host) {
+        for (id, asker) in self.fetches.drop_stats_of(host) {
             self.dismiss_toast_key(&id, cx);
-            let Some(tap) = tap else {
+            if let Some(click) = &asker.follow {
+                self.follow_click_lost(host, click, cx);
+            }
+            let Some(tap) = asker.tap else {
                 continue;
             };
             // The phone draws no toast: the page of the session the tap came
@@ -2491,6 +2577,20 @@ impl RootView {
             );
             self.show_noted_copy(&entry, true, window, cx);
         }
+    }
+
+    /// `host`'s connection closed while `click`'s log was looked up: a toast
+    /// says so, as a fetch cut short does, unless the click's pane closed.
+    fn follow_click_lost(&mut self, host: &HostKey, click: &FollowClick, cx: &mut Context<Self>) {
+        if !self.follow_click_shown(host, click) {
+            return;
+        }
+        let name = click
+            .link
+            .first()
+            .map_or("", |reading| file_fetch::file_name(&reading.path));
+        let detail = format!("The connection to {} closed.", self.host_label_of(host));
+        self.push_toast(ToastKind::Error, &failed_title(name), Some(detail), cx);
     }
 
     /// Opens the fetched copy at `path` the way `request` asked: for the

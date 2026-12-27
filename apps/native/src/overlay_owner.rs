@@ -20,6 +20,18 @@ pub(crate) enum Overlay {
     PaneClose,
 }
 
+impl Overlay {
+    /// Every overlay.
+    pub(crate) const ALL: [Self; 6] = [
+        Self::SessionMenu,
+        Self::ShellMenu,
+        Self::LinkMenu,
+        Self::EmptyPaneMenu,
+        Self::PaneOverflowMenu,
+        Self::PaneClose,
+    ];
+}
+
 /// The window each overlay and each toast belongs to, and the window the
 /// user last interacted with.
 pub(crate) struct OverlayOwners {

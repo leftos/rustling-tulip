@@ -13,16 +13,18 @@ use gpui::{
 use protocol::FEATURE_FILE_TAIL;
 
 use crate::fetch_link;
+use crate::file_fetch::FollowClick;
 use crate::link_menu::{self, LinkMenu, RowPick};
-use crate::links;
+use crate::links::{self, FollowFacts};
 use crate::open::{self, LinkAction};
-use crate::open_view::{LinkFolders, LinkSource, Opening, Origin};
+use crate::open_view::{LinkFolders, LinkSource, Opening, Origin, with_spaced_first};
 use crate::overlay_owner::Overlay;
 use crate::remote_mode::Capabilities;
 use crate::session_menu::{MENU_MAX_SHARE, menu_frame, menu_item};
+use crate::tabs::SessionRef;
 use crate::target::HostKey;
 use crate::ui_theme::theme;
-use crate::{RootView, fonts};
+use crate::{RootShape, RootView, fonts};
 
 /// The link menu's selector.
 const LINK_MENU: &str = "link-menu";
@@ -68,7 +70,8 @@ impl RootView {
     /// Opens a file link clicked in session `session_id`'s chat: the link
     /// menu at the mouse when `link.menu` asks for it, else the file in its
     /// default app (VS Code at the line an `#L<n>` anchor names), as a
-    /// terminal Ctrl+click opens it, so a remote host's file is fetched.
+    /// terminal Ctrl+click opens it, so a remote host's file is fetched, or
+    /// followed in a tab when it is a log.
     pub fn chat_file_link(
         &mut self,
         session_id: &str,
@@ -117,6 +120,9 @@ impl RootView {
             folders: LinkFolders::Session,
             at: None,
         };
+        if self.follow_clicked_log(&terminal, &source, None, cx) {
+            return;
+        }
         self.open_link(&terminal, base_dirs, &source, window, cx);
     }
 
@@ -250,10 +256,125 @@ impl RootView {
     /// "Follow in tab": the pane has a session, on a host whose daemon
     /// follows files.
     pub(crate) fn link_menu_follows(&self, host: &HostKey, session: Option<&str>) -> bool {
-        session.is_some()
-            && self
-                .conn_of(host)
-                .is_some_and(|conn| conn.supports(FEATURE_FILE_TAIL))
+        session.is_some() && self.host_follows_files(host)
+    }
+
+    /// Whether `host`'s daemon follows files.
+    fn host_follows_files(&self, host: &HostKey) -> bool {
+        self.conn_of(host)
+            .is_some_and(|conn| conn.supports(FEATURE_FILE_TAIL))
+    }
+
+    /// Whether a Ctrl+click on `link` in session `session` of `host` follows
+    /// its file in a tab rather than opening it.
+    pub(crate) fn link_click_follows(
+        &self,
+        host: &HostKey,
+        session: Option<&str>,
+        link: &links::TerminalLink,
+    ) -> bool {
+        links::click_follows(&FollowFacts {
+            link,
+            remote: !self.link_is_here(host),
+            followable: self.logs_followable(host, session),
+            desktop: self.shape == RootShape::Desktop,
+        })
+    }
+
+    /// Whether `host` can follow a clicked log for `session`: it follows
+    /// files, says where a link's file is, and still lists the session.
+    pub(crate) fn logs_followable(&self, host: &HostKey, session: Option<&str>) -> bool {
+        self.host_finds_and_follows(host)
+            && session.is_some_and(|id| self.sidebar.session_on(host, id).is_some())
+    }
+
+    /// Whether `host`'s daemon follows files and answers what a path names,
+    /// which a click on a log asks before it follows.
+    fn host_finds_and_follows(&self, host: &HostKey) -> bool {
+        self.host_follows_files(host) && self.host_sends_folders(host)
+    }
+
+    /// Whether a Ctrl+click on a log in a listed session's terminal on
+    /// `host` follows it, as the terminals of that host are told for their
+    /// tips.
+    pub(crate) fn host_follows_logs(&self, host: &HostKey) -> bool {
+        self.shape == RootShape::Desktop
+            && !self.link_is_here(host)
+            && self.host_finds_and_follows(host)
+    }
+
+    /// Tells `host`'s terminals whether a Ctrl+click on a log follows it, as
+    /// its connection and its session list now stand.
+    pub(crate) fn refresh_follows_logs(&self, host: &HostKey, cx: &mut Context<Self>) {
+        let follows = self.host_follows_logs(host);
+        for view in self.pane_views_on(host) {
+            let listed = view
+                .read(cx)
+                .session_id()
+                .is_some_and(|id| self.sidebar.session_on(host, id).is_some());
+            view.update(cx, |pane, cx| pane.set_follows_logs(follows && listed, cx));
+        }
+    }
+
+    /// Follows `link`, clicked in pane `pane` (`None` in its session's
+    /// chat), in a tab when it is a log its host can follow: the host is
+    /// asked for the readings a fetch would try, in its order, and the first
+    /// that is a file is followed; with none, the link is fetched. A link
+    /// already being looked up is asked for once. Returns whether the click
+    /// was taken, leaving any other link to be opened.
+    pub(crate) fn follow_clicked_log(
+        &mut self,
+        link: &links::TerminalLink,
+        source: &LinkSource<'_>,
+        pane: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.link_click_follows(source.host, source.session, link) {
+            return false;
+        }
+        let Some(session) = source.session else {
+            return false;
+        };
+        let click = FollowClick {
+            pane: pane.map(str::to_owned),
+            session: session.to_owned(),
+            link: link.candidates.clone(),
+        };
+        if self.fetches.looks_up(source.host, &click) {
+            tracing::debug!(target = %link.target, "the clicked log is already being looked up");
+            return true;
+        }
+        self.fetch_path_link(&with_spaced_first(link), source, Some(click), cx);
+        true
+    }
+
+    /// Whether the pane `click` was made in on `host` is still open: for a
+    /// chat's link, any pane showing its session.
+    pub(crate) fn follow_click_shown(&self, host: &HostKey, click: &FollowClick) -> bool {
+        if let Some(pane) = &click.pane {
+            return self.panes.contains_key(pane);
+        }
+        let session = SessionRef::new(host.clone(), click.session.clone());
+        !self.pane_views_of(&session).is_empty()
+    }
+
+    /// Opens a follow tab of `link` in session `session` of the remote host
+    /// `host`: its first reading as it stands, which that host's daemon
+    /// resolves from the session's folder, or for a dispatch run's link the
+    /// absolute path that reading has under the run's folders `run_dirs`.
+    fn follow_remote_link(
+        &mut self,
+        host: &HostKey,
+        session: &str,
+        link: &links::TerminalLink,
+        run_dirs: Option<&[String]>,
+    ) {
+        let Some(first) = link.candidates.first() else {
+            tracing::debug!("a link without a reading follows nothing");
+            return;
+        };
+        let resolved = run_dirs.and_then(|dirs| run_follow_path(host, link, dirs));
+        self.open_follow_tab(host, session, resolved.as_deref().unwrap_or(&first.path));
     }
 
     /// Whether a link menu on a pane of `host` offers "Sync containing folder
@@ -278,9 +399,7 @@ impl RootView {
     /// so a folder reached through a link or a mapped drive keeps that
     /// spelling for the daemon's check; else the
     /// first as it stands (a follow of a missing file waits for it); on a
-    /// remote host the first as it stands, which that host's daemon
-    /// resolves from the session's folder, or for a dispatch run's link the
-    /// first reading's absolute path under the run's folders.
+    /// remote host as [`Self::follow_remote_link`] does.
     fn follow_link(&mut self, menu: LinkMenu, window: &mut Window, cx: &mut Context<Self>) {
         let LinkMenu {
             link,
@@ -294,17 +413,15 @@ impl RootView {
             tracing::debug!("a link menu without a session follows nothing");
             return;
         };
+        if !self.link_is_here(&host) {
+            let run_dirs = run_folders.then_some(base_dirs.as_slice());
+            self.follow_remote_link(&host, &session, &link, run_dirs);
+            return;
+        }
         let Some(first) = link.candidates.first().map(|reading| reading.path.clone()) else {
             tracing::debug!("a link without a reading follows nothing");
             return;
         };
-        if !self.link_is_here(&host) {
-            let resolved = run_folders
-                .then(|| run_follow_path(&host, &link, &base_dirs))
-                .flatten();
-            self.open_follow_tab(&host, &session, &resolved.unwrap_or(first));
-            return;
-        }
         let candidates = link.candidates;
         let ui_dir = self.ui_dir.clone();
         let opener = Arc::clone(&self.opener);

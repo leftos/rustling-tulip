@@ -5929,3 +5929,27 @@ fn attach_files_over_the_cap_shows_the_too_large_toast(cx: &mut TestAppContext) 
         "the too-large toast names the file"
     );
 }
+
+#[gpui::test]
+fn a_tapped_log_link_in_the_phone_chat_is_fetched_not_followed(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded_tailing(cx, &dir, vec![answer("a1")]);
+    h.host(&saved_remote())
+        .connect_with_features(&[FEATURE_FILE_TAIL, protocol::FEATURE_HOST_PATHS]);
+    let copies = dir.path().join("copies");
+    h.root_update(move |root, _, _| root.set_remote_files_root(copies));
+
+    h.root_update(|root, window, cx| {
+        let log = std::path::Path::new("C:/r1/logs/build.log");
+        root.phone_chat_file_link("a", log, window, cx);
+    });
+
+    let sent = h.host(&saved_remote()).sent();
+    let asked = sent.iter().any(|msg| {
+        matches!(
+            msg,
+            ClientMessage::FetchHostFile { path, .. } if path == r"C:\r1\logs\build.log"
+        )
+    });
+    assert!(asked, "the host is asked for the file: {sent:?}");
+}

@@ -9,6 +9,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - While Claude compacts a conversation, Chat shows "Compacting…" with the time so far, on the desktop and the phone.
 - The Gates view shows the gates of every connected computer, and a click on a busy run there opens its live log.
 - /compact shows in Chat as soon as you send or type it, and stays while Claude compacts the conversation.
+- Ctrl+click a log file on another computer to follow it live in a tab, instead of opening a copy that never grows.
+- Focus follows the pointer, a new setting under General: moving onto a pane focuses it, so you can type without a click. Off by default.
 
 ### Fixed
 

@@ -436,6 +436,16 @@ fn general_entries() -> Vec<Entry> {
             )
         },
         Entry {
+            aliases: &["mouse", "hover", "pane"],
+            ..entry(
+                SettingsTab::General,
+                "settings-terminal-focus-follows-pointer",
+                "Focus follows the pointer",
+                "Terminal behavior",
+                Gate::Always,
+            )
+        },
+        Entry {
             aliases: &["shell"],
             ..entry(
                 SettingsTab::General,

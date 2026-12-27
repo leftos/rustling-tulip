@@ -724,6 +724,42 @@ fn click_through_setting_defaults_on_saves_and_reads_an_old_file(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn focus_follows_pointer_setting_defaults_off_saves_and_reads_an_old_file(cx: &mut TestAppContext) {
+    const ROW: &str = "settings-terminal-focus-follows-pointer";
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir);
+    h.keys("ctrl-,");
+    assert!(
+        drawn(&mut h, ROW),
+        "the Terminal behavior section draws the row"
+    );
+    h.scroll_into_view("settings-content", ROW);
+    h.click_on(ROW);
+    h.click_on("settings-apply");
+    assert_eq!(
+        saved_ui(&dir)["general"]["focus_follows_pointer"],
+        true,
+        "the row is off by default, so one press turns it on and saves it"
+    );
+    drop(h);
+
+    seed_ui(
+        &dir,
+        &serde_json::json!({ "general": { "copy_on_select": false } }),
+    );
+    let mut h = opened(cx, &dir);
+    h.keys("ctrl-,");
+    h.scroll_into_view("settings-content", ROW);
+    h.click_on(ROW);
+    h.click_on("settings-apply");
+    assert_eq!(
+        saved_ui(&dir)["general"]["focus_follows_pointer"],
+        true,
+        "a file written before the setting existed reads it as off"
+    );
+}
+
+#[gpui::test]
 fn the_general_tab_has_no_open_text_externally_row(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = opened(cx, &dir);
@@ -1304,7 +1340,7 @@ fn tab_walks_general_controls_and_space_toggles(cx: &mut TestAppContext) {
     h.keys("space");
     h.keys("enter");
 
-    h.keys("tab tab tab tab tab");
+    h.keys("tab tab tab tab tab tab");
     assert_eq!(
         settings_focus(&mut h),
         Some("settings-general-check-updates")
@@ -1328,7 +1364,7 @@ fn tab_walks_general_controls_and_space_toggles(cx: &mut TestAppContext) {
     }
     h.keys("tab");
     assert_eq!(settings_focus(&mut h), Some("list"), "back to the tab list");
-    h.keys(&["shift-tab"; 13].join(" "));
+    h.keys(&["shift-tab"; 14].join(" "));
     assert_eq!(
         settings_focus(&mut h),
         Some("settings-terminal-copy-on-selection"),
@@ -1646,6 +1682,7 @@ fn the_general_ring_reaches_the_chat_rows(cx: &mut TestAppContext) {
     );
     for stop in [
         "settings-terminal-click-through",
+        "settings-terminal-focus-follows-pointer",
         "settings-chat-mode-compact",
         "settings-chat-mode-comfortable",
         CHAT_WIDTH,

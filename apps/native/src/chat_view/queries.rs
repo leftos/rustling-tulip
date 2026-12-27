@@ -1,9 +1,13 @@
 //! What a chat says about itself to the views and the specs: its composer,
 //! card, rows and links, and the toggles that fold and unfold its rows.
 
-use gpui::{App, ClickEvent, Context, Div, Entity, Stateful, Window, prelude::*};
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _, Stateful, Window,
+    prelude::*,
+};
 use protocol::{ChatEntry, ClientMessage, FEATURE_CHAT_CLEAR_DRAFT, FEATURE_CHAT_DRAFT};
 
+use super::composer_row::composer_line_disables;
 use super::rows::RowOwnerKey;
 use super::{ATTACH_FILTER, GENERIC_AGENT, SessionChat};
 use crate::buttons::{ButtonSize, Layer, primary_button};
@@ -259,6 +263,28 @@ impl RootView {
         chat.composer
             .as_ref()
             .map(|composer| composer.input.clone())
+    }
+
+    /// Session `session_id`'s composer input, while its chat draws one that
+    /// takes text: not one a note disables.
+    pub(crate) fn chat_composer_taking_text(&self, session_id: &str) -> Option<Entity<TextInput>> {
+        let chat = self.chat.sessions.get(session_id)?;
+        let line = self.composer_line_of(session_id, chat);
+        self.chat_composer_input(session_id)
+            .filter(|_| !composer_line_disables(line.as_ref()))
+    }
+
+    /// Whether `focus` is session `session_id`'s composer or card box.
+    pub(crate) fn is_chat_input(&self, session_id: &str, focus: &FocusHandle, cx: &App) -> bool {
+        let Some(chat) = self.chat.sessions.get(session_id) else {
+            return false;
+        };
+        let composer = chat.composer.as_ref().map(|composer| &composer.input);
+        let card_box = chat.card_box.as_ref().map(|card_box| &card_box.input);
+        composer
+            .into_iter()
+            .chain(card_box)
+            .any(|input| input.read(cx).focus_handle(cx) == *focus)
     }
 
     /// Session `session_id`'s Attach button (`chat-attach`), beside Send:

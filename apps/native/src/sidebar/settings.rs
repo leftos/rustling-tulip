@@ -330,7 +330,7 @@ pub enum NotifySkip {
 /// The General settings saved on this machine.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent settings a user switches on their own — copy on selection, click-through, update checks, detailed logging — not one state"
+    reason = "independent settings a user switches on their own — selection, click, pointer, update and logging switches — not one state"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -340,6 +340,8 @@ pub struct GeneralSettings {
     /// Whether a press on a pane that isn't focused also acts in it; off,
     /// the press only focuses that pane.
     pub click_through_inactive_pane: bool,
+    /// Whether moving the pointer onto a pane focuses it.
+    pub focus_follows_pointer: bool,
     /// How much room each session leaf takes.
     pub leaf_density: LeafDensity,
     /// Whether finished and failed subagent rows show in the sidebar;
@@ -365,6 +367,7 @@ impl Default for GeneralSettings {
         Self {
             copy_on_select: true,
             click_through_inactive_pane: true,
+            focus_follows_pointer: false,
             leaf_density: LeafDensity::Comfortable,
             show_finished_subagents: true,
             subagent_rows: SubagentRows::Comfortable,

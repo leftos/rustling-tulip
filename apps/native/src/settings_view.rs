@@ -608,6 +608,7 @@ pub(crate) enum SettingsControl {
     RepoSort(RepoSort),
     CopyOnSelect,
     ClickThrough,
+    FocusFollowsPointer,
     /// The Default shell row's dropdown, on the shown host.
     DefaultShell,
     /// The Default shell row's Custom command field, while Custom is chosen.
@@ -792,6 +793,7 @@ impl SettingsControl {
             Self::RepoSort(RepoSort::NeedsYou) => "settings-repo-sort-needs-you",
             Self::CopyOnSelect => "settings-terminal-copy-on-selection",
             Self::ClickThrough => "settings-terminal-click-through",
+            Self::FocusFollowsPointer => "settings-terminal-focus-follows-pointer",
             Self::DefaultShell => "settings-default-shell-field",
             Self::DefaultShellCommand => "settings-default-shell-command",
             Self::ChatMode(ChatMode::Compact) => "settings-chat-mode-compact",
@@ -3850,6 +3852,7 @@ impl RootView {
             | SettingsControl::RepoSort(_)
             | SettingsControl::CopyOnSelect
             | SettingsControl::ClickThrough
+            | SettingsControl::FocusFollowsPointer
             | SettingsControl::ChatMode(_)
             | SettingsControl::CheckUpdates
             | SettingsControl::DetailedLogging
@@ -3941,6 +3944,9 @@ impl RootView {
             SettingsControl::CopyOnSelect => LocalPending::CopyOnSelect(!general.copy_on_select),
             SettingsControl::ClickThrough => {
                 LocalPending::ClickThrough(!general.click_through_inactive_pane)
+            }
+            SettingsControl::FocusFollowsPointer => {
+                LocalPending::FocusFollowsPointer(!general.focus_follows_pointer)
             }
             SettingsControl::ChatMode(mode) => LocalPending::ChatMode(mode),
             SettingsControl::CheckUpdates => LocalPending::CheckUpdates(!general.check_updates),
@@ -5512,6 +5518,10 @@ impl RootView {
             LocalPending::ClickThrough(on) => {
                 self.sidebar.set_click_through_inactive_pane(on);
                 cx.set_global(ClickThrough(on));
+                true
+            }
+            LocalPending::FocusFollowsPointer(on) => {
+                self.sidebar.set_focus_follows_pointer(on);
                 true
             }
             LocalPending::CheckUpdates(on) => {
@@ -7453,6 +7463,72 @@ impl RootView {
             .children(refusal)
     }
 
+    /// General's Terminal behavior rows: what a selection, a click and the
+    /// pointer do in a pane, the default shell and the subagent listing.
+    fn terminal_section(
+        &self,
+        shown: &ShownLocal,
+        focused: Option<SettingsControl>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let copy = toggle(
+            SettingsControl::CopyOnSelect,
+            ToggleState {
+                checked: shown.general.copy_on_select,
+                enabled: true,
+            },
+            "Copy selection to clipboard automatically",
+            focused,
+            cx,
+        );
+        section(
+            crate::fonts::ui_text_size(cx),
+            crate::fonts::ui_weight_shift(cx),
+            "Terminal behavior",
+        )
+        .child(copy)
+        .child(hint(
+            crate::fonts::ui_text_size(cx),
+            "Off: select to highlight, copy explicitly with Ctrl+C \
+             (when there's a selection) or Ctrl+Shift+C.",
+            &t,
+        ))
+        .child(toggle(
+            SettingsControl::ClickThrough,
+            ToggleState {
+                checked: shown.general.click_through_inactive_pane,
+                enabled: true,
+            },
+            "Clicking an inactive pane also acts in it",
+            focused,
+            cx,
+        ))
+        .child(hint(
+            crate::fonts::ui_text_size(cx),
+            "Off: the first click on a pane that isn't focused only focuses it.",
+            &t,
+        ))
+        .child(toggle(
+            SettingsControl::FocusFollowsPointer,
+            ToggleState {
+                checked: shown.general.focus_follows_pointer,
+                enabled: true,
+            },
+            "Focus follows the pointer",
+            focused,
+            cx,
+        ))
+        .child(hint(
+            crate::fonts::ui_text_size(cx),
+            "Moving the pointer onto a pane focuses it, so typing goes there without a click.",
+            &t,
+        ))
+        .child(self.default_shell_row(focused, cx))
+        .children(self.subagent_listing_rows(focused, cx))
+        .into_any_element()
+    }
+
     fn general_tab(
         &self,
         focused: Option<SettingsControl>,
@@ -7496,50 +7572,12 @@ impl RootView {
         ))
         .children(status);
         let sidebar = self.sidebar_section(focused, cx);
+        let terminal = self.terminal_section(&shown, focused, cx);
         let chat = self.chat_section(focused, cx);
-        let copy = toggle(
-            SettingsControl::CopyOnSelect,
-            ToggleState {
-                checked: shown.general.copy_on_select,
-                enabled: true,
-            },
-            "Copy selection to clipboard automatically",
-            focused,
-            cx,
-        );
-        let terminal = section(
-            crate::fonts::ui_text_size(cx),
-            crate::fonts::ui_weight_shift(cx),
-            "Terminal behavior",
-        )
-        .child(copy)
-        .child(hint(
-            crate::fonts::ui_text_size(cx),
-            "Off: select to highlight, copy explicitly with Ctrl+C \
-             (when there's a selection) or Ctrl+Shift+C.",
-            &t,
-        ))
-        .child(toggle(
-            SettingsControl::ClickThrough,
-            ToggleState {
-                checked: shown.general.click_through_inactive_pane,
-                enabled: true,
-            },
-            "Clicking an inactive pane also acts in it",
-            focused,
-            cx,
-        ))
-        .child(hint(
-            crate::fonts::ui_text_size(cx),
-            "Off: the first click on a pane that isn't focused only focuses it.",
-            &t,
-        ))
-        .child(self.default_shell_row(focused, cx))
-        .children(self.subagent_listing_rows(focused, cx));
         let mut rows = vec![
             power.into_any_element(),
             sidebar,
-            terminal.into_any_element(),
+            terminal,
             chat,
             self.updates_section(focused, cx).into_any_element(),
         ];
@@ -9718,6 +9756,7 @@ pub(crate) fn general_controls(keep_awake: bool, logging: bool) -> Vec<SettingsC
         .chain([
             SettingsControl::CopyOnSelect,
             SettingsControl::ClickThrough,
+            SettingsControl::FocusFollowsPointer,
             SettingsControl::DefaultShell,
             SettingsControl::DefaultShellCommand,
         ])
@@ -9830,6 +9869,7 @@ pub(crate) enum LocalPending {
     RepoSort(RepoSort),
     CopyOnSelect(bool),
     ClickThrough(bool),
+    FocusFollowsPointer(bool),
     CheckUpdates(bool),
     DetailedLogging(bool),
     ChatMode(ChatMode),
@@ -10428,6 +10468,7 @@ impl ShownLocal {
             LocalPending::RepoSort(sort) => self.general.repo_sort = sort,
             LocalPending::CopyOnSelect(on) => self.general.copy_on_select = on,
             LocalPending::ClickThrough(on) => self.general.click_through_inactive_pane = on,
+            LocalPending::FocusFollowsPointer(on) => self.general.focus_follows_pointer = on,
             LocalPending::CheckUpdates(on) => self.general.check_updates = on,
             LocalPending::DetailedLogging(on) => self.general.detailed_logging = on,
             LocalPending::ChatMode(mode) => self.chat_mode = mode,
@@ -10464,6 +10505,9 @@ impl ShownLocal {
             LocalPending::CopyOnSelect(_) => LocalPending::CopyOnSelect(general.copy_on_select),
             LocalPending::ClickThrough(_) => {
                 LocalPending::ClickThrough(general.click_through_inactive_pane)
+            }
+            LocalPending::FocusFollowsPointer(_) => {
+                LocalPending::FocusFollowsPointer(general.focus_follows_pointer)
             }
             LocalPending::CheckUpdates(_) => LocalPending::CheckUpdates(general.check_updates),
             LocalPending::DetailedLogging(_) => {
