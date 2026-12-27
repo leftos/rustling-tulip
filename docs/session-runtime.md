@@ -391,6 +391,8 @@ When no tree is found (the processes could not be listed included), a member can
 
 A headless session left from an earlier daemon has no handle, so Stop ends only the one process its sidecar records (`orphan::kill_pid`), not what it started.
 
+The exit that follows a Stop or a Park records no exit code and raises no Attention. A child that exits on its own raises an Attention and records a code: the child's own, else on Unix 128 plus the number of the signal that ended it (143 for SIGTERM), and -1 when the wait failed (`reported_code` in `headless.rs`).
+
 ## Tracer-backed PTY sessions
 
 Every interactive and plain-shell PTY child is spawned under a per-session `rt-tracer.exe` supervisor process. The daemon talks to it over an `interprocess` local socket (`tracer_protocol::socket_name`: `\\.\pipe\rt-tracer-<session-id>` on Windows, a Unix socket elsewhere).

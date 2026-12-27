@@ -144,15 +144,16 @@ impl HostSlice {
     }
 
     /// Brings the attention set in line with a whole session list: ids the
-    /// list lacks leave, live waiting sessions join, settled ones leave, and
-    /// every other listed session keeps the mark it had.
+    /// list lacks leave, live waiting sessions join, settled ones and those
+    /// their owner ended leave, and every other listed session keeps the mark
+    /// it had.
     fn sync_attention(&mut self, sessions: &[SessionSnapshot]) {
         self.attention
             .retain(|id| sessions.iter().any(|s| &s.id == id));
         for session in sessions {
             if waits_live(session) {
                 self.attention.insert(session.id.clone());
-            } else if settled(session.status) {
+            } else if settled(session.status) || ended_by_owner(session) {
                 self.attention.remove(&session.id);
             }
         }
@@ -319,13 +320,13 @@ fn settled(status: SessionStatus) -> bool {
     )
 }
 
-/// Whether `snapshot` is a session the owner ended: stopped or parked with no
-/// exit code and not abandoned. A self-exit carries its exit code, and an
-/// abandoned session keeps its Error mark.
+/// Whether `snapshot` is a session the owner ended: stopped, not abandoned,
+/// and either parked or with no exit code. A self-exit carries its exit code,
+/// and an abandoned session keeps its Error mark.
 fn ended_by_owner(snapshot: &SessionSnapshot) -> bool {
     snapshot.status == SessionStatus::Stopped
-        && snapshot.exit_code.is_none()
         && !snapshot.is_abandoned
+        && (snapshot.exit_code.is_none() || snapshot.is_inactive)
 }
 
 /// Whether `session` waits on the user while live, rather than parked,

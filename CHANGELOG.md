@@ -22,6 +22,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Stopping a run or a session no longer leaves behind a program it had just started, or says when it could not tell.
 - The daemon no longer writes to disk about once a second for every working session.
 - When Linear's rate limit is used up, the Plan tab says so instead of loading, and nothing more is asked until it resets.
+- A session you stop or park from another client leaves Needs you, and one that a signal ended on a Mac stays there.
 - The app's own permission toast shows the command it asks about in a readable colour.
 - The jump palette no longer opens over the menu of a dispatch run, the CPU and RAM pill or the version.
 - In the Plan tab, Start stays where it is when an issue's details fail to load.

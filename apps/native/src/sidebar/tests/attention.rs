@@ -145,6 +145,7 @@ fn a_session_list_keeps_a_stopped_or_failed_sessions_mark() {
     for status in [SessionStatus::Stopped, SessionStatus::Error] {
         let mut ended = in_repo("a", "r1");
         ended.status = status;
+        ended.exit_code = Some(1);
         let quiet = model_with(vec![ended.clone()]);
         assert!(
             !attention_of(&quiet, "a"),
@@ -162,6 +163,49 @@ fn a_session_list_keeps_a_stopped_or_failed_sessions_mark() {
             attention_of(&marked, "a"),
             "{status:?}: a marked session keeps its mark"
         );
+    }
+}
+
+#[test]
+fn an_owners_stop_drops_the_mark_by_update_and_by_list() {
+    // (status, exit code, abandoned, parked, mark cleared)
+    for (status, exit_code, abandoned, parked, cleared) in [
+        (SessionStatus::Stopped, None, false, false, true),
+        (SessionStatus::Stopped, Some(0), false, false, false),
+        (SessionStatus::Stopped, Some(143), false, false, false),
+        (SessionStatus::Stopped, Some(1), false, true, true),
+        (SessionStatus::Stopped, None, true, false, false),
+        (SessionStatus::AwaitingInput, None, false, false, false),
+    ] {
+        let mut session = in_repo("a", "r1");
+        session.status = status;
+        session.exit_code = exit_code;
+        session.is_abandoned = abandoned;
+        session.is_inactive = parked;
+        for (path, message) in [
+            (
+                "update",
+                DaemonMessage::SessionUpdated {
+                    session: session.clone(),
+                    request_id: None,
+                },
+            ),
+            (
+                "list",
+                DaemonMessage::Sessions {
+                    sessions: vec![session.clone()],
+                },
+            ),
+        ] {
+            let mut model = model_with(vec![in_repo("a", "r1")]);
+            flag(&mut model, "a");
+            model.apply(&crate::target::HostKey::Local, &message);
+            assert_eq!(
+                model.local.attention.contains("a"),
+                !cleared,
+                "{path}: status {status:?}, exit {exit_code:?}, abandoned {abandoned}, parked {parked}"
+            );
+        }
     }
 }
 

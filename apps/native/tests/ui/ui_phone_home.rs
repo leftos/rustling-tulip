@@ -2702,7 +2702,7 @@ fn opening_an_ended_tray_card_clears_it(cx: &mut TestAppContext) {
             session("b")
                 .label("Bravo")
                 .in_repo("r2")
-                .status("stopped")
+                .exited(1)
                 .status_since(minutes_ago(2))
                 .build(),
         ],

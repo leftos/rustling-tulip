@@ -13,7 +13,7 @@ use agent_api::{AgentPlugin, AgentProcess, HeadlessEvent, ResolvedRows};
 use anyhow::{Context as _, anyhow};
 use protocol::{AgentId, SessionStatus};
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::process::{Child, Command};
@@ -238,7 +238,7 @@ async fn wait_for_exit(
     session_id: &str,
 ) -> Option<i32> {
     let woke = tokio::select! {
-        status = child.wait() => Woke::Exited(status.ok().and_then(|s| s.code())),
+        status = child.wait() => Woke::Exited(Some(reported_code(&status))),
         // `Err` means the handle was dropped without ever requesting a
         // kill; that must not terminate the child, so only `Ok` kills.
         recv = kill_rx => Woke::KillRequested(recv.is_ok()),
@@ -251,7 +251,21 @@ async fn wait_for_exit(
         }
         Woke::KillRequested(false) => {}
     }
-    child.wait().await.ok().and_then(|s| s.code())
+    Some(reported_code(&child.wait().await))
+}
+
+/// The code a headless exit reports: the child's own, else on Unix 128 plus
+/// the number of the signal that ended it, and -1 when the wait failed.
+fn reported_code(status: &std::io::Result<ExitStatus>) -> i32 {
+    let Ok(status) = status else {
+        return -1;
+    };
+    #[cfg(unix)]
+    let signalled =
+        std::os::unix::process::ExitStatusExt::signal(status).map(|signal| 128 + signal);
+    #[cfg(not(unix))]
+    let signalled = None;
+    status.code().or(signalled).unwrap_or(-1)
 }
 
 /// What a requested kill needs to end a headless child with everything it
@@ -374,12 +388,13 @@ fn spared(listed: &[AgentProcess], root: u32, own: Option<&str>) -> Vec<proc_tre
 /// Mark `session_id` stopped once its child exited with `exit`, then drop
 /// its sidecar. A Stop claims the session (stopped, handle taken) before the
 /// kill, so an exit after it is the kill's: no code of its own and no
-/// attention. A child that exits on its own records its code and asks for
-/// attention.
+/// attention, and so is the exit of a parked session. A child that exits on
+/// its own records its code and asks for attention.
 fn record_exit(registry: &SessionRegistry, session_id: &str, exit: Option<i32>) {
     let mut user_stopped = false;
     registry.update(session_id, |rec| {
-        user_stopped = rec.headless.is_none() && rec.status == SessionStatus::Stopped;
+        user_stopped =
+            rec.is_inactive || (rec.headless.is_none() && rec.status == SessionStatus::Stopped);
         rec.status = SessionStatus::Stopped;
         rec.headless_stopping = None;
         if !user_stopped {
@@ -717,6 +732,30 @@ mod tests {
         seen
     }
 
+    /// An exit status as the platform's `wait` gives it for a child that
+    /// exited with `code`.
+    fn exited(code: u8) -> ExitStatus {
+        #[cfg(windows)]
+        let status = std::os::windows::process::ExitStatusExt::from_raw(u32::from(code));
+        #[cfg(unix)]
+        let status = std::os::unix::process::ExitStatusExt::from_raw(i32::from(code) << 8);
+        status
+    }
+
+    #[test]
+    fn a_headless_exit_reports_a_code_for_every_way_it_ends() {
+        assert_eq!(reported_code(&Ok(exited(0))), 0);
+        assert_eq!(reported_code(&Ok(exited(3))), 3);
+        let failed = std::io::Error::other("wait failed");
+        assert_eq!(reported_code(&Err(failed)), -1);
+        // A wait status holding only a signal number: SIGTERM.
+        #[cfg(unix)]
+        assert_eq!(
+            reported_code(&Ok(std::os::unix::process::ExitStatusExt::from_raw(15))),
+            143
+        );
+    }
+
     /// A Stop claims a headless session (stopped, handle taken) before the
     /// kill, so the killed child's exit sets no code and asks for no
     /// attention.
@@ -784,6 +823,44 @@ mod tests {
         );
         let rec = registry.get("h2").expect("still listed");
         assert_eq!(crate::sync::lock(&rec).exit_code, Some(3));
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    /// A parked session's exit is the owner's doing, so it sets no code and
+    /// asks for no attention, even when parking left its status Error.
+    #[tokio::test]
+    async fn a_parked_headless_exit_sends_no_attention() {
+        use crate::history::test_support::{record, sidecar_gone, write_meta_for};
+        let dirs = scratch_dirs();
+        let registry = SessionRegistry::new(dirs.clone());
+        let mut rec = record("h3", protocol::SessionMode::Headless);
+        rec.status = SessionStatus::Error;
+        rec.is_inactive = true;
+        registry.insert(rec);
+        write_meta_for(&dirs, "h3");
+        let mut events = registry.subscribe();
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/c", "exit", "3"])
+        } else {
+            ("sh", vec!["-c", "exit 3"])
+        };
+        let spec = HeadlessSpec {
+            program: program.to_owned(),
+            args: args.into_iter().map(str::to_owned).collect(),
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            agent: agent_registry::default_agent(),
+        };
+        let _handle =
+            spawn(&spec, &registry, "h3".to_string(), dirs.clone()).expect("spawn headless child");
+
+        sidecar_gone(&dirs, "h3").await;
+        assert!(
+            !stopped_attention(&mut events),
+            "a parked session asks for no attention"
+        );
+        let rec = registry.get("h3").expect("still listed");
+        assert_eq!(crate::sync::lock(&rec).exit_code, None);
         let _ = std::fs::remove_dir_all(&dirs.config);
     }
 
