@@ -29,7 +29,7 @@ pub use labels::{
     move_row_focus, resume_all_label, runtime_label, shown_hovered_row,
 };
 pub use model::{HostGroup, SavedKeyClash, SidebarModel};
-pub(crate) use order::{deepest_repo_for_cwd, normalize_fs_path};
+pub(crate) use order::{deepest_repo_for_cwd, normalize_fs_path, own_member_holds};
 pub use order::{find_container_for_cwd, sort_containers};
 pub use persist::{load_ui_state, load_unc_hosts, save_ui_state};
 pub use rows::{Container, ContainerKind, DETACHED_BANNER, Leaf, LeafKind, LeafState};

@@ -7,7 +7,8 @@
 //! requests the statuses [`ScModel::wanted_missing`] names.
 
 use protocol::{
-    DaemonMessage, GitFileChange, RepoEntry, SessionMember, SessionMode, SessionSnapshot,
+    DaemonMessage, GitFileChange, RepoEntry, SessionKind, SessionMember, SessionMode,
+    SessionSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -118,21 +119,23 @@ pub fn sections(
         })
 }
 
-/// The registered repo a plain shell has followed into by its working
-/// directory: the deepest repo whose path holds the session's `current_cwd`,
-/// compared as [`crate::sidebar::find_container_for_cwd`] compares it.
+/// The registered repo a shell (a plain one, or a standalone one an agent was
+/// typed into) has followed into by its working directory: the deepest repo
+/// whose path holds the session's `current_cwd`, compared as [`crate::sidebar::find_container_for_cwd`] compares it.
 ///
 /// A session that already carries that repo as a member follows nothing: its
-/// own worktree and branch are what it was spawned for. So do an agent
-/// session, a session without a cwd, a cwd outside every registered repo, and
-/// a deepest entry that is a plain folder rather than a git repo, which has no
-/// git surface to show.
+/// own worktree and branch are what it was spawned for. So does one whose
+/// member holds the cwd more deeply than that repo does
+/// ([`crate::sidebar::own_member_holds`]), an agent session spawned for a repo
+/// or workspace, a session without a cwd, a cwd outside every registered repo,
+/// and a deepest entry that is a plain folder rather than a git repo, which has
+/// no git surface to show.
 #[must_use]
 pub fn followed_repo<'r>(
     session: &SessionSnapshot,
     repos: &'r [RepoEntry],
 ) -> Option<&'r RepoEntry> {
-    if session.mode != SessionMode::PlainShell {
+    if session.mode != SessionMode::PlainShell && session.kind != SessionKind::Standalone {
         return None;
     }
     let cwd = session
@@ -147,6 +150,7 @@ pub fn followed_repo<'r>(
         .members
         .iter()
         .any(|member| member.repo_id == repo.id)
+        || crate::sidebar::own_member_holds(session, cwd, repo)
     {
         return None;
     }
@@ -732,7 +736,12 @@ mod tests {
         .expect("status fixture")
     }
 
-    fn session_in(mode: &str, cwd: Option<&str>, members: &[(&str, &str)]) -> SessionSnapshot {
+    fn session_in(
+        kind: &str,
+        mode: &str,
+        cwd: Option<&str>,
+        members: &[(&str, &str)],
+    ) -> SessionSnapshot {
         let members: Vec<SessionMember> = members
             .iter()
             .map(|(repo_id, worktree_path)| member(repo_id, worktree_path))
@@ -740,7 +749,7 @@ mod tests {
         serde_json::from_value(json!({
             "id": "s1",
             "label": "s1",
-            "kind": "standalone",
+            "kind": kind,
             "members": members,
             "status": "idle",
             "mode": mode,
@@ -872,43 +881,151 @@ mod tests {
     #[test]
     fn a_plain_shell_follows_the_repo_its_cwd_entered() {
         let repos = vec![repo("r1", "D:\\src\\r1"), repo("r2", "D:\\src\\r2")];
-        let session = session_in("plain_shell", Some("D:\\src\\r2\\sub"), &[]);
+        let session = session_in("standalone", "plain_shell", Some("D:\\src\\r2\\sub"), &[]);
         assert_eq!(followed_id(&session, &repos), Some("r2"));
     }
 
     #[test]
     fn a_shell_with_another_member_follows_the_repo_it_entered() {
         let repos = vec![repo("r1", "D:\\src\\r1"), repo("r2", "D:\\src\\r2")];
-        let session = session_in("plain_shell", Some("D:\\src\\r2"), &[("r1", "D:\\src\\r1")]);
+        let session = session_in(
+            "standalone",
+            "plain_shell",
+            Some("D:\\src\\r2"),
+            &[("r1", "D:\\src\\r1")],
+        );
         assert_eq!(followed_id(&session, &repos), Some("r2"));
     }
 
     #[test]
     fn a_shell_inside_its_own_member_follows_nothing() {
         let repos = vec![repo("r1", "D:\\src\\r1")];
-        let session = session_in("plain_shell", Some("D:\\src\\r1"), &[("r1", "D:\\src\\r1")]);
+        let session = session_in(
+            "standalone",
+            "plain_shell",
+            Some("D:\\src\\r1"),
+            &[("r1", "D:\\src\\r1")],
+        );
         assert_eq!(followed_id(&session, &repos), None);
     }
 
     #[test]
     fn a_cwd_outside_every_repo_follows_nothing() {
         let repos = vec![repo("r1", "D:\\src\\r1")];
-        let session = session_in("plain_shell", Some("D:\\scratch"), &[]);
+        let session = session_in("standalone", "plain_shell", Some("D:\\scratch"), &[]);
         assert_eq!(followed_id(&session, &repos), None);
     }
 
     #[test]
     fn an_agent_session_follows_nothing() {
         let repos = vec![repo("r1", "D:\\src\\r1")];
-        let session = session_in("interactive", Some("D:\\src\\r1\\sub"), &[]);
+        let session = session_in("single", "interactive", Some("D:\\src\\r1\\sub"), &[]);
         assert_eq!(followed_id(&session, &repos), None);
+    }
+
+    #[test]
+    fn an_agent_typed_into_a_standalone_shell_follows_the_repo_its_cwd_entered() {
+        let repos = vec![repo("r1", "D:\\src\\r1")];
+        let session = session_in("standalone", "interactive", Some("D:\\src\\r1\\sub"), &[]);
+        assert_eq!(followed_id(&session, &repos), Some("r1"));
+    }
+
+    #[test]
+    fn following_depends_on_the_session_kind_and_mode() {
+        let repos = vec![repo("r1", "D:\\src\\r1"), repo("r2", "D:\\src\\r2")];
+        let member: &[(&str, &str)] = &[("r1", "D:\\src\\r1")];
+        let cases = [
+            (
+                "standalone",
+                "plain_shell",
+                "D:\\src\\r1",
+                &[][..],
+                Some("r1"),
+            ),
+            (
+                "standalone",
+                "interactive",
+                "D:\\src\\r1",
+                &[][..],
+                Some("r1"),
+            ),
+            ("standalone", "interactive", "D:\\scratch", &[][..], None),
+            ("single", "interactive", "D:\\src\\r2", member, None),
+            ("single", "plain_shell", "D:\\src\\r2", member, Some("r2")),
+            ("workspace", "interactive", "D:\\src\\r2", &[][..], None),
+        ];
+        for (kind, mode, cwd, members, expected) in cases {
+            let session = session_in(kind, mode, Some(cwd), members);
+            assert_eq!(
+                followed_id(&session, &repos),
+                expected,
+                "{kind} {mode} {cwd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_holding_the_cwd_more_deeply_than_the_repo_keeps_the_shell() {
+        type Registered<'a> = &'a [(&'a str, &'a str)];
+        let drive: Registered = &[("root", "C:\\"), ("r1", "D:\\src\\r1")];
+        let home: Registered = &[("root", "C:\\Users\\me"), ("r1", "D:\\src\\r1")];
+        let nested: Registered = &[("r1", "D:\\src\\r1"), ("sub", "D:\\src\\r1\\sub")];
+        let cases = [
+            (
+                drive,
+                "single",
+                Some("C:\\wt\\r1\\feat"),
+                "C:\\wt\\r1\\feat\\sub",
+                None,
+            ),
+            (
+                drive,
+                "single",
+                Some("C:\\wt\\r1\\feat"),
+                "C:\\tools",
+                Some("root"),
+            ),
+            (
+                home,
+                "single",
+                Some("C:\\Users\\me\\wt\\r1"),
+                "C:\\Users\\me\\wt\\r1",
+                None,
+            ),
+            (
+                nested,
+                "single",
+                Some("D:\\src\\r1"),
+                "D:\\src\\r1\\sub\\x",
+                Some("sub"),
+            ),
+            (
+                &[("root", "D:\\")],
+                "standalone",
+                None,
+                "D:\\x",
+                Some("root"),
+            ),
+        ];
+        for (registered, kind, worktree_path, cwd, expected) in cases {
+            let repos: Vec<RepoEntry> =
+                registered.iter().map(|(id, path)| repo(id, path)).collect();
+            let members: Vec<(&str, &str)> =
+                worktree_path.map(|path| ("r1", path)).into_iter().collect();
+            let session = session_in(kind, "plain_shell", Some(cwd), &members);
+            assert_eq!(
+                followed_id(&session, &repos),
+                expected,
+                "{registered:?} {cwd}"
+            );
+        }
     }
 
     #[test]
     fn a_shell_with_no_cwd_follows_nothing() {
         let repos = vec![repo("r1", "D:\\src\\r1")];
         for cwd in [None, Some("")] {
-            let session = session_in("plain_shell", cwd, &[]);
+            let session = session_in("standalone", "plain_shell", cwd, &[]);
             assert_eq!(followed_id(&session, &repos), None, "{cwd:?}");
         }
     }
@@ -916,20 +1033,20 @@ mod tests {
     #[test]
     fn the_deepest_of_nested_repos_wins() {
         let repos = vec![repo("r1", "D:\\dev"), repo("r2", "D:\\dev\\app")];
-        let session = session_in("plain_shell", Some("D:\\dev\\app\\src"), &[]);
+        let session = session_in("standalone", "plain_shell", Some("D:\\dev\\app\\src"), &[]);
         assert_eq!(followed_id(&session, &repos), Some("r2"));
     }
 
     #[test]
     fn a_sibling_path_sharing_a_prefix_is_not_inside() {
         let repos = vec![repo("r1", "C:\\dev\\app")];
-        let exact = session_in("plain_shell", Some("C:\\dev\\app"), &[]);
+        let exact = session_in("standalone", "plain_shell", Some("C:\\dev\\app"), &[]);
         assert_eq!(
             followed_id(&exact, &repos),
             Some("r1"),
             "a repo's own path is inside it"
         );
-        let sibling = session_in("plain_shell", Some("C:\\dev\\app2"), &[]);
+        let sibling = session_in("standalone", "plain_shell", Some("C:\\dev\\app2"), &[]);
         assert_eq!(
             followed_id(&sibling, &repos),
             None,
@@ -940,7 +1057,7 @@ mod tests {
     #[test]
     fn a_shell_following_into_a_non_git_folder_follows_nothing() {
         let repos = vec![repo("r1", "D:\\src\\r1"), plain_repo("notes", "D:\\notes")];
-        let session = session_in("plain_shell", Some("D:\\notes\\a"), &[]);
+        let session = session_in("standalone", "plain_shell", Some("D:\\notes\\a"), &[]);
         assert_eq!(followed_id(&session, &repos), None);
     }
 
@@ -948,6 +1065,7 @@ mod tests {
     fn a_shell_with_members_following_into_a_non_git_folder_follows_nothing() {
         let repos = vec![repo("r1", "D:\\src\\r1"), plain_repo("notes", "D:\\notes")];
         let session = session_in(
+            "standalone",
             "plain_shell",
             Some("D:\\notes\\a"),
             &[("r1", "D:\\src\\r1")],
@@ -958,9 +1076,14 @@ mod tests {
     #[test]
     fn a_session_without_members_browses_and_with_members_it_shows_them() {
         let repos = vec![repo("r1", "D:\\src\\r1")];
-        let bare = session_in("interactive", Some("D:\\src\\r1"), &[]);
+        let bare = session_in("single", "interactive", Some("D:\\src\\r1"), &[]);
         assert_eq!(subject(Some(&bare), &repos), Subject::Browse);
-        let membered = session_in("interactive", Some("D:\\src\\r1"), &[("r1", "D:\\src\\r1")]);
+        let membered = session_in(
+            "standalone",
+            "interactive",
+            Some("D:\\src\\r1"),
+            &[("r1", "D:\\src\\r1")],
+        );
         assert!(
             matches!(subject(Some(&membered), &repos), Subject::Members(members) if members.len() == 1),
             "a session with members shows them when it follows nothing"
@@ -975,9 +1098,14 @@ mod tests {
     #[test]
     fn a_following_shell_shows_the_repo_it_entered_over_its_members() {
         let repos = vec![repo("r1", "D:\\src\\r1"), repo("r2", "D:\\src\\r2")];
-        let membered = session_in("plain_shell", Some("D:\\src\\r2"), &[("r1", "D:\\src\\r1")]);
+        let membered = session_in(
+            "standalone",
+            "plain_shell",
+            Some("D:\\src\\r2"),
+            &[("r1", "D:\\src\\r1")],
+        );
         assert_eq!(subject_repo(&membered, &repos), Some("r2"));
-        let bare = session_in("plain_shell", Some("D:\\src\\r2"), &[]);
+        let bare = session_in("standalone", "plain_shell", Some("D:\\src\\r2"), &[]);
         assert_eq!(subject_repo(&bare, &repos), Some("r2"));
     }
 

@@ -258,6 +258,19 @@ pub(crate) fn deepest_repo_for_cwd<'r>(cwd: &str, repos: &'r [RepoEntry]) -> Opt
         })
 }
 
+/// Whether a member of `session` holds `cwd` more deeply than `repo`, the
+/// registered repo that matched it: such a folder is the session's own, a
+/// worktree kept under a repo registered higher up, not that repo's.
+pub(crate) fn own_member_holds(session: &SessionSnapshot, cwd: &str, repo: &RepoEntry) -> bool {
+    let repo_len = normalize_fs_path(&repo.path).len();
+    session.members.iter().any(|member| {
+        let worktree = &member.worktree_path;
+        !worktree.is_empty()
+            && path_contains(worktree, cwd)
+            && normalize_fs_path(worktree).len() > repo_len
+    })
+}
+
 fn path_contains(parent: &str, child: &str) -> bool {
     let parent = normalize_fs_path(parent).to_lowercase();
     let child = normalize_fs_path(child).to_lowercase();
@@ -265,9 +278,10 @@ fn path_contains(parent: &str, child: &str) -> bool {
         return true;
     }
     let sep = if parent.contains('\\') { '\\' } else { '/' };
+    // A root keeps its trailing separator, so what is left after it has none.
     child
         .strip_prefix(&parent)
-        .is_some_and(|rest| rest.starts_with(sep))
+        .is_some_and(|rest| parent.ends_with(sep) || rest.starts_with(sep))
 }
 
 /// Windows-looking paths (a drive prefix or any backslash) get backslashes;

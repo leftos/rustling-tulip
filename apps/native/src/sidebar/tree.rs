@@ -8,16 +8,16 @@ use protocol::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
-use super::find_container_for_cwd;
 use super::host_slice::host_container_key;
 use super::labels::{
     agent_up_given, display_label, launch_summary, leaf_tooltip, runtime_label, subline,
 };
 use super::order::{
     apply_container_order, apply_session_order, cmp_ci, member_repo_ids, normalize_fs_path,
-    path_leaf_name, run_container,
+    own_member_holds, path_leaf_name, run_container,
 };
 use super::rows::{Container, ContainerKind, CwdHome, Leaf, LeafKind, LeafState, TreeInputs};
+use super::{deepest_repo_for_cwd, find_container_for_cwd};
 use crate::runtime_icon::runtime_icon;
 use crate::target::HostKey;
 
@@ -94,9 +94,10 @@ impl SessionHome<'_> {
 
 /// Where session `s`'s leaf sits: a plain shell or a standalone session by
 /// its folder (a standalone shell an agent was typed into reports
-/// Interactive), else a standalone session among the shells, any other under
-/// the workspace or repo it was spawned for; one whose workspace or repo is no longer registered under
-/// Detached.
+/// Interactive) unless its own member holds that folder more deeply than the
+/// repo matching it ([`own_member_holds`]), else a standalone session among
+/// the shells, any other under the workspace or repo it was spawned for; one
+/// whose workspace or repo is no longer registered under Detached.
 pub(super) fn session_home<'r>(
     s: &SessionSnapshot,
     repos: &'r [RepoEntry],
@@ -117,6 +118,7 @@ pub(super) fn session_home<'r>(
     };
     if (s.mode == SessionMode::PlainShell || s.kind == SessionKind::Standalone)
         && let Some(cwd) = s.current_cwd.as_deref().filter(|cwd| !cwd.is_empty())
+        && !deepest_repo_for_cwd(cwd, repos).is_some_and(|repo| own_member_holds(s, cwd, repo))
     {
         return match find_container_for_cwd(cwd, repos, workspaces, members) {
             CwdHome::Workspace(id) => workspace(&id),
