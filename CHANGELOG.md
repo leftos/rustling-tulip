@@ -6,20 +6,34 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Added
 
-- A wrap checkbox in a diff's header breaks long lines onto more rows instead of cutting them off, in every open diff at once.
 - While Claude compacts a conversation, Chat shows "Compacting…" with the time so far, on the desktop and the phone.
 
 ### Fixed
 
-- Chat shows a question's card in a narrow terminal, such as the phone's, where recent Claude Code versions shorten its key hints or wrap its tabs.
-- Chat and the Dashboard show how full the context is for every Claude model, and tokens used where the limit isn't known.
-- Chat shows any question, permission or plan a session waits on, as the phone's Home does, with Answer in Terminal when it can't read the terminal.
-- On the phone, a session with background work still running shows a blue ring and word instead of the grey an idle one has.
 - Stopping a background copy or a dispatch run no longer ends a program that shares a console with another running Claude session.
 - Stopping a headless session also ends the commands and servers it started, which used to keep running.
+- The daemon no longer writes to disk about once a second for every working session.
+
+## v0.23.8-alpha
+
+### Highlights
+
+- Chat shows what you queue while Claude works, commands and messages typed in the terminal included.
+- Chat shows every question, permission or plan a session waits on, even in a terminal as narrow as the phone's.
+- Long lines in a diff wrap with one click.
+
+### Added
+
+- A wrap checkbox in a diff's header breaks long lines onto more rows instead of cutting them off, in every open diff at once.
+
+### Fixed
+
+- Chat shows a question's card in a narrow terminal, such as the phone's, where recent Claude Code versions shorten key hints or wrap tabs.
+- Chat shows every question, permission or plan a session waits on, like the phone's Home, with Answer in Terminal when it can't read the terminal.
+- On the phone, a session with background work still running shows a blue ring and word instead of the grey an idle one has.
 - Chat shows messages queued while Claude works, in order, until Claude picks them up, including commands and ones typed in the terminal.
 - Chat no longer shows an answer twice, one copy stuck at "writing", after a shell command or a finished background task.
-- The daemon no longer writes to disk about once a second for every working session.
+- Chat and the Dashboard show how full the context is for every Claude model, and tokens used where the limit isn't known.
 
 ## v0.23.7-alpha
 
