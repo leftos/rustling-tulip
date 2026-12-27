@@ -11,6 +11,7 @@
 //! their undocumented layout.
 
 use crate::env_secrets::{self, SealOutcome};
+use crate::osc_title::same_title_state;
 use crate::paths::Dirs;
 use crate::session::ForkOrigin;
 use anyhow::{Context as _, anyhow};
@@ -753,6 +754,9 @@ pub fn meta_from_record(
 /// copy of a field another writer has already moved on.
 #[derive(Debug, Clone)]
 pub struct RecordMirror {
+    /// The record's agent, whose title glyphs [`RecordMirror::matches`] reads.
+    /// Never applied to the sidecar.
+    pub agent: AgentId,
     pub recent_actions_tail: Vec<String>,
     pub status: SessionStatus,
     pub status_since: Option<DateTime<Utc>>,
@@ -780,13 +784,21 @@ pub struct RecordMirror {
 }
 
 impl RecordMirror {
+    /// Whether the sidecar needs no write. A title that is only the next
+    /// frame of the agent's spinner does not count: the glyph ranges are the
+    /// classes the title screen rules read, so a restarted daemon seeding its
+    /// screen from the sidecar's title reads the same status class.
     fn matches(&self, meta: &OrphanMeta) -> bool {
         meta.recent_actions_tail == self.recent_actions_tail
             && meta.status == Some(self.status)
             && meta.status_since == self.status_since
             && meta.status_seq == self.status_seq
             && meta.pending_input == self.pending_input
-            && meta.terminal_title == self.terminal_title
+            && same_title_state(
+                meta.terminal_title.as_deref(),
+                self.terminal_title.as_deref(),
+                &self.agent,
+            )
             && meta.current_cwd == self.current_cwd
             && meta.default_label.as_deref() == Some(self.default_label.as_str())
             && meta.user_label == self.user_label
@@ -1504,6 +1516,7 @@ mod tests {
     /// the given conversation id.
     fn mirror_for(conversation_id: Option<&str>) -> RecordMirror {
         RecordMirror {
+            agent: agent_registry::default_agent(),
             recent_actions_tail: Vec::new(),
             status: SessionStatus::Idle,
             status_since: None,

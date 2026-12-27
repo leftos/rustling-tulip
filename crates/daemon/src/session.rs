@@ -1440,6 +1440,7 @@ impl SessionRegistry {
     fn record_mirror(arc: &Arc<Mutex<SessionRecord>>) -> orphan::RecordMirror {
         let guard = lock(arc);
         orphan::RecordMirror {
+            agent: guard.agent.clone(),
             recent_actions_tail: trim_recent_tail(&guard.recent_actions),
             status: guard.status,
             status_since: guard.status_since,
@@ -4284,6 +4285,69 @@ mod tests {
         assert_eq!(meta.user_label.as_deref(), Some("mine"));
         assert_eq!(meta.label, "mine");
         assert_eq!(meta.appearance.accent_color.as_deref(), Some("#38bdf8"));
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    /// The title of spinner frame `frame`.
+    fn spinner_title(frame: u32) -> String {
+        let glyph = char::from_u32(0x2800 + frame).expect("a braille glyph");
+        format!("{glyph} Fix it")
+    }
+
+    #[test]
+    fn a_run_of_title_frames_writes_the_sidecar_once() {
+        use crate::history::test_support::{record, scratch_dirs, write_meta_for};
+        let dirs = scratch_dirs("sidecar-title-frames");
+        write_meta_for(&dirs, "s1");
+        let registry = SessionRegistry::new(dirs.clone());
+        let mut working = record("s1", SessionMode::Interactive);
+        working.status = SessionStatus::Working;
+        registry.insert(working);
+        let mut events = registry.subscribe();
+
+        let mut stored = std::collections::BTreeSet::new();
+        for frame in 1..=20 {
+            let title = spinner_title(frame);
+            registry.update("s1", |rec| rec.terminal_title = Some(title.clone()));
+            let meta = crate::orphan::load_meta(&dirs, "s1").expect("load meta");
+            stored.insert(meta.terminal_title);
+            let sent =
+                std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+                    SessionEvent::Updated(snapshot, _) => Some(snapshot.terminal_title),
+                    _ => None,
+                });
+            assert_eq!(sent, Some(Some(title)), "frame {frame} reaches the clients");
+        }
+        assert_eq!(
+            stored.into_iter().collect::<Vec<_>>(),
+            [Some(spinner_title(1))]
+        );
+
+        let idle = "\u{2733} Fix it";
+        registry.update("s1", |rec| rec.terminal_title = Some(idle.to_owned()));
+        let meta = crate::orphan::load_meta(&dirs, "s1").expect("load meta");
+        assert_eq!(meta.terminal_title.as_deref(), Some(idle));
+        let _ = std::fs::remove_dir_all(&dirs.config);
+    }
+
+    #[test]
+    fn a_status_change_after_skipped_frames_writes_the_newest_title() {
+        use crate::history::test_support::{record, scratch_dirs, write_meta_for};
+        let dirs = scratch_dirs("sidecar-frames-then-status");
+        write_meta_for(&dirs, "s1");
+        let registry = SessionRegistry::new(dirs.clone());
+        let mut working = record("s1", SessionMode::Interactive);
+        working.status = SessionStatus::Working;
+        registry.insert(working);
+
+        for frame in 1..=3 {
+            registry.update("s1", |rec| rec.terminal_title = Some(spinner_title(frame)));
+        }
+        registry.update("s1", |rec| rec.status = SessionStatus::AwaitingInput);
+
+        let meta = crate::orphan::load_meta(&dirs, "s1").expect("load meta");
+        assert_eq!(meta.status, Some(SessionStatus::AwaitingInput));
+        assert_eq!(meta.terminal_title, Some(spinner_title(3)));
         let _ = std::fs::remove_dir_all(&dirs.config);
     }
 

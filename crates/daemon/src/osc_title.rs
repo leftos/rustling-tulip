@@ -544,6 +544,34 @@ fn after_glyph<'t>(title: &'t str, rules: &TitleRules) -> Option<&'t str> {
     .then(|| rest.trim())
 }
 
+/// Whether `new` leaves the title's state as `old` had it: the two are equal,
+/// or `new` is only another frame of the glyph `agent` leads its title with.
+pub(crate) fn same_title_state(old: Option<&str>, new: Option<&str>, agent: &AgentId) -> bool {
+    if old == new {
+        return true;
+    }
+    let (Some(old), Some(new)) = (old, new) else {
+        return false;
+    };
+    agent_registry::plugin(agent)
+        .is_some_and(|plugin| is_next_frame(old, new, &plugin.descriptor().title))
+}
+
+/// Whether `old` and `new` name the same text behind glyphs of one range of
+/// `rules`.
+fn is_next_frame(old: &str, new: &str, rules: &TitleRules) -> bool {
+    let (Some(old_rest), Some(new_rest)) = (after_glyph(old, rules), after_glyph(new, rules))
+    else {
+        return false;
+    };
+    old_rest == new_rest
+        && rules.glyphs.iter().any(|range| {
+            [old, new]
+                .iter()
+                .all(|title| title.starts_with(|c| range.contains(c)))
+        })
+}
+
 /// The text of `title` after its leading glyph and the whitespace after it,
 /// trimmed: the session's name in a title the agent painted. `None` for the
 /// placeholder, bare or after a glyph (the title of a session with no
@@ -730,6 +758,32 @@ mod tests {
     fn agent_title_text_of_a_shells_title_is_none() {
         for title in ["MINGW64:/c", "✳Fix the parser", ""] {
             assert_eq!(agent_title_text(title, &spinner_rules()), None, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_keeps_its_state_only_across_frames_of_one_glyph_range() {
+        let agent = agent_registry::default_agent();
+        let rows = [
+            (Some("\u{2802} Fix it"), Some("\u{2810} Fix it"), true),
+            (Some("\u{25D0} Fix it"), Some("\u{25D3} Fix it"), true),
+            (Some("\u{2802}"), Some("\u{2810}"), true),
+            (Some("\u{2802} Fix it"), Some("\u{2733} Fix it"), false),
+            (Some("\u{2733} Fix it"), Some("\u{2802} Fix it"), false),
+            (Some("\u{2802} Fix it"), Some("\u{25D0} Fix it"), false),
+            (Some("\u{2802} Fix it"), Some("\u{2810} Fix that"), false),
+            (Some("\u{2802} Fix it"), Some("Fix it"), false),
+            (Some("\u{2802}Fix it"), Some("\u{2810}Fix it"), false),
+            (None, Some("\u{2802} Fix it"), false),
+            (Some("\u{2802} Fix it"), None, false),
+            (Some("build"), Some("build"), true),
+        ];
+        for (old, new, same) in rows {
+            assert_eq!(
+                same_title_state(old, new, &agent),
+                same,
+                "{old:?} -> {new:?}"
+            );
         }
     }
 
