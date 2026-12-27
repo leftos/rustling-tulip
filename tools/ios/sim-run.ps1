@@ -122,14 +122,17 @@ function Clear-RunFiles {
 
 function Wait-ForReadyLine([string[]] $Logs, [Diagnostics.Process] $Launch) {
     for ($second = 0; $second -lt 60; $second++) {
+        # Sampled before the logs are read, so a line written just before the exit counts.
+        $ended = $Launch.HasExited
         foreach ($log in $Logs) {
             if ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch $ReadyLine -Quiet)) { return }
         }
-        if ($Launch.HasExited) { break }
+        if ($ended) { break }
         Start-Sleep -Seconds 1
     }
     $tail = foreach ($log in $Logs) { if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 30 } }
-    throw "no '$ReadyLine' line from the app within 60 s; log tail:`n$($tail -join "`n")"
+    $why = if ($ended) { "the app ended before its '$ReadyLine' line" } else { "no '$ReadyLine' line from the app within 60 s" }
+    throw "$why; log tail:`n$($tail -join "`n")"
 }
 
 function Assert-WakeLineBeforeReady([string[]] $Logs) {
@@ -160,17 +163,22 @@ function Get-LogLine([string[]] $Logs, [string] $Line) {
 function Wait-ForSelfTest([string[]] $Logs, [Diagnostics.Process] $Launch, [string] $Name, [string] $PassLine,
     [string] $FailLine) {
     for ($second = 0; $second -lt 60; $second++) {
+        # Sampled before the logs are read: the reads after the loop then see all an exited app wrote.
+        $ended = $Launch.HasExited
         $failed = @(Get-LogLine $Logs $FailLine)
         if ($failed.Count -gt 0) { throw "the app's $Name self-test failed:`n$($failed -join "`n")" }
         $passed = @(Get-LogLine $Logs $PassLine)
         if ($passed.Count -gt 0) { $passed | Out-Host; return }
-        if ($Launch.HasExited) { break }
+        if ($ended) { break }
         Start-Sleep -Seconds 1
     }
     $failed = @(Get-LogLine $Logs $FailLine)
     if ($failed.Count -gt 0) { throw "the app's $Name self-test failed:`n$($failed -join "`n")" }
+    $passed = @(Get-LogLine $Logs $PassLine)
+    if ($passed.Count -gt 0) { $passed | Out-Host; return }
     $tail = foreach ($log in $Logs) { if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 30 } }
-    throw "no '$PassLine' line from the app within 60 s; log tail:`n$($tail -join "`n")"
+    $why = if ($ended) { "the app ended before its '$PassLine' line" } else { "no '$PassLine' line from the app within 60 s" }
+    throw "$why; log tail:`n$($tail -join "`n")"
 }
 
 # The system's plug-in list for the share extension must name it; its line is printed.

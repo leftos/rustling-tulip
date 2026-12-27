@@ -13,7 +13,9 @@
 # provisional notification permission (no prompt) and its device token at start,
 # and waits for its "phone app started" log line, so the system registers the
 # extension, then for its "phone: device token received" or "phone: provisional
-# push permission" line, so the app holds the permission before the push. Then it:
+# push permission" line, so the app holds the permission before the push. Each wait
+# for a line of the app's ends when the app exits, and otherwise only at a hang
+# guard of 600 one-second polls. Then it:
 #   1. saves pluginkit's list of notification service extensions to
 #      .tmp/ios/pluginkit.txt, and fails unless it names the extension;
 #   2. sends a mutable-content push with an `e` key that decrypts to nothing,
@@ -27,7 +29,7 @@
 #      `simctl push` delivers a local notification request and runs no
 #      notification service extension -- Xcode 11.4 release notes, known issue
 #      55822721);
-#   3. waits up to 60 s each for the app's "phone: provisional push permission
+#   3. waits, as above, for the app's "phone: provisional push permission
 #      granted" line and for "phone: the app delegate received a device token"
 #      or "phone: the app delegate failed to register for pushes", which the
 #      methods the app adds to its delegate log when UIKit calls them, and fails
@@ -62,6 +64,7 @@ $ReadyLine = 'phone app started'
 $PushLines = @('phone: device token received', 'phone: provisional push permission')
 $ProvisionalArg = '--push-provisional'
 $GrantedLine = 'phone: provisional push permission granted'
+$RefusedLine = 'phone: provisional push permission refused'
 # Logged by the remote-notification methods the app adds to its delegate, when UIKit calls them.
 $HookLines = @('phone: the app delegate received a device token', 'phone: the app delegate failed to register for pushes')
 # What NSZombieEnabled writes when a freed object is messaged.
@@ -136,17 +139,32 @@ function Clear-RunFiles {
     }
 }
 
-# Waits up to 60 s for a line holding any of $Lines in the app's logs.
+# Waits for a line holding any of $Lines in the app's logs. The 600 one-second polls are a hang
+# guard: the simulator's answer can take minutes after its boot. It says what it waits for every
+# 30 polls, since the gate can end a run that is silent and idle for 120 s.
 function Wait-ForLine([string[]] $Logs, [Diagnostics.Process] $Launch, [string[]] $Lines) {
-    for ($second = 0; $second -lt 60; $second++) {
+    $wanted = "'$($Lines -join "' or '")'"
+    for ($second = 1; $second -le 600; $second++) {
+        # Sampled before the logs are read, so a line written just before the exit counts.
+        $ended = $Launch.HasExited
         foreach ($log in $Logs) {
             if ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch $Lines -Quiet)) { return }
         }
-        if ($Launch.HasExited) { break }
+        if ($ended) { break }
         Start-Sleep -Seconds 1
+        if ($second % 30 -eq 0) { Write-Host "waiting for the app's $wanted line ($second s)" }
     }
     $tail = foreach ($log in $Logs) { if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 30 } }
-    throw "no '$($Lines -join "' or '")' line from the app within 60 s; log tail:`n$($tail -join "`n")"
+    $why = if ($ended) { "the app ended before its $wanted line" } else { "hung: no $wanted line from the app after 600 s" }
+    throw "$why; log tail:`n$($tail -join "`n")"
+}
+
+# A refusal is final, so no later line of the permission or the token can be waited for.
+function Assert-NotRefused([string[]] $Logs) {
+    $present = @($Logs | Where-Object { Test-Path -LiteralPath $_ })
+    if (-not ($present -and (Select-String -LiteralPath $present -SimpleMatch $RefusedLine -Quiet))) { return }
+    $tail = foreach ($log in $present) { Get-Content -LiteralPath $log -Tail 30 }
+    throw "iOS refused the app's provisional push permission; log tail:`n$($tail -join "`n")"
 }
 
 function Write-TextFile([string] $Path, [string[]] $Lines) {
@@ -253,7 +271,9 @@ function Measure-Push([string] $Udid, [datetime] $Since) {
 # app added to its delegate: with a token, or with the registration's error. A zombie
 # message (NSZombieEnabled) means a freed object was messaged.
 function Assert-PushHook([string[]] $Logs, [Diagnostics.Process] $Launch) {
-    Wait-ForLine $Logs $Launch @($GrantedLine)
+    # The first push line can be the token's, so a refusal may still land during this wait.
+    Wait-ForLine $Logs $Launch @($GrantedLine, $RefusedLine)
+    Assert-NotRefused $Logs
     Wait-ForLine $Logs $Launch $HookLines
     $present = @($Logs | Where-Object { Test-Path -LiteralPath $_ })
     if (Select-String -LiteralPath $present -SimpleMatch $ZombieMark -Quiet) {
@@ -303,6 +323,7 @@ function Invoke-OnMac {
         finally { $env:SIMCTL_CHILD_NSZombieEnabled = $null }
         Wait-ForLine $logs $launch @($ReadyLine)
         Wait-ForLine $logs $launch $PushLines
+        Assert-NotRefused $logs
         Test-PluginList $udid
         Measure-Push $udid $since
         Assert-PushHook $logs $launch

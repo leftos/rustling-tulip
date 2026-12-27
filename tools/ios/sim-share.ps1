@@ -94,15 +94,19 @@ function Start-Simulator([string] $Udid) {
 
 # Waits up to 60 s for a line holding any of $Lines in the app's logs.
 function Wait-ForLine([string[]] $Logs, [Diagnostics.Process] $Launch, [string[]] $Lines) {
+    $wanted = "'$($Lines -join "' or '")'"
     for ($second = 0; $second -lt 60; $second++) {
+        # Sampled before the logs are read, so a line written just before the exit counts.
+        $ended = $Launch.HasExited
         foreach ($log in $Logs) {
             if ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch $Lines -Quiet)) { return }
         }
-        if ($Launch.HasExited) { break }
+        if ($ended) { break }
         Start-Sleep -Seconds 1
     }
     $tail = foreach ($log in $Logs) { if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 30 } }
-    throw "no '$($Lines -join "' or '")' line from the app within 60 s; log tail:`n$($tail -join "`n")"
+    $why = if ($ended) { "the app ended before its $wanted line" } else { "no $wanted line from the app within 60 s" }
+    throw "$why; log tail:`n$($tail -join "`n")"
 }
 
 function Stop-Run([string] $Udid, [Diagnostics.Process] $Launch, [bool] $Booted) {
