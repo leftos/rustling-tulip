@@ -702,10 +702,10 @@ mod tests {
             forwarder.abort();
         }
 
-        /// The ping `root`'s inner `cmd` left behind with `start /b`, found
-        /// by its marker `-w` value once its parent is no longer `root`.
-        fn marker_ping(root: u32, marker: &str) -> Option<u32> {
-            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        /// The ping an inner `cmd` left behind with `start /b`, found by its
+        /// marker `-w` value once its parent has exited.
+        fn marker_ping(marker: &str) -> Option<u32> {
+            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
             let mut sys = System::new();
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
@@ -715,13 +715,26 @@ mod tests {
             sys.processes()
                 .iter()
                 .find(|(_, process)| {
-                    process.parent() != Some(Pid::from_u32(root))
+                    process
+                        .parent()
+                        .is_some_and(|parent| sys.process(parent).is_none())
                         && process
                             .cmd()
                             .iter()
                             .any(|arg| arg.to_string_lossy() == marker)
                 })
                 .map(|(pid, _)| pid.as_u32())
+        }
+
+        /// The marker ping once its parent has exited and `root`'s tree lists
+        /// it.
+        fn linked_marker_ping(root: u32, root_start: u64, marker: &str) -> Option<u32> {
+            // The parent is seen gone before the tree is read, so the tree
+            // can only list the ping through its console host.
+            let pid = marker_ping(marker)?;
+            proc_tree::windows::snapshot(root, root_start, &[])
+                .is_some_and(|tree| tree.pids().contains(&pid))
+                .then_some(pid)
         }
 
         /// A `cmd` root running a `ping` beside the marker ping its inner
@@ -761,11 +774,15 @@ mod tests {
             };
             let root = rig.tree.pid();
             let root_start = creation_filetime(root).expect("the root's start is read");
-            wait_until("the marker ping runs without its parent", || {
-                marker_ping(root, "24755").is_some()
+            // A console program records its console host a moment after it
+            // starts, and until then a Stop cannot find the orphan, so the
+            // rig is ready only once the tree lists it.
+            wait_until("the marker ping is linked to the run's console", || {
+                linked_marker_ping(root, root_start, "24755").is_some()
             })
             .await;
-            let marker = marker_ping(root, "24755").expect("the marker ping is listed");
+            let marker =
+                linked_marker_ping(root, root_start, "24755").expect("the marker ping is listed");
             let marker_start = creation_filetime(marker).expect("the marker's start is read");
             rig.marker = Some((marker, marker_start));
             runs.list_for_test("run-l", root, Some(root_start), Utc::now());

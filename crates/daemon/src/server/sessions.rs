@@ -4977,14 +4977,17 @@ mod tests {
                 rig
             }
 
-            /// Finds the marker ping (not the root's child) and the root's own
+            /// Finds the marker ping (its parent exited) and the root's own
             /// ping among the root's tree, holding every member but the root.
             fn find(&mut self) -> bool {
+                // Listed before the tree is read, so a ping whose parent is
+                // gone here can only be in the tree through its console host,
+                // which it records a moment after it starts.
+                let mut system = sysinfo::System::new();
+                system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
                 let Some(tree) = proc_tree::windows::snapshot(self.root, self.created, &[]) else {
                     return false;
                 };
-                let mut system = sysinfo::System::new();
-                system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
                 let ping_parent = |pid: u32| {
                     system
                         .process(sysinfo::Pid::from_u32(pid))
@@ -4993,10 +4996,11 @@ mod tests {
                 };
                 let members = tree.pids();
                 let root = Some(self.root);
+                let exited = |parent: u32| system.process(sysinfo::Pid::from_u32(parent)).is_none();
                 let marker = members
                     .iter()
                     .copied()
-                    .find(|&pid| ping_parent(pid).is_some_and(|parent| parent != root));
+                    .find(|&pid| ping_parent(pid).flatten().is_some_and(exited));
                 let sibling = members
                     .iter()
                     .copied()
