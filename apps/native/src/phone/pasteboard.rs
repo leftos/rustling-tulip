@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use gpui::{Bounds, ImageFormat, Pixels, px};
 
+use crate::buttons::ButtonSize;
 use crate::paste_upload::extension_of;
 
 /// An image off the pasteboard: its bytes and their format.
@@ -449,6 +450,16 @@ pub(crate) const PNG_TYPE: &str = "public.png";
 pub(crate) const JPEG_TYPE: &str = "public.jpeg";
 /// Any image's type identifier.
 pub(crate) const IMAGE_TYPE: &str = "public.image";
+/// The corner radius a paste control scaled by `scale` is made with, so that
+/// it draws at the button's inner radius, inside its 1px border.
+#[cfg_attr(
+    not(any(target_os = "ios", test)),
+    expect(dead_code, reason = "only the iOS paste control places itself")
+)]
+pub(crate) const fn control_radius(scale: f32) -> f32 {
+    (ButtonSize::Large.radius() - 1.0) / scale
+}
+
 /// The text type identifiers an item's text is read as, the loaded one first.
 pub(crate) const TEXT_TYPES: [&str; 3] =
     ["public.utf8-plain-text", "public.plain-text", "public.text"];
@@ -457,10 +468,12 @@ pub(crate) const TEXT_TYPES: [&str; 3] =
 mod tests {
     use gpui::{Bounds, ImageFormat, Pixels, point, px, size};
 
+    use crate::buttons::ButtonSize;
+
     use super::{
-        IMAGE_TYPE, ImageSource, LabelCategory, LabelFit, PasteKind, PasteSpot, covered_spots,
-        image_source, label_fit, must_unhide, paste_kind, pasted_name, source_from_types,
-        spot_fully_visible, spots_to_hide,
+        IMAGE_TYPE, ImageSource, LabelCategory, LabelFit, PasteKind, PasteSpot, control_radius,
+        covered_spots, image_source, label_fit, must_unhide, paste_kind, pasted_name,
+        source_from_types, spot_fully_visible, spots_to_hide,
     };
 
     /// The image types the tests' items offer, each conforming to
@@ -752,6 +765,16 @@ mod tests {
                 scale: 1.0
             }
         );
+    }
+
+    #[test]
+    fn a_scaled_paste_control_draws_the_buttons_inner_radius() {
+        let inner = ButtonSize::Large.radius() - 1.0;
+        for offset in -2_i8..=4 {
+            let scale = label_fit(13.0 + f32::from(offset)).scale;
+            let drawn = control_radius(scale) * scale;
+            assert!((drawn - inner).abs() < 0.001, "{offset}: draws {drawn}");
+        }
     }
 
     #[test]

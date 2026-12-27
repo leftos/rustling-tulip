@@ -50,10 +50,9 @@ use objc2_ui_kit::{
 use super::PhoneRoot;
 use super::pasteboard::{
     ImageSource, LabelCategory, LabelFit, PasteKind, PasteSpot, PastedImage, TEXT_TYPES,
-    covered_spots, must_unhide, paste_kind, pasted_name, spots_to_hide,
+    control_radius, covered_spots, must_unhide, paste_kind, pasted_name, spots_to_hide,
 };
 use super::photos_ios::{as_jpeg, fitted};
-use crate::buttons::ButtonSize;
 use crate::text_input::normalize_newlines;
 
 /// The first iOS with `UIPasteControl`.
@@ -162,6 +161,9 @@ struct Control {
     /// The control holds its target weakly, so this keeps it alive.
     target: Retained<PasteTarget>,
     colors: PasteColors,
+    /// The scale the control was made for, which its corner radius allows
+    /// for.
+    scale: f32,
     /// The label fit applied to the control; none until its first placing.
     fit: Option<LabelFit>,
     /// The spot the control was made for, which decides what it accepts
@@ -173,6 +175,14 @@ struct Control {
     /// session's host takes uploads, as the frame it was placed in found it.
     uploads: bool,
     shown: bool,
+}
+
+impl Control {
+    /// Whether this is `spot`'s control and was made with other colours or
+    /// for another scale, so it has to be made anew.
+    fn stale(&self, spot: PasteSpot, colors: PasteColors, scale: f32) -> bool {
+        self.spot == spot && (self.colors != colors || self.scale.to_bits() != scale.to_bits())
+    }
 }
 
 /// The controls' one owner, on the main thread: at most one control per
@@ -330,9 +340,9 @@ fn listen(root: WeakEntity<PhoneRoot>, cx: &mut App) {
 
 /// Puts `spot`'s control over `bounds` and shows it, for the session the
 /// spot pastes into in `frame`, making it on the spot's first placing (or
-/// anew when the theme's colours changed) and applying the frame's label
-/// fit when it differs from the control's; no other spot's control is
-/// touched.
+/// anew when the theme's colours or the label's scale changed) and applying
+/// the frame's label fit when it differs from the control's; no other spot's
+/// control is touched.
 fn place(mtm: MainThreadMarker, spot: PasteSpot, bounds: Bounds<Pixels>, frame: &PasteFrame) {
     let session = spot.session(frame.session.clone(), frame.terminal.clone());
     let uploads = spot.takes_images(frame.uploads);
@@ -342,7 +352,7 @@ fn place(mtm: MainThreadMarker, spot: PasteSpot, bounds: Bounds<Pixels>, frame: 
         let controls = &mut owner.controls;
         if let Some(at) = controls
             .iter()
-            .position(|control| control.spot == spot && control.colors != colors)
+            .position(|control| control.stale(spot, colors, frame.fit.scale))
         {
             let old = controls.swap_remove(at);
             old.view.removeFromSuperview();
@@ -350,7 +360,7 @@ fn place(mtm: MainThreadMarker, spot: PasteSpot, bounds: Bounds<Pixels>, frame: 
         }
         let remade = !controls.iter().any(|control| control.spot == spot);
         if remade {
-            let Some(made) = make(mtm, colors, spot) else {
+            let Some(made) = make(mtm, colors, spot, frame.fit.scale) else {
                 return;
             };
             controls.push(made);
@@ -455,8 +465,14 @@ fn color(rgb: u32) -> Retained<UIColor> {
 
 /// The control for `spot`, label only in the button's colours, and its
 /// target, which accepts what `spot` takes, both added to the key window's
-/// root view controller's view; `None` when there is no such view.
-fn make(mtm: MainThreadMarker, colors: PasteColors, spot: PasteSpot) -> Option<Control> {
+/// root view controller's view; `None` when there is no such view. Its corner
+/// radius allows for the `scale` it will be drawn at.
+fn make(
+    mtm: MainThreadMarker,
+    colors: PasteColors,
+    spot: PasteSpot,
+    scale: f32,
+) -> Option<Control> {
     let Some(view) = root_view(mtm) else {
         tracing::warn!("phone: no root view to put the paste control in");
         return None;
@@ -479,7 +495,7 @@ fn make(mtm: MainThreadMarker, colors: PasteColors, spot: PasteSpot) -> Option<C
     let configuration = UIPasteControlConfiguration::new(mtm);
     configuration.setDisplayMode(UIPasteControlDisplayMode::LabelOnly);
     configuration.setCornerStyle(UIButtonConfigurationCornerStyle::Fixed);
-    configuration.setCornerRadius(f64::from(ButtonSize::Large.radius() - 1.0));
+    configuration.setCornerRadius(f64::from(control_radius(scale)));
     configuration.setBaseForegroundColor(Some(&color(colors.text)));
     configuration.setBaseBackgroundColor(Some(&color(colors.ground)));
     let control = UIPasteControl::initWithConfiguration(UIPasteControl::alloc(mtm), &configuration);
@@ -493,6 +509,7 @@ fn make(mtm: MainThreadMarker, colors: PasteColors, spot: PasteSpot) -> Option<C
         view: control,
         target,
         colors,
+        scale,
         fit: None,
         spot,
         session: None,
