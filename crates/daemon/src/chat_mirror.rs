@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use agent_api::{AgentPlugin, QueueReading, ScreenWork, TranscriptLineFacts};
+use agent_api::{AgentPlugin, LiveLine, QueueReading, ScreenWork, TranscriptLineFacts};
 use chrono::{DateTime, Utc};
 use protocol::{
     AgentId, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState, DaemonMessage,
@@ -2412,6 +2412,9 @@ pub(crate) struct ChatState {
     /// The ids of the turn starts written since the transcript's last rewind
     /// record, oldest first: the next one drops what each of them forks off.
     marker_starts: Vec<String>,
+    /// The ids of the answers the agent never sent as live lines (narrated
+    /// replies), which no live piece is compared with.
+    unstreamed: HashSet<String>,
     /// How many transcript lines this read has applied: the place of the
     /// newest one in file order.
     lines_read: usize,
@@ -2445,8 +2448,9 @@ pub(crate) struct ChatState {
     /// The place the next live message of each prompt's turn takes when its
     /// line has none (a turn the live lines did not see begin): the turn's
     /// answers already written when its first such message came, then one
-    /// more per message. A placed line takes its own place and moves this
-    /// past it, so a later unplaced message never reuses a held place.
+    /// more per message, and never below the answers written by the time the
+    /// message comes. A placed line takes its own place and moves this past
+    /// it, so a later unplaced message never reuses a held place.
     live_next: HashMap<String, usize>,
     /// The keys of live messages whose transcript answer has landed.
     finished: HashSet<String>,
@@ -2470,6 +2474,18 @@ pub(crate) struct ChatState {
     /// read, and gone with the rest of the chat when the transcript restarts
     /// or the session switches conversation.
     context: Option<Box<dyn Any + Send>>,
+}
+
+/// What a new live message's piece with no place is to the answers its turn
+/// has landed.
+enum Unplaced {
+    /// The first piece of a late copy of one of them.
+    LandedCopy,
+    /// Text one of them may hold, blank or a later piece's: a later piece of
+    /// its message decides.
+    Untold,
+    /// None of them.
+    NewMessage,
 }
 
 /// One answer still arriving, or one card of work the screen shows running,
@@ -2740,6 +2756,7 @@ impl ChatState {
             .collect();
         self.times.retain(|id, _| self.index.contains_key(id));
         self.turn_starts.retain(|id| self.index.contains_key(id));
+        self.unstreamed.retain(|id| self.index.contains_key(id));
         self.forget_dropped_producers();
         let turn = self.turn_prompt.clone();
         self.answered
@@ -2919,6 +2936,9 @@ impl ChatState {
         removed: &mut Vec<String>,
     ) -> Option<usize> {
         let replaces = self.index.get(&id).copied();
+        if matches!(entry, ChatEntry::Answer { .. }) && facts.unstreamed_answer {
+            self.unstreamed.insert(id.clone());
+        }
         if let Some(kept) = replaces.and_then(|place| self.entries.get_mut(place)) {
             kept.clone_from(entry);
         } else {
@@ -3040,8 +3060,9 @@ impl ChatState {
     /// Merge one live piece. A piece with no prompt key has no turn to be
     /// replaced in, so it is not shown, nor is one of a prompt whose turn
     /// ended; one arriving while catching up is held; one of a message whose
-    /// transcript answer landed is dropped. A new message's ordinal comes
-    /// from [`Self::ordinal_for`]. Merging a piece again changes nothing.
+    /// transcript answer landed is dropped, a late copy with no place known by
+    /// its text. A new message's ordinal comes from [`Self::ordinal_for`].
+    /// Merging a piece again changes nothing.
     fn merge_live(&mut self, placed: PlacedLine) {
         let PlacedLine { line, place } = placed;
         let Some(prompt) = line.prompt_key.clone() else {
@@ -3064,7 +3085,7 @@ impl ChatState {
                 pieces.insert(line.index, line.text);
             }
         } else {
-            let Some(ordinal) = self.ordinal_for(&prompt, &key, place) else {
+            let Some(ordinal) = self.ordinal_for(&prompt, &key, &line, place) else {
                 return;
             };
             self.live.push(LiveItem {
@@ -3079,30 +3100,96 @@ impl ChatState {
         self.changed.insert(key);
     }
 
-    /// The ordinal a new live message `key` of `prompt`'s turn takes: its
-    /// `place` when its line has one, or `None`, finishing it, when the
-    /// turn's answer at that place has landed; for a line with no place, the
-    /// next of the turn's places, counted on from its answers written when
-    /// its first such message came.
-    fn ordinal_for(&mut self, prompt: &str, key: &str, place: Option<usize>) -> Option<usize> {
+    /// The ordinal the new live message `key` of `prompt`'s turn takes, opened
+    /// by `line`. With a `place`: that place, or `None`, finishing the message,
+    /// when the turn's answer there has landed. With none:
+    /// [`Self::unplaced_ordinal`].
+    fn ordinal_for(
+        &mut self,
+        prompt: &str,
+        key: &str,
+        line: &LiveLine,
+        place: Option<usize>,
+    ) -> Option<usize> {
+        let Some(place) = place else {
+            return self.unplaced_ordinal(prompt, key, line);
+        };
         let answered = self.answered.get(prompt).copied().unwrap_or(0);
-        match place {
-            Some(place) if place < answered => {
-                self.finished.insert(key.to_owned());
-                None
-            }
-            Some(place) => {
-                let next = self.live_next.entry(prompt.to_owned()).or_insert(answered);
-                *next = (*next).max(place + 1);
-                Some(place)
-            }
-            None => {
-                let next = self.live_next.entry(prompt.to_owned()).or_insert(answered);
-                let ordinal = *next;
-                *next += 1;
-                Some(ordinal)
-            }
+        if place < answered {
+            self.finished.insert(key.to_owned());
+            return None;
         }
+        let next = self.live_next.entry(prompt.to_owned()).or_insert(answered);
+        *next = (*next).max(place + 1);
+        Some(place)
+    }
+
+    /// The ordinal of a new live message whose line has no place: the next of
+    /// the turn's places, never below its answers landed. `None` when `line`
+    /// is a late copy of one of them, finishing the message, or cannot yet be
+    /// told from one, leaving a later piece to decide.
+    fn unplaced_ordinal(&mut self, prompt: &str, key: &str, line: &LiveLine) -> Option<usize> {
+        match self.match_landed(prompt, line) {
+            Unplaced::LandedCopy => {
+                self.finished.insert(key.to_owned());
+                return None;
+            }
+            Unplaced::Untold => return None,
+            Unplaced::NewMessage => {}
+        }
+        let answered = self.answered.get(prompt).copied().unwrap_or(0);
+        let next = self.live_next.entry(prompt.to_owned()).or_insert(answered);
+        let ordinal = (*next).max(answered);
+        *next = ordinal + 1;
+        Some(ordinal)
+    }
+
+    /// Compare a new message's piece `line` with the answers of the current
+    /// turn, when that is `prompt`'s turn, whitespace collapsed. Only a first
+    /// piece makes a late copy, of an answer that starts with it; a later
+    /// piece that an answer contains cannot be told from one.
+    fn match_landed(&self, prompt: &str, line: &LiveLine) -> Unplaced {
+        if self.turn_prompt.as_deref() != Some(prompt) {
+            return Unplaced::NewMessage;
+        }
+        let mut answers = self.turn_answers(prompt).peekable();
+        if answers.peek().is_none() {
+            return Unplaced::NewMessage;
+        }
+        let piece = collapse_whitespace(&line.text);
+        if piece.is_empty() {
+            return Unplaced::Untold;
+        }
+        let first = line.index == 0;
+        let held = answers.map(collapse_whitespace).any(|answer| {
+            if first {
+                answer.starts_with(&piece)
+            } else {
+                answer.contains(&piece)
+            }
+        });
+        match (held, first) {
+            (true, true) => Unplaced::LandedCopy,
+            (true, false) => Unplaced::Untold,
+            (false, _) => Unplaced::NewMessage,
+        }
+    }
+
+    /// The texts of the streamed answers of `prompt`'s turn, newest first: as
+    /// many of the chat's newest streamed answers as the transcript wrote in
+    /// that turn.
+    fn turn_answers(&self, prompt: &str) -> impl Iterator<Item = &str> {
+        let answered = self.answered.get(prompt).copied().unwrap_or(0);
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match entry {
+                ChatEntry::Answer { id, text, .. } if !self.unstreamed.contains(id) => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .take(answered)
     }
 
     /// Mark every live answer changed, so the next send carries them all.
@@ -4614,6 +4701,276 @@ pub(crate) mod tests {
             ["live:m2"],
             "a turn's end does not block a later turn under the same prompt"
         );
+    }
+
+    #[test]
+    fn a_late_live_line_of_a_command_turns_landed_answer_is_not_shown() {
+        let mut chat = ChatState::default();
+        apply(
+            &mut chat,
+            &prompt("c-1", 41, Some("P1"), "<bash-input> echo hi</bash-input>"),
+        );
+        let output = serde_json::json!({
+            "type": "user", "uuid": "o-1", "parentUuid": "c-1", "promptId": "P1",
+            "timestamp": stamp(41), "message": {"role": "user",
+                "content": "<bash-stdout>hi</bash-stdout><bash-stderr></bash-stderr>"},
+        });
+        apply(&mut chat, &output.to_string());
+        apply(&mut chat, &answer("a-1", 43, "alpha\nbeta\ngamma"));
+        apply(&mut chat, &turn_end("e-1", 43));
+        chat.merge_live(live("P1", "m1", 0, "alpha\n"));
+        chat.merge_live(live("P1", "m1", 1, "beta\ngamma"));
+        assert_eq!(ids(&chat.reply().0), ["c-1", "a-1", "e-1"]);
+    }
+
+    /// P1's turn, its prompt read, no line of it placed.
+    fn unplaced_turn() -> ChatState {
+        let mut chat = ChatState::default();
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        chat
+    }
+
+    #[test]
+    fn a_live_message_before_its_answer_is_replaced_by_it() {
+        let mut chat = unplaced_turn();
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "live:m1"]);
+        let change = apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        assert_eq!(change.removed, ["live:m1"]);
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1"]);
+    }
+
+    #[test]
+    fn a_first_live_piece_after_its_landed_answer_is_not_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1"]);
+    }
+
+    #[test]
+    fn of_two_messages_only_the_one_whose_answer_has_not_landed_is_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        chat.merge_live(live("P1", "m2", 0, "two"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+        let change = apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        assert_eq!(change.removed, ["live:m2"]);
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "a-2"]);
+    }
+
+    #[test]
+    fn two_messages_after_both_their_answers_are_not_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        chat.merge_live(live("P1", "m2", 0, "two"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "a-2"]);
+    }
+
+    #[test]
+    fn a_live_message_read_before_its_prompts_record_is_replaced_by_its_answer() {
+        let mut chat = ChatState::default();
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "live:m1"]);
+        let change = apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        assert_eq!(change.removed, ["live:m1"]);
+    }
+
+    /// P1's turn with `a-1` already written when the chat was loaded.
+    fn loaded_mid_turn() -> ChatState {
+        let mut chat = ChatState::starting_with(None, true);
+        apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        chat.catch_up();
+        chat
+    }
+
+    #[test]
+    fn a_message_after_a_mid_turn_load_is_replaced_by_its_answer() {
+        let mut chat = loaded_mid_turn();
+        chat.merge_live(live("P1", "m2", 0, "two"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+        let change = apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        assert_eq!(change.removed, ["live:m2"]);
+    }
+
+    #[test]
+    fn a_message_after_its_answer_following_a_mid_turn_load_is_not_shown() {
+        let mut chat = loaded_mid_turn();
+        apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        chat.merge_live(live("P1", "m2", 0, "two"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "a-2"]);
+    }
+
+    #[test]
+    fn a_new_message_under_the_same_prompt_after_its_turn_end_is_shown() {
+        let mut chat = unplaced_turn();
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        apply(&mut chat, &turn_end("e-1", 3));
+        chat.merge_live(live("P1", "m2", 0, "two"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "e-1", "live:m2"]);
+    }
+
+    #[test]
+    fn a_message_of_a_prompt_typed_again_after_a_rewind_is_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        apply(&mut chat, &prompt("u-2", 3, Some("P2"), "go"));
+        assert!(chat.rewind("go", None));
+        chat.merge_live(live("P2", "m2", 0, "two"));
+        assert_eq!(ids(&chat.reply().0), ["u-2", "live:m2"]);
+    }
+
+    #[test]
+    fn a_later_piece_arriving_first_after_the_turn_end_is_not_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "alpha\nbeta\ngamma\ndelta"));
+        apply(&mut chat, &turn_end("e-1", 3));
+        chat.merge_live(live("P1", "m1", 3, "delta"));
+        chat.merge_live(live("P1", "m1", 0, "alpha\n"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "e-1"]);
+    }
+
+    #[test]
+    fn a_blank_piece_arriving_first_after_the_turn_end_leaves_the_text_to_decide() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "alpha\n\nbeta"));
+        apply(&mut chat, &turn_end("e-1", 3));
+        chat.merge_live(live("P1", "m1", 1, "\n"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "e-1"]);
+        chat.merge_live(live("P1", "m1", 0, "alpha\n"));
+        chat.merge_live(live("P1", "m1", 2, "beta"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "e-1"]);
+    }
+
+    #[test]
+    fn an_answer_with_no_live_line_leaves_the_next_message_its_place() {
+        let mut chat = unplaced_turn();
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        chat.merge_live(live("P1", "m3", 0, "three"));
+        chat.merge_live(live("P1", "m2", 0, "two"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "a-2", "live:m3"]);
+        let change = apply(&mut chat, &answer("a-3", 4, "three, in full"));
+        assert_eq!(change.removed, ["live:m3"]);
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "a-2", "a-3"]);
+    }
+
+    #[test]
+    fn a_message_after_an_answer_landed_unseen_after_the_load_is_replaced_by_its_own() {
+        let mut chat = loaded_mid_turn();
+        apply(&mut chat, &answer("a-2", 3, "two, in full"));
+        chat.merge_live(live("P1", "m3", 0, "three"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "a-2", "live:m3"]);
+        let change = apply(&mut chat, &answer("a-3", 4, "three, in full"));
+        assert_eq!(change.removed, ["live:m3"]);
+    }
+
+    #[test]
+    fn a_late_piece_of_an_answer_written_before_the_load_is_not_shown() {
+        let mut chat = loaded_mid_turn();
+        chat.merge_live(live("P1", "m1", 1, "in full"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1"]);
+    }
+
+    #[test]
+    fn a_message_after_an_answer_no_live_line_sent_is_replaced_by_its_own() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "API Error: overloaded"));
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m1"]);
+        let change = apply(&mut chat, &answer("a-2", 3, "one, in full"));
+        assert_eq!(change.removed, ["live:m1"]);
+    }
+
+    #[test]
+    fn a_live_message_of_another_prompt_is_not_compared_with_the_turns_answers() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        chat.merge_live(live("P2", "m2", 0, "one"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+    }
+
+    #[test]
+    fn a_common_line_arriving_before_a_messages_first_piece_does_not_hide_it() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "Run it:\n```\nls\n```"));
+        chat.merge_live(live("P1", "m2", 3, "```"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1"]);
+        chat.merge_live(live("P1", "m2", 0, "Next I will"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+        let change = apply(&mut chat, &answer("a-2", 3, "Next I will\n```"));
+        assert_eq!(change.removed, ["live:m2"]);
+    }
+
+    #[test]
+    fn a_late_copy_with_its_pieces_out_of_order_is_not_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "alpha\nbeta\ngamma"));
+        chat.merge_live(live("P1", "m1", 2, "gamma"));
+        chat.merge_live(live("P1", "m1", 0, "alpha\n"));
+        chat.merge_live(live("P1", "m1", 1, "beta\n"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1"]);
+    }
+
+    #[test]
+    fn a_late_copy_whose_first_piece_is_lost_is_not_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "alpha\nbeta\ngamma"));
+        chat.merge_live(live("P1", "m1", 1, "beta\n"));
+        chat.merge_live(live("P1", "m1", 2, "gamma"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1"]);
+    }
+
+    #[test]
+    fn a_second_prompt_row_of_a_turn_does_not_hide_its_earlier_answers() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        apply(&mut chat, &prompt("u-2", 3, Some("P1"), "and this"));
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "u-2"]);
+    }
+
+    /// P1's turn answered, then P2's, whose prompt record makes no entry.
+    fn turn_after_a_prompt_with_no_entry() -> ChatState {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "Done. All tests pass."));
+        let clear = "<command-name>/clear</command-name>\n<command-args></command-args>";
+        let change = apply(&mut chat, &prompt("u-2", 3, Some("P2"), clear));
+        assert!(change.entries.is_empty(), "{:?}", change.entries);
+        chat
+    }
+
+    #[test]
+    fn a_new_turns_message_is_not_compared_with_the_turn_before() {
+        let mut chat = turn_after_a_prompt_with_no_entry();
+        chat.merge_live(live("P2", "m2", 0, "Done."));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+        let change = apply(&mut chat, &answer("a-2", 4, "Done."));
+        assert_eq!(change.removed, ["live:m2"]);
+    }
+
+    #[test]
+    fn a_new_turns_blank_first_piece_opens_its_message() {
+        let mut chat = turn_after_a_prompt_with_no_entry();
+        chat.merge_live(live("P2", "m2", 0, "\n"));
+        chat.merge_live(live("P2", "m2", 1, "Done."));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "live:m2"]);
+    }
+
+    #[test]
+    fn a_late_copy_after_a_narrated_reply_is_not_shown() {
+        let mut chat = unplaced_turn();
+        apply(&mut chat, &answer("a-1", 2, "one, in full"));
+        apply(&mut chat, &narration("n-1", 3, "two, narrated"));
+        chat.merge_live(live("P1", "m1", 0, "one"));
+        assert_eq!(ids(&chat.reply().0), ["u-1", "a-1", "n-1"]);
     }
 
     #[test]

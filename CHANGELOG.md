@@ -14,6 +14,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Chat shows any question, permission or plan a session waits on, as the phone's Home does, with Answer in Terminal when it can't read the terminal.
 - On the phone, a session with background work still running shows a blue ring and word instead of the grey an idle one has.
 - Chat shows messages queued while Claude works, in order, until Claude picks them up, including commands and ones typed in the terminal.
+- Chat no longer shows an answer twice, one copy stuck at "writing", after a shell command or a finished background task.
 
 ## v0.23.7-alpha
 

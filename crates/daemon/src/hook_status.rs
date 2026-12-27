@@ -474,7 +474,7 @@ fn note_turn(
 /// kept turns: an agent end, or an agent start that is no compaction, drops
 /// them all, and the main agent's `Stop` (the one report that carries
 /// `background`; a subagent's carries none) closes the most recently begun
-/// open turn, the one being stopped, since a `Stop` names no prompt; `time`
+/// open turn, the one being stopped, whatever prompt the `Stop` names; `time`
 /// is the `Stop`'s hook time, which a later new message reopens it after.
 fn note_ordered_turn(
     live_lines: &LiveLines,
