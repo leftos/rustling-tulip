@@ -267,6 +267,7 @@ mod tests {
             tone: Tone::Working,
             container: None,
             tab_group: None,
+            branch: None,
         };
         assert_eq!(
             Header::new("s", Some(&row), false, true),
@@ -291,6 +292,7 @@ mod tests {
             tone: Tone::Working,
             container: None,
             tab_group: None,
+            branch: None,
         };
         let header = || Header::new("s", Some(&row), false, true);
         let cases = [
@@ -348,6 +350,7 @@ mod tests {
             tone: Tone::Working,
             container: None,
             tab_group: None,
+            branch: None,
         };
         let issues = LinearCache::default();
         let contexts = rt_contexts(&host, true);

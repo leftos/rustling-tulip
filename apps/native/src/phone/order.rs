@@ -15,13 +15,25 @@ use protocol::{GridNode, HostLayout, TabEntry};
 
 use super::home::{Home, HomeGroup, HomeHost, HomeRow, Tone};
 use crate::sidebar::PhoneOrder;
+use crate::tab_name::{
+    TabTitleInput, disambiguate, display_name, is_default_tab_name, session_hint,
+};
 use crate::target::HostKey;
 
 /// The heading of the group Needs you first opens a host with.
 pub(crate) const NEEDS_YOU_GROUP: &str = "Needs you";
-/// Every Home row's tab name, by its host's wire key (`None` for This PC)
-/// and its id.
-type TabGroups = HashMap<(Option<String>, String), Option<String>>;
+/// What naming a tab needs of one Home row.
+#[derive(Debug)]
+struct NamingRow {
+    /// [`HomeRow::tab_group`].
+    group: Option<String>,
+    label: String,
+    branch: Option<String>,
+}
+
+/// Every Home row's [`NamingRow`], by its host's wire key (`None` for This
+/// PC) and its id.
+type TabGroups = HashMap<(Option<String>, String), NamingRow>;
 /// The heading of Desktop tabs' last group: the sessions in no tab.
 pub(crate) const NOT_IN_A_TAB: &str = "Not in a tab";
 /// What a host says under its header in Desktop tabs while its desktop's
@@ -123,8 +135,8 @@ pub(crate) fn apply(
     }
 }
 
-/// Every listed row's tab name, by its host's wire key and id, under the
-/// Desktop tabs order; none under the others.
+/// Every listed row's [`NamingRow`], by its host's wire key and id, under
+/// the Desktop tabs order; none under the others.
 fn tab_groups(home: &Home, order: PhoneOrder) -> TabGroups {
     if order != PhoneOrder::DesktopTabs {
         return TabGroups::new();
@@ -135,7 +147,12 @@ fn tab_groups(home: &Home, order: PhoneOrder) -> TabGroups {
         .flat_map(|group| &group.rows)
         .map(|row| {
             let key = (row.host.wire().map(str::to_owned), row.session_id.clone());
-            (key, row.tab_group.clone())
+            let naming = NamingRow {
+                group: row.tab_group.clone(),
+                label: row.label.clone(),
+                branch: row.branch.clone(),
+            };
+            (key, naming)
         })
         .collect()
 }
@@ -238,7 +255,8 @@ fn desktop_tabs(
     let own = host.wire();
     let mut placed: HashSet<&str> = HashSet::new();
     let mut tabs = Vec::new();
-    for (at, tab) in layout.tabs.iter().enumerate() {
+    let headings = tab_names(&layout.tabs, host, tab_groups);
+    for (tab, heading) in layout.tabs.iter().zip(headings) {
         let Some(grid) = tab.grid() else {
             continue;
         };
@@ -254,7 +272,7 @@ fn desktop_tabs(
         if !tab_rows.is_empty() {
             tabs.push(group(
                 format!("tab-{tag}-{}", tab.id),
-                tab_name(tab, at, host, tab_groups),
+                heading,
                 tab_rows,
                 true,
             ));
@@ -276,28 +294,72 @@ fn desktop_tabs(
     tabs
 }
 
-/// `tab`'s heading: the name the desktop gives it, its own name or, for a tab
-/// nobody named, the repos and workspaces of its sessions in pane order
-/// ([`crate::tab_name::display_name`]). A pane naming another host the phone
-/// lists reads that host's row; a pane naming a host it does not list is
-/// left out. "Tab {n}" while that names nothing, `n` counting from 1 in tab
-/// order.
-fn tab_name(tab: &TabEntry, at: usize, host: &HostKey, names: &TabGroups) -> String {
+/// The headings of `tabs`, in their order, as the desktop's pills name them:
+/// each one's derived name ([`tab_title`]), with the default-named tabs that
+/// share one told apart ([`disambiguate`]). Every tab takes part, one with no
+/// session listed here too, so the numbering is the desktop's.
+fn tab_names(tabs: &[TabEntry], host: &HostKey, rows: &TabGroups) -> Vec<String> {
+    let titles: Vec<TabTitle> = tabs
+        .iter()
+        .enumerate()
+        .map(|(at, tab)| tab_title(tab, at, host, rows))
+        .collect();
+    let inputs: Vec<TabTitleInput<'_>> = titles
+        .iter()
+        .map(|title| TabTitleInput {
+            derived: &title.derived,
+            is_default: title.is_default,
+            hint: title.hint.as_deref(),
+        })
+        .collect();
+    disambiguate(&inputs)
+}
+
+/// One tab's [`TabTitleInput`], owned.
+struct TabTitle {
+    derived: String,
+    is_default: bool,
+    hint: Option<String>,
+}
+
+/// `tab`, at `at` in tab order, before it is told apart: its own name or, for
+/// a tab nobody named, the repos and workspaces of its sessions in pane order
+/// ([`display_name`]). A pane naming another host the phone lists reads that
+/// host's row; a pane naming a host it does not list is left out. "Tab {n}",
+/// `n` counting from 1, while that names nothing. Its hint is that of its
+/// first pane's session, none when the phone does not list it.
+fn tab_title(tab: &TabEntry, at: usize, host: &HostKey, rows: &TabGroups) -> TabTitle {
     let mut panes = Vec::new();
     if let Some(grid) = tab.grid() {
         pane_sessions(grid, &mut panes);
     }
-    let groups = panes.iter().filter_map(|(named, id)| {
-        let wire = (*named)
-            .map(str::to_owned)
-            .or_else(|| host.wire().map(str::to_owned));
-        names.get(&(wire, (*id).to_owned())).map(Option::as_deref)
-    });
-    let name = crate::tab_name::display_name(&tab.name, groups);
-    if name.trim().is_empty() {
-        format!("Tab {}", at + 1)
-    } else {
-        name
+    let shown: Vec<Option<&NamingRow>> = panes
+        .iter()
+        .map(|(named, id)| {
+            let wire = (*named)
+                .map(str::to_owned)
+                .or_else(|| host.wire().map(str::to_owned));
+            rows.get(&(wire, (*id).to_owned()))
+        })
+        .collect();
+    let groups = shown.iter().flatten().map(|row| row.group.as_deref());
+    let derived = display_name(&tab.name, groups);
+    if derived.trim().is_empty() {
+        return TabTitle {
+            derived: format!("Tab {}", at + 1),
+            is_default: false,
+            hint: None,
+        };
+    }
+    let hint = shown
+        .first()
+        .copied()
+        .flatten()
+        .and_then(|row| session_hint(&row.label, row.branch.as_deref(), &derived));
+    TabTitle {
+        is_default: is_default_tab_name(&tab.name),
+        derived,
+        hint,
     }
 }
 
@@ -420,6 +482,7 @@ mod tests {
             tone,
             container: None,
             tab_group: None,
+            branch: None,
         }
     }
 
@@ -851,6 +914,103 @@ mod tests {
             ]),
             "a real name stays, even one that only reads like a default"
         );
+    }
+
+    /// The Desktop tabs headings of `source` under a layout of `tabs`.
+    fn headings(source: Home, tabs: Vec<Value>) -> Vec<String> {
+        let own = layouts_with(layout(None, tabs));
+        apply(source, PhoneOrder::DesktopTabs, false, &own).hosts[0]
+            .groups
+            .iter()
+            .map(|group| group.name.clone())
+            .filter(|name| name != NOT_IN_A_TAB)
+            .collect()
+    }
+
+    /// Two unnamed tabs showing `a1` and `a2`, both in the repo `api`.
+    fn two_unnamed_api_tabs() -> Vec<Value> {
+        vec![
+            tab("t1", "Tab 1", grid(pane("p1", Some("a1"), None))),
+            tab("t2", "Tab 2", grid(pane("p2", Some("a2"), None))),
+        ]
+    }
+
+    #[test]
+    fn unnamed_tabs_on_one_repo_are_told_apart_by_their_labels() {
+        assert_eq!(
+            headings(manual(), two_unnamed_api_tabs()),
+            ["api · beta", "api · Gamma"]
+        );
+    }
+
+    #[test]
+    fn unnamed_tabs_with_the_same_label_are_numbered() {
+        let mut source = manual();
+        for row in &mut source.hosts[0].groups[1].rows {
+            row.label = "same".to_owned();
+        }
+        assert_eq!(headings(source, two_unnamed_api_tabs()), ["api", "api 2"]);
+    }
+
+    #[test]
+    fn a_tab_with_no_session_listed_on_the_phone_still_counts_in_a_collision() {
+        let mut source = home(vec![container("web", false, vec![quiet("sh", "shell")])]);
+        source.hosts[0].groups[0].rows[0].tab_group = None;
+        let tabs = vec![
+            tab("t1", "Tab", grid(pane("p1", Some("unlisted"), None))),
+            tab("t2", "Tab", grid(pane("p2", Some("sh"), None))),
+        ];
+        assert_eq!(headings(source, tabs), ["Tab · shell"]);
+    }
+
+    #[test]
+    fn an_unnamed_tab_beside_a_named_tab_of_the_same_text_keeps_its_derived_name() {
+        let tabs = vec![
+            tab("t1", "api", grid(pane("p1", Some("w1"), None))),
+            tab("t2", "", grid(pane("p2", Some("a1"), None))),
+        ];
+        assert_eq!(headings(manual(), tabs), ["api", "api"]);
+    }
+
+    #[test]
+    fn colliding_unnamed_tabs_head_themselves_as_the_desktop_pills_do() {
+        let labelled = |id: &str, label: &str| {
+            let mut session = in_repo_session(id, "r1");
+            label.clone_into(&mut session.label);
+            session
+        };
+        let model = sidebar(
+            "box.tail1234.ts.net",
+            vec![repo_entry("r1", "C:/r1")],
+            vec![
+                labelled("a1", "one"),
+                labelled("a2", "r1"),
+                labelled("a3", "r1"),
+            ],
+        );
+        let host = key("box.tail1234.ts.net");
+        let named = Some("box.tail1234.ts.net");
+        let tabs: Vec<TabEntry> = [("t1", "a1"), ("t2", "a2"), ("t3", "a3")]
+            .into_iter()
+            .map(|(id, session)| tab_entry(id, "", grid(pane("p", Some(session), named))))
+            .collect();
+        let layout = HostLayout {
+            client_id: "c1".to_owned(),
+            name: None,
+            tabs: tabs.clone(),
+        };
+        let ordered = apply(
+            crate::phone::home::from_sidebar(&model),
+            PhoneOrder::DesktopTabs,
+            false,
+            &layouts_for(&host, layout),
+        );
+        let shown: Vec<&str> = ordered.hosts[0]
+            .groups
+            .iter()
+            .map(|group| group.name.as_str())
+            .collect();
+        assert_eq!(shown, model.tab_display_names(&tabs));
     }
 
     #[test]

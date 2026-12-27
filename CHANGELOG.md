@@ -12,6 +12,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 - Source control follows the folder of a standalone shell after you start Claude in it, as it does before.
 - Sessions in the folders of a repo registered at a drive root, such as D:\, show under that repo.
+- On the phone, the Desktop tabs order tells unnamed tabs on the same repo apart, as the desktop does.
 - Stopping a background copy or a dispatch run no longer ends a program that shares a console with another running Claude session.
 - Stopping a headless session also ends the commands and servers it started, which used to keep running.
 - The daemon no longer writes to disk about once a second for every working session.

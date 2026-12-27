@@ -48,6 +48,9 @@ pub(crate) struct HomeRow {
     /// ([`SidebarModel::session_group_name`]): its repo or workspace, or the
     /// one a shell's folder files under; `None` where it adds no name.
     pub(crate) tab_group: Option<String>,
+    /// The branch of the session's first member, which tells an unnamed tab
+    /// apart where the label does not.
+    pub(crate) branch: Option<String>,
 }
 
 /// One repo, workspace, shell, folder or Detached group and its rows.
@@ -284,6 +287,10 @@ fn home_row(leaf: &Leaf, container: Option<String>, model: &SidebarModel) -> Hom
         tone: tone(leaf),
         container,
         tab_group: model.session_group_name(&SessionRef::new(leaf.host.clone(), leaf.id.clone())),
+        branch: model
+            .session_on(&leaf.host, &leaf.id)
+            .and_then(|session| session.members.first())
+            .map(|member| member.branch.clone()),
     }
 }
 

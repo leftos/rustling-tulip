@@ -510,14 +510,8 @@ impl SidebarModel {
         let first = tab_sessions(tab).into_iter().next()?;
         let session = self.session_on(&first.host, &first.id)?;
         let label = display_label(session, self.label_agents(&first.host));
-        if let Some(hint) = tab_name::label_hint(&label, derived) {
-            return Some(hint.to_owned());
-        }
-        session
-            .members
-            .first()
-            .map(|member| member.branch.clone())
-            .filter(|branch| !branch.trim().is_empty())
+        let branch = session.members.first().map(|member| member.branch.as_str());
+        tab_name::session_hint(&label, branch, derived)
     }
 
     /// `tabs` with each one's name replaced by the name it shows, for the

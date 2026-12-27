@@ -144,9 +144,40 @@ pub fn label_hint<'a>(label: &'a str, derived: &str) -> Option<&'a str> {
     (!hint.is_empty() && hint != derived).then_some(hint)
 }
 
+/// The hint [`disambiguate`] tells a tab apart by, from its first session:
+/// [`label_hint`] of the session's display `label` when it gives one, else
+/// `branch`, its first member's, when that is not blank.
+#[must_use]
+pub fn session_hint(label: &str, branch: Option<&str>, derived: &str) -> Option<String> {
+    label_hint(label, derived)
+        .or_else(|| branch.filter(|branch| !branch.trim().is_empty()))
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{TabTitleInput, disambiguate, display_name, is_default_tab_name, label_hint};
+    use super::{
+        TabTitleInput, disambiguate, display_name, is_default_tab_name, label_hint, session_hint,
+    };
+
+    #[test]
+    fn a_session_hint_is_the_label_else_the_branch() {
+        let cases = [
+            ("api: fix/x", Some("main"), Some("fix/x")),
+            ("Fix login", None, Some("Fix login")),
+            ("api", Some("main"), Some("main")),
+            ("", Some("main"), Some("main")),
+            ("api", Some("  "), None),
+            ("api", None, None),
+        ];
+        for (label, branch, expected) in cases {
+            assert_eq!(
+                session_hint(label, branch, "api").as_deref(),
+                expected,
+                "{label:?} {branch:?}"
+            );
+        }
+    }
 
     #[test]
     fn blank_tab_and_numbered_tab_are_default_names() {
