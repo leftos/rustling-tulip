@@ -583,8 +583,9 @@ mod tests {
     mod windows {
         use super::*;
         use crate::dispatch_runs::guard::{Liveness, creation_filetime, liveness};
+        use crate::headless::test_support::wait_for;
         use crate::server::connection::spawn_dispatch_run_forwarder;
-        use crate::server::test_support::HANG_GUARD;
+        use crate::server::test_support::{HANG_GUARD, orphaned, parent_gone};
         use chrono::Utc;
         use protocol::DispatchRunStatus;
         use std::process::{Child, Command, Stdio};
@@ -714,14 +715,14 @@ mod tests {
             );
             sys.processes()
                 .iter()
-                .find(|(_, process)| {
+                .find(|(pid, process)| {
                     process
-                        .parent()
-                        .is_some_and(|parent| sys.process(parent).is_none())
+                        .cmd()
+                        .iter()
+                        .any(|arg| arg.to_string_lossy() == marker)
                         && process
-                            .cmd()
-                            .iter()
-                            .any(|arg| arg.to_string_lossy() == marker)
+                            .parent()
+                            .is_some_and(|parent| orphaned(pid.as_u32(), parent.as_u32()))
                 })
                 .map(|(pid, _)| pid.as_u32())
         }
@@ -756,6 +757,13 @@ mod tests {
             }
         }
 
+        #[test]
+        fn a_parent_is_gone_once_its_pid_is_free_or_reused() {
+            assert!(parent_gone(None, 20), "the pid is free");
+            assert!(parent_gone(Some(30), 20), "a later process holds the pid");
+            assert!(!parent_gone(Some(10), 20), "the parent still runs");
+        }
+
         #[tokio::test]
         async fn stop_dispatch_run_ends_a_leaf_whose_parent_has_exited() {
             use std::os::windows::process::CommandExt as _;
@@ -777,12 +785,10 @@ mod tests {
             // A console program records its console host a moment after it
             // starts, and until then a Stop cannot find the orphan, so the
             // rig is ready only once the tree lists it.
-            wait_until("the marker ping is linked to the run's console", || {
-                linked_marker_ping(root, root_start, "24755").is_some()
+            let marker = wait_for("the marker ping is linked to the run's console", || {
+                linked_marker_ping(root, root_start, "24755")
             })
             .await;
-            let marker =
-                linked_marker_ping(root, root_start, "24755").expect("the marker ping is listed");
             let marker_start = creation_filetime(marker).expect("the marker's start is read");
             rig.marker = Some((marker, marker_start));
             runs.list_for_test("run-l", root, Some(root_start), Utc::now());

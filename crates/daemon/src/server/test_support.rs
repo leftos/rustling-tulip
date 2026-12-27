@@ -607,6 +607,23 @@ pub(super) async fn wait_until(what: &str, cond: impl Fn() -> bool) {
     assert!(held.is_ok(), "hung waiting for {what}");
 }
 
+/// Whether the parent of a process created at `child_created` is gone, from
+/// the creation time of whatever holds the parent's pid now: no process
+/// does, or a later one reused it. Both are creation `FILETIME`s.
+#[cfg(windows)]
+pub(super) fn parent_gone(holder_created: Option<u64>, child_created: u64) -> bool {
+    holder_created.is_none_or(|at| at > child_created)
+}
+
+/// Whether `pid`, a process listed with parent `parent`, has lost that
+/// parent (see [`parent_gone`]). False while `pid`'s own creation time
+/// cannot be read.
+#[cfg(windows)]
+pub(super) fn orphaned(pid: u32, parent: u32) -> bool {
+    use proc_tree::windows::created;
+    created(pid).is_some_and(|at| parent_gone(created(parent), at))
+}
+
 /// Every message dispatching `msg` puts on the wire, for a message that
 /// may answer with none.
 pub(super) async fn dispatch_all(hub: &Hub, msg: ClientMessage) -> Vec<DaemonMessage> {

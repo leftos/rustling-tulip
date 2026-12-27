@@ -4789,7 +4789,7 @@ mod tests {
     mod background_copies {
         use super::*;
         use crate::hook_status::PendingHooks;
-        use crate::server::test_support::ScratchDir;
+        use crate::server::test_support::{ScratchDir, orphaned};
         use agent_api::test_agent::TestAgent;
         use std::sync::LazyLock;
 
@@ -4980,11 +4980,22 @@ mod tests {
             /// Finds the marker ping (its parent exited) and the root's own
             /// ping among the root's tree, holding every member but the root.
             fn find(&mut self) -> bool {
-                // Listed before the tree is read, so a ping whose parent is
-                // gone here can only be in the tree through its console host,
+                // Parents are seen gone before the tree is read, so the tree
+                // can only list an orphaned ping through its console host,
                 // which it records a moment after it starts.
                 let mut system = sysinfo::System::new();
                 system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                let orphans: Vec<u32> = system
+                    .processes()
+                    .iter()
+                    .filter(|(_, process)| process.name().eq_ignore_ascii_case("ping.exe"))
+                    .filter(|(pid, process)| {
+                        process
+                            .parent()
+                            .is_some_and(|parent| orphaned(pid.as_u32(), parent.as_u32()))
+                    })
+                    .map(|(pid, _)| pid.as_u32())
+                    .collect();
                 let Some(tree) = proc_tree::windows::snapshot(self.root, self.created, &[]) else {
                     return false;
                 };
@@ -4996,11 +5007,7 @@ mod tests {
                 };
                 let members = tree.pids();
                 let root = Some(self.root);
-                let exited = |parent: u32| system.process(sysinfo::Pid::from_u32(parent)).is_none();
-                let marker = members
-                    .iter()
-                    .copied()
-                    .find(|&pid| ping_parent(pid).flatten().is_some_and(exited));
+                let marker = members.iter().copied().find(|pid| orphans.contains(pid));
                 let sibling = members
                     .iter()
                     .copied()
