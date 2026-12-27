@@ -371,6 +371,29 @@ mod tests {
             (data, offset, reset)
         }
 
+        /// Collect the `FileTail`s after a change to a followed file until
+        /// the held text is `new`. The first must be a reset; the change and
+        /// the follow's read may overlap, so `new` can arrive in parts, and
+        /// the held text is only ever the start of it.
+        async fn reset_until_held(&mut self, new: &[u8]) {
+            let mut held = Vec::new();
+            let mut first = true;
+            while first || held != new {
+                let (data, offset, reset) = self.next_tail().await;
+                assert!(reset || !first, "the change is a reset");
+                first = false;
+                if reset {
+                    held.clear();
+                }
+                assert_eq!(offset, held.len() as u64);
+                held.extend(data);
+                assert!(
+                    new.starts_with(&held),
+                    "held {held:?} is not of the new file"
+                );
+            }
+        }
+
         /// Wait until every follow has ended: with this side's sender gone,
         /// the file queue closes once the last follow drops its own.
         async fn follows_ended(mut self) {
@@ -496,19 +519,7 @@ mod tests {
         assert_eq!(conn.next_tail().await, (b"0123456789".to_vec(), 0, true));
 
         std::fs::write(&log, "abc").expect("shrink log");
-        // The truncation and the write may be seen apart: what counts is a
-        // reset, after which the held text is the new file.
-        let mut held = Vec::new();
-        let mut saw_reset = false;
-        while !(saw_reset && held == b"abc") {
-            let (data, offset, reset) = conn.next_tail().await;
-            if reset {
-                saw_reset = true;
-                held.clear();
-            }
-            assert_eq!(offset, held.len() as u64);
-            held.extend(data);
-        }
+        conn.reset_until_held(b"abc").await;
     }
 
     #[tokio::test]
@@ -867,10 +878,7 @@ mod tests {
             .expect("open log")
             .write_all(b"abcdefghijklmnop")
             .expect("rewrite log");
-        assert_eq!(
-            conn.next_tail().await,
-            (b"abcdefghijklmnop".to_vec(), 0, true)
-        );
+        conn.reset_until_held(b"abcdefghijklmnop").await;
     }
 
     /// The gate whose run the gate log tests follow.
