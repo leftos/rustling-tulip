@@ -4,14 +4,22 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.8-alpha
+
+### Highlights
+
+- Chat shows what you queue while Claude works, commands and messages typed in the terminal included.
+- Chat shows every question, permission or plan a session waits on, even in a terminal as narrow as the phone's.
+- Long lines in a diff wrap with one click.
+
 ### Added
 
 - A wrap checkbox in a diff's header breaks long lines onto more rows instead of cutting them off, in every open diff at once.
 
 ### Fixed
 
-- Chat shows a question's card in a narrow terminal, such as the phone's, where recent Claude Code versions shorten its key hints or wrap its tabs.
-- Chat shows any question, permission or plan a session waits on, as the phone's Home does, with Answer in Terminal when it can't read the terminal.
+- Chat shows a question's card in a narrow terminal, such as the phone's, where recent Claude Code versions shorten key hints or wrap tabs.
+- Chat shows every question, permission or plan a session waits on, like the phone's Home, with Answer in Terminal when it can't read the terminal.
 - On the phone, a session with background work still running shows a blue ring and word instead of the grey an idle one has.
 - Chat shows messages queued while Claude works until Claude picks them up, including commands and ones typed in the terminal.
 
