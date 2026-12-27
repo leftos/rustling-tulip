@@ -421,7 +421,9 @@ function Test-UnderGate {
 
 # Runs a command through tools/gate.ps1 from this script's checkout, or directly when already under a gate
 # (Test-UnderGate): a nested gate call would queue behind the slot this run already holds.
-function Invoke-Gated([string]$Slot, [string]$Name, [string[]]$Command) {
+# `-LocalReason` keeps a command on this PC and tells the gate why: it refuses a long one no builder
+# pattern matches without it.
+function Invoke-Gated([string]$Slot, [string]$Name, [string[]]$Command, [string]$LocalReason = '') {
     if (Test-UnderGate) {
         & $Command[0] @($Command | Select-Object -Skip 1)
         return
@@ -432,7 +434,8 @@ function Invoke-Gated([string]$Slot, [string]$Name, [string[]]$Command) {
     $log = Join-Path $tmp "rt-$Name.log"
     # --cd routes from this checkout whatever folder the caller's shell sits in; without it a
     # worktree's command started from another checkout is judged outside it and runs locally.
-    & pwsh -NoProfile -File (Join-Path $ScriptDir 'tools/gate.ps1') run --cd $ScriptDir --log $log --timeout $timeout --slot $Slot -- @Command
+    $local = if ($LocalReason) { @('--local', '--reason', $LocalReason) } else { @() }
+    & pwsh -NoProfile -File (Join-Path $ScriptDir 'tools/gate.ps1') run --cd $ScriptDir --log $log --timeout $timeout --slot $Slot @local -- @Command
 }
 
 function Stop-DaemonProcesses {
@@ -785,7 +788,7 @@ function Invoke-Installer {
     # A failure below must not leave an earlier run's `.sha256` beside a new, unsigned setup exe.
     Remove-Item -LiteralPath "$outFile.sha256" -ErrorAction SilentlyContinue
     Write-Host "==> Packaging rustling-tulip $version with NSIS..." -ForegroundColor Cyan
-    Invoke-Gated -Slot light -Name makensis -Command @(
+    Invoke-Gated -Slot light -Name makensis -LocalReason 'packs the binaries signed on this PC' -Command @(
         $makensis, '/V2', '/WX',
         "/DVERSION=$version", "/DNUMVERSION=$numericVersion",
         "/DBINDIR=$binDir", "/DOUTFILE=$outFile", $nsiScript
