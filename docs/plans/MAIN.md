@@ -202,6 +202,7 @@
 - [ ] RT-2176 Leave no Answered elsewhere line when an overlay card closes in the terminal
 - [ ] RT-2265 Read a running script row whose chips follow its #number
 - [ ] RT-2360 Capture and read a Claude Code 2.1.339 AskUserQuestion step whose options carry previews
+- [ ] RT-2511 Stop showing No messages yet while a chat is still loading
 
 ## Settings and themes
 
@@ -277,7 +278,7 @@
 - [ ] RT-2314 Mark the shown view on the Chat and Log rows of a transcript pane's overflow menu
 - [ ] RT-98 Index each session's transcript file paths and cwds for exact link resolution
 - [ ] RT-121 Peek at a path's lines on hover, without opening
-- [ ] RT-402 Let pane focus follow the mouse pointer (opt-in setting)
+- [ ] RT-402 Let pane focus follow the mouse pointer (opt-in setting) · release vNext
 - [ ] RT-575 Compact the pane header's view switch so titles and branch chips keep their room
 - [ ] RT-612 Keep a session pop-out on its session after a resume
 - [ ] RT-696 Draw a disabled pane-header view segment without the hover highlight
@@ -301,6 +302,7 @@
   - [ ] RT-2502 Stop rewriting a session's sidecar on every frame of the title's spinner · release vNext
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
 - [ ] RT-2019 Keep colon prompts and relative listings from joining a full-width path row
+- [ ] RT-2513 Follow a remote log in a tab on Ctrl+click instead of fetching it · release vNext
 
 ## Spawn, launch and shells
 
@@ -800,6 +802,9 @@
 - [ ] RT-2497 Draw clamped text with newlines right in the gpui fork: whole when it fits, an ellipsis when cut
 - [ ] RT-2506 Keep the status under a clipped Heads up notice when the effort row shows
 - [ ] RT-2507 Show the card for a Heads up explanation taller than the screen
+- [ ] RT-2515 Check whether a delivered command shows as queued after a tool call that draws no row
+- [ ] RT-2516 Measure and bound the wrap layout cost on very large diffs
+- [ ] RT-2517 Keep the top row when wrap changes after a diff shrank at its foot
 
 ## No project
 
