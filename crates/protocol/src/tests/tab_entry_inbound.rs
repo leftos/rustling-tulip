@@ -198,16 +198,24 @@ fn open_follow_tab_and_follow_tab_opened_round_trip() {
         id: "open-f".to_string(),
         source: file_source(),
         host: Some("ssh:devbox".to_string()),
+        name: Some("cargo nextest run".to_string()),
     };
     let json = serde_json::to_string(&open).expect("serialize");
     assert!(json.contains(r#""type":"open_follow_tab""#), "{json}");
     let back: ClientMessage = serde_json::from_str(&json).expect("round-trips");
-    let ClientMessage::OpenFollowTab { id, source, host } = back else {
+    let ClientMessage::OpenFollowTab {
+        id,
+        source,
+        host,
+        name,
+    } = back
+    else {
         panic!("decoded as another message: {json}");
     };
     assert_eq!(id, "open-f");
     assert_eq!(source, file_source());
     assert_eq!(host.as_deref(), Some("ssh:devbox"));
+    assert_eq!(name.as_deref(), Some("cargo nextest run"));
 
     let opened = DaemonMessage::FollowTabOpened {
         id: "open-f".to_string(),
@@ -221,6 +229,19 @@ fn open_follow_tab_and_follow_tab_opened_round_trip() {
     };
     assert_eq!(id, "open-f");
     assert_eq!(tab_id, "tab-f");
+}
+
+#[test]
+fn an_open_follow_tab_without_a_name_decodes_and_leaves_it_out() {
+    let json = r#"{"type":"open_follow_tab","id":"open-g","source":{"kind":"gate_log","pid":4242,"started":"2026-10-01T11:00:00.5Z"}}"#;
+    let msg: ClientMessage = serde_json::from_str(json).expect("an older client's open decodes");
+    let ClientMessage::OpenFollowTab { host, name, .. } = &msg else {
+        panic!("decoded as another message: {json}");
+    };
+    assert_eq!(*host, None);
+    assert_eq!(*name, None);
+    let back = serde_json::to_string(&msg).expect("serialize");
+    assert!(!back.contains("name"), "no name, no field: {back}");
 }
 
 #[test]

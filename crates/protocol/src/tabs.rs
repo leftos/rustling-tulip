@@ -214,8 +214,8 @@ pub enum TabContent {
     /// existing tab.
     Follow {
         source: FollowSource,
-        /// The host key of a session on another daemon; `None` is this daemon.
-        /// Part of the tab's identity.
+        /// The host key of a session or gate run on another daemon; `None` is
+        /// this daemon. Part of the tab's identity.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
     },
@@ -240,8 +240,9 @@ pub enum FollowSource {
     /// A session's file. `path` is the path as the session's daemon resolves
     /// it, the same path [`crate::ClientMessage::TailFile`] takes.
     File { session_id: String, path: String },
-    /// The log of the gate run whose busy claim This PC's daemon published
-    /// with this pid and slot start, followed through
+    /// The log of the gate run whose busy claim the tab's host's daemon
+    /// published with this pid and slot start, followed through that daemon
+    /// with
     /// [`crate::ClientMessage::TailGateLog`].
     GateLog { pid: u32, started: DateTime<Utc> },
     /// Forward-compat fallback: a source the current build does not know.

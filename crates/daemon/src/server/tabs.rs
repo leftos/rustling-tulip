@@ -80,29 +80,32 @@ pub(super) fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow
                 }
             }
         }
-        ClientMessage::OpenFollowTab { id, source, host } => {
-            match open_follow_tab(hub, client_id, source, host) {
-                Ok(outcome) => {
-                    if let Some(new_tab) = outcome.created {
-                        hub.emit_tab(client_id, TabEvent::Updated(new_tab));
-                    }
-                    let _ = out_tx.send(DaemonMessage::FollowTabOpened {
-                        id,
-                        tab_id: outcome.tab_id,
-                    });
+        ClientMessage::OpenFollowTab {
+            id,
+            source,
+            host,
+            name,
+        } => match open_follow_tab(hub, client_id, source, host, name.as_deref()) {
+            Ok(outcome) => {
+                if let Some(new_tab) = outcome.created {
+                    hub.emit_tab(client_id, TabEvent::Updated(new_tab));
                 }
-                Err(err) => {
-                    let code = err
-                        .downcast_ref::<FollowRefusal>()
-                        .map_or(protocol::error_codes::OPEN_FAILED, |refusal| refusal.code);
-                    let _ = out_tx.send(DaemonMessage::Error {
-                        message: format!("open follow tab failed: {err:#}"),
-                        request_id: Some(id),
-                        code: Some(code.to_owned()),
-                    });
-                }
+                let _ = out_tx.send(DaemonMessage::FollowTabOpened {
+                    id,
+                    tab_id: outcome.tab_id,
+                });
             }
-        }
+            Err(err) => {
+                let code = err
+                    .downcast_ref::<FollowRefusal>()
+                    .map_or(protocol::error_codes::OPEN_FAILED, |refusal| refusal.code);
+                let _ = out_tx.send(DaemonMessage::Error {
+                    message: format!("open follow tab failed: {err:#}"),
+                    request_id: Some(id),
+                    code: Some(code.to_owned()),
+                });
+            }
+        },
         ClientMessage::OpenDashboardTab { id } => match open_dashboard_tab(hub, client_id) {
             Ok(outcome) => {
                 if let Some(new_tab) = outcome.created {
@@ -788,21 +791,12 @@ fn live_claim_command(
 /// The name of a tab following the log of gate run (`pid`, `started`): its
 /// command as a short name while the live gate state still holds its claim,
 /// else its log file's name. A run this daemon has not published is refused
-/// as not found, and a foreign follow (`foreign`) as an invalid request,
-/// since a gate log follows This PC's gates only.
+/// as not found.
 fn gate_log_tab_name(
     hub: &Hub,
     pid: u32,
     started: chrono::DateTime<Utc>,
-    foreign: bool,
 ) -> anyhow::Result<String> {
-    if foreign {
-        return Err(FollowRefusal {
-            code: protocol::error_codes::INVALID_REQUEST,
-            message: "a gate log follows This PC's gates only".to_owned(),
-        }
-        .into());
-    }
     let gate = hub.gate_state.as_ref();
     let Some(log) = gate.and_then(|gate| gate.gate_log(pid, started)) else {
         return Err(FollowRefusal {
@@ -826,18 +820,29 @@ fn gate_log_tab_name(
     ))
 }
 
+/// The name of a tab following the log of gate `pid` on another daemon,
+/// which this one cannot look up: the run's `command` as the client gave it,
+/// named as [`gate_tab_name`] names a local run's, else the pid.
+fn foreign_gate_tab_name(command: Option<&str>, pid: u32) -> String {
+    command
+        .filter(|command| !command.trim().is_empty())
+        .map_or_else(|| format!("Gate log {pid}"), gate_tab_name)
+}
+
 /// Find or create a follow tab keyed on (`source`, `host`). Returns the tab
 /// id either way so the client can activate it. A source this build does not
 /// know, or a file source with a blank session id or path, is refused; a
-/// foreign follow (`host` set) names a session of another daemon, which this
-/// one cannot check, and a local one is not checked either: whether the
-/// session and its file are there is the follow's business. A gate log
-/// follow is checked: its run must be one this daemon published, on This PC.
+/// foreign follow (`host` set) names a session or a gate run of another
+/// daemon, which this one cannot check, and a local session is not checked
+/// either: whether it and its file are there is the follow's business. A
+/// local gate log follow is checked: its run must be one this daemon
+/// published. `run_command` names a foreign gate run's tab and nothing else.
 fn open_follow_tab(
     hub: &Hub,
     client_id: &str,
     source: FollowSource,
     host: Option<String>,
+    run_command: Option<&str>,
 ) -> anyhow::Result<OpenTabOutcome> {
     let name = match &source {
         FollowSource::File { session_id, path } => {
@@ -845,9 +850,10 @@ fn open_follow_tab(
             anyhow::ensure!(!path.trim().is_empty(), "the path is empty");
             viewer_tab_name(path)
         }
-        FollowSource::GateLog { pid, started } => {
-            gate_log_tab_name(hub, *pid, *started, host.is_some())?
+        FollowSource::GateLog { pid, .. } if host.is_some() => {
+            foreign_gate_tab_name(run_command, *pid)
         }
+        FollowSource::GateLog { pid, started } => gate_log_tab_name(hub, *pid, *started)?,
         FollowSource::Unknown => anyhow::bail!("the follow source is unknown"),
     };
     let content = TabContent::Follow { source, host };
@@ -2071,6 +2077,17 @@ mod tests {
             id: id.to_string(),
             source,
             host: host.map(str::to_string),
+            name: None,
+        }
+    }
+
+    /// An open of [`GATE_PID`]'s log on `host`, naming its run `name`.
+    fn open_gate(id: &str, host: Option<&str>, name: Option<&str>) -> ClientMessage {
+        ClientMessage::OpenFollowTab {
+            id: id.to_string(),
+            source: gate_source(GATE_PID),
+            host: host.map(str::to_string),
+            name: name.map(str::to_string),
         }
     }
 
@@ -2225,30 +2242,22 @@ mod tests {
             "open follow tab failed: unknown gate run: pid {GATE_PID} started {}",
             gate_started().to_rfc3339()
         );
-        let foreign = "open follow tab failed: a gate log follows This PC's gates only".to_owned();
-        for (hub, source, host, code, why) in [
-            (&hub, gate_source(GATE_PID + 1), None, "not_found", unknown),
-            (
-                &bare,
-                gate_source(GATE_PID),
-                None,
-                "not_found",
-                unknown_here,
-            ),
-            (
-                &hub,
-                gate_source(GATE_PID),
-                Some("ssh:devbox"),
-                "invalid_request",
-                foreign,
-            ),
+        for (hub, pid, why) in [
+            (&hub, GATE_PID + 1, unknown),
+            (&bare, GATE_PID, unknown_here),
         ] {
-            let msg = dispatch_one(hub, open_follow("g1", source, host)).await;
+            let open = ClientMessage::OpenFollowTab {
+                id: "g1".to_string(),
+                source: gate_source(pid),
+                host: None,
+                name: Some("cargo build".to_string()),
+            };
+            let msg = dispatch_one(hub, open).await;
             assert!(
                 matches!(
                     &msg,
                     DaemonMessage::Error { message, request_id: Some(id), code: Some(got) }
-                        if id == "g1" && *message == why && got == code
+                        if id == "g1" && *message == why && got == "not_found"
                 ),
                 "{msg:?}"
             );
@@ -2257,6 +2266,61 @@ mod tests {
                 "a refused gate log stores no tab"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_foreign_gate_log_tab_takes_the_given_name_and_is_focused_again() {
+        let (hub, _scratch) = test_hub("open-gate-foreign");
+        let mut events = hub.tab_events.subscribe();
+        let command = Some(r"C:\tools\cargo.exe nextest run -p daemon");
+        let first = dispatch_one(&hub, open_gate("g1", Some("ssh:devbox"), command)).await;
+        let DaemonMessage::FollowTabOpened { tab_id, .. } = first else {
+            unreachable!("a foreign gate run opens a tab unchecked: {first:?}");
+        };
+        let layout = hub.state.client_layout("c1");
+        assert_eq!(layout.len(), 1, "{layout:?}");
+        assert_eq!(layout[0].name, "cargo nextest run -p daemon");
+        assert_eq!(
+            layout[0].content,
+            TabContent::Follow {
+                source: gate_source(GATE_PID),
+                host: Some("ssh:devbox".to_string()),
+            }
+        );
+        assert_eq!(take_tab_events(&mut events).len(), 1);
+
+        let second = dispatch_one(&hub, open_gate("g2", Some("ssh:devbox"), None)).await;
+        assert!(
+            matches!(&second, DaemonMessage::FollowTabOpened { id, tab_id: same } if id == "g2" && *same == tab_id),
+            "the same run on the same host focuses its tab: {second:?}"
+        );
+        assert!(take_tab_events(&mut events).is_empty());
+        let other = dispatch_one(&hub, open_gate("g3", Some("box.ts.net"), command)).await;
+        assert!(
+            matches!(&other, DaemonMessage::FollowTabOpened { tab_id: new, .. } if *new != tab_id),
+            "the same pid and start on another host is another tab: {other:?}"
+        );
+        assert_eq!(hub.state.client_layout("c1").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_gate_log_tab_with_no_name_is_named_by_its_pid() {
+        for (tag, name) in [("gate-no-name", None), ("gate-blank-name", Some("  "))] {
+            let (hub, _scratch) = test_hub(tag);
+            dispatch_one(&hub, open_gate("g1", Some("ssh:devbox"), name)).await;
+            let layout = hub.state.client_layout("c1");
+            let names: Vec<&str> = layout.iter().map(|tab| tab.name.as_str()).collect();
+            assert_eq!(names, ["Gate log 4242"], "{name:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_gate_log_tab_ignores_the_given_name() {
+        let (hub, _scratch) = gate_hub("open-gate-own-name", Some("cargo build"));
+        dispatch_one(&hub, open_gate("g1", None, Some("something else"))).await;
+        let layout = hub.state.client_layout("c1");
+        let names: Vec<&str> = layout.iter().map(|tab| tab.name.as_str()).collect();
+        assert_eq!(names, ["cargo build"]);
     }
 
     #[test]

@@ -370,7 +370,9 @@ fn opening_a_follow_of_a_remote_session_asks_this_pc_naming_the_host(cx: &mut Te
         .sent()
         .into_iter()
         .filter_map(|msg| match msg {
-            ClientMessage::OpenFollowTab { id, source, host } => Some((id, source, host)),
+            ClientMessage::OpenFollowTab {
+                id, source, host, ..
+            } => Some((id, source, host)),
             _ => None,
         })
         .collect();

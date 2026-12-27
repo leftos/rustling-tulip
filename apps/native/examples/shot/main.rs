@@ -63,6 +63,9 @@
 //! `panes-accent` shows a 2x2 grid of four panes with the Theme pane
 //! focused, and `panes-accent-chosen` the same grid with the Periwinkle
 //! pane focused.
+//! `gates` shows the Gates panel over This PC's gates alone, and
+//! `gates-hosts` the same panel in a taller window with the tailnet host
+//! "box"'s gates in a section under This PC's, each under its host's name.
 //! `update` shows Settings scrolled to its
 //! update rows with a ready update in the footer, and `update-notes` the
 //! What's new window the footer's button opens over that ready update.

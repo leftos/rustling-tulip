@@ -2,11 +2,11 @@
 //! names, keeping each tab's follow of its file through the session's host
 //! daemon while the tab is in the layout, and the tab's body: a header
 //! naming the file and the file's lines as the follow sends them. A gate
-//! log tab follows the log of a gate run This PC's daemon published, by
+//! log tab follows the log of a gate run its host's daemon published, by
 //! the run's pid and slot start, and its header carries the tab's name, the
-//! slot the run held, a chip with how it stands, the log's path, Follow
-//! while the tab is scrolled up, and buttons that copy the path and open it
-//! in the default app; a failed run gets a banner under it, and a log not
+//! slot the run held, a chip with how it stands, the log's path, the host
+//! when that is not This PC, Follow while the tab is scrolled up, and
+//! buttons that copy the path and, on This PC, open it in the default app; a failed run gets a banner under it, and a log not
 //! shown from its start a note over its lines.
 
 use std::collections::HashSet;
@@ -42,16 +42,20 @@ const NEWER_APP: &str = "This tab needs a newer app.";
 /// What a follow tab says when its host's daemon cannot follow files.
 pub const CANNOT_FOLLOW: &str = "This host can't follow files.";
 
-/// What a gate log tab says when This PC's daemon cannot follow gate logs.
-pub const GATE_CANNOT_FOLLOW: &str = "This PC's daemon does not follow gate logs";
+/// What a gate log tab says when the daemon of its host, named `host`,
+/// cannot follow gate logs.
+fn gate_cannot_follow(host: &str) -> String {
+    format!("{host}'s daemon does not follow gate logs")
+}
 
 /// What a gate log tab says before its log sent any data.
 pub const GATE_WAITING: &str = "Waiting for the gate's log\u{2026}";
 
-/// What a gate log tab says when This PC's daemon refuses its run as not
-/// found.
-pub const GATE_RUN_GONE: &str =
-    "This PC's daemon no longer knows this gate run, so its log cannot be followed.";
+/// What a gate log tab says when the daemon of its host, named `host`,
+/// refuses its run as not found.
+fn gate_run_gone(host: &str) -> String {
+    format!("{host}'s daemon no longer knows this gate run, so its log cannot be followed.")
+}
 
 /// The muted first line of a gate log tab whose log is not shown from its
 /// start.
@@ -102,8 +106,8 @@ fn followed_source(source: &FollowSource) -> Option<FollowedSource<'_>> {
     }
 }
 
-/// What a follow tab follows: the tab, the host it follows through (This
-/// PC for a gate log) and its source.
+/// What a follow tab follows: the tab, the host it follows through and its
+/// source.
 struct Followed<'a> {
     tab_id: &'a str,
     host: HostKey,
@@ -128,13 +132,9 @@ fn followed(tab: &TabEntry) -> Option<Followed<'_>> {
         return None;
     };
     let source = followed_source(source)?;
-    let host = match source {
-        FollowedSource::File { .. } => host_of_wire(host.as_deref()),
-        FollowedSource::GateLog { .. } => HostKey::Local,
-    };
     Some(Followed {
         tab_id: &tab.id,
-        host,
+        host: host_of_wire(host.as_deref()),
         source,
     })
 }
@@ -333,6 +333,8 @@ enum FollowBody<'a> {
     Waiting,
     /// The daemon's refusal.
     Refused(&'a str),
+    /// The daemon no longer knows the gate run.
+    RunGone,
     /// The file's lines, oldest first.
     Lines(Vec<&'a str>),
 }
@@ -353,13 +355,13 @@ fn follow_body(state: HostState, tail: Option<&Tail>) -> FollowBody<'_> {
     }
 }
 
-/// The text a body shows in place of lines, for what `source` names; none
-/// while it shows lines.
-fn body_note(body: &FollowBody<'_>, source: FollowedSource<'_>) -> Option<String> {
+/// The text a body shows in place of lines, for what `source` names on the
+/// host named `host`; none while it shows lines.
+fn body_note(body: &FollowBody<'_>, source: FollowedSource<'_>, host: &str) -> Option<String> {
     match (body, source) {
         (FollowBody::CannotFollow, FollowedSource::File { .. }) => Some(CANNOT_FOLLOW.to_owned()),
         (FollowBody::CannotFollow, FollowedSource::GateLog { .. }) => {
-            Some(GATE_CANNOT_FOLLOW.to_owned())
+            Some(gate_cannot_follow(host))
         }
         (FollowBody::Ended, _) => Some(SESSION_ENDED.to_owned()),
         (FollowBody::Waiting, FollowedSource::File { path, .. }) => {
@@ -367,6 +369,7 @@ fn body_note(body: &FollowBody<'_>, source: FollowedSource<'_>) -> Option<String
         }
         (FollowBody::Waiting, FollowedSource::GateLog { .. }) => Some(GATE_WAITING.to_owned()),
         (FollowBody::Refused(message), _) => Some((*message).to_owned()),
+        (FollowBody::RunGone, _) => Some(gate_run_gone(host)),
         (FollowBody::Lines(_), _) => None,
     }
 }
@@ -419,6 +422,7 @@ impl RootView {
                     path: path.to_owned(),
                 },
                 host: host.wire().map(str::to_owned),
+                name: None,
             },
         );
     }
@@ -432,7 +436,11 @@ impl RootView {
         let Some(followed) = followed(tab) else {
             return matches!(tab.content, TabContent::Follow { .. }).then(|| NEWER_APP.to_owned());
         };
-        body_note(&self.follow_body_of(&followed), followed.source)
+        body_note(
+            &self.follow_body_of(&followed),
+            followed.source,
+            &self.host_name(&followed.host),
+        )
     }
 
     /// The lines follow tab `tab_id` draws; none while it shows a note.
@@ -462,8 +470,8 @@ impl RootView {
 
     /// Where `followed`'s host stands for its follow: for a file, whether
     /// the connection is open, follows files and lists the session; for a
-    /// gate log, whether This PC's connection is open, follows gate logs
-    /// and has pushed its gate state since it connected, the daemon having
+    /// gate log, whether the connection is open, follows gate logs and has
+    /// pushed its gate state since it connected, the daemon having
     /// remembered the runs' logs by then.
     fn follow_host_state(&self, followed: &Followed<'_>) -> HostState {
         let conn = self.conn_of(&followed.host);
@@ -480,14 +488,14 @@ impl RootView {
             FollowedSource::GateLog { .. } => HostState {
                 open,
                 can_tail: conn.is_some_and(|conn| conn.supports(FEATURE_GATE_LOG_TAIL)),
-                listed: self.gate_state.is_some(),
+                listed: self.gates_ui.state(&followed.host).is_some(),
             },
         }
     }
 
     fn follow_body_of(&self, followed: &Followed<'_>) -> FollowBody<'_> {
         let mut state = self.follow_host_state(followed);
-        // A gate log never ends with a session: until This PC's gate state
+        // A gate log never ends with a session: until its host's gate state
         // arrives it waits.
         let gate = matches!(followed.source, FollowedSource::GateLog { .. });
         if gate {
@@ -498,25 +506,36 @@ impl RootView {
         // A run the daemon no longer knows says so in words.
         let gone = gate && tail.and_then(Tail::error_code) == Some(NOT_FOUND);
         if gone && matches!(body, FollowBody::Refused(_)) {
-            return FollowBody::Refused(GATE_RUN_GONE);
+            return FollowBody::RunGone;
         }
         body
     }
 
-    /// The gate run gate log tab `tab_id` follows.
-    fn gate_run_of(&self, tab_id: &str) -> Option<RunKey> {
-        match followed(self.tabs.tab(tab_id)?)?.source {
-            FollowedSource::GateLog { pid, started } => Some((pid, started)),
+    /// The gate run gate log tab `tab_id` follows, with its host.
+    fn gate_run_of(&self, tab_id: &str) -> Option<(HostKey, RunKey)> {
+        let tab = followed(self.tabs.tab(tab_id)?)?;
+        match tab.source {
+            FollowedSource::GateLog { pid, started } => Some((tab.host, (pid, started))),
             FollowedSource::File { .. } => None,
         }
     }
 
-    /// Every gate log tab in the layout, with the run it follows.
-    pub(crate) fn gate_log_tabs(&self) -> Vec<(&str, RunKey)> {
+    /// How the run gate log tab `tab_id` follows stands; none for another
+    /// tab.
+    fn gate_status_of(&self, tab_id: &str) -> Option<GateTabStatus> {
+        let (host, key) = self.gate_run_of(tab_id)?;
+        Some(self.gate_tab_status(&host, key))
+    }
+
+    /// Every gate log tab in the layout, with the host and the run it
+    /// follows.
+    pub(crate) fn gate_log_tabs(&self) -> Vec<(&str, HostKey, RunKey)> {
         self.follow_tabs()
             .into_iter()
             .filter_map(|tab| match tab.source {
-                FollowedSource::GateLog { pid, started } => Some((tab.tab_id, (pid, started))),
+                FollowedSource::GateLog { pid, started } => {
+                    Some((tab.tab_id, tab.host, (pid, started)))
+                }
                 FollowedSource::File { .. } => None,
             })
             .collect()
@@ -526,16 +545,14 @@ impl RootView {
     /// or a run nothing knows.
     #[must_use]
     pub fn follow_tab_chip(&self, tab_id: &str) -> Option<String> {
-        chip_text(
-            self.gate_tab_status(self.gate_run_of(tab_id)?),
-            self.wall_now(),
-        )
+        chip_text(self.gate_status_of(tab_id)?, self.wall_now())
     }
 
     /// The slot gate log tab `tab_id`'s run held, as its header names it.
     #[must_use]
     pub fn follow_tab_slot(&self, tab_id: &str) -> Option<String> {
-        let seen = self.gate_claim_seen(self.gate_run_of(tab_id)?)?;
+        let (host, key) = self.gate_run_of(tab_id)?;
+        let seen = self.gate_claim_seen(&host, key)?;
         Some(seen.slot.clone())
     }
 
@@ -543,27 +560,21 @@ impl RootView {
     /// timed out or abandoned run.
     #[must_use]
     pub fn follow_tab_banner(&self, tab_id: &str) -> Option<String> {
-        banner_text(self.gate_tab_status(self.gate_run_of(tab_id)?))
+        banner_text(self.gate_status_of(tab_id)?)
     }
 
-    /// The log of gate run `key`: the remembered claim's, else the live
-    /// one's.
-    fn gate_run_log(&self, key: RunKey) -> Option<String> {
-        self.gate_claim_seen(key)
+    /// The log of gate run `key` of `host`, a path on that host: the
+    /// remembered claim's, else the live one's.
+    fn gate_run_log(&self, host: &HostKey, key: RunKey) -> Option<String> {
+        self.gate_claim_seen(host, key)
             .and_then(|seen| seen.claim.log.clone())
-            .or_else(|| self.gate_claim_log(key.0, key.1))
-    }
-
-    /// The log of This PC's live claim with gate `pid` and slot start
-    /// `started`, while its gate state holds it.
-    fn gate_claim_log(&self, pid: u32, started: DateTime<Utc>) -> Option<String> {
-        claim_log(self.gate_state.as_ref(), pid, started)
+            .or_else(|| claim_log(self.gates_ui.state(host), key.0, key.1))
     }
 
     /// The host and session of every follow tab that may ask for its file
     /// now: its host connected, following files and listing the session;
-    /// a gate log tab's is This PC and its [`chat_tail::gate_key`], while
-    /// This PC follows gate logs.
+    /// a gate log tab's is its [`chat_tail::gate_key`], while its host
+    /// follows gate logs.
     pub(crate) fn follow_tab_sessions_ready(&self) -> HashSet<(HostKey, String)> {
         self.follow_tabs()
             .into_iter()
@@ -663,7 +674,7 @@ impl RootView {
         let header = match source {
             FollowedSource::File { path, .. } => self.follow_header(&followed, path, offset, &t),
             FollowedSource::GateLog { pid, started } => {
-                self.gate_log_header(tab_id, (pid, started), cx)
+                self.gate_log_header(&followed, (pid, started), cx)
             }
         };
         div()
@@ -683,13 +694,15 @@ impl RootView {
         let t = theme(cx);
         let offset = fonts::ui_text_size(cx);
         let tab_id = followed.tab_id;
-        match self.follow_body_of(followed) {
+        let body = self.follow_body_of(followed);
+        let note = body_note(&body, followed.source, &self.host_name(&followed.host));
+        match body {
             FollowBody::Lines(lines) => {
                 let gate = matches!(followed.source, FollowedSource::GateLog { .. });
                 let cut = gate && self.chat.tails.tab(tab_id).is_some_and(Tail::cut);
                 self.follow_lines(tab_id, lines, cut, cx)
             }
-            FollowBody::Refused(message) => {
+            FollowBody::Refused(_) | FollowBody::RunGone => {
                 let name = format!("follow-tab-refused-{tab_id}");
                 div()
                     .driver_id(move || name)
@@ -698,15 +711,10 @@ impl RootView {
                     .py(px(PAD_Y))
                     .text_size(ui_px_at(offset, UI_TEXT_SIZE))
                     .text_color(gpui::rgb(t.danger))
-                    .child(message.to_owned())
+                    .children(note)
                     .into_any_element()
             }
-            other => muted_note(
-                offset,
-                body_note(&other, followed.source).unwrap_or_default(),
-                &t,
-            )
-            .into_any_element(),
+            _ => muted_note(offset, note.unwrap_or_default(), &t).into_any_element(),
         }
     }
 
@@ -728,18 +736,22 @@ impl RootView {
     }
 
     /// A gate log tab's header: a row with the tab's name, the slot the run
-    /// held (muted), its state chip, the log's path (muted, ellipsized),
-    /// Follow while the tab is scrolled up, and Copy path and Open in default
-    /// app, which need the path; under it a failed run's banner. The slot and
-    /// the path come from the client's claim memory, so they stay once the
-    /// run ends.
-    fn gate_log_header(&self, tab_id: &str, key: RunKey, cx: &mut Context<Self>) -> Div {
+    /// held (muted), its state chip, the log's path (muted, ellipsized), its
+    /// host's name when that is not This PC, Follow while the tab is scrolled
+    /// up, and Copy path and Open in default app, which need the path; under
+    /// it a failed run's banner. The slot and the path come from the client's
+    /// claim memory, so they stay once the run ends. A remote host's path is
+    /// no path here, so its tab has no Open in default app.
+    fn gate_log_header(&self, followed: &Followed<'_>, key: RunKey, cx: &mut Context<Self>) -> Div {
+        let (tab_id, host) = (followed.tab_id, &followed.host);
         let t = theme(cx);
         let offset = fonts::ui_text_size(cx);
         let name = self.tabs.tab(tab_id).map_or_default(|tab| tab.name.clone());
-        let slot = self.gate_claim_seen(key).map(|seen| seen.slot.clone());
-        let log = self.gate_run_log(key);
-        let status = self.gate_tab_status(key);
+        let slot = self
+            .gate_claim_seen(host, key)
+            .map(|seen| seen.slot.clone());
+        let log = self.gate_run_log(host, key);
+        let status = self.gate_tab_status(host, key);
         let row = Self::follow_header_row(tab_id, offset, &t)
             .child(div().flex_none().text_color(gpui::rgb(t.text)).child(name))
             .children(slot.map(|slot| {
@@ -760,6 +772,7 @@ impl RootView {
                     .text_color(gpui::rgb(t.muted))
                     .children(log.clone()),
             )
+            .children(self.header_host(followed, &t))
             .children(self.follow_button(tab_id, cx))
             .child(gate_header_button(
                 tab_id,
@@ -767,12 +780,10 @@ impl RootView {
                 log.clone(),
                 cx,
             ))
-            .child(gate_header_button(
-                tab_id,
-                GateHeaderAction::OpenDefault,
-                log,
-                cx,
-            ));
+            .children(
+                (*host == HostKey::Local)
+                    .then(|| gate_header_button(tab_id, GateHeaderAction::OpenDefault, log, cx)),
+            );
         div()
             .flex()
             .flex_col()
@@ -810,7 +821,6 @@ impl RootView {
     /// A follow tab's header row: the file's name, its full path in the
     /// muted colour, and its host's name when that is not This PC.
     fn follow_header(&self, followed: &Followed<'_>, path: &str, offset: i8, t: &UiTheme) -> Div {
-        let host = (followed.host != HostKey::Local).then(|| self.host_name(&followed.host));
         Self::follow_header_row(followed.tab_id, offset, t)
             .child(
                 div()
@@ -827,12 +837,23 @@ impl RootView {
                     .text_color(gpui::rgb(t.muted))
                     .child(path.to_owned()),
             )
-            .children(host.map(|name| {
-                div()
-                    .flex_none()
-                    .text_color(gpui::rgb(t.text_2))
-                    .child(name)
-            }))
+            .children(self.header_host(followed, t))
+    }
+
+    /// The name of `followed`'s host in its header (tagged
+    /// `follow-tab-host-<id>`); none for This PC.
+    fn header_host(&self, followed: &Followed<'_>, t: &UiTheme) -> Option<Div> {
+        if followed.host == HostKey::Local {
+            return None;
+        }
+        let tag = format!("follow-tab-host-{}", followed.tab_id);
+        Some(
+            div()
+                .driver_id(move || tag)
+                .flex_none()
+                .text_color(gpui::rgb(t.text_2))
+                .child(self.host_name(&followed.host)),
+        )
     }
 
     /// A follow tab's lines (tagged `follow-tab-lines-<id>`) in the

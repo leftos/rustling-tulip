@@ -309,3 +309,22 @@ pub(super) fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
         covered: Vec::new(),
     }
 }
+
+/// A host's gate state in the `gates-hosts` shot at `now`: the `gates`
+/// shot's local pools on `machine` with `processors` cores, with nothing
+/// queued, waiting or remote, so two hosts' sections fit the window.
+pub(super) fn shot_host_gate_state(
+    now: DateTime<Utc>,
+    machine: &str,
+    processors: u32,
+) -> protocol::GateState {
+    let mut state = shot_gate_state(now);
+    machine.clone_into(&mut state.machine);
+    state.processors = processors;
+    state.queue.clear();
+    state.remote = None;
+    for pool in &mut state.pools {
+        pool.waiting.clear();
+    }
+    state
+}

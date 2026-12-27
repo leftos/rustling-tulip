@@ -589,11 +589,16 @@ pub enum ClientMessage {
         /// `request_id`.
         id: String,
         source: FollowSource,
-        /// The host key of the session's daemon; `None` is this daemon. A
-        /// foreign follow tab is stored without checking the session, since
-        /// the session lives on that other daemon.
+        /// The host key of the session's or gate run's daemon; `None` is this
+        /// daemon. A foreign follow tab is stored without checking the
+        /// session or the run, since it lives on that other daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
+        /// The command of the gate run on `host` a gate log source names,
+        /// which this daemon cannot look up: it names the new tab. Ignored
+        /// for any other follow, one of this daemon's own gates included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Open (or focus, if one already exists) the Dashboard tab. The daemon
     /// replies with [`crate::DaemonMessage::DashboardTabOpened`].

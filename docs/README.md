@@ -224,7 +224,7 @@ The native client auto-starts the daemon if it isn't already running. Daemon lis
 - **FT.1, FT.5**: step ids of the finished remote file transfer design (FT steps), named in commit messages; its decisions are in `docs/native-client.md` ("Fetched files"), `docs/wire-protocol.md` and `docs/testing.md`.
 - **Gate run key**: a busy gate claim's pid and slot start time, which names a gate run's log on the wire (`TailGateLog`, `GateLogTail`).
 - **Gate slot**: one of a pool's seats (heavy or light) that the machine's gate hands to a build or test command; the daemon reads each pool's slots and pushes them as `GateState`, and the count per pool is set in `slot-counts.json`.
-- **Gates view**: the native-client rail panel and footer pill over the daemon host's gate slots, recent runs and last seven days; see `docs/native-client.md` ("Gates").
+- **Gates view**: the native-client rail panel and footer pill over each connected host's gate slots, recent runs and last seven days; see `docs/native-client.md` ("Gates").
 - **GD.1, GD.9**: step ids of the finished gate dashboard design (GD steps), named in commit messages; its decisions are in `docs/native-client.md` ("Gates") and `docs/architecture.md` ("Gates view").
 - **gpui fork**: the owner's `leftos/gpui`, branch `rustling-tulip`: an upstream `zed-industries/gpui` commit plus the client's own commits, which `gpui`, `gpui_platform` and `gpui_platform_ios` are built from (`docs/architecture.md` Components).
 - **Hand-off ready**: a session whose orchestrator ended its turn with `Run /clear, then /nextup to continue.` and has no background work left (RT-85).

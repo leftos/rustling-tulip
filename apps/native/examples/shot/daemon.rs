@@ -30,7 +30,7 @@ use crate::costs::{costs_opened, shot_costs};
 use crate::dashboard::{dashboard_facts, dashboard_tracks, phone_session_facts};
 use crate::dispatch::{shot_dispatch_runs, shot_run_transcript, shot_subagent_transcript};
 use crate::fixture::{Fixture, pane, parse_message};
-use crate::gates::{shot_gate_history, shot_gate_state};
+use crate::gates::{shot_gate_history, shot_gate_state, shot_host_gate_state};
 use crate::phone_data::{
     phone_linear_context, phone_linear_issues, scrollback_screen, shot_dir_listing, shot_host_info,
 };
@@ -79,9 +79,9 @@ fn local_features(view: View) -> Vec<String> {
         protocol::FEATURE_ACCOUNTS.to_owned(),
         protocol::FEATURE_ACCOUNT_SPEND_CREDITS.to_owned(),
     ];
-    // Only the gates shot lists the gate feature, so the other views keep
+    // Only the gates shots list the gate feature, so the other views keep
     // no Gates item or footer pill.
-    if view == View::Gates {
+    if matches!(view, View::Gates | View::GatesHosts) {
         features.push(protocol::FEATURE_GATE_STATE.to_owned());
     }
     // Only the costs shot lists costs, so the other views keep the
@@ -282,9 +282,14 @@ impl FakeDaemon {
         if let Some(status) = shot_settings_status(self.view) {
             self.send(status)?;
         }
-        if self.view == View::Gates {
+        let gates = match self.view {
+            View::Gates => Some(shot_gate_state(self.now)),
+            View::GatesHosts => Some(shot_host_gate_state(self.now, "LEFTOS-DESK", 16)),
+            _ => None,
+        };
+        if let Some(state) = gates {
             self.send(DaemonMessage::GateState {
-                state: Some(Box::new(shot_gate_state(self.now))),
+                state: Some(Box::new(state)),
             })?;
         }
         if self.view == View::UpdateCountdown {
@@ -327,8 +332,8 @@ impl FakeDaemon {
         conn.on_connecting();
         conn.on_socket_open(8787);
         // Only the update-host shot's "box" can update on request, only the
-        // perf shot's reports CPU and RAM, and only the host-rebind shot's
-        // lists its layouts.
+        // perf shot's reports CPU and RAM, only the gates-hosts shot's has
+        // gates, and only the host-rebind shot's lists its layouts.
         let features = match self.view {
             View::UpdateHost
             | View::UpdateHostBreaks
@@ -337,6 +342,7 @@ impl FakeDaemon {
                 vec![protocol::FEATURE_REMOTE_UPDATE.to_owned()]
             }
             View::Perf => vec![protocol::FEATURE_PERF_MONITOR.to_owned()],
+            View::GatesHosts => vec![protocol::FEATURE_GATE_STATE.to_owned()],
             View::HostRebind | View::PhoneHomeSorted => {
                 vec![protocol::FEATURE_HOST_LAYOUTS.to_owned()]
             }
@@ -362,6 +368,11 @@ impl FakeDaemon {
         })?;
         if self.view == View::Perf {
             self.send(shot_perf(self.now, 87.4, 20 * SHOT_GIB, 64 * SHOT_GIB))?;
+        }
+        if self.view == View::GatesHosts {
+            self.send(DaemonMessage::GateState {
+                state: Some(Box::new(shot_host_gate_state(self.now, "BOX", 32))),
+            })?;
         }
         self.send(DaemonMessage::Agents {
             agents: agent_registry::descriptors(),

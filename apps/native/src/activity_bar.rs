@@ -1,8 +1,8 @@
 //! The activity rail at the window's left edge: Sessions, Needs You, Source
-//! control and, while This PC's daemon pushes a gate state, Gates, which
+//! control and, while some host's daemon pushes a gate state, Gates, which
 //! pick the panel beside it and fold it, the badges counting the sessions
 //! that finished a turn unseen, the sessions waiting on the user, the
-//! uncommitted changes and the busy gate slots,
+//! uncommitted changes and This PC's busy gate slots,
 //! the Dashboard button, which opens or shows the Dashboard tab, the Plan
 //! button under it while This PC's daemon serves the board, and at the
 //! bottom the Recover sessions button with its badge and the Settings
@@ -21,6 +21,7 @@ use crate::assets::{
 };
 use crate::gates;
 use crate::sidebar::{Activity, SidebarModel};
+use crate::target::HostKey;
 use crate::ui_theme::{UiTheme, theme};
 use crate::{RootView, tooltip};
 
@@ -170,10 +171,11 @@ impl RootView {
     }
 
     /// The Gates item's badge count, the busy and held slots of This PC's
-    /// local pools; `None` while the item is left out.
+    /// local pools; `None` while This PC has no gate state, whatever other
+    /// hosts have.
     fn gates_count(&self) -> Option<usize> {
-        self.gate_state
-            .as_ref()
+        self.gates_ui
+            .state(&HostKey::Local)
             .map(|state| usize::try_from(gates::busy_count(state)).unwrap_or(usize::MAX))
     }
 
@@ -215,13 +217,13 @@ impl RootView {
                 noun: "uncommitted",
             },
         ];
-        if let Some(count) = self.gates_count() {
+        if self.gates_ui.any_state() {
             items.push(Item {
                 activity: Activity::Gates,
                 selector: "activity-gates",
                 label: "Gates",
                 icon: GATES_ICON,
-                badge: count,
+                badge: self.gates_count().unwrap_or_default(),
                 badge_selector: "gates-badge",
                 noun: "busy",
             });

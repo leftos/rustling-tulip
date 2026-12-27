@@ -1324,11 +1324,6 @@ pub struct RootView {
     /// Each host's saved accounts and the asks in flight, as the accounts
     /// chip and popover read them.
     accounts: accounts::AccountsState,
-    /// This PC's gate state, as its daemon last pushed it; `None` before the
-    /// first push, after a push of none, and from This PC's `Welcome` or
-    /// disconnect until the next push. Only This PC's daemon runs a gate, so
-    /// another host's push is ignored.
-    gate_state: Option<protocol::GateState>,
     /// The latest CPU and RAM sample of each tracked host, from its
     /// `Welcome` or the window's untrack or close until its next push.
     perf: perf_pills::PerfSamples,
@@ -1768,8 +1763,8 @@ pub struct RootView {
     needs_you_timer: Option<Task<()>>,
     /// How many times that timer has repainted the panel.
     needs_you_repaints: usize,
-    /// The Gates panel's pending stepper writes, refusals, row menu and
-    /// repaint timer.
+    /// Each host's gate state, gate history and stepper writes, and the
+    /// Gates panel's row menu and timers.
     gates_ui: gates_view::GatesUi,
     /// Each host's costs requests and answers, the refresh timer and the
     /// Costs tab's switches.
@@ -2104,7 +2099,6 @@ impl RootView {
             stop: StopConfirm::default(),
             accounts_open: false,
             accounts: accounts::AccountsState::default(),
-            gate_state: None,
             perf: perf_pills::PerfSamples::default(),
             perf_menu: None,
             copy_chip: Copied::default(),
@@ -5598,7 +5592,6 @@ impl RootView {
         if !conn.is_open() && *host == HostKey::Local {
             self.agent_tabs.forget_applies(&HostKey::Local);
             self.launch_last.clear();
-            self.forget_gate_state();
             self.forget_host_update(cx);
             self.reset_plan_for_target(host);
             self.drop_stale_plan_menu(window, cx);
@@ -5779,68 +5772,46 @@ impl RootView {
         }
     }
 
-    /// Folds This PC's gate state from `msg`: a `GateState` push sets it
-    /// (the first one since a `Welcome` lets the gate log tabs ask for
-    /// their logs), a `Welcome` clears it until the next push, a `GateSlotCountSet`
-    /// ends the stepper write it answers, and a `GateHistory` answering the
-    /// pending request is kept for the panel. Another host's messages leave
-    /// it alone.
+    /// Folds `host`'s gate state from `msg`: a `GateState` push sets it, a
+    /// `Welcome` clears it until the next push, and a `GateHistory` answering
+    /// the request pending on that host is kept for its rows. A
+    /// `GateSlotCountSet` ends the stepper write it answers, which only This
+    /// PC has. The phone shows no gates, so it keeps none.
     fn on_gates_message(&mut self, host: &HostKey, msg: &DaemonMessage, cx: &mut Context<Self>) {
-        if *host != HostKey::Local {
+        if self.shape == RootShape::Phone {
             return;
         }
         match msg {
-            DaemonMessage::GateState { state } => {
-                let first = self.gate_state.is_none();
-                match state.as_deref() {
-                    Some(state) => {
-                        self.gates_ui.remember_claims(state);
-                        self.gate_state = Some(state.clone());
-                    }
-                    None => self.forget_gate_state(),
-                }
-                // A gate log tab waits for This PC's first gate state before
-                // it asks for its log, or asks again after a reconnect.
-                if first && self.gate_state.is_some() {
-                    self.sync_chat_loads(cx);
-                }
-                self.arm_gates_repaint(cx);
-                self.arm_gates_history(cx);
-                cx.notify();
-            }
+            DaemonMessage::GateState { state } => self.on_gate_state(host, state.as_deref(), cx),
             DaemonMessage::GateHistory {
                 request_id: Some(id),
                 runs,
                 open,
                 summary,
             } => {
-                if self.gates_ui.history_answered(id, runs, open, summary) {
-                    cx.notify();
-                }
+                let history = gates_view::History {
+                    runs: runs.clone(),
+                    open: open.clone(),
+                    summary: summary.clone(),
+                };
+                self.on_gate_history(host, id, history, cx);
             }
             DaemonMessage::GateSlotCountSet {
                 request_id: Some(id),
                 ..
-            } => {
-                if self.gates_ui.answered(id) {
-                    cx.notify();
-                }
-            }
-            DaemonMessage::Welcome { .. } if self.gate_state.is_some() => {
-                self.forget_gate_state();
-                cx.notify();
-            }
+            } if *host == HostKey::Local => self.on_gate_step_answered(id, cx),
+            DaemonMessage::Welcome { .. } => self.on_gates_welcome(host, cx),
             _ => {}
         }
     }
 
     /// The panel the rail shows and lights: the stored activity, except a
-    /// stored Gates while This PC has no gate state, which shows Sessions.
+    /// stored Gates while no host has a gate state, which shows Sessions.
     /// The stored value is kept, for the state's return.
     #[must_use]
     pub fn shown_activity(&self) -> Activity {
         match self.sidebar.activity() {
-            Activity::Gates if self.gate_state.is_none() => Activity::Sessions,
+            Activity::Gates if !self.gates_ui.any_state() => Activity::Sessions,
             activity => activity,
         }
     }
@@ -6603,7 +6574,8 @@ impl RootView {
     /// A daemon `Error`: the launch-last wait it answers ends here, so the
     /// daemon's report is the only one and its timeout toast never follows.
     /// A refused chat load snaps its panes back to the terminal, with no
-    /// toast.
+    /// toast. A refused transcript follow or gate history request goes no
+    /// further.
     fn on_daemon_failure(
         &mut self,
         host: &HostKey,
@@ -6625,7 +6597,8 @@ impl RootView {
             return;
         }
         if let Some(id) = failure.request_id
-            && self.transcript_refused(host, id, failure.code)
+            && (self.transcript_refused(host, id, failure.code)
+                || self.on_gate_history_refused(host, id, failure.code, &failure.message, cx))
         {
             return;
         }
@@ -7040,6 +7013,7 @@ impl RootView {
         self.reset_plan_for_target(host);
         self.forget_sc_host(host);
         self.session_history.forget(host);
+        self.gates_ui.forget_host(host);
         self.phone_layouts.forget(host);
         self.forget_recoveries_of(host);
         self.refresh_recover();

@@ -1,7 +1,8 @@
-//! Gates specs: the rail item that shows only while This PC's daemon pushes
+//! Gates specs: the rail item that shows only while some host's daemon pushes
 //! a gate state, its badge counting the busy and held slots, the panel its
 //! click shows, the Sessions panel a stored Gates falls back to with no
-//! state, the persisted choice, and a remote host's state left out. Then
+//! state, the persisted choice, and a remote host's state, which gets a
+//! read-only section of its own under This PC's and no badge or pill. Then
 //! the Gates view: its slot, waiting, critical and queue rows, the count
 //! stepper and its reply and refusal, the row menu and the log a click
 //! opens, and the footer strip.
@@ -18,12 +19,13 @@ use crate::support;
 
 use gpui::{TestAppContext, px};
 use protocol::{ClientMessage, DaemonMessage, FollowSource, GateSlotKind};
-use rustling_tulip_native::Activity;
+use rustling_tulip_native::target::{HostKey, Target};
+use rustling_tulip_native::{Activity, Connection, NetEvent};
 use serde_json::json;
 use support::{
-    Fixture, Harness, TestDir, gate_history_msg, gate_history_run, gate_history_runs,
+    Fixture, Harness, REMOTE, TestDir, gate_history_msg, gate_history_run, gate_history_runs,
     gate_history_summary, gate_state, gate_state_full, gate_state_msg, saved_remote,
-    saved_remote_over, saved_ui,
+    saved_remote_over, saved_ui, seed_ui,
 };
 
 fn activity(h: &mut Harness<'_>) -> Activity {
@@ -154,15 +156,143 @@ fn activity_gates_persists_across_a_reopen(cx: &mut TestAppContext) {
     assert_eq!(saved_ui(&dir)["activity"], json!("gates"));
 }
 
-#[gpui::test]
-fn a_remote_hosts_gate_state_shows_no_item(cx: &mut TestAppContext) {
-    let dir = TestDir::new();
-    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+/// The element id `rest` in [`REMOTE`]'s section.
+fn remote_id(rest: &str) -> String {
+    format!("gates@{REMOTE}-{rest}")
+}
+
+/// [`REMOTE`] pushed [`gate_state`] for `REMOTE-BOX`.
+fn remote_pushed(h: &mut Harness<'_>) {
     h.host(&saved_remote())
         .send(gate_state_msg(Some(gate_state("REMOTE-BOX"))));
-    assert!(!h.in_model("activity-gates"));
-    assert_eq!(badge(&mut h), None);
+}
+
+#[gpui::test]
+fn a_remote_hosts_gate_state_shows_the_item_with_no_badge_or_pill(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    assert!(!h.in_model("activity-gates"), "no state, no item");
+    remote_pushed(&mut h);
+    assert!(
+        h.in_model("activity-gates"),
+        "a remote state shows the item"
+    );
+    assert_eq!(badge(&mut h), None, "the badge counts This PC's slots");
+    assert!(!drawn(&mut h, "gates-badge"));
+    assert!(!drawn(&mut h, "footer-gates"), "the pill is This PC's");
     assert_eq!(h.root(|root, _| root.gates_header()), None);
+
+    h.click_on("activity-gates");
+    assert_eq!(shown(&mut h), Activity::Gates);
+    assert!(drawn(&mut h, &remote_id("host-name=box")));
+    assert!(drawn(&mut h, &remote_id("pool-heavy")));
+    assert!(!drawn(&mut h, "gates-pool-heavy"), "This PC has no section");
+    assert!(!drawn(&mut h, "gates-host"));
+}
+
+#[gpui::test]
+fn each_hosts_section_has_its_heading_this_pc_first_then_saved_order(cx: &mut TestAppContext) {
+    const LAB: &str = "lab.tail1234.ts.net";
+    let dir = TestDir::new();
+    seed_ui(
+        &dir,
+        &json!({ "saved_hosts": [
+            { "name": LAB, "port": 8787 },
+            { "name": REMOTE, "port": 8787 },
+        ] }),
+    );
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    h.host(&saved_remote()).connect();
+    let lab = Target::tailnet(LAB, Some(8787));
+    h.host(&lab).connect();
+    pushed(&mut h);
+    h.click_on("activity-gates");
+    assert!(drawn(&mut h, "gates-pool-heavy"));
+    assert!(!drawn(&mut h, "gates-host"), "This PC alone has no heading");
+    assert!(drawn(&mut h, "gates-cores=16 cores"));
+
+    remote_pushed(&mut h);
+    h.host(&lab)
+        .send(gate_state_msg(Some(gate_state("LAB-BOX"))));
+    assert_eq!(
+        h.root(|root, _| root.gates_hosts()),
+        [
+            HostKey::Local,
+            HostKey::Remote(LAB.to_owned()),
+            HostKey::Remote(REMOTE.to_owned()),
+        ]
+    );
+    assert!(drawn(&mut h, "gates-host-name=This PC"));
+    assert!(drawn(&mut h, &format!("gates@{LAB}-host-name=lab")));
+    assert!(drawn(&mut h, &remote_id("host-name=box")));
+    let tops: Vec<_> = [
+        "gates-host".to_owned(),
+        "gates-pool-heavy".to_owned(),
+        format!("gates@{LAB}-host"),
+        format!("gates@{LAB}-pool-heavy"),
+        remote_id("host"),
+        remote_id("pool-heavy"),
+    ]
+    .iter()
+    .map(|selector| {
+        assert!(drawn(&mut h, selector), "{selector} is drawn");
+        h.bounds(selector).origin.y
+    })
+    .collect();
+    assert!(
+        tops.is_sorted_by(|above, below| above < below),
+        "each heading over its rows, This PC first: {tops:?}"
+    );
+    assert!(h.in_model("footer-gates"), "the pill stays");
+    assert_eq!(badge(&mut h).as_deref(), Some("3"), "This PC's slots alone");
+}
+
+#[gpui::test]
+fn a_remote_section_has_no_steppers(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    pushed(&mut h);
+    remote_pushed(&mut h);
+    h.click_on("activity-gates");
+    for kind in ["heavy", "light"] {
+        assert!(drawn(&mut h, &format!("gates-stepper-{kind}")));
+        assert!(drawn(&mut h, &remote_id(&format!("pool-{kind}"))));
+        for part in ["stepper", "step-up", "step-down"] {
+            assert!(!drawn(&mut h, &remote_id(&format!("{part}-{kind}"))));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_dropped_connection_removes_only_that_hosts_section(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    pushed(&mut h);
+    remote_pushed(&mut h);
+    h.click_on("activity-gates");
+    assert!(drawn(&mut h, &remote_id("pool-heavy")));
+
+    h.host(&saved_remote())
+        .event(NetEvent::State(Connection::for_target(saved_remote())));
+    assert_eq!(h.root(|root, _| root.gates_hosts()), [HostKey::Local]);
+    assert!(h.in_model("gates-panel"), "This PC's section stays");
+    assert_eq!(h.root(|root, _| root.gates_pool_lines()).len(), 2);
+
+    h.host(&saved_remote()).connect();
+    assert_eq!(
+        h.root(|root, _| root.gates_hosts()),
+        [HostKey::Local],
+        "no section before the reconnected daemon's push"
+    );
+    remote_pushed(&mut h);
+    assert!(h.in_model(&remote_id("pool-heavy")), "the section is back");
+
+    h.lose_connection();
+    assert_eq!(
+        h.root(|root, _| root.gates_hosts()),
+        [HostKey::Remote(REMOTE.to_owned())],
+        "This PC's connection takes only its own section"
+    );
 }
 
 /// This PC pushed [`gate_state_full`], its busy heavy slot logging to a
@@ -491,6 +621,89 @@ fn a_click_on_a_busy_row_opens_its_log(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_on_a_remote_busy_row_opens_its_log_on_that_host(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    let mut state = gate_state_full("REMOTE-BOX", &dir.path().join("gate.log"));
+    let claim = state.pools[0].slots[0]
+        .claim
+        .clone()
+        .expect("heavy-0 holds a claim");
+    state.pools[1].slots[0]
+        .claim
+        .as_mut()
+        .expect("light-0 holds a claim")
+        .started = None;
+    state.pools[1].slots[0]
+        .claim
+        .as_mut()
+        .expect("light-0 holds a claim")
+        .log = Some("C:/remote/gate.log".to_owned());
+    let mut host = h.host(&saved_remote());
+    host.connect_with_features(&[
+        protocol::FEATURE_GATE_STATE,
+        protocol::FEATURE_GATE_LOG_TAIL,
+    ]);
+    host.send(gate_state_msg(Some(state)));
+    h.click_on("activity-gates");
+    h.sent();
+    h.host(&saved_remote()).sent();
+
+    h.click_on(&remote_id("slot-heavy-0"));
+    let source = FollowSource::GateLog {
+        pid: claim.pid.expect("the claim names its pid"),
+        started: claim.started.expect("the claim names its start"),
+    };
+    let opens: Vec<_> = h
+        .sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::OpenFollowTab {
+                source, host, name, ..
+            } => Some((source, host, name)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opens,
+        [(source.clone(), Some(REMOTE.to_owned()), claim.command)],
+        "This PC's daemon, which holds the layout, is asked for the tab"
+    );
+    assert!(
+        !h.host(&saved_remote())
+            .sent()
+            .iter()
+            .any(|msg| matches!(msg, ClientMessage::OpenFollowTab { .. })),
+        "the remote host is not"
+    );
+
+    h.click_on(&remote_id("slot-light-0"));
+    assert_eq!(follow_opens(&mut h), [], "no start to name the run by");
+    assert_eq!(h.opened(), [], "a remote path never opens here");
+
+    h.send(DaemonMessage::TabUpdated {
+        tab: protocol::TabEntry {
+            id: "g1".to_owned(),
+            name: "cargo nextest run".to_owned(),
+            content: protocol::TabContent::Follow {
+                source,
+                host: Some(REMOTE.to_owned()),
+            },
+            created_at: chrono::Utc::now(),
+            picked_layout: None,
+        },
+    });
+    let is_tail = |msg: &ClientMessage| matches!(msg, ClientMessage::TailGateLog { .. });
+    let asked = h.host(&saved_remote()).sent();
+    assert_eq!(
+        asked.iter().filter(|msg| is_tail(msg)).count(),
+        1,
+        "the tab follows through its host: {asked:?}"
+    );
+    assert!(!h.sent().iter().any(is_tail), "This PC is asked for no log");
+}
+
+#[gpui::test]
 fn the_footer_strip_counts_slots_and_shows_the_gates_view(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &Fixture::default());
@@ -725,20 +938,143 @@ fn an_error_echoing_the_history_id_ends_the_request_quietly(cx: &mut TestAppCont
     one_history(&mut h);
 }
 
+/// The ids of the `GateHistory` messages the client sent [`REMOTE`] since
+/// the last read.
+fn remote_histories(h: &mut Harness<'_>) -> Vec<String> {
+    let sent = h.host(&saved_remote()).sent();
+    sent.into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::GateHistory { request_id } => request_id,
+            _ => None,
+        })
+        .collect()
+}
+
+/// The id of the one `GateHistory` the client sent [`REMOTE`] since the
+/// last read.
+fn one_remote_history(h: &mut Harness<'_>) -> String {
+    let mut ids = remote_histories(h);
+    assert_eq!(ids.len(), 1, "one GateHistory with an id: {ids:?}");
+    ids.remove(0)
+}
+
+/// A daemon `Error` answering request `id`.
+fn refusal(id: String, code: Option<&str>) -> DaemonMessage {
+    DaemonMessage::Error {
+        code: code.map(str::to_owned),
+        message: "refused".to_owned(),
+        request_id: Some(id),
+    }
+}
+
+/// The Gates view open over This PC's and [`REMOTE`]'s state, This PC's
+/// history answered and `REMOTE`'s refused with `code`.
+fn remote_refused(h: &mut Harness<'_>, code: Option<&str>) {
+    remote_pushed(h);
+    opened(h);
+    let id = one_history(h);
+    answer(h, id);
+    let id = one_remote_history(h);
+    h.host(&saved_remote()).send(refusal(id, code));
+}
+
 #[gpui::test]
-fn another_hosts_gate_history_is_ignored(cx: &mut TestAppContext) {
+fn a_host_that_refuses_history_as_unsupported_is_not_asked_again(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    remote_refused(&mut h, Some(protocol::error_codes::UNSUPPORTED_MESSAGE));
+    for _ in 0..3 {
+        h.advance(Duration::from_secs(15));
+        let id = one_history(&mut h);
+        answer(&mut h, id);
+        assert_eq!(remote_histories(&mut h), Vec::<String>::new());
+    }
+    assert!(drawn(&mut h, &remote_id("pool-heavy")), "its slots show");
+    assert!(!drawn(&mut h, &remote_id("recent")), "no Recent runs block");
+    assert!(!drawn(&mut h, &remote_id("week")), "no Last 7 days block");
+    assert!(h.root(|root, _| root.toasts().is_empty()));
+}
+
+#[gpui::test]
+fn a_reconnected_host_is_asked_for_its_history_once_more(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    remote_refused(&mut h, Some(protocol::error_codes::UNSUPPORTED_MESSAGE));
+    h.host(&saved_remote())
+        .event(NetEvent::State(Connection::for_target(saved_remote())));
+    h.host(&saved_remote()).connect();
+    remote_pushed(&mut h);
+    one_remote_history(&mut h);
+}
+
+#[gpui::test]
+fn a_history_refusal_with_another_code_is_asked_again(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    remote_refused(&mut h, Some("something_else"));
+    h.advance(Duration::from_secs(15));
+    one_remote_history(&mut h);
+}
+
+#[gpui::test]
+fn an_armed_remove_row_stays_armed_through_a_history_refusal(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture {
+        repos: vec![support::repo("r1", "C:/r1")],
+        ..Fixture::default()
+    };
+    let mut h = Harness::with(cx, &dir, &fixture);
     opened(&mut h);
     let id = one_history(&mut h);
-    h.host(&saved_remote()).send(gate_history_msg(
-        Some(id),
-        gate_history_runs(),
-        Vec::new(),
-        gate_history_summary(),
+    h.click_on("activity-sessions");
+    h.right_click_on("container-repo:r1");
+    h.click_on("container-menu-remove");
+    let armed = Some("repo:r1".to_owned());
+    assert_eq!(h.root(|root, _| root.repo_remove_armed()), armed);
+
+    h.send(refusal(
+        id,
+        Some(protocol::error_codes::UNSUPPORTED_MESSAGE),
     ));
-    assert_eq!(recent_count(&mut h), None);
+    assert_eq!(h.root(|root, _| root.repo_remove_armed()), armed);
+    assert!(h.root(|root, _| root.toasts().is_empty()));
+}
+
+#[gpui::test]
+fn another_hosts_gate_history_fills_only_its_own_section(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    remote_pushed(&mut h);
+    opened(&mut h);
+    let id = one_history(&mut h);
+    let remote_id_asked = one_remote_history(&mut h);
+    let reply = |id: &str| {
+        gate_history_msg(
+            Some(id.to_owned()),
+            gate_history_runs(),
+            Vec::new(),
+            gate_history_summary(),
+        )
+    };
+    let remote = HostKey::Remote(REMOTE.to_owned());
+    h.host(&saved_remote()).send(reply(&id));
+    assert_eq!(recent_count(&mut h), None, "This PC did not answer");
     assert!(h.root(|root, _| root.gates_history_pending()));
+    assert_eq!(h.root(|root, _| root.gates_recent_count_on(&remote)), None);
+
+    h.host(&saved_remote()).send(reply(&remote_id_asked));
+    assert_eq!(
+        h.root(|root, _| root.gates_recent_count_on(&remote)),
+        Some(3)
+    );
+    assert!(drawn(&mut h, &remote_id("recent-1-command=dotnet test")));
+    assert!(drawn(&mut h, &remote_id("week-0-command=cmd-0")));
+    assert_eq!(recent_count(&mut h), None, "never This PC's");
+    assert!(!drawn(&mut h, "gates-recent"));
+
+    h.advance(Duration::from_secs(15));
+    one_remote_history(&mut h);
+    assert_eq!(history_sent(&mut h), [], "This PC's is still unanswered");
 }
 
 #[gpui::test]

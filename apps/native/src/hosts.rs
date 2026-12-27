@@ -367,7 +367,7 @@ impl RootView {
     }
 
     /// `host`'s connection closed or the window let it go: its agents,
-    /// daemon settings, daemon id, fetches, the Fetch file… dialog fetching
+    /// gate state, daemon settings, daemon id, fetches, the Fetch file… dialog fetching
     /// from it and remote access status go with it, a remote host's spawns and duplicates in flight end with their
     /// spawning toasts, and its Settings agent pages go, the Settings host
     /// selector returning to This PC when it showed `host`. Once the window holds no connection to it, a Pair
@@ -385,6 +385,7 @@ impl RootView {
         self.drop_host_toasts(host, cx);
         self.perf.clear(&session_view_key(host));
         self.costs_host_closed(host);
+        self.forget_gate_state(host);
         // This PC's next tab list is its next connection's: until then its
         // layout is the old one's.
         if *host == HostKey::Local {

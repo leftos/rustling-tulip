@@ -311,7 +311,16 @@ fn side_part_shown(root: &RootView, selector: &str) -> bool {
         "sidebar-panel" => open && root.shown_activity() == Activity::Sessions,
         "sidebar-divider" => open,
         "activity-badge" => root.activity_badge().is_some(),
-        "activity-gates" | "footer-gates" => root.gates_header().is_some(),
+        "activity-gates" => !root.gates_hosts().is_empty(),
+        "footer-gates" => root.gates_header().is_some(),
+        "gates-host" => gates_open(root) && root.gates_hosts().len() > 1,
+        _ if selector.starts_with("gates@") => {
+            gates_open(root)
+                && root.gates_hosts().iter().any(|host| {
+                    host.wire()
+                        .is_some_and(|key| selector.starts_with(&format!("gates@{key}-")))
+                })
+        }
         _ if selector.starts_with("footer-gates-tail") => root.gates_failure_tail().is_some(),
         "gates-badge" => root.gates_badge().is_some(),
         "gates-panel" | "gates-header" => open && root.shown_activity() == Activity::Gates,

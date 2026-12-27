@@ -4,7 +4,9 @@
 //! opens the claim's log in the default app from its header. Its header
 //! names the slot and how the run stands, keeps its buttons once the run
 //! ends, shows a failed run's banner and Follow while scrolled up, and a run
-//! the daemon no longer knows says so in words.
+//! the daemon no longer knows says so in words. A run on a remote host is
+//! followed through that host, apart from a run of the same pid and start
+//! here, and its path is never opened on This PC.
 
 #![expect(
     clippy::expect_used,
@@ -12,6 +14,7 @@
 )]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::support;
 
@@ -24,9 +27,10 @@ use protocol::{
     ClientMessage, DaemonMessage, FEATURE_GATE_LOG_TAIL, FEATURE_GATE_STATE, FollowSource,
     GateRunState, TabContent, TabEntry,
 };
+use rustling_tulip_native::{Connection, NetEvent};
 use support::{
-    Fixture, Harness, Opened, TestDir, gate_history_msg, gate_history_run, gate_state_full,
-    gate_state_msg,
+    Fixture, Harness, Opened, REMOTE, TestDir, gate_history_msg, gate_history_run, gate_state_full,
+    gate_state_msg, saved_remote, saved_remote_over,
 };
 
 /// The gate run the tab follows: heavy-0's claim in [`gate_state_full`].
@@ -470,4 +474,156 @@ fn switching_back_to_a_running_gate_tab_rearms_its_repaint(cx: &mut TestAppConte
         back + 1,
         "back on the running gate's tab, with no GateState push, it repaints each second"
     );
+}
+
+/// [`REMOTE`]'s gate log tab `g2` of `run`.
+fn remote_tab(run: &Run) -> TabEntry {
+    let mut tab = gate_tab(run);
+    "g2".clone_into(&mut tab.id);
+    if let TabContent::Follow { host, .. } = &mut tab.content {
+        *host = Some(REMOTE.to_owned());
+    }
+    tab
+}
+
+/// [`REMOTE`] reconnected with `features` and pushed the gate state This PC
+/// did, so both hold a run of the same pid and start; tabs `g1` of This PC's
+/// and `g2` of [`REMOTE`]'s arrived. Everything sent so far is unread on
+/// [`REMOTE`] only.
+fn same_run_on_two_hosts<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TestDir,
+    features: &[&str],
+) -> (Harness<'a>, Run) {
+    let mut h = saved_remote_over(cx, dir, &Fixture::default(), &[]);
+    h.reconnect_with_features(&[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    let log = dir.path().join("gate.log");
+    let state = gate_state_full("BOX", &log);
+    let claim = state.pools[0].slots[0]
+        .claim
+        .clone()
+        .expect("heavy-0 holds a claim");
+    let run = Run {
+        pid: claim.pid.expect("the claim names its pid"),
+        started: claim.started.expect("the claim names its start"),
+        log,
+    };
+    h.send(gate_state_msg(Some(state.clone())));
+    let mut host = h.host(&saved_remote());
+    host.connect_with_features(features);
+    host.send(gate_state_msg(Some(state)));
+    host.sent();
+    for tab in [gate_tab(&run), remote_tab(&run)] {
+        h.send(DaemonMessage::TabUpdated { tab });
+    }
+    h.sent();
+    (h, run)
+}
+
+#[gpui::test]
+fn the_same_run_key_on_two_hosts_is_two_tabs_of_their_own(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let features = [FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL];
+    let (mut h, run) = same_run_on_two_hosts(cx, &dir, &features);
+    let asked = h.host(&saved_remote()).sent();
+    assert_eq!(tail_requests(&asked, &run).len(), 1, "{asked:?}");
+
+    h.send(gate_log_tail(&run, b"here\n", true));
+    h.host(&saved_remote())
+        .send(gate_log_tail(&run, b"there\n", true));
+    let lines_of = |h: &mut Harness<'_>, tab: &str| h.root(|root, _| root.follow_tab_lines(tab));
+    assert_eq!(lines_of(&mut h, "g1"), Some(vec!["here".to_owned()]));
+    assert_eq!(lines_of(&mut h, "g2"), Some(vec!["there".to_owned()]));
+
+    run_ends(&mut h, &dir);
+    assert_eq!(chip(&mut h).as_deref(), Some("Ended"));
+    let remote_chip = h.root(|root, _| root.follow_tab_chip("g2"));
+    assert!(
+        remote_chip
+            .as_ref()
+            .is_some_and(|text| text.starts_with("Running \u{b7} ")),
+        "the other host's run goes on: {remote_chip:?}"
+    );
+
+    h.send(DaemonMessage::TabRemoved {
+        tab_id: "g2".to_owned(),
+    });
+    let untails = |sent: Vec<ClientMessage>| {
+        sent.iter()
+            .filter(|msg| matches!(msg, ClientMessage::UntailGateLog { .. }))
+            .count()
+    };
+    assert_eq!(untails(h.host(&saved_remote()).sent()), 1);
+    assert_eq!(untails(h.sent()), 0, "This PC's follow goes on");
+}
+
+#[gpui::test]
+fn a_remote_log_tab_never_offers_the_default_app(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let features = [FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL];
+    let (mut h, run) = same_run_on_two_hosts(cx, &dir, &features);
+    h.click_on("tab-g2");
+    assert!(drawn(&mut h, "follow-tab-header-g2"));
+    assert!(drawn(&mut h, "follow-tab-host-g2"), "the host is named");
+    assert!(!drawn(&mut h, "follow-tab-open-g2"));
+    h.click_on("follow-tab-copy-path-g2");
+    assert_eq!(h.clipboard(), Some(run.log.display().to_string()));
+    h.click_on("tab-g1");
+    assert!(drawn(&mut h, "follow-tab-open-g1"), "This PC's still does");
+    assert!(!drawn(&mut h, "follow-tab-host-g1"));
+}
+
+#[gpui::test]
+fn a_remote_log_tabs_words_name_its_host(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = same_run_on_two_hosts(cx, &dir, &[FEATURE_GATE_STATE]);
+    let note_of = |h: &mut Harness<'_>| h.root(|root, _| root.follow_tab_note("g2"));
+    assert_eq!(
+        note_of(&mut h).as_deref(),
+        Some("box's daemon does not follow gate logs")
+    );
+
+    let mut host = h.host(&saved_remote());
+    host.connect_with_features(&[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    host.send(gate_state_msg(Some(gate_state_full("BOX", &run.log))));
+    let asked = host.sent();
+    let request_id = tail_requests(&asked, &run)
+        .into_iter()
+        .next()
+        .expect("the reconnected host is asked for the log");
+    host.send(DaemonMessage::Error {
+        message: "unknown gate run".to_owned(),
+        request_id: Some(request_id),
+        code: Some(protocol::error_codes::NOT_FOUND.to_owned()),
+    });
+    assert_eq!(
+        note_of(&mut h).as_deref(),
+        Some("box's daemon no longer knows this gate run, so its log cannot be followed.")
+    );
+}
+
+/// A Tailscale that sees no peers: Connections lists only the saved hosts.
+struct NoPeers;
+
+impl rustling_tulip_native::connection_picker::PeerSource for NoPeers {
+    fn status(&self) -> Result<tailnet::Status, tailnet::TailnetError> {
+        Ok(tailnet::Status::default())
+    }
+}
+
+#[gpui::test]
+fn a_hosts_claims_outlive_a_drop_and_go_when_it_is_forgotten(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let features = [FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL];
+    let (mut h, _run) = same_run_on_two_hosts(cx, &dir, &features);
+    let slot = |h: &mut Harness<'_>, tab: &str| h.root(|root, _| root.follow_tab_slot(tab));
+    h.host(&saved_remote())
+        .event(NetEvent::State(Connection::for_target(saved_remote())));
+    assert_eq!(slot(&mut h, "g2").as_deref(), Some("heavy 0"), "kept");
+
+    h.root_update(|root, _, _| root.set_peer_source(Arc::new(NoPeers)));
+    h.click_on("footer-connections");
+    h.click_on(&format!("connections-forget-{REMOTE}"));
+    assert_eq!(slot(&mut h, "g2"), None, "forgotten with the host");
+    assert_eq!(slot(&mut h, "g1").as_deref(), Some("heavy 0"));
 }

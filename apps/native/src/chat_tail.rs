@@ -7,7 +7,7 @@
 //! [`MAX_LINES`] lines and the refusal it shows; and its readers, each with
 //! whether it follows its bottom. The first reader sends the `TailFile`,
 //! the last to go the `UntailFile`. A gate log a follow tab reads is held
-//! the same way under a key of its own ([`gate_key`]), asked for with
+//! the same way under a key of its own ([`gate_key`] and the host), asked for with
 //! `TailGateLog` and stopped with `UntailGateLog`.
 //!
 //! It is plain data: the view sends the messages it returns and draws what
@@ -342,11 +342,18 @@ fn key(session_id: &str, path: &str) -> (String, String) {
     (session_id.to_owned(), path.to_owned())
 }
 
-/// The session id a gate run's log is held under, with an empty path:
-/// `gate:<pid>@<started, RFC 3339>`.
+/// The session id a gate run's log is held under, with its host's key in the
+/// path's place ([`gate_host`]): `gate:<pid>@<started, RFC 3339>`.
 #[must_use]
 pub fn gate_key(pid: u32, started: DateTime<Utc>) -> String {
     format!("gate:{pid}@{}", started.to_rfc3339())
+}
+
+/// What stands in the path's place in the key of a gate log on `host`: the
+/// host's own key, empty for This PC. A session's id is its host's alone,
+/// but two hosts can run gates of the same pid and start.
+fn gate_host(host: &HostKey) -> String {
+    host.wire().unwrap_or_default().to_owned()
 }
 
 /// Whether `scrolled` of `max_scroll` pixels is at the bottom.
@@ -433,11 +440,12 @@ impl ChatTails {
         request_id: String,
     ) -> Option<ClientMessage> {
         let session_id = gate_key(pid, started);
+        let path = gate_host(&host);
         self.tails
-            .entry(key(&session_id, ""))
+            .entry(key(&session_id, &path))
             .or_insert_with(|| Tail::new(host.clone(), request_id.clone()))
             .gate = Some((pid, started));
-        self.read(host, (&session_id, ""), Reader::Tab(tab_id), request_id)
+        self.read(host, (&session_id, &path), Reader::Tab(tab_id), request_id)
     }
 
     fn read(
@@ -609,7 +617,7 @@ impl ChatTails {
         started: DateTime<Utc>,
         chunk: TailChunk<'_>,
     ) -> bool {
-        self.on_file_tail(host, &gate_key(pid, started), "", chunk)
+        self.on_file_tail(host, &gate_key(pid, started), &gate_host(host), chunk)
     }
 
     /// A refusal from `host` answering `request_id` with `code`: the

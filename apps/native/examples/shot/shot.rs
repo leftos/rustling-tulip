@@ -97,6 +97,7 @@ impl Shot {
             | View::SettingsToastPosition
             | View::Accounts
             | View::Gates
+            | View::GatesHosts
             | View::Costs
             | View::Plan
             | View::PlanEmpty
@@ -200,6 +201,7 @@ impl Shot {
             | View::HostRebind
             | View::SpawnHosts
             | View::SettingsHosts
+            | View::GatesHosts
             | View::UpdateHost
             | View::UpdateHostBreaks => multi_host_ui_state(),
             View::Perf => perf_ui_state(),
