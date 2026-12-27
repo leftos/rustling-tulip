@@ -416,8 +416,8 @@ fn report(signal: Signal, details: &HookDetails, delivered: bool) -> HookReport 
 }
 
 /// The prompt an owner-typed `UserPromptSubmit` begins: its non-empty prompt
-/// id. A delivered result's submit carries the prompt id of the turn it
-/// wakes, so it begins none, nor does any other event.
+/// id. A delivered result's submit carries a prompt id of its own, and still
+/// begins no kept turn, nor does any other event.
 fn turn_prompt(details: &HookDetails, delivered: bool) -> Option<String> {
     if details.event != "UserPromptSubmit" || delivered {
         return None;
