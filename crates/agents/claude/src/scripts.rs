@@ -18,6 +18,7 @@ use serde_json::Value;
 use protocol::{ChatEntry, ScriptFacts, ToolKind};
 
 use crate::chat_entries::{SCRIPT_TOOL, SUMMARY_MAX_CHARS, cap_chars};
+use crate::dialogs::left_of_side_panel;
 
 /// The id prefix of a call a script ran.
 const INNER_PREFIX: &str = "repl_";
@@ -424,8 +425,11 @@ const LIVE_PREFIX: &str = "live-script:";
 static EVAL_END: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\s#([0-9]+)$").ok());
 
 /// The cards of the scripts `rows`, a screen's rows top to bottom, show
-/// running, in screen order; a number shown twice keeps its first card.
+/// running, in screen order; a number shown twice keeps its first card. A
+/// right-hand side panel is cut off first.
 pub(crate) fn running_scripts(rows: &[String]) -> Vec<ChatEntry> {
+    let left = left_of_side_panel(rows);
+    let rows = left.as_deref().unwrap_or(rows);
     let mut seen = HashSet::new();
     let mut cards = Vec::new();
     for (at, row) in rows.iter().enumerate() {
@@ -521,6 +525,7 @@ mod tests {
     use super::{
         ReplEvent, description_line, dispatched_eval, poll_events, queued_events, running_scripts,
     };
+    use crate::dialogs::cells;
     use protocol::{ChatEntry, ScriptFacts, ToolKind};
     use serde_json::json;
 
@@ -753,6 +758,49 @@ mod tests {
             }],
             "the done rows above it make no card"
         );
+    }
+
+    /// `screen` with a file panel drawn right of it: every row padded to one
+    /// cell width, then the panel's edge, and its file name on the first row.
+    fn beside_file_panel(screen: &[String]) -> Vec<String> {
+        let width = |row: &String| row.chars().map(cells).sum::<usize>();
+        let edge = screen.iter().map(width).max().unwrap_or(0) + 2;
+        screen
+            .iter()
+            .enumerate()
+            .map(|(at, row)| {
+                let pad = " ".repeat(edge - width(row));
+                let name = if at == 0 { " notes.md" } else { "" };
+                format!("{row}{pad}\u{2502}{name}")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_running_row_beside_a_file_panel_draws_its_card() {
+        let plain = rows(RUNNING_SCREEN);
+        assert_eq!(
+            running_scripts(&beside_file_panel(&plain)),
+            running_scripts(&plain)
+        );
+    }
+
+    #[test]
+    fn a_wrapped_running_row_beside_a_file_panel_draws_its_card() {
+        let wrapped =
+            RUNNING_SCREEN.replace("changelog and build both", "changelog and build\nboth");
+        assert_eq!(
+            running_scripts(&beside_file_panel(&rows(&wrapped))),
+            running_scripts(&rows(RUNNING_SCREEN))
+        );
+    }
+
+    #[test]
+    fn a_running_row_quoted_inside_the_file_panel_draws_no_card() {
+        let plain = rows(RUNNING_SCREEN);
+        let mut screen = beside_file_panel(&plain);
+        screen[1].push_str(" \u{3bb} \u{2026} Quoted in the panel #999");
+        assert_eq!(running_scripts(&screen), running_scripts(&plain));
     }
 
     #[test]

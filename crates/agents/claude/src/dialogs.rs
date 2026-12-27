@@ -47,12 +47,15 @@ use overlay::{close_prompt, overlay};
 use permission::{parse_permission, parse_plan};
 use question::parse_question;
 use rows::after_last_rule;
-use side_panel::{left_of_side_panel, panel_cut, without_side_panel};
+use side_panel::{panel_cut, without_side_panel};
 
 pub(crate) use compaction::read_compaction;
 pub(crate) use composer::{clear_draft_recipe, read_draft};
 pub(crate) use queue::read_queue;
 pub(crate) use recipes::recipe;
+#[cfg(test)]
+pub(crate) use rows::cells;
+pub(crate) use side_panel::left_of_side_panel;
 pub(crate) use view::{next_view_key, read_view, read_view_styled, read_work};
 
 #[cfg(test)]

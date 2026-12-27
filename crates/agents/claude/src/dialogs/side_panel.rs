@@ -48,7 +48,7 @@ pub(super) fn cut_rows(rows: &[String], ends: &[usize]) -> Vec<String> {
 
 /// `rows` with a right-hand side panel cut off, when one is drawn; `None`
 /// when none is.
-pub(super) fn left_of_side_panel(rows: &[String]) -> Option<Vec<String>> {
+pub(crate) fn left_of_side_panel(rows: &[String]) -> Option<Vec<String>> {
     side_panel_ends(rows).map(|ends| cut_rows(rows, &ends))
 }
 

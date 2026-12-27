@@ -62,7 +62,7 @@ pub(super) fn numbered_row_is(row: &str, label: &str) -> bool {
 
 /// The display cells `c` takes: two for a wide character, none for a
 /// combining mark.
-pub(super) fn cells(c: char) -> usize {
+pub(crate) fn cells(c: char) -> usize {
     UnicodeWidthChar::width(c).unwrap_or(0)
 }
 

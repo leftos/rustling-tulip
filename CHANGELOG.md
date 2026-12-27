@@ -16,6 +16,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The app's own permission toast shows the command it asks about in a readable colour.
 - The jump palette no longer opens over the menu of a dispatch run, the CPU and RAM pill or the version.
 - In the Plan tab, Start stays where it is when an issue's details fail to load.
+- Chat shows a running script's card while Claude Code's file panel is open.
 
 ## v0.23.8-alpha
 
