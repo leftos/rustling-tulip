@@ -562,6 +562,7 @@ fn answer_block(
                     .border_1()
                     .border_color(gpui::rgb(t.line))
                     .bg(gpui::rgb(t.surface))
+                    .text_color(gpui::rgb(t.text))
                     .font_family(DEFAULT_FAMILY)
                     .font_weight(fonts::mono_weight())
                     .text_size(fonts::ui_px_at(offset, SMALL_TEXT))
