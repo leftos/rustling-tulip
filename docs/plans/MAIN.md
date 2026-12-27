@@ -19,6 +19,12 @@
 - [ ] RT-2293 Log a UserPromptSubmit's prompt opening on the status_trace hook line
 - [ ] RT-2320 Split hook_status apply_report under the complexity limit · release vNext+1
 - [ ] RT-2458 Stop inferring a shell's folder from prompt-like agent output
+- [ ] RT-2540 Report hook events through one resident process instead of an rt-hook.exe per event · release vNext
+  - [ ] RT-2542 Run a hook relay process that hands its socket to the next version · release vNext
+  - [ ] RT-2543 Keep the hook relay running from the daemon · release vNext
+  - [ ] RT-2544 Send injected hook entries through the relay over HTTP · release vNext
+  - [ ] RT-2545 Move the user-settings hook entries to the relay, with migration and uninstall · release vNext
+  - [ ] RT-2546 Drop live lines that arrive after their turn ended, then move MessageDisplay to the relay · release vNext
 
 ## Updates and installer
 
@@ -78,7 +84,7 @@
 - [ ] RT-2532 End the agent itself when a stopped headless session runs behind a .cmd shim
 - [ ] RT-2533 Spare a console host that a protected process attached to later
 - [ ] RT-2534 Wait for a headless stop under way before discarding its worktree
-- [ ] RT-2537 End a just-started orphan that has not recorded its console host yet · release vNext
+- [ ] RT-2539 End an orphaned task that has a console of its own when its run is stopped
 
 ## Build, test and driver tooling
 
@@ -204,8 +210,6 @@
 - [ ] RT-2511 Stop showing No messages yet while a chat is still loading
 - [ ] RT-2521 Give the chat's command output box corners that do not cut the text
 - [ ] RT-2522 Drop an ended background shell from the chat's running-work line at once
-- [ ] RT-2526 Show a running compaction and its command in Chat · release vNext
-  - [ ] RT-2531 Show /compact in Chat while its compaction runs · release vNext
 - [ ] RT-2527 Clear or refresh a stale context figure after a compaction or a lost connection
 - [ ] RT-2538 Warn of high context before Claude's auto-compact, not only near the model's whole window
 
@@ -273,7 +277,7 @@
 - [ ] RT-1762 Follow Markdown links and stretches in a popped-out pane window
 - [ ] RT-1929 Keep the daemon troubleshooting flyout on screen in a short window
 - [ ] RT-2322 Point architecture.md's native-shot view list at one source
-- [ ] RT-2498 Keep the main window above a restored pop-out at launch · release vNext
+- [/] RT-2498 Keep the main window above a restored pop-out at launch · release vNext
 
 ## Terminal, panes and links
 
@@ -283,7 +287,6 @@
 - [ ] RT-2314 Mark the shown view on the Chat and Log rows of a transcript pane's overflow menu
 - [ ] RT-98 Index each session's transcript file paths and cwds for exact link resolution
 - [ ] RT-121 Peek at a path's lines on hover, without opening
-- [ ] RT-402 Let pane focus follow the mouse pointer (opt-in setting) · release vNext
 - [ ] RT-575 Compact the pane header's view switch so titles and branch chips keep their room
 - [ ] RT-612 Keep a session pop-out on its session after a resume
 - [ ] RT-696 Draw a disabled pane-header view segment without the hover highlight
@@ -306,7 +309,6 @@
 - [ ] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds · release vNext
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
 - [ ] RT-2019 Keep colon prompts and relative listings from joining a full-width path row
-- [ ] RT-2513 Follow a remote log in a tab on Ctrl+click instead of fetching it · release vNext
 
 ## Spawn, launch and shells
 
@@ -422,7 +424,6 @@
 - [ ] RT-1318 Carry a dashboard answer's request in one struct instead of six parameters
 - [ ] RT-1661 Toast position picker: say it applies only to the app's own toasts, and show the chosen spot clearly
 - [ ] RT-1663 Keep the test toast from dropping or overlapping real toasts, and decide tall cards at middle spots
-- [ ] RT-2499 Give the command on the app's own permission toast a readable text colour · release vNext
 
 ## Files, fetch and viewers
 
@@ -492,7 +493,6 @@
 - [ ] RT-2119 Phone: give the session header's Linear chip a finger-sized tap target
 - [ ] RT-2177 Give the phone's remaining buttons the narrower phone padding
 - [ ] RT-2399 Tell apart two hosts that share a first label on the phone's Needs you card
-- [ ] RT-2468 Tell apart colliding unnamed tabs in the phone's Desktop tabs headings · release vNext
 - [ ] RT-2529 Find why the phone app exited 2 s after start in a simulator push check
 
 ## Dashboard, Gates and Linear
@@ -541,8 +541,7 @@
 - [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts · release vNext+1
 - [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive · release vNext+1
 - [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix · release vNext+1
-- [ ] RT-2453 Open a queued or recent gate run's log in the log tab · release vNext
-- [ ] RT-2454 Show a remote host's gates and open their logs in the Gates view · release vNext
+- [/] RT-2453 Open a queued or recent gate run's log in the log tab · release vNext
 - [ ] RT-2501 Read the Gates state without a full process snapshot every 2 seconds
 - [ ] RT-2525 Bring the Dashboard's model prices up to date
 
@@ -559,8 +558,6 @@
 - [ ] RT-1132 Treat an all-folder workspace like a folder in the spawn dialog and launch last, and stop fetching folder members
 - [ ] RT-1291 Take the worktree size walk off the connection's reader
 - [ ] RT-1711 Run the daemon's read-only git calls with --no-optional-locks
-- [ ] RT-2456 Follow a promoted shell's folder repo in Source control · release vNext
-- [ ] RT-2457 Match folders under a repo registered at a drive root · release vNext
 
 ## Agents and subagents
 
@@ -793,19 +790,11 @@
 - [ ] RT-2333 Prune the Dashboard's folder commits cache to the folders a pass lists
 - [ ] RT-2334 Keep a session's commit issues when its worktree folder is missing
 - [ ] RT-2358 Remove the dead This PC branches of the costs and dashboard target resets
-- [ ] RT-2459 Accept a fork's fallback while the held copy's transcript does not exist yet · release vNext
-- [ ] RT-2460 Keep a stale chat load from switching back across a /clear · release vNext
-- [ ] RT-2461 Show a running script's live card while Claude Code's file panel is open · release vNext
 - [ ] RT-2462 Never retire the ordinary profile's elevated daemon while the daemon binary is missing · release vNext+1
 - [ ] RT-2463 Split ensure_running_in under the function size and complexity limits · release vNext+1
 - [ ] RT-2464 Decide an update in progress again after the elevated re-check retires a daemon · release vNext+1
 - [ ] RT-2465 Say a failed update lock, not another update, when apply-update cannot create the lock · release vNext+1
 - [ ] RT-2466 Release the host update guard when the result has no request record to deliver to · release vNext+1
-- [ ] RT-2469 Close the shared Linear rate-limit wait's lend, scan and batch gaps · release vNext
-- [ ] RT-2470 Tell a headless signal exit and a reconnect's owner stop apart in the Needs you mark · release vNext
-- [ ] RT-2471 Count the dispatch run and perf menus as open menus · release vNext
-- [ ] RT-2472 Keep the Plan detail's Start row still when the issue's answer is an error · release vNext
-- [ ] RT-2477 Keep the phone Paste control's corner radius at the button's under its label scale · release vNext
 - [ ] RT-2481 Keep an encoded colon in a chat file:// link's name from reading as a line number
 - [ ] RT-2492 Raise the pinned Rust to 1.101 and fix its new lints
 - [ ] RT-2497 Draw clamped text with newlines right in the gpui fork: whole when it fits, an ellipsis when cut
@@ -814,6 +803,9 @@
 - [ ] RT-2515 Check whether a delivered command shows as queued after a tool call that draws no row
 - [ ] RT-2516 Measure and bound the wrap layout cost on very large diffs
 - [ ] RT-2517 Keep the top row when wrap changes after a diff shrank at its foot
+- [ ] RT-2541 Close a Gates row's menu on Escape and count it as an open menu
+- [ ] RT-2547 Close or move a remote host's log and file tabs when the host is forgotten or merged
+- [ ] RT-2548 Resolve a relative path from the shell's folder in the link menu's Follow in tab
 
 ## Design files
 
@@ -828,8 +820,9 @@
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
 - [elevated-daemon.md](elevated-daemon.md) — RT-785, RT-787, RT-867, RT-868, RT-869, RT-1841
 - [finished-toast.md](finished-toast.md) — RT-755, RT-757
-- [gate-log-tail.md](gate-log-tail.md) — RT-2453, RT-2454
-- [hook-status.md](hook-status.md) — RT-277
+- [gate-log-tail.md](gate-log-tail.md) — RT-2453
+- [hook-relay.md](hook-relay.md) — RT-2540, RT-2542, RT-2543, RT-2544, RT-2545, RT-2546
+- [hook-status.md](hook-status.md) — RT-277, RT-2540
 - [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-1735, RT-2147, RT-2274, Phone app
 - [mock-pane.md](mock-pane.md) — RT-318, RT-355, RT-356, RT-357, RT-358, RT-395
 - [needs-you.md](needs-you.md) — RT-277, RT-423
