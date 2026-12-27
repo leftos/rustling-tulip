@@ -1,11 +1,15 @@
 //! Why there is no board, and which reason wins.
 
+use std::sync::Arc;
+
 use protocol::{LinearKeyState, PlanBoard, PlanProblem, PlanTeamSource};
 use serde_json::Value;
 
 use crate::plan_hub::board::feed_problem;
-use crate::plan_hub::test_support::{Asked, Rig, identifiers, status, team_list};
+use crate::plan_hub::test_support::{Asked, Rig, Viewer, identifiers, spent, status, team_list};
 use crate::server::linear::LinearFeed;
+
+const ONE: &[(&str, Option<&str>)] = &[("r1", Some("RT"))];
 
 fn assert_problem(board: &PlanBoard, problem: &PlanProblem, repos: usize) {
     assert_eq!(board.problem.as_ref(), Some(problem));
@@ -146,4 +150,130 @@ async fn no_teams_is_said_only_once_the_team_list_was_fetched() {
     call.answer(team_list(&["RT"]));
 
     assert_problem(&viewer.board().await, &PlanProblem::NoTeams, 1);
+}
+
+const LIMITED: &str = "Linear's rate limit is used up";
+
+/// Meet the limit with a request of the Linear hub's own, lasting 300 s.
+async fn meet_the_limit(rig: &mut Rig) {
+    let linear = Arc::clone(&rig.hub.linear);
+    let events = rig.hub.state_events.clone();
+    let holder = tokio::spawn(async move { linear.request(&["RT-9".to_owned()], &events).await });
+    let held = rig.next_call(Asked::Other).await;
+    held.answer(spent(status(500, Value::Null), rig.clock, 300));
+    assert!(holder.await.is_ok(), "the hub's request ends");
+    rig.hub.plan.settled().await;
+}
+
+/// The first board `viewer` is sent that says why its read failed.
+async fn failed_board(viewer: &mut Viewer) -> PlanBoard {
+    loop {
+        let board = viewer.board().await;
+        if board.error.is_some() {
+            return board;
+        }
+    }
+}
+
+fn assert_limited(board: &PlanBoard) {
+    assert_eq!(board.error.as_deref(), Some(LIMITED));
+    assert_eq!(board.issues.len(), 0);
+    assert_eq!(board.fetched_at, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_read_whose_team_list_is_limited_says_so() {
+    let mut rig = Rig::without_team_list("plan-held-teams", ONE).await;
+    let mut viewer = rig.watch(1);
+    rig.next_call(Asked::Teams)
+        .await
+        .answer(spent(status(429, Value::Null), rig.clock, 300));
+
+    assert_limited(&failed_board(&mut viewer).await);
+    rig.no_call();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_read_refused_the_key_after_a_spent_team_list_says_so() {
+    let mut rig = Rig::without_team_list("plan-held-loan", ONE).await;
+    let mut viewer = rig.watch(1);
+    rig.next_call(Asked::Teams)
+        .await
+        .answer(spent(team_list(&["RT"]), rig.clock, 300));
+
+    assert_limited(&failed_board(&mut viewer).await);
+    rig.no_call();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plan_opened_during_the_wait_says_so() {
+    let mut rig = Rig::new("plan-held-open", ONE).await;
+    meet_the_limit(&mut rig).await;
+    let mut viewer = rig.watch(1);
+
+    assert_limited(&failed_board(&mut viewer).await);
+    rig.no_call();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_read_keeps_the_copy_with_no_error() {
+    let mut rig = Rig::new("plan-held-copy", ONE).await;
+    let mut viewer = rig.viewer_of(&["RT-1"]).await;
+    meet_the_limit(&mut rig).await;
+    rig.pass(61).await;
+    rig.no_call();
+
+    let mut second = rig.watch(2);
+    let board = second.board().await;
+    assert_eq!(identifiers(&board), ["RT-1"]);
+    assert_eq!(board.error, None);
+    assert!(viewer.unread().iter().all(|board| board.error.is_none()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_read_keeps_the_failure_it_had() {
+    let mut rig = Rig::new("plan-held-failure", ONE).await;
+    let mut viewer = rig.watch(1);
+    rig.next_call(Asked::Open)
+        .await
+        .answer(status(500, Value::Null));
+    let failed = failed_board(&mut viewer).await;
+    assert_eq!(failed.error.as_deref(), Some("Linear answered HTTP 500"));
+    meet_the_limit(&mut rig).await;
+    rig.pass(61).await;
+    rig.no_call();
+
+    let mut second = rig.watch(2);
+    let board = second.board().await;
+    assert_eq!(board.error, failed.error);
+    assert!(
+        viewer
+            .unread()
+            .iter()
+            .all(|board| board.error == failed.error)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_read_after_the_reset_clears_the_limit() {
+    let mut rig = Rig::without_team_list("plan-held-reset", ONE).await;
+    let mut viewer = rig.watch(1);
+    rig.next_call(Asked::Teams)
+        .await
+        .answer(spent(status(429, Value::Null), rig.clock, 300));
+    assert_limited(&failed_board(&mut viewer).await);
+
+    let call = rig.next_call(Asked::Teams).await;
+    assert_eq!(call.at.as_secs(), 300);
+    call.answer(team_list(&["RT"]));
+    rig.serve(&["RT-1"], &[]).await;
+
+    let board = loop {
+        let board = viewer.board().await;
+        if board.fetched_at.is_some() {
+            break board;
+        }
+    };
+    assert_eq!(identifiers(&board), ["RT-1"]);
+    assert_eq!(board.error, None);
 }

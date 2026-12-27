@@ -17,7 +17,7 @@ use crate::linear::{Failure, LinearError, LinearReply, LinearTransport};
 use crate::plan_board::{self, BoardRead, Usage};
 use crate::plan_teams::PlanTeams;
 use crate::server::StateEvent;
-use crate::server::linear::{Clock, LinearHub, LinearLoan};
+use crate::server::linear::{Clock, LinearHub, LinearLoan, LoanRefusal};
 use crate::user_env::Secret;
 
 /// How long a copy of the done issues is kept while nothing left the open
@@ -80,6 +80,8 @@ pub(super) enum Outcome {
     Failed(String),
     /// Nothing was asked: the key is not lent, or no repo has a team.
     NoBoard,
+    /// Nothing was asked: Linear's rate limit holds the key.
+    Held,
 }
 
 /// What a read hands back.
@@ -172,6 +174,7 @@ impl Reader {
     async fn read(&self, job: &Job, repos: &[PlanRepo], cost: &mut Cost) -> Outcome {
         let loan = match self.linear.lend().await {
             Ok(loan) if loan.generation() == job.stamp.generation => loan,
+            Err(LoanRefusal::Limited) => return Outcome::Held,
             // The feed tells the owner why, or that the key changed.
             Ok(_) | Err(_) => return Outcome::NoBoard,
         };

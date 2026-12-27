@@ -21,6 +21,7 @@ use super::pass::{Metered, Reader};
 use crate::linear::Failure;
 use crate::plan_board;
 use crate::plan_board::detail::{DetailError, read_issue_detail};
+use crate::server::linear::LoanRefusal;
 
 /// How old a team's backlog copy may be for an ask to take it as fresh.
 const BACKLOG_FRESH: Duration = Duration::from_secs(300);
@@ -53,6 +54,8 @@ pub(super) enum AskOutcome {
     Backlog(Result<BacklogData, String>),
     Detail(Result<Box<PlanIssueDetail>, DetailFailure>),
     Refused,
+    /// Linear's rate limit holds the key.
+    Limited,
     Panicked,
 }
 
@@ -301,6 +304,21 @@ impl Asks {
         }
     }
 
+    /// Answer the waiters of a read the rate limit held, as an ask made during
+    /// the wait is answered.
+    fn answer_limited(&self, key: &ReadKey, generation: u64, waiters: Vec<Ask>, ctx: &AskCtx<'_>) {
+        for ask in waiters {
+            match key {
+                ReadKey::Backlog(team) => {
+                    self.answer_limited_backlog(&ask, team, generation, ctx.sessions);
+                }
+                ReadKey::Detail(_) => {
+                    send_error(&ask.out_tx, BUSY_MESSAGE, error_codes::BUSY, ask.request_id);
+                }
+            }
+        }
+    }
+
     fn start_read(&mut self, key: ReadKey, generation: u64, reader: &Reader) {
         if !self.prune_waiters(&key) {
             return;
@@ -385,6 +403,7 @@ impl Asks {
             }
             AskOutcome::Detail(result) => answer_detail(key, result, waiters, ctx),
             AskOutcome::Refused => refuse_refused(waiters, ctx),
+            AskOutcome::Limited => self.answer_limited(key, generation, waiters, ctx),
             AskOutcome::Panicked => answer_panicked(waiters),
         }
     }
@@ -520,6 +539,7 @@ fn log_end(
         }
         AskOutcome::Backlog(Ok(_))
         | AskOutcome::Detail(Ok(_) | Err(DetailFailure::NotFound))
+        | AskOutcome::Limited
         | AskOutcome::Refused => {}
     }
 }
@@ -534,6 +554,7 @@ async fn read_ask(reader: &Reader, key: &ReadKey, generation: u64) -> (AskOutcom
 async fn read_backlog(reader: &Reader, team: &str, generation: u64) -> (AskOutcome, u32, u64) {
     let loan = match reader.linear.lend().await {
         Ok(loan) if loan.generation() == generation => loan,
+        Err(LoanRefusal::Limited) => return (AskOutcome::Limited, 0, 0),
         Ok(_) | Err(_) => return (AskOutcome::Refused, 0, 0),
     };
     let transport = Metered {
@@ -560,6 +581,7 @@ async fn read_backlog(reader: &Reader, team: &str, generation: u64) -> (AskOutco
 async fn read_detail(reader: &Reader, identifier: &str, generation: u64) -> (AskOutcome, u32, u64) {
     let loan = match reader.linear.lend().await {
         Ok(loan) if loan.generation() == generation => loan,
+        Err(LoanRefusal::Limited) => return (AskOutcome::Limited, 0, 0),
         Ok(_) | Err(_) => return (AskOutcome::Refused, 0, 0),
     };
     let transport = Metered {

@@ -132,6 +132,13 @@ impl LinearTransport for Meter {
         body: Value,
     ) -> BoxFuture<'a, Result<LinearReply, LinearError>> {
         Box::pin(async move {
+            let held = self.generation.is_none()
+                && self
+                    .rate
+                    .waiting(self.rate.generation(), tokio::time::Instant::now());
+            if held {
+                return Err(LinearError::Held);
+            }
             let reply = self.inner.post(key, body).await?;
             let generation = self.generation.unwrap_or_else(|| self.rate.generation());
             self.rate.report(generation, &reply, epoch_ms(self.clock));
@@ -428,10 +435,15 @@ impl Service {
 
     /// Ask Linear for `identifiers` at `now`, recording the ones a batch
     /// answered without and how the request ended; nothing is asked while
-    /// the switch is off, with no usable key or with no identifier.
-    async fn fetch(&mut self, identifiers: &[String], now: DateTime<Utc>) -> Vec<LinearIssue> {
+    /// the switch is off, with no usable key or with no identifier. Returns
+    /// the issues and the identifiers that were not asked.
+    async fn fetch(
+        &mut self,
+        identifiers: &[String],
+        now: DateTime<Utc>,
+    ) -> (Vec<LinearIssue>, Vec<String>) {
         if identifiers.is_empty() || !self.usable() {
-            return Vec::new();
+            return (Vec::new(), identifiers.to_vec());
         }
         let outcome = self.client.fetch_issues(identifiers, now).await;
         self.record(outcome.failure.as_ref());
@@ -439,7 +451,7 @@ impl Service {
             self.unknown.insert(identifier, now);
         }
         self.release_ids.extend(outcome.release_ids);
-        outcome.issues
+        (outcome.issues, outcome.unasked)
     }
 
     /// The ids of the releases the fetched issues of `identifiers` belong
@@ -518,6 +530,8 @@ pub(crate) enum LoanRefusal {
     NoKey,
     /// Linear refused the key in use.
     KeyRejected,
+    /// Linear's rate limit holds the key in use.
+    Limited,
 }
 
 /// The feed `service` publishes for `offline`.
@@ -879,6 +893,9 @@ impl LinearHub {
         if service.key_rejected() {
             return Err(LoanRefusal::KeyRejected);
         }
+        if service.waiting() {
+            return Err(LoanRefusal::Limited);
+        }
         Ok(LinearLoan {
             key: copy(key),
             transport: service.client.transport(),
@@ -1051,7 +1068,7 @@ impl LinearHub {
         }
         let now = self.clock.now();
         let wanted = service.wanted(identifiers, now, |cache, id| cache.needs_fetch(id, now));
-        let fetched = service.fetch(&wanted, now).await;
+        let (fetched, _) = service.fetch(&wanted, now).await;
         self.publish(&service, events);
         self.publish_releases(&service);
         if !fetched.is_empty() {
@@ -1270,7 +1287,10 @@ impl Wiring {
         let now = self.linear.clock.now();
         let wanted = service.wanted(&identifiers, now, |cache, id| cache.get(id).is_none());
         let wanted = service.scan_due(wanted, now);
-        let fetched = service.fetch(&wanted, now).await;
+        let (fetched, unasked) = service.fetch(&wanted, now).await;
+        for identifier in &unasked {
+            service.scan_tried.remove(identifier);
+        }
         self.linear.publish(&service, &self.events);
         self.linear.publish_releases(&service);
         self.linear.publish_issues(fetched, &self.events);
@@ -1297,6 +1317,13 @@ impl Wiring {
         let outcome = service.client.fetch_release_counts(&ids).await;
         if let Some(failure) = outcome.failure.as_ref() {
             service.record(Some(failure));
+        }
+        // With `every`, nothing was recorded here: a recorded id was posted
+        // by an earlier scan.
+        if !every {
+            for id in &outcome.unasked {
+                service.counts_tried.remove(id);
+            }
         }
         for counts in outcome.counts {
             service.release_counts.insert(counts.id.clone(), counts);
@@ -1360,7 +1387,7 @@ impl Wiring {
         let mut service = self.linear.service.lock().await;
         let now = self.linear.clock.now();
         let wanted = service.wanted(&identifiers, now, |cache, id| cache.needs_fetch(id, now));
-        let fetched = service.fetch(&wanted, now).await;
+        let (fetched, _) = service.fetch(&wanted, now).await;
         self.linear.publish(&service, &self.events);
         self.linear.publish_releases(&service);
         self.linear.publish_issues(fetched, &self.events);
@@ -1462,6 +1489,7 @@ mod tests {
         Fake, batch_reply, context_reply, counts_reply, keyed, release_counts_json,
         release_issue_json,
     };
+    use crate::plan_hub::test_support::{spent, status};
     use crate::server::connection::AuthKind;
     use crate::server::test_support::{
         HANG_GUARD, ScratchDir, dispatch_on, hello, idle_record, mem_session, next_message,
@@ -2215,6 +2243,124 @@ mod tests {
             [ids(&["RT-1"]), ids(&["RT-2"])],
             "the skipped scan recorded nothing as tried"
         );
+    }
+
+    /// A reply holding `body`, with no requests left for the next 120 s.
+    fn spent_ok(hub: &Hub, body: Value) -> LinearReply {
+        spent(status(200, body), hub.linear.clock, 120)
+    }
+
+    /// Name 51 issues in the Dashboard; the first 50 in asking order, and the
+    /// last one.
+    fn dashboard_of_two_batches(hub: &Hub) -> (Vec<String>, Vec<String>) {
+        let named: BTreeSet<String> = (1..=51).map(|number| format!("RT-{number}")).collect();
+        hub.linear.set_dashboard_identifiers(named.clone());
+        let mut first: Vec<String> = named.into_iter().collect();
+        let last = first.split_off(50);
+        (first, last)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_skipped_after_a_rate_limit_is_asked_after_the_reset() {
+        let (hub, _scratch, fake) = keyed_hub("linear-scan-skipped").await;
+        let (first, last) = dashboard_of_two_batches(&hub);
+        fake.push_reply(limited(hub.linear.clock, 120));
+        scan_once(&hub).await;
+
+        tokio::time::advance(Duration::from_secs(130)).await;
+        fake.push(Ok(batch_reply(&last)));
+        scan_once(&hub).await;
+
+        assert_eq!(asked(&fake), [first, last], "only the skipped id is asked");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_spent_reply_holds_the_next_batch_until_the_reset() {
+        let (hub, _scratch, fake) = keyed_hub("linear-scan-spent").await;
+        let (first, last) = dashboard_of_two_batches(&hub);
+        fake.push_reply(spent_ok(&hub, batch_reply(&first)));
+        scan_once(&hub).await;
+        assert_eq!(
+            asked(&fake),
+            std::slice::from_ref(&first),
+            "one request is posted"
+        );
+
+        tokio::time::advance(Duration::from_secs(130)).await;
+        fake.push(Ok(batch_reply(&last)));
+        scan_once(&hub).await;
+
+        assert_eq!(asked(&fake), [first, last], "the held id is asked");
+    }
+
+    /// Name one issue in the Dashboard that belongs to 31 releases, and queue
+    /// the reply for it; the first 30 release ids in asking order, and the
+    /// last one.
+    fn issue_of_two_counts_batches(hub: &Hub, fake: &Fake) -> (Vec<String>, Vec<String>) {
+        hub.linear
+            .set_dashboard_identifiers(BTreeSet::from(["RT-1".to_owned()]));
+        let mut first: Vec<String> = (0..31).map(|index| format!("rel-{index:02}")).collect();
+        let releases: Vec<(&str, &str)> = first.iter().map(|id| (id.as_str(), "R")).collect();
+        fake.push(Ok(
+            json!({ "data": { "i0": release_issue_json("RT-1", &releases) } }),
+        ));
+        let last = first.split_off(30);
+        (first, last)
+    }
+
+    fn counts_of(ids: &[String]) -> Value {
+        counts_reply(
+            ids.iter()
+                .map(|id| release_counts_json(id, "R", 0, 1, false))
+                .collect(),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_counts_batch_skipped_after_a_rate_limit_is_asked_after_the_reset() {
+        let (hub, _scratch, fake) = keyed_hub("linear-counts-skipped").await;
+        let (first, last) = issue_of_two_counts_batches(&hub, &fake);
+        fake.push_reply(limited(hub.linear.clock, 120));
+        scan_once(&hub).await;
+
+        tokio::time::advance(Duration::from_secs(130)).await;
+        fake.push(Ok(counts_of(&last)));
+        scan_once(&hub).await;
+
+        assert_eq!(asked(&fake), [ids(&["RT-1"]), first, last]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_spent_counts_reply_holds_the_next_batch_until_the_reset() {
+        let (hub, _scratch, fake) = keyed_hub("linear-counts-spent").await;
+        let (first, last) = issue_of_two_counts_batches(&hub, &fake);
+        fake.push_reply(spent_ok(&hub, counts_of(&first)));
+        scan_once(&hub).await;
+        assert_eq!(
+            asked(&fake),
+            [ids(&["RT-1"]), first.clone()],
+            "one counts request is posted"
+        );
+
+        tokio::time::advance(Duration::from_secs(130)).await;
+        fake.push(Ok(counts_of(&last)));
+        scan_once(&hub).await;
+
+        assert_eq!(asked(&fake), [ids(&["RT-1"]), first, last]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_test_posts_during_the_wait() {
+        let (hub, _scratch, fake) = keyed_hub("linear-test-waiting").await;
+        fake.push_reply(limited(hub.linear.clock, 600));
+        hub.linear.request(&ids(&["RT-1"]), &hub.state_events).await;
+        let posted = fake.requests().len();
+
+        fake.push(Ok(context_reply(&["RT"], "acme")));
+        let tested = hub.linear.test(&hub.state_events).await;
+
+        assert!(tested.is_ok(), "{tested:?}");
+        assert_eq!(fake.requests().len(), posted + 1);
     }
 
     #[tokio::test(start_paused = true)]

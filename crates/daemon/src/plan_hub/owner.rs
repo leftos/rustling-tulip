@@ -19,6 +19,7 @@ use super::board::{
 };
 use super::pass::{Job, Outcome, PassEnd, Previous, Reader};
 use super::{Command, Sources};
+use crate::linear::LinearError;
 use crate::linear::rate::RateState;
 use crate::server::StateEvent;
 use crate::server::linear::LinearFeed;
@@ -164,6 +165,7 @@ impl Owner {
     pub(super) async fn run(mut self) {
         while let Some(event) = self.next_event().await {
             self.handle(event);
+            self.show_held();
         }
         self.stop_read();
     }
@@ -232,6 +234,18 @@ impl Owner {
         let generation = self.feed_changes.borrow().generation;
         let wait = self.waits.borrow_and_update().of(generation);
         self.not_before = self.not_before.max(wait);
+    }
+
+    /// While the wait holds the next read and there is neither a copy nor a
+    /// failure to show, the board says the rate limit is why, so it does not
+    /// read as loading until the reset.
+    fn show_held(&mut self) {
+        let held = self.running.is_none() && self.not_before.is_some_and(|at| at > Instant::now());
+        let nothing_to_show = self.copy.is_none() && self.failure.is_none();
+        if held && nothing_to_show && feed_problem(&self.feed).is_none() {
+            self.failure = Some(LinearError::RateLimited.to_string());
+            self.push(false);
+        }
     }
 
     fn obey(&mut self, command: Command) {
@@ -467,6 +481,10 @@ impl Owner {
                 self.warned.clear();
             }
             Outcome::NoBoard => self.failure = None,
+            Outcome::Held => {
+                self.hold();
+                self.want_read("rate limit");
+            }
             Outcome::Failed(error) => {
                 if self.warned.insert(error.clone()) {
                     warn!(error = %error, "plan board: the read failed; the last copy stays");

@@ -5,6 +5,8 @@
     reason = "tests assert preconditions with panic; failure messages aid debugging"
 )]
 
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 use protocol::{DaemonMessage, LinearKeyState, PlanIssue, PlanIssueDetail};
 use serde_json::Value;
@@ -226,6 +228,67 @@ async fn a_rate_limit_answers_the_old_copy_or_busy_until_it_passes() {
     rig.ask_backlog(&asker, "RT", Some("b4"));
     let call = rig.next_call(Asked::Backlog).await;
     assert_eq!(call.at.as_secs(), 392);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reads_waiting_for_the_key_when_the_limit_is_met_post_nothing() {
+    let mut rig = Rig::new("plan-ask-queued", TWO).await;
+    let mut asker = with_fresh_copy(&mut rig, 1).await;
+    rig.pass(301).await;
+
+    // A hub request holds the key while a board read and two asks wait for it.
+    let linear = Arc::clone(&rig.hub.linear);
+    let events = rig.hub.state_events.clone();
+    let holder = tokio::spawn(async move { linear.request(&["RT-9".to_owned()], &events).await });
+    let held = rig.next_call(Asked::Other).await;
+    let mut viewer = rig.watch(1);
+    viewer.board().await;
+    rig.ask_backlog(&asker, "RT", Some("old"));
+    rig.ask_backlog(&asker, "CITY", Some("none"));
+    rig.ask_issue(&asker, "RT-1", Some("detail"));
+    rig.hub.plan.settled().await;
+    held.answer(spent(status(500, Value::Null), rig.clock, 300));
+    assert!(holder.await.is_ok(), "the hub's request ends");
+
+    let mut answered = Vec::new();
+    for _ in 0..3 {
+        match asker.reply().await {
+            DaemonMessage::PlanBacklog {
+                request_id, stale, ..
+            } => answered.push((request_id, "stale", stale)),
+            other => {
+                let (request_id, code, _) = expect_error(other);
+                answered.push((request_id, "busy", code == "busy"));
+            }
+        }
+    }
+    answered.sort();
+    let id = |id: &str| Some(id.to_owned());
+    assert_eq!(
+        answered,
+        [
+            (id("detail"), "busy", true),
+            (id("none"), "busy", true),
+            (id("old"), "stale", true),
+        ]
+    );
+    rig.hub.plan.settled().await;
+    rig.no_call();
+
+    let limited = viewer.board().await;
+    assert_eq!(
+        limited.error.as_deref(),
+        Some("Linear's rate limit is used up")
+    );
+    let call = rig.next_call(Asked::Open).await;
+    assert_eq!(call.at.as_secs(), 601, "the read runs after the reset");
+    call.answer(issues(&["RT-1"]));
+    rig.next_call(Asked::Done).await.answer(finished(&[]));
+    let board = viewer.board().await;
+    assert_eq!(board.error, None);
+    assert_eq!(identifiers(&board), ["RT-1"]);
+    rig.hub.plan.settled().await;
+    rig.no_call();
 }
 
 #[tokio::test(start_paused = true)]

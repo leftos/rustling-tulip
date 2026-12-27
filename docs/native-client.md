@@ -1605,7 +1605,7 @@ The rail's Plan button (`activity-plan`, tooltip "Plan", under the Dashboard's) 
 
 **Watch.** `WatchPlan { on: true }` goes to This PC while the Plan tab is the active tab, or the Dashboard is with its By repo view, and its connection is open and lists `plan_board`, and `on: false` when either stops; the last board stays in the store, so a return draws it at once. Leaving that daemon clears the board, the backlogs and every request and sends nothing. While the Plan tab is active a one-minute timer repaints it so ages count up.
 
-**States in place of the columns** (the header stays): "Loading the plan…" before a board arrives; a problem line for each `PlanProblem` (`plan-problem`), where a missing key, a refused key and Linear off add an "Open Linear settings" button; "The plan could not be read: {error}" when the first read failed (stale, no `fetched_at`), never an empty board; "No issues match these filters" with "Show all repos" when the filter hides every issue of a board that has some.
+**States in place of the columns** (the header stays): "Loading the plan…" before a board arrives; a problem line for each `PlanProblem` (`plan-problem`), where a missing key, a refused key and Linear off add an "Open Linear settings" button; "The plan could not be read: {error}" when the first read failed or a rate-limit wait holds it (stale, no `fetched_at`), never an empty board; "No issues match these filters" with "Show all repos" when the filter hides every issue of a board that has some.
 
 A stale board with a copy keeps drawing its columns, and the sync line goes red: "Linear · {age} ago · {error}".
 

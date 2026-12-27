@@ -98,6 +98,10 @@ pub(crate) enum LinearError {
     /// error whose `extensions.code` is `RATELIMITED`.
     #[error("Linear's rate limit is used up")]
     RateLimited,
+    /// The request was not posted: the rate limit an earlier reply set still
+    /// holds.
+    #[error("Linear's rate limit is used up")]
+    Held,
 }
 
 impl LinearError {
@@ -109,7 +113,7 @@ impl LinearError {
     /// Whether no further request is to be made after it: Linear refused
     /// the key, or its rate limit is used up.
     pub(crate) fn stops_asking(&self) -> bool {
-        matches!(self, Self::Rejected | Self::RateLimited)
+        matches!(self, Self::Rejected | Self::RateLimited | Self::Held)
     }
 }
 
@@ -477,6 +481,7 @@ impl LinearClient {
                 // Linear refused the key or its rate limit is used up: no
                 // further batch is asked.
                 outcome.issues.extend(self.cache.mark_stale(batch));
+                outcome.unasked.extend_from_slice(batch);
                 continue;
             }
             match fetch_batch(self.transport.as_ref(), key, batch, now).await {
@@ -492,14 +497,8 @@ impl LinearClient {
                     outcome.issues.extend(issues);
                 }
                 Err(err) => {
-                    warn!(
-                        error = %err,
-                        identifiers = batch.len(),
-                        "linear: an issue batch failed; its cached copies are stale"
-                    );
-                    outcome.issues.extend(self.cache.mark_stale(batch));
                     stopped = err.stops_asking();
-                    outcome.failure = Some(Failure::of(&err));
+                    fail_batch(&mut self.cache, batch, &err, &mut outcome);
                 }
             }
         }
@@ -521,7 +520,8 @@ impl LinearClient {
         let Some(key) = &self.key else {
             return outcome;
         };
-        for batch in ids.chunks(COUNTS_BATCH_SIZE) {
+        let mut batches = ids.chunks(COUNTS_BATCH_SIZE);
+        for batch in batches.by_ref() {
             let found = ask_aliased(
                 self.transport.as_ref(),
                 key,
@@ -538,14 +538,39 @@ impl LinearClient {
                         "linear: a release counts batch failed; their last counts stay"
                     );
                     outcome.failure = Some(Failure::of(&err));
+                    if matches!(err, LinearError::Held) {
+                        outcome.unasked.extend_from_slice(batch);
+                    }
                     if err.stops_asking() {
                         break;
                     }
                 }
             }
         }
+        outcome.unasked.extend(batches.flatten().cloned());
         outcome
     }
+}
+
+/// Add to `outcome` what a batch that failed with `err` leaves: its copies in
+/// `cache` marked stale, the failure and, when it was never posted, its
+/// identifiers as not asked.
+fn fail_batch(
+    cache: &mut LinearCache,
+    batch: &[String],
+    err: &LinearError,
+    outcome: &mut FetchOutcome,
+) {
+    warn!(
+        error = %err,
+        identifiers = batch.len(),
+        "linear: an issue batch failed; its cached copies are stale"
+    );
+    outcome.issues.extend(cache.mark_stale(batch));
+    if matches!(err, LinearError::Held) {
+        outcome.unasked.extend_from_slice(batch);
+    }
+    outcome.failure = Some(Failure::of(err));
 }
 
 /// One release's issue counts.
@@ -569,6 +594,8 @@ pub(crate) struct CountsOutcome {
     pub(crate) counts: Vec<ReleaseCounts>,
     /// The last batch failure; `None` when every batch succeeded.
     pub(crate) failure: Option<Failure>,
+    /// The ids of the batches that were not posted.
+    pub(crate) unasked: Vec<String>,
 }
 
 /// What [`LinearClient::fetch_issues`] found.
@@ -585,6 +612,8 @@ pub(crate) struct FetchOutcome {
     /// The last batch failure; `None` when every batch Linear was asked for
     /// succeeded.
     pub(crate) failure: Option<Failure>,
+    /// The identifiers of the batches that were not posted.
+    pub(crate) unasked: Vec<String>,
 }
 
 /// Ask Linear, through `transport` with `key`, for the team keys and the
@@ -2186,6 +2215,7 @@ mod tests {
                     completed_at: None,
                 }],
                 failure: None,
+                unasked: Vec::new(),
             }
         );
         let request = &fake.requests()[0];
