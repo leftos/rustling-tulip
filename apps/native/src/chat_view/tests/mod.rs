@@ -74,6 +74,31 @@ fn the_phone_composer_keyboard_has_autocorrect_and_sentence_caps_without_predict
     assert_eq!(config.input_action, TextInputAction::Enter);
 }
 
+#[test]
+fn a_moved_entry_of_the_sends_text_leaves_the_send_in_flight() {
+    let now = Instant::now();
+    let pending = |id: &str| ChatEntry::User {
+        id: id.to_owned(),
+        text: "continue".to_owned(),
+        pending: true,
+    };
+    let append = |id: &str, removed: Vec<String>| DaemonMessage::ChatAppend {
+        session_id: "s1".to_owned(),
+        entries: vec![pending(id)],
+        removed,
+    };
+    let mut chat = SessionChat::default();
+    chat.log.load(vec![pending("pending:1")], 0);
+    chat.sends.sent("r1".to_owned(), "continue".to_owned(), now);
+    chat.apply(append("pending:1", vec!["pending:1".to_owned()]), now);
+    assert!(
+        chat.sends.in_flight(now),
+        "the moved entry is an older send"
+    );
+    chat.apply(append("pending:2", Vec::new()), now);
+    assert!(!chat.sends.in_flight(now), "a new entry is its arrival");
+}
+
 /// A scroll area from 100 to 700 px, as the edge scroll sees it.
 const TOP: f32 = 100.0;
 const BOTTOM: f32 = 700.0;

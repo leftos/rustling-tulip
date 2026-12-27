@@ -95,7 +95,7 @@ It also carries `model_label` (the model id in the form a person reads, the id i
 
 A failed decode of `OptionValues` into `Self::Options` is a conformance bug: on a spawn path the adapter refuses the spawn naming the agent, elsewhere it logs an `error!` and uses `Default`; the conformance test keeps it from happening.
 
-For messages queued while the agent works, `chat_line_facts` reports a line's change to the queue (`TranscriptLineFacts.queue`, a `QueueChange`), and `read_queue` reads what the screen shows waiting (a `QueueReading`: slash commands, shell commands, other messages, and whether the queue may go on above the screen; none by default).
+For messages queued while the agent works, `chat_line_facts` reports a line's change to the queue (`TranscriptLineFacts.queue`, a `QueueChange`), and `read_queue` reads what the screen shows waiting (a `QueueReading`: slash commands, shell commands and other messages in one list, top to bottom, and whether the queue may go on above the screen; none by default).
 
 | Capability | Method | What the app does with it |
 |---|---|---|

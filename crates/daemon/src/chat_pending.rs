@@ -17,11 +17,16 @@
 //! What a line read while the first read catches up tells was queued may be
 //! left from an earlier run: that entry is unconfirmed, shown to no loader,
 //! until a reading lists it.
+//!
+//! The shown entries stand in the order the screen lists them: a reading
+//! moves one already shown when it must, and has the loaders take it out and
+//! add it again. One no row of the listing is keeps its place, as does a chat
+//! send not yet queued.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use agent_api::{QueueChange, QueueReading};
+use agent_api::{QueueChange, QueueReading, QueuedItem};
 use protocol::ChatEntry;
 use tokio::time::Instant;
 
@@ -122,6 +127,17 @@ impl Pending {
         self.queued && matches!(self.origin, Origin::Send | Origin::Transcript)
     }
 
+    /// Whether `item` of a screen reading is this entry's text.
+    fn is_listed_as(&self, item: &QueuedItem) -> bool {
+        match item {
+            QueuedItem::Command(command) => same_on_screen(&self.text, command),
+            QueuedItem::Bang(command) => same_on_screen(&self.text, &format!("{BANG}{command}")),
+            QueuedItem::Message(message) => {
+                same_on_screen(&settle_key(&self.text), &settle_key(message))
+            }
+        }
+    }
+
     /// Whether the transcript names this entry when it tells of queued message
     /// or shell command `text`.
     fn is_queued_as(&self, text: &str) -> bool {
@@ -159,16 +175,19 @@ impl Delivered {
     }
 }
 
-/// The messages waiting for their record, in the order they came. A chat
-/// send and a queued message are one entry. They start no stretch: the
+/// The messages waiting for their record, each where it came until a reading
+/// lists it, and then the shown ones in the listing's order. A chat send and a
+/// queued message are one entry. They start no stretch: the
 /// summary reads only the transcript's entries.
 #[derive(Default)]
 pub(crate) struct PendingSends {
     entries: Vec<Pending>,
-    /// The ids of the entries added or changed since the last append.
+    /// The ids of the entries added, changed or moved since the last append,
+    /// for the next one to carry.
     changed: Vec<String>,
-    /// The ids of the entries dropped since the last append, for the next one
-    /// to remove.
+    /// The ids of the entries dropped or moved since the last append, for the
+    /// next one to remove; a moved one is in [`Self::changed`] too, so it
+    /// comes back at the end.
     dropped: Vec<String>,
     /// The keys of the messages a record took out of the queue whose own
     /// record is still to land, which then lands no other entry.
@@ -481,16 +500,87 @@ impl PendingSends {
 
     /// Take a reading that shows a queue.
     fn take_listed(&mut self, queue: &QueueReading, run: &[&str], now: Instant) {
-        let bangs = queue.bangs.iter().map(|bang| format!("{BANG}{bang}"));
-        let commands: Vec<String> = queue.commands.iter().cloned().chain(bangs).collect();
+        let mut commands = Vec::new();
+        let mut messages = Vec::new();
+        for item in &queue.items {
+            match item {
+                QueuedItem::Command(command) => commands.push(command.clone()),
+                QueuedItem::Bang(command) => commands.push(format!("{BANG}{command}")),
+                QueuedItem::Message(message) => messages.push(message.clone()),
+            }
+        }
+        let shown_before: Vec<String> = self.shown().map(|pending| pending.id.clone()).collect();
         let whole = !queue.partial;
         self.take_commands(&commands, run, whole, now);
-        self.take_messages(&queue.messages, whole, now);
+        self.take_messages(&messages, whole, now);
+        self.order_as_listed(&queue.items, &shown_before);
         if whole {
             self.empty_since = None;
             self.listed = commands;
         } else {
             self.list_more(commands);
+        }
+    }
+
+    /// Stand the shown entries in the order `items` lists them. Those not
+    /// among `before`, the ones shown before the reading, go behind all the
+    /// others; then the entries the rows are fill, top to bottom, the places
+    /// those entries hold, so one no row is keeps its place.
+    fn order_as_listed(&mut self, items: &[QueuedItem], before: &[String]) {
+        self.entries
+            .sort_by_key(|pending| !pending.unconfirmed && !before.contains(&pending.id));
+        let rows = self.listed_entries(items);
+        let places: Vec<usize> = (0..self.entries.len())
+            .filter(|&at| rows.contains(&self.entries[at].id))
+            .collect();
+        for (place, id) in places.into_iter().zip(&rows) {
+            if let Some(from) = self.entries.iter().position(|pending| pending.id == *id) {
+                self.entries.swap(place, from);
+            }
+        }
+        self.send_moved_again(before);
+    }
+
+    /// The ids of the shown entries the rows of `items` are, top to bottom:
+    /// from the bottom up each row is the newest queued one of its text no row
+    /// below took. A row with none left is a delivered one's.
+    fn listed_entries(&self, items: &[QueuedItem]) -> Vec<String> {
+        let mut taken: Vec<String> = Vec::new();
+        for item in items.iter().rev() {
+            let newest = self.entries.iter().rev().find(|pending| {
+                !pending.unconfirmed
+                    && pending.queued
+                    && !taken.contains(&pending.id)
+                    && pending.is_listed_as(item)
+            });
+            if let Some(pending) = newest {
+                taken.push(pending.id.clone());
+            }
+        }
+        taken.reverse();
+        taken
+    }
+
+    /// A loader holds the entries of `before` in their old order and adds what
+    /// an append carries at the end, so from the first place where the shown
+    /// entries differ from that order, each one it holds is removed and sent
+    /// again.
+    fn send_moved_again(&mut self, before: &[String]) {
+        let shown: Vec<String> = self.shown().map(|pending| pending.id.clone()).collect();
+        let mut held = before.iter().filter(|id| shown.contains(id));
+        let Some(from) = shown
+            .iter()
+            .position(|id| held.next().is_some_and(|old| old != id))
+        else {
+            return;
+        };
+        for id in shown
+            .into_iter()
+            .skip(from)
+            .filter(|id| before.contains(id))
+        {
+            self.dropped.push(id.clone());
+            self.changed.push(id);
         }
     }
 
@@ -993,8 +1083,11 @@ mod tests {
         /// A reading of a frame whose queue lists `messages`, its top cut off
         /// when `partial`.
         fn lists(&mut self, messages: &[&str], partial: bool) {
+            let items = messages
+                .iter()
+                .map(|&text| QueuedItem::Message(text.to_owned()));
             let reading = QueueReading {
-                messages: messages.iter().map(|&text| text.to_owned()).collect(),
+                items: items.collect(),
                 partial,
                 ..queue(&[], &[])
             };
@@ -1027,10 +1120,31 @@ mod tests {
     }
 
     fn queue(commands: &[&str], bangs: &[&str]) -> QueueReading {
-        let owned = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
+        let commands = commands
+            .iter()
+            .map(|&text| QueuedItem::Command(text.to_owned()));
+        let bangs = bangs.iter().map(|&text| QueuedItem::Bang(text.to_owned()));
         QueueReading {
-            commands: owned(commands),
-            bangs: owned(bangs),
+            items: commands.chain(bangs).collect(),
+            shown: true,
+            ..QueueReading::default()
+        }
+    }
+
+    /// A reading of a queue that lists `rows` top to bottom: a row that opens
+    /// with `/` is a command, one with `! ` a shell command, else a message.
+    fn listing(rows: &[&str]) -> QueueReading {
+        let item = |row: &&str| {
+            if row.starts_with('/') {
+                QueuedItem::Command((*row).to_owned())
+            } else if let Some(command) = row.strip_prefix(BANG) {
+                QueuedItem::Bang(command.to_owned())
+            } else {
+                QueuedItem::Message((*row).to_owned())
+            }
+        };
+        QueueReading {
+            items: rows.iter().map(item).collect(),
             shown: true,
             ..QueueReading::default()
         }
@@ -1158,7 +1272,8 @@ mod tests {
         list.sends.add("pending:b", "sent");
         list.added("typed");
         list.added("ls");
-        list.shows(&["/compact"], &["ls"]);
+        let reading = listing(&["! ls", "/compact"]);
+        list.sends.take_reading(reading, false, &[], list.now);
         list.sends.take_change(&QueueChange::Pulled, LineAge::New);
         assert_eq!(list.texts(), ["sent", "! ls", "/compact"]);
     }
@@ -1914,10 +2029,7 @@ mod tests {
     #[test]
     fn messages_still_queued_at_the_reads_end_stay() {
         let mut list = caught_up();
-        let reading = QueueReading {
-            messages: vec!["same".to_owned(), "typed".to_owned()],
-            ..queue(&["/a"], &["ls"])
-        };
+        let reading = listing(&["same", "typed", "! ls", "/a"]);
         list.sends.hold_reading(reading, false);
         list.sends.finish_read(&[], list.now);
         assert_eq!(
@@ -1934,6 +2046,226 @@ mod tests {
         list.sends.hold_reading(queue(&["/a", "/b"], &[]), false);
         list.sends.finish_read(&["/a"], list.now);
         assert_eq!(list.texts(), ["/b"]);
+    }
+
+    /// What a reading leaves shown, and what the next append then carries.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Told {
+        shown: Vec<String>,
+        sent: Vec<String>,
+        removed: Vec<String>,
+    }
+
+    /// Read a queue of `rows` into `list`, its top cut off when `partial`.
+    fn read_rows(list: &mut List, rows: &[&str], partial: bool) -> Told {
+        let reading = QueueReading {
+            partial,
+            ..listing(rows)
+        };
+        list.sends.take_reading(reading, false, &[], list.now);
+        let (entries, removed) = list.sends.take_unsent().unwrap_or_default();
+        let text = |entry| match entry {
+            ChatEntry::User { text, .. } => Some(text),
+            _ => None,
+        };
+        Told {
+            shown: list.texts(),
+            sent: entries.into_iter().filter_map(text).collect(),
+            removed,
+        }
+    }
+
+    /// The id of the oldest entry of `list` whose text is `text`.
+    fn id_of(list: &List, text: &str) -> String {
+        let held = list.sends.entries.iter().find(|held| held.text == text);
+        held.expect("an entry of the text").id.clone()
+    }
+
+    fn told(shown: &[&str], sent: &[&str], removed: &[String]) -> Told {
+        let owned = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
+        Told {
+            shown: owned(shown),
+            sent: owned(sent),
+            removed: removed.to_vec(),
+        }
+    }
+
+    /// A list where old lines queued each of `old`.
+    fn with_olds(old: &[&str]) -> List {
+        let mut list = List::new();
+        for text in old {
+            list.added_old(text);
+        }
+        list
+    }
+
+    /// A list whose loaders were sent each of `queued`.
+    fn with_sent(queued: &[&str]) -> List {
+        let mut list = List::new();
+        for text in queued {
+            list.added(text);
+        }
+        list.sends.take_unsent();
+        list
+    }
+
+    #[test]
+    fn commands_and_messages_show_in_the_listings_order() {
+        let mut list = with_olds(&["m1", "m2"]);
+        let rows = ["/a", "m1", "! c", "m2"];
+        assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &rows, &[]));
+    }
+
+    #[test]
+    fn an_old_message_turned_shell_command_takes_its_listed_place() {
+        let mut list = with_olds(&["m1", "ls"]);
+        let rows = ["m1", "/a", "! ls"];
+        assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &rows, &[]));
+    }
+
+    #[test]
+    fn a_new_command_goes_above_a_shown_message() {
+        let mut list = with_sent(&["m1"]);
+        let moved = id_of(&list, "m1");
+        let rows = ["/a", "m1"];
+        assert_eq!(
+            read_rows(&mut list, &rows, false),
+            told(&rows, &rows, &[moved])
+        );
+    }
+
+    #[test]
+    fn newly_shown_entries_follow_a_send_that_is_not_queued() {
+        let mut list = with_olds(&["m1"]);
+        list.sends.add("pending:s", "s");
+        let read = read_rows(&mut list, &["/a", "m1"], false);
+        assert_eq!(read, told(&["s", "/a", "m1"], &["/a", "m1"], &[]));
+    }
+
+    #[test]
+    fn a_command_listed_twice_shows_at_both_places() {
+        let mut list = List::new();
+        let rows = ["/a", "/b", "/a"];
+        assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &rows, &[]));
+    }
+
+    #[test]
+    fn newly_shown_entries_follow_a_shown_command() {
+        let mut list = with_olds(&["m1"]);
+        list.shows(&["/a"], &[]);
+        list.sends.take_unsent();
+        let rows = ["/a", "m1", "/b"];
+        let read = read_rows(&mut list, &rows, false);
+        assert_eq!(read, told(&rows, &["m1", "/b"], &[]));
+    }
+
+    #[test]
+    fn a_second_copy_of_a_shown_command_goes_to_the_bottom_row() {
+        let mut list = with_olds(&["m1"]);
+        list.shows(&["/a"], &[]);
+        list.sends.take_unsent();
+        let rows = ["/a", "m1", "/a"];
+        let read = read_rows(&mut list, &rows, false);
+        assert_eq!(read, told(&rows, &["m1", "/a"], &[]));
+    }
+
+    #[test]
+    fn a_message_queued_twice_shows_on_both_sides_of_a_command() {
+        let mut list = with_olds(&["m1", "m1"]);
+        let rows = ["m1", "/a", "m1"];
+        assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &rows, &[]));
+    }
+
+    #[test]
+    fn a_delivered_row_takes_no_entry_from_one_below() {
+        let mut list = with_olds(&["continue"]);
+        let read = read_rows(&mut list, &["continue", "/a", "continue"], false);
+        let shown = ["/a", "continue"];
+        assert_eq!(read, told(&shown, &shown, &[]));
+    }
+
+    #[test]
+    fn a_message_the_listing_lacks_stays_hidden_under_the_ordered_ones() {
+        let mut list = with_olds(&["m1", "m2"]);
+        let rows = ["/a", "m2"];
+        assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &rows, &[]));
+        assert_eq!(list.hidden(), ["m1"]);
+    }
+
+    #[test]
+    fn a_whole_listing_reorders_what_a_partial_one_showed() {
+        let mut list = with_olds(&["m1", "m2", "m3"]);
+        let read = read_rows(&mut list, &["m3"], true);
+        assert_eq!(read, told(&["m3"], &["m3"], &[]));
+        let moved = id_of(&list, "m3");
+        let rows = ["m1", "m2", "m3"];
+        assert_eq!(
+            read_rows(&mut list, &rows, false),
+            told(&rows, &rows, &[moved])
+        );
+    }
+
+    #[test]
+    fn a_listing_in_the_shown_order_sends_nothing() {
+        let mut list = with_sent(&["m1", "m2"]);
+        let rows = ["m1", "m2"];
+        for _ in 0..2 {
+            assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &[], &[]));
+        }
+    }
+
+    #[test]
+    fn a_command_between_shown_messages_moves_the_one_below_it() {
+        let mut list = with_sent(&["m1", "m2"]);
+        let moved = id_of(&list, "m2");
+        let rows = ["m1", "/a", "m2"];
+        let read = read_rows(&mut list, &rows, false);
+        assert_eq!(read, told(&rows, &["/a", "m2"], &[moved]));
+        assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &[], &[]));
+    }
+
+    #[test]
+    fn a_send_not_yet_queued_takes_no_row_of_an_older_message() {
+        let mut list = with_sent(&["continue", "m2"]);
+        list.sends.add("pending:s", "continue");
+        let shown = ["continue", "m2", "continue"];
+        let read = read_rows(&mut list, &["continue", "m2"], false);
+        assert_eq!(read, told(&shown, &[], &[]));
+    }
+
+    #[test]
+    fn a_send_not_yet_queued_takes_no_delivered_row_of_its_text() {
+        let mut list = with_sent(&["m1"]);
+        list.sends.add("pending:s", "continue");
+        let read = read_rows(&mut list, &["continue", "m1"], false);
+        assert_eq!(read, told(&["m1", "continue"], &[], &[]));
+    }
+
+    #[test]
+    fn a_send_once_queued_is_listed_below_an_older_message_of_its_text() {
+        let mut list = with_sent(&["continue", "m2"]);
+        list.sends.add("pending:s", "continue");
+        list.added("continue");
+        let rows = ["continue", "m2", "continue"];
+        assert_eq!(read_rows(&mut list, &rows, false), told(&rows, &[], &[]));
+    }
+
+    #[test]
+    fn a_send_not_yet_queued_keeps_its_place_while_a_message_moves() {
+        let mut list = List::new();
+        list.sends.add("pending:s", "s1");
+        list.added("m1");
+        list.sends.take_unsent();
+        let moved = id_of(&list, "m1");
+        let read = read_rows(&mut list, &["/a", "m1"], false);
+        assert_eq!(read, told(&["s1", "/a", "m1"], &["/a", "m1"], &[moved]));
+    }
+
+    #[test]
+    fn a_partial_listing_orders_what_it_shows() {
+        let mut list = with_olds(&["m1"]);
+        let rows = ["/a", "m1"];
+        assert_eq!(read_rows(&mut list, &rows, true), told(&rows, &rows, &[]));
     }
 
     /// Whether a pending send of `pending` is settled by a prompt Claude

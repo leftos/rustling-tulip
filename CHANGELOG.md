@@ -21,7 +21,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Chat shows a question's card in a narrow terminal, such as the phone's, where recent Claude Code versions shorten key hints or wrap tabs.
 - Chat shows every question, permission or plan a session waits on, like the phone's Home, with Answer in Terminal when it can't read the terminal.
 - On the phone, a session with background work still running shows a blue ring and word instead of the grey an idle one has.
-- Chat shows messages queued while Claude works until Claude picks them up, including commands and ones typed in the terminal.
+- Chat shows messages queued while Claude works, in order, until Claude picks them up, including commands and ones typed in the terminal.
 
 ## v0.23.7-alpha
 

@@ -167,6 +167,8 @@ A row leaving the screen does not remove the card. No card is taken while a suba
 
 A chat ends in its pending messages, in order of arrival: each one a chat send typed, and each one queued while the agent works, typed in the terminal or sent from the chat. They are one list (`chat_pending.rs`), so a sent message the transcript then records queued shows once.
 
+The queued entries stand in the order the screen lists them. An entry the chat already shows moves when a reading lists another above it: the append names its id in both `removed` and `entries`, which puts it at the end.
+
 Plain and `!` messages come from the transcript's `queue-operation` records: `enqueue` carries their text, `remove` takes one out and `popAll` is Up pulling the queue back, while a `dequeue` names no message and clears nothing. A slash command comes from the screen alone, since its `enqueue` may carry no text and most text-less enqueues are not messages.
 
 The screen also tells which queued message is a shell command, and that entry then reads `! <command>` under the same id. A listed shell command with no entry gets one, since some have no record of being queued.

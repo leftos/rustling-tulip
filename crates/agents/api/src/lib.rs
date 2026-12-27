@@ -35,8 +35,8 @@ pub use activity::{
     MINUTE_COLUMNS, OpenCall, SubagentNode,
 };
 pub use dialogs::{
-    AnswerRecipe, AnswerRefusal, DraftReading, Key, KeyHolder, QueueReading, RecipeStep,
-    ScreenExpect, ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
+    AnswerRecipe, AnswerRefusal, DraftReading, Key, KeyHolder, QueueReading, QueuedItem,
+    RecipeStep, ScreenExpect, ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
 };
 pub use screen_rules::{
     LineMatcher, ReadySignal, RuleError, ScreenRegion, ScreenRule, ScreenRules, ScreenVerdict,

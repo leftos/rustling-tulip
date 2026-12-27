@@ -4,7 +4,7 @@
 //! the first cell, one blank row between two of them; a delivered prompt is
 //! drawn the same way.
 
-use agent_api::QueueReading;
+use agent_api::{QueueReading, QueuedItem};
 use protocol::ComposerState;
 
 use super::rows::box_rules;
@@ -60,13 +60,13 @@ pub(crate) fn read_queue(rows: &[String], dim: &[String], filled: &[bool]) -> Op
         let text = item
             .strip_prefix(CURSOR)
             .map_or(item.as_str(), str::trim_start);
-        if text.starts_with('/') {
-            reading.commands.push(text.to_owned());
+        reading.items.push(if text.starts_with('/') {
+            QueuedItem::Command(text.to_owned())
         } else if let Some(command) = item.strip_prefix(BANG) {
-            reading.bangs.push(command.trim().to_owned());
+            QueuedItem::Bang(command.trim().to_owned())
         } else {
-            reading.messages.push(text.to_owned());
-        }
+            QueuedItem::Message(text.to_owned())
+        });
     }
     Some(reading)
 }

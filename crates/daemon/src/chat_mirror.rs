@@ -3459,7 +3459,7 @@ pub(crate) mod tests {
         answer, enqueued, narration, prompt, queued, rewound, stamp, thinking,
     };
     use super::*;
-    use agent_api::LiveLine;
+    use agent_api::{LiveLine, QueuedItem};
 
     fn claude() -> &'static dyn AgentPlugin {
         agent_registry::plugin(&agent_registry::default_agent()).expect("Claude is registered")
@@ -3685,7 +3685,7 @@ pub(crate) mod tests {
     async fn a_queue_gone_from_a_working_screen_leaves_after_the_grace() {
         let (mut mirror, mut sent) = loaded_mirror();
         let queue = QueueReading {
-            commands: vec!["/a".to_owned()],
+            items: vec![QueuedItem::Command("/a".to_owned())],
             shown: true,
             ..QueueReading::default()
         };
@@ -3719,7 +3719,10 @@ pub(crate) mod tests {
         let (mut mirror, mut sent) = loaded_mirror();
         mirror.chat = ChatState::starting_with(None, true);
         let queue = QueueReading {
-            commands: vec!["/done".to_owned(), "/next".to_owned()],
+            items: vec![
+                QueuedItem::Command("/done".to_owned()),
+                QueuedItem::Command("/next".to_owned()),
+            ],
             shown: true,
             ..QueueReading::default()
         };
@@ -3774,7 +3777,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_delivered_command_is_known_under_thinking_but_not_under_an_answer() {
         let queue = || QueueReading {
-            commands: vec!["/a".to_owned()],
+            items: vec![QueuedItem::Command("/a".to_owned())],
             shown: true,
             ..QueueReading::default()
         };
@@ -3812,7 +3815,7 @@ pub(crate) mod tests {
         assert_eq!(ids(&entries), ["u-1"]);
         assert_eq!(hidden, 0);
         let queue = QueueReading {
-            messages: vec!["also run clippy".to_owned()],
+            items: vec![QueuedItem::Message("also run clippy".to_owned())],
             shown: true,
             ..QueueReading::default()
         };
@@ -3826,6 +3829,42 @@ pub(crate) mod tests {
         for loader in [&mut first, &mut second] {
             let shown = whole_chat(loader).expect("the whole chat is sent");
             assert_eq!(shown, ["u-1", ids(&waiting)[0]]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_reading_orders_a_command_among_the_queued_messages() {
+        for place in 0..=2 {
+            let (mut mirror, mut sent) = loaded_mirror();
+            mirror.chat = ChatState::starting_with(None, true);
+            tail(&mut mirror, &prompt("u-1", 1, None, "hello"));
+            tail(&mut mirror, &enqueued("also run clippy"));
+            tail(&mut mirror, &enqueued("then tell me the time"));
+            let mut items = vec![
+                QueuedItem::Message("also run clippy".to_owned()),
+                QueuedItem::Message("then tell me the time".to_owned()),
+            ];
+            let mut listed = vec!["also run clippy", "then tell me the time"];
+            items.insert(place, QueuedItem::Command("/a".to_owned()));
+            listed.insert(place, "/a");
+            let queue = QueueReading {
+                items,
+                shown: true,
+                ..QueueReading::default()
+            };
+            mirror.take_queue("s1", queue);
+            mirror.finish_read("s1");
+            let waiting = mirror.pending.entries();
+            let texts: Vec<&str> = waiting
+                .iter()
+                .filter_map(|entry| match entry {
+                    ChatEntry::User { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts, listed);
+            let shown = whole_chat(&mut sent).expect("the whole chat is sent");
+            assert_eq!(shown[1..], ids(&waiting)[..], "{listed:?}");
         }
     }
 

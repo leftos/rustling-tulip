@@ -1,6 +1,6 @@
 //! Tests of the queue reader on captures of both looks.
 
-use agent_api::QueueReading;
+use agent_api::{QueueReading, QueuedItem};
 
 use super::support::{boxed, permission};
 use crate::dialogs::read_queue;
@@ -107,22 +107,50 @@ macro_rules! frames {
 }
 
 fn queue(commands: &[&str], bangs: &[&str]) -> QueueReading {
-    let owned = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
+    let commands = commands
+        .iter()
+        .map(|&text| QueuedItem::Command(text.to_owned()));
+    let bangs = bangs.iter().map(|&text| QueuedItem::Bang(text.to_owned()));
     QueueReading {
-        commands: owned(commands),
-        bangs: owned(bangs),
+        items: commands.chain(bangs).collect(),
         shown: true,
         ..QueueReading::default()
     }
+}
+
+/// The texts of the slash commands `reading` lists, top to bottom.
+fn commands(reading: &QueueReading) -> Vec<&str> {
+    reading
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            QueuedItem::Command(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The texts of the plain messages `reading` lists, top to bottom.
+fn messages(reading: &QueueReading) -> Vec<&str> {
+    reading
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            QueuedItem::Message(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Each of `frames` reads as `expected`, whatever messages it lists beside
 /// the commands and the bangs.
 fn assert_all(frames: &[(&str, Frame)], expected: &QueueReading) {
     for (name, frame) in frames {
-        let reading = frame.read().map(|reading| QueueReading {
-            messages: Vec::new(),
-            ..reading
+        let reading = frame.read().map(|mut reading| {
+            reading
+                .items
+                .retain(|item| !matches!(item, QueuedItem::Message(_)));
+            reading
         });
         assert_eq!(reading.as_ref(), Some(expected), "{name}");
     }
@@ -130,13 +158,17 @@ fn assert_all(frames: &[(&str, Frame)], expected: &QueueReading) {
 
 /// Assert that `frame` reads as a queue of `commands` and `messages`, cut
 /// off at the top when `partial`.
-fn assert_lists(name: &str, frame: &Frame, commands: &[&str], messages: &[&str], partial: bool) {
-    let expected = QueueReading {
-        messages: messages.iter().map(|&text| text.to_owned()).collect(),
-        partial,
-        ..queue(commands, &[])
-    };
-    assert_eq!(frame.read(), Some(expected), "{name}");
+fn assert_lists(name: &str, frame: &Frame, slashes: &[&str], plain: &[&str], partial: bool) {
+    let reading = frame.read().expect("the queue reads");
+    assert!(reading.shown, "{name}");
+    assert_eq!(reading.partial, partial, "{name}");
+    assert_eq!(commands(&reading), slashes, "{name}");
+    assert_eq!(messages(&reading), plain, "{name}");
+    assert_eq!(
+        reading.items.len(),
+        slashes.len() + plain.len(),
+        "{name}: nothing else is listed"
+    );
 }
 
 #[test]
@@ -277,8 +309,9 @@ fn a_cut_command_ends_in_an_ellipsis() {
             .edited("word001", "/ord001")
             .read()
             .expect("the queue reads");
-        assert_eq!(reading.commands.len(), 1, "{name}: {reading:?}");
-        let command = &reading.commands[0];
+        let listed = commands(&reading);
+        assert_eq!(listed.len(), 1, "{name}: {reading:?}");
+        let command = listed[0];
         assert!(command.starts_with("/ord001 word002 "), "{name}: {command}");
         assert!(
             command.contains(" word007 word008 "),
@@ -389,10 +422,35 @@ fn the_other_messages_listed_read_too() {
 }
 
 #[test]
+fn a_command_and_messages_read_in_the_screens_order() {
+    let message = |text: &str| QueuedItem::Message(text.to_owned());
+    let three = [
+        message("also run clippy"),
+        QueuedItem::Command("/prepare-release now".to_owned()),
+        message("then tell me the time"),
+    ];
+    let mut after_delivered = vec![message("please start the work")];
+    after_delivered.extend_from_slice(&three);
+    for (name, frame) in frames![
+        "claude--v2358-queued-three-w60",
+        "claude--v2358-queued-three-w120",
+        "c2358-queued-three-w120",
+    ] {
+        let reading = frame.read().expect("the queue reads");
+        assert_eq!(reading.items, after_delivered, "{name}");
+    }
+    let reading = frame!("c2358-queued-three-w60")
+        .read()
+        .expect("the queue reads");
+    assert_eq!(reading.items, three, "a card above the queue");
+}
+
+#[test]
 fn a_cut_message_ends_in_an_ellipsis() {
     for (name, frame) in frames!["claude--v2358-queued-cut-w60", "c2358-queued-cut-w60"] {
         let reading = frame.read().expect("the queue reads");
-        let message = reading.messages.last().expect("the message is listed");
+        let listed = messages(&reading);
+        let message = listed.last().expect("the message is listed");
         assert!(message.starts_with("word001 word002 "), "{name}: {message}");
         assert!(message.ends_with(" …"), "{name}: {message}");
     }

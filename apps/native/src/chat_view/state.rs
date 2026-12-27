@@ -222,14 +222,19 @@ impl SessionChat {
             DaemonMessage::ChatAppend {
                 entries, removed, ..
             } => {
-                let new_entry = entries
+                // An append also carries entries the log holds, updated or
+                // moved, which are no send's arrival.
+                let new: Vec<ChatEntry> = entries
                     .iter()
-                    .filter_map(chat::entry_id)
-                    .any(|id| self.log.get(id).is_none());
-                if new_entry {
+                    .filter(|entry| {
+                        chat::entry_id(entry).is_some_and(|id| self.log.get(id).is_none())
+                    })
+                    .cloned()
+                    .collect();
+                if !new.is_empty() {
                     self.cards.on_new_entry();
                 }
-                self.sends.on_entries(&entries);
+                self.sends.on_entries(&new);
                 self.log.append(entries, &removed);
                 self.refresh_docs();
             }
