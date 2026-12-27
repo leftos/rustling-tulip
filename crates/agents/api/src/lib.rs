@@ -1292,6 +1292,21 @@ pub trait Agent: Send + Sync + 'static {
         None
     }
 
+    /// Whether `text`, sent to the agent, is the command that has it compact
+    /// the conversation; false by default.
+    fn is_compaction_command(&self, _text: &str) -> bool {
+        false
+    }
+
+    /// The command that started the compaction the screen shows running, as
+    /// the screen draws it, one cut short ending in `…`. `filled` has the
+    /// meaning [`Agent::read_queue`] gives it. `None` for an agent whose
+    /// screen does not tell, while no compaction runs, and for one the agent
+    /// started by itself.
+    fn read_compaction_command(&self, _rows: &[String], _filled: &[bool]) -> Option<String> {
+        None
+    }
+
     /// The queue of messages waiting for the agent that the screen shows. `dim`
     /// is `rows` with every character not drawn dim replaced by a space, and
     /// `filled` says of each row whether its first cell has a background of its
@@ -1609,6 +1624,12 @@ pub trait AgentPlugin: Send + Sync {
 
     /// See [`Agent::read_compaction`].
     fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow>;
+
+    /// See [`Agent::is_compaction_command`].
+    fn is_compaction_command(&self, text: &str) -> bool;
+
+    /// See [`Agent::read_compaction_command`].
+    fn read_compaction_command(&self, rows: &[String], filled: &[bool]) -> Option<String>;
 
     /// See [`Agent::read_queue`].
     fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading>;
@@ -1957,6 +1978,14 @@ impl<A: Agent> AgentPlugin for A {
 
     fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow> {
         Agent::read_compaction(self, rows)
+    }
+
+    fn is_compaction_command(&self, text: &str) -> bool {
+        Agent::is_compaction_command(self, text)
+    }
+
+    fn read_compaction_command(&self, rows: &[String], filled: &[bool]) -> Option<String> {
+        Agent::read_compaction_command(self, rows, filled)
     }
 
     fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading> {
@@ -2353,6 +2382,14 @@ mod tests {
         assert_eq!(plugin.chat_entries(line, &|_| None, context.as_mut()), []);
         assert_eq!(plugin.chat_entries(line, &|_| None, &mut 7_u8), []);
         assert_eq!(plugin.chat_line_facts(line), TranscriptLineFacts::default());
+    }
+
+    #[test]
+    fn compaction_methods_default_to_no_command() {
+        let plugin: &dyn AgentPlugin = &Bare;
+        assert!(!plugin.is_compaction_command("/compact"));
+        let rows = ["❯ /compact".to_owned()];
+        assert_eq!(plugin.read_compaction_command(&rows, &[true]), None);
     }
 
     #[test]

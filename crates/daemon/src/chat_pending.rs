@@ -7,6 +7,11 @@
 //! to be sent. It takes no lock and reads no clock: the mirror calls it under
 //! its own lock and passes the time in.
 //!
+//! The command that compacts the conversation is held from when the screen
+//! shows it running until its record lands, or a moment after the screen shows
+//! it over: it waits in no queue then, though the screen may list it among the
+//! queued messages.
+//!
 //! A plain message is known by the transcript's queue records, a slash command
 //! by the screen alone, and a shell command by either: only the screen tells it
 //! from a plain message, and some have no queue record. An entry leaves when
@@ -27,10 +32,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use agent_api::{QueueChange, QueueReading, QueuedItem};
+use chrono::{DateTime, Utc};
 use protocol::ChatEntry;
 use tokio::time::Instant;
 
-use crate::chat_mirror::{Change, without_whitespace};
+use crate::chat_mirror::{Change, is_of_compaction, without_whitespace};
 
 /// The number in the next pending entry's id, unique within the daemon's
 /// run.
@@ -39,7 +45,7 @@ static NEXT_PENDING: AtomicU64 = AtomicU64::new(1);
 /// How long the screen may go on not showing a queued entry before it is
 /// dropped: a message leaves the screen a moment before its record is
 /// written.
-const GRACE: Duration = Duration::from_secs(2);
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 /// The mark a shell command's text opens with.
 const BANG: &str = "! ";
@@ -70,14 +76,32 @@ enum Origin {
     Screen,
 }
 
+/// Where a pending entry waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// A chat send typed it, and nothing has told yet that it is queued.
+    Sent,
+    /// It is known to wait in the agent's queue.
+    Queued,
+    /// It is the command of this compaction, running or just over, which only
+    /// its record or [`PendingSends::release_compaction`] takes away.
+    Held(CompactionStart),
+}
+
+/// Which compaction a command started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompactionStart {
+    /// The compaction's own number, unique within the daemon's run.
+    pub(crate) run: u64,
+    pub(crate) since: DateTime<Utc>,
+}
+
 /// One message waiting for its record.
 struct Pending {
     id: String,
     text: String,
     origin: Origin,
-    /// Whether it is known to wait in the agent's queue; a chat send is not
-    /// until the transcript records it there.
-    queued: bool,
+    stage: Stage,
     /// Whether it is a shell command only the screen has told of, so the
     /// record that it was queued may still come.
     unrecorded: bool,
@@ -104,13 +128,20 @@ impl Pending {
         age == LineAge::New || matches!(self.origin, Origin::Transcript | Origin::Bang)
     }
 
+    /// Whether it reads as a slash command: a chat send may also be a message
+    /// that opens with a path.
+    fn is_command(&self) -> bool {
+        match self.origin {
+            Origin::Screen => true,
+            Origin::Send => self.text.trim_start().starts_with('/'),
+            Origin::Transcript | Origin::Bang => false,
+        }
+    }
+
     /// Whether user message `text` is this entry's record.
     fn is_message(&self, text: &str) -> bool {
-        if self.origin == Origin::Screen {
-            same_on_screen(&self.text, text)
-        } else {
-            settle_key(&self.text) == settle_key(text)
-        }
+        settle_key(&self.text) == settle_key(text)
+            || (self.is_command() && same_on_screen(&self.text, text))
     }
 
     /// The text as the transcript's queue records carry it, which leave out a
@@ -122,9 +153,25 @@ impl Pending {
         }
     }
 
+    fn is_queued(&self) -> bool {
+        self.stage == Stage::Queued
+    }
+
+    fn is_held(&self) -> bool {
+        matches!(self.stage, Stage::Held(_))
+    }
+
+    /// Whether user message `text`, written at `written_at`, is the record of
+    /// this held command. A record older than the compaction is one a forked
+    /// conversation copied.
+    fn is_landed_by(&self, text: &str, written_at: Option<DateTime<Utc>>) -> bool {
+        matches!(self.stage, Stage::Held(started) if is_of_compaction(written_at, started.since))
+            && self.is_message(text)
+    }
+
     /// Whether it waits in the agent's queue as a plain message.
     fn is_queued_message(&self) -> bool {
-        self.queued && matches!(self.origin, Origin::Send | Origin::Transcript)
+        self.is_queued() && matches!(self.origin, Origin::Send | Origin::Transcript)
     }
 
     /// Whether `item` of a screen reading is this entry's text.
@@ -198,6 +245,9 @@ pub(crate) struct PendingSends {
     /// The delivered commands the screen still lists, which are not queued, a
     /// shell command as `! c`.
     delivered: Vec<Delivered>,
+    /// The number of the last compaction whose command landed: a late frame
+    /// that still shows it adds no entry again.
+    landed_compaction: Option<u64>,
     /// Since when the readings show no queue while the agent works.
     empty_since: Option<Instant>,
     /// The screen's last reading, and whether its box was idle.
@@ -213,7 +263,7 @@ impl PendingSends {
             id: id.to_owned(),
             text: text.to_owned(),
             origin: Origin::Send,
-            queued: false,
+            stage: Stage::Sent,
             unrecorded: false,
             unconfirmed: false,
             missing_since: None,
@@ -255,6 +305,7 @@ impl PendingSends {
         self.taken_out.clear();
         self.listed.clear();
         self.delivered.clear();
+        self.landed_compaction = None;
         self.empty_since = None;
     }
 
@@ -267,7 +318,81 @@ impl PendingSends {
 
     /// Drop every entry known to wait in the agent's queue.
     pub(crate) fn drop_queued(&mut self) {
-        self.drop_where(|pending| pending.queued);
+        self.drop_where(Pending::is_queued);
+    }
+
+    /// The screen shows the compaction `command` started running, `started`
+    /// saying which: hold the entry it is, or a new one when nothing told of it
+    /// before.
+    pub(crate) fn hold_compaction(&mut self, command: &str, started: CompactionStart) {
+        let is_its = |pending: &Pending| matches!(pending.stage, Stage::Held(held) if held.run == started.run);
+        if self.has_landed(started.run) || self.entries.iter().any(is_its) {
+            return;
+        }
+        let at = self.waiting_command(command).unwrap_or_else(|| {
+            self.push_queued(command, Origin::Screen, false);
+            self.entries.len() - 1
+        });
+        let pending = &mut self.entries[at];
+        pending.stage = Stage::Held(started);
+        pending.missing_since = None;
+    }
+
+    /// The place of the oldest entry that is `command` and not held for a
+    /// compaction yet.
+    fn waiting_command(&self, command: &str) -> Option<usize> {
+        self.entries.iter().position(|pending| {
+            !pending.is_held() && pending.is_command() && same_on_screen(&pending.text, command)
+        })
+    }
+
+    /// Whether an entry is `command` and not held for a compaction yet.
+    pub(crate) fn has_waiting(&self, command: &str) -> bool {
+        self.waiting_command(command).is_some()
+    }
+
+    /// Whether the command of compaction `run` landed.
+    pub(crate) fn has_landed(&self, run: u64) -> bool {
+        self.landed_compaction == Some(run)
+    }
+
+    /// Whether an entry is held for a compaction.
+    pub(crate) fn holds_compaction(&self) -> bool {
+        self.entries.iter().any(Pending::is_held)
+    }
+
+    /// No compaction runs and no record is to be waited for any longer: drop
+    /// every entry held.
+    pub(crate) fn release_compaction(&mut self) {
+        self.drop_where(Pending::is_held);
+    }
+
+    /// The transcript told the compaction's end while the screen may still
+    /// show it: drop the entry held, and add none for the frames to come, nor
+    /// for its row in a listing.
+    pub(crate) fn end_compaction(&mut self) {
+        while let Some(at) = self.entries.iter().position(Pending::is_held) {
+            let text = self.land_held(at);
+            self.delivered.push(Delivered::new(&text));
+        }
+    }
+
+    /// The agent ended: drop the entry held and every chat send `compacts`
+    /// says is a compaction's command, which nothing will run now.
+    pub(crate) fn drop_compactions(&mut self, compacts: impl Fn(&str) -> bool) {
+        self.release_compaction();
+        self.drop_where(|pending| pending.origin == Origin::Send && compacts(&pending.text));
+    }
+
+    /// The entry held at `at` landed: it goes, and no entry is held for its
+    /// compaction again. Its text.
+    fn land_held(&mut self, at: usize) -> String {
+        if let Stage::Held(started) = self.entries[at].stage {
+            self.landed_compaction = Some(started.run);
+        }
+        let text = self.entries[at].text.clone();
+        self.drop_at(at);
+        text
     }
 
     /// The ids dropped since the last append.
@@ -290,19 +415,20 @@ impl PendingSends {
 
     /// For each message new in `change`, take away the oldest pending entry it
     /// is the record of, adding its id to the change's removals, as well as
-    /// the ids dropped since the last append.
-    pub(crate) fn clear_landed(&mut self, change: &mut Change) {
-        self.land(change, LineAge::New);
+    /// the ids dropped since the last append. `written_at` is the time the
+    /// line carries.
+    pub(crate) fn clear_landed(&mut self, change: &mut Change, written_at: Option<DateTime<Utc>>) {
+        self.land(change, LineAge::New, written_at);
         change.removed.append(&mut self.dropped);
     }
 
     /// [`Self::clear_landed`] for a line read while the first read catches up;
     /// the ids wait for the read's end.
     pub(crate) fn clear_landed_old(&mut self, change: &Change) {
-        self.land(change, LineAge::Old);
+        self.land(change, LineAge::Old, None);
     }
 
-    fn land(&mut self, change: &Change, age: LineAge) {
+    fn land(&mut self, change: &Change, age: LineAge, written_at: Option<DateTime<Utc>>) {
         for (entry, replaces) in change.entries.iter().zip(&change.replaces) {
             match entry {
                 _ if replaces.is_some() => {}
@@ -310,7 +436,11 @@ impl PendingSends {
                     text,
                     pending: false,
                     ..
-                } => self.land_message(text, age),
+                } => {
+                    if age == LineAge::Old || !self.land_compaction(text, written_at) {
+                        self.land_message(text, age);
+                    }
+                }
                 ChatEntry::System { text, .. } => {
                     if let Some(command) = text.strip_prefix(BANG) {
                         self.land_bang(command, age);
@@ -321,7 +451,21 @@ impl PendingSends {
         }
     }
 
-    /// User message `text` landed: its oldest entry goes, unless the message
+    /// User message `text`, written at `written_at`, landed: the oldest held
+    /// command it is the record of goes. False when there is none.
+    fn land_compaction(&mut self, text: &str, written_at: Option<DateTime<Utc>>) -> bool {
+        let held = self
+            .entries
+            .iter()
+            .position(|pending| pending.is_landed_by(text, written_at));
+        if let Some(at) = held {
+            self.note_delivered(text);
+            self.land_held(at);
+        }
+        held.is_some()
+    }
+
+    /// User message `text` landed: its oldest entry not held goes, unless the message
     /// already left the queue by its own record, when a queued entry of the
     /// same text is another message.
     fn land_message(&mut self, text: &str, age: LineAge) {
@@ -338,9 +482,11 @@ impl PendingSends {
             }
             self.note_delivered(text);
         }
-        let landed = self.oldest(|pending| pending.reached_by(age) && pending.is_message(text));
+        let landed = self.oldest(|pending| {
+            !pending.is_held() && pending.reached_by(age) && pending.is_message(text)
+        });
         if let Some(at) = landed
-            && !(taken_out.is_some() && self.entries[at].queued)
+            && !(taken_out.is_some() && self.entries[at].is_queued())
         {
             self.drop_at(at);
         }
@@ -397,7 +543,7 @@ impl PendingSends {
             QueueChange::Added(text) => self.queue_message(text, age),
             QueueChange::Removed(text) => {
                 let oldest = self.oldest(|pending| {
-                    pending.queued && pending.reached_by(age) && pending.is_queued_as(text)
+                    pending.is_queued() && pending.reached_by(age) && pending.is_queued_as(text)
                 });
                 if let Some(at) = oldest {
                     self.drop_at(at);
@@ -420,7 +566,7 @@ impl PendingSends {
         if age == LineAge::Old {
             self.push_queued(text, Origin::Transcript, true);
         } else if let Some(at) = self.unqueued_send(text) {
-            self.entries[at].queued = true;
+            self.entries[at].stage = Stage::Queued;
         } else if !self.record_bang(text) {
             self.push_queued(text, Origin::Transcript, false);
         }
@@ -429,7 +575,9 @@ impl PendingSends {
     /// The place of the oldest chat send of `text` not yet known to be queued.
     fn unqueued_send(&self, text: &str) -> Option<usize> {
         self.entries.iter().position(|pending| {
-            pending.origin == Origin::Send && !pending.queued && pending.is_message(text)
+            pending.origin == Origin::Send
+                && pending.stage == Stage::Sent
+                && pending.is_message(text)
         })
     }
 
@@ -549,7 +697,7 @@ impl PendingSends {
         for item in items.iter().rev() {
             let newest = self.entries.iter().rev().find(|pending| {
                 !pending.unconfirmed
-                    && pending.queued
+                    && pending.is_queued()
                     && !taken.contains(&pending.id)
                     && pending.is_listed_as(item)
             });
@@ -598,13 +746,17 @@ impl PendingSends {
     }
 
     /// Match the `commands` listed, the shell commands as `! c` among them,
-    /// against the entries the screen gave, one for one: a command with no
-    /// entry gets one, and in a `whole` listing an entry with no command goes
-    /// once it has been missing for [`GRACE`].
+    /// against the entries the screen gave and the one held, one for one: a
+    /// command with no entry gets one, and in a `whole` listing an entry with
+    /// no command, but for the one held, goes once it has been missing for
+    /// [`GRACE`].
     fn take_commands(&mut self, commands: &[String], run: &[&str], whole: bool, now: Instant) {
         let waiting = self.without_delivered(commands, run, whole, now);
         let mut unmatched: Vec<usize> = (0..self.entries.len())
-            .filter(|&at| matches!(self.entries[at].origin, Origin::Screen | Origin::Bang))
+            .filter(|&at| {
+                let pending = &self.entries[at];
+                pending.is_held() || matches!(pending.origin, Origin::Screen | Origin::Bang)
+            })
             .collect();
         let mut added = Vec::new();
         // From the newest, so the entry left over is the oldest, the first
@@ -622,6 +774,7 @@ impl PendingSends {
             }
         }
         if whole {
+            unmatched.retain(|&at| !self.entries[at].is_held());
             self.drop_missing(unmatched, now);
         }
         for command in added.into_iter().rev() {
@@ -641,11 +794,17 @@ impl PendingSends {
     }
 
     /// Show `command`, listed with no entry of its own: a shell command turns
-    /// the oldest queued message of its text into one, and anything else is a
-    /// new entry.
+    /// the oldest queued message of its text into one, a slash command the
+    /// oldest chat send of it not yet known to be queued, and anything else is
+    /// a new entry.
     fn add_listed(&mut self, command: &str) {
         let Some(bang) = command.strip_prefix(BANG) else {
-            self.push_queued(command, Origin::Screen, false);
+            if let Some(at) = self.unqueued_send(command) {
+                self.entries[at].origin = Origin::Screen;
+                self.entries[at].stage = Stage::Queued;
+            } else {
+                self.push_queued(command, Origin::Screen, false);
+            }
             return;
         };
         let message = self.oldest(|pending| {
@@ -703,7 +862,7 @@ impl PendingSends {
             return;
         };
         if let Some(send) = self.unqueued_send(&self.entries[at].text) {
-            self.entries[send].queued = true;
+            self.entries[send].stage = Stage::Queued;
             self.drop_at(at);
         } else {
             self.entries[at].unconfirmed = false;
@@ -797,7 +956,7 @@ impl PendingSends {
             let entries = self
                 .entries
                 .iter()
-                .filter(|pending| pending.origin == Origin::Screen)
+                .filter(|pending| pending.is_held() || pending.origin == Origin::Screen)
                 .map(|pending| pending.text.as_str());
             let rows = copies(waiting.iter().copied(), text);
             let free = rows.saturating_sub(copies(entries, text));
@@ -837,7 +996,7 @@ impl PendingSends {
             id,
             text: text.to_owned(),
             origin,
-            queued: true,
+            stage: Stage::Queued,
             unrecorded: origin == Origin::Bang,
             unconfirmed,
             missing_since: None,
@@ -1006,9 +1165,16 @@ mod tests {
                 .take_change(&QueueChange::Removed(text.to_owned()), LineAge::New);
         }
 
+        /// The screen shows compaction `run`, which `command` started.
+        fn hold(&mut self, command: &str, run: u64) {
+            let since = DateTime::UNIX_EPOCH;
+            self.sends
+                .hold_compaction(command, CompactionStart { run, since });
+        }
+
         /// A new user message `text` lands.
         fn lands(&mut self, text: &str) {
-            self.sends.clear_landed(&mut message(text));
+            self.sends.clear_landed(&mut message(text), None);
         }
 
         /// A reading of a frame with a queue of `commands` and `bangs`.
@@ -1063,7 +1229,7 @@ mod tests {
         /// The record of shell command `command` lands.
         fn bang_lands(&mut self, command: &str) {
             self.sends
-                .clear_landed(&mut system(&format!("! {command}")));
+                .clear_landed(&mut system(&format!("! {command}")), None);
         }
 
         /// Readings that span 2 s list `commands` and `bangs` while the chat
@@ -1208,7 +1374,7 @@ mod tests {
         assert_eq!(list.texts(), ["also run clippy"]);
         let id = list.ids().remove(0);
         let mut change = message("also run clippy");
-        list.sends.clear_landed(&mut change);
+        list.sends.clear_landed(&mut change, None);
         assert_eq!(change.removed, [id], "the record's own append removes it");
         assert_eq!(list.sends.take_unsent(), None);
     }
@@ -1219,7 +1385,7 @@ mod tests {
         list.added("same");
         let mut change = message("same");
         change.replaces = vec![Some(0)];
-        list.sends.clear_landed(&mut change);
+        list.sends.clear_landed(&mut change, None);
         assert_eq!(list.texts(), ["same"]);
     }
 
@@ -1296,7 +1462,7 @@ mod tests {
         assert_eq!(list.sends.take_unsent(), None);
         list.lands("ls");
         assert_eq!(list.texts(), ["! ls"], "a message is no command's record");
-        list.sends.clear_landed(&mut system("! ls"));
+        list.sends.clear_landed(&mut system("! ls"), None);
         assert_eq!(list.texts(), NONE);
     }
 
@@ -1304,9 +1470,9 @@ mod tests {
     fn a_bang_no_reading_told_apart_lands_too() {
         let mut list = List::new();
         list.added("ls");
-        list.sends.clear_landed(&mut system("Interrupted"));
+        list.sends.clear_landed(&mut system("Interrupted"), None);
         assert_eq!(list.texts(), ["ls"]);
-        list.sends.clear_landed(&mut system("! ls"));
+        list.sends.clear_landed(&mut system("! ls"), None);
         assert_eq!(list.texts(), NONE);
     }
 
@@ -1319,7 +1485,7 @@ mod tests {
         list.shows(&[], &["/usr/bin/make"]);
         assert_eq!(list.ids(), ids, "the next reading finds it");
         let mut change = system("! /usr/bin/make");
-        list.sends.clear_landed(&mut change);
+        list.sends.clear_landed(&mut change, None);
         assert_eq!(list.texts(), NONE);
         assert_eq!(change.removed, ids);
     }
@@ -1330,7 +1496,7 @@ mod tests {
         list.shows(&[], &["/bin/echo one two …"]);
         assert_eq!(list.texts(), ["! /bin/echo one two …"]);
         list.sends
-            .clear_landed(&mut system("! /bin/echo one two three"));
+            .clear_landed(&mut system("! /bin/echo one two three"), None);
         assert_eq!(list.texts(), NONE);
     }
 
@@ -1338,7 +1504,7 @@ mod tests {
     fn a_bang_still_listed_as_it_lands_is_not_added_again() {
         let mut list = List::new();
         list.shows(&[], &["ls"]);
-        list.sends.clear_landed(&mut system("! ls"));
+        list.sends.clear_landed(&mut system("! ls"), None);
         list.shows(&[], &["ls"]);
         list.wait(1_999);
         list.shows(&[], &["ls"]);
@@ -1417,7 +1583,7 @@ mod tests {
         list.shows(&["/a", "/b"], &["ls"]);
         list.shows_partly(&["/b"], &[]);
         list.lands("/a");
-        list.sends.clear_landed(&mut system("! ls"));
+        list.sends.clear_landed(&mut system("! ls"), None);
         list.shows(&["/a", "/b"], &["ls"]);
         assert_eq!(list.texts(), ["/b"]);
     }
@@ -1792,6 +1958,114 @@ mod tests {
     }
 
     #[test]
+    fn a_held_command_outlives_the_queue() {
+        let mut list = List::new();
+        list.hold("/compact", 1);
+        let ids = list.ids();
+        list.shows_none(true);
+        list.wait(5_000);
+        list.shows_none(false);
+        list.shows(&["/a"], &[]);
+        list.wait(5_000);
+        list.shows(&["/a"], &[]);
+        list.sends.drop_queued();
+        assert_eq!(list.ids(), ids, "no reading takes it away");
+        list.sends.release_compaction();
+        assert_eq!(list.texts(), NONE);
+    }
+
+    #[test]
+    fn a_held_command_takes_the_entry_already_told() {
+        let mut sent = List::new();
+        sent.sends.add("pending:a", "/compact  keep the plan");
+        sent.hold("/compact keep …", 1);
+        assert_eq!(sent.texts(), ["/compact  keep the plan"]);
+        sent.lands("/compact keep the plan");
+        assert_eq!(sent.texts(), NONE, "spaces aside, that is its record");
+
+        let mut queued = List::new();
+        queued.shows(&["/compact"], &[]);
+        let ids = queued.ids();
+        queued.hold("/compact", 1);
+        assert_eq!(queued.ids(), ids);
+        queued.shows_none(true);
+        assert_eq!(queued.ids(), ids, "it waits in no queue");
+    }
+
+    #[test]
+    fn a_held_command_explains_one_row_of_a_listing() {
+        let mut list = List::new();
+        list.hold("/compact", 1);
+        list.shows(&["/compact"], &[]);
+        assert_eq!(list.texts(), ["/compact"]);
+        list.shows(&["/compact", "/compact"], &[]);
+        assert_eq!(list.texts(), ["/compact", "/compact"], "one more waits");
+        let ids = list.ids();
+        list.lands("/compact");
+        assert_eq!(list.ids(), ids[1..], "the one held lands first");
+        list.shows(&["/compact", "/compact"], &[]);
+        list.shows(&["/compact"], &[]);
+        assert_eq!(list.ids(), ids[1..], "the other still waits");
+    }
+
+    #[test]
+    fn a_second_row_is_not_the_sent_command_that_is_held() {
+        let mut list = List::new();
+        list.sends.add("pending:a", "/compact");
+        list.hold("/compact", 1);
+        list.shows(&["/compact", "/compact"], &[]);
+        assert_eq!(list.texts(), ["/compact", "/compact"]);
+        list.shows_none(true);
+        assert_eq!(list.ids(), ["pending:a"], "the one held stays");
+    }
+
+    #[test]
+    fn a_sent_command_that_is_then_listed_shows_once() {
+        let mut list = List::new();
+        list.sends.add("pending:a", "/compact");
+        list.shows(&["/compact"], &[]);
+        list.shows(&["/compact"], &[]);
+        assert_eq!(list.ids(), ["pending:a"]);
+        list.shows_none(true);
+        assert_eq!(list.texts(), NONE, "it now ends with the queue");
+    }
+
+    #[test]
+    fn a_landed_command_is_not_held_again_for_its_compaction() {
+        let mut list = List::new();
+        list.hold("/compact", 1);
+        list.lands("/compact");
+        list.hold("/compact", 1);
+        assert_eq!(list.texts(), NONE, "the screen still draws it");
+        list.hold("/compact", 2);
+        assert_eq!(list.texts(), ["/compact"], "the next one");
+    }
+
+    #[test]
+    fn two_compactions_hold_an_entry_each_and_land_in_order() {
+        let mut list = List::new();
+        list.hold("/compact", 1);
+        list.hold("/compact", 2);
+        let ids = list.ids();
+        assert_eq!(ids.len(), 2);
+        list.lands("/compact");
+        assert_eq!(list.ids(), ids[1..]);
+        list.hold("/compact", 2);
+        assert_eq!(list.ids(), ids[1..], "it is held already");
+        list.lands("/compact");
+        assert_eq!(list.texts(), NONE);
+    }
+
+    #[test]
+    fn an_ended_agent_drops_its_compactions_only() {
+        let mut list = List::new();
+        list.sends.add("pending:a", "sent");
+        list.sends.add("pending:b", "/compact");
+        list.sends.drop_compactions(|text| text == "/compact");
+        assert_eq!(list.texts(), ["sent"]);
+    }
+
+    #[test]
     fn a_stop_drops_the_queued_entries_only() {
         let mut list = List::new();
         list.sends.add("pending:a", "sent");
@@ -1860,11 +2134,11 @@ mod tests {
         let mut list = with_old("same");
         list.sends.add("pending:a", "same");
         let mut change = message("same");
-        list.sends.clear_landed(&mut change);
+        list.sends.clear_landed(&mut change, None);
         assert_eq!(change.removed, ["pending:a"], "the send lands first");
         assert_eq!(list.hidden(), ["same"]);
         let mut change = message("same");
-        list.sends.clear_landed(&mut change);
+        list.sends.clear_landed(&mut change, None);
         assert_eq!(change.removed, NONE);
         assert_gone_untold(&mut list);
     }
@@ -1874,10 +2148,10 @@ mod tests {
         let mut list = with_old("ls");
         list.added("ls");
         list.sends.take_unsent();
-        list.sends.clear_landed(&mut system("! ls"));
+        list.sends.clear_landed(&mut system("! ls"), None);
         assert_eq!(list.texts(), NONE);
         assert_eq!(list.hidden(), ["ls"]);
-        list.sends.clear_landed(&mut system("! ls"));
+        list.sends.clear_landed(&mut system("! ls"), None);
         assert_gone_untold(&mut list);
     }
 
@@ -2275,7 +2549,7 @@ mod tests {
         let mut change = apply(&mut chat, &prompt("u-1", 1, None, landed));
         let mut sends = PendingSends::default();
         sends.add("pending:1", pending);
-        sends.clear_landed(&mut change);
+        sends.clear_landed(&mut change, None);
         change.removed.iter().any(|id| id == "pending:1")
     }
 

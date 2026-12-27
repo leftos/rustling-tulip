@@ -1,0 +1,34 @@
+│  shore. Somewhere in those houses people were settling in for the night, trusting that the light                    │
+│  would be there when they woke. That trust was the real work of the lighthouse, Elias thought. The                  │
+│  lamp itself was only brass and glass. What mattered was that it kept turning, night after night,                   │
+│  whether or not anyone thanked it.                                                                                  │
+│                                                                                                                     │
+│  He turned off the cloth-covered lamp on the table, rinsed his cup at the small basin, and started                  │
+│  down the iron stairs. At the bottom, he set the blue teacup in its place on the windowsill, filled                 │
+│  the kettle, and waited for the water to boil. Outside, the beam swept on across the dark, steady and               │
+│  unhurried, and Elias Marrow sat down in his chair to listen to the sea.                                            │
+│                                                                                                                     │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+──── Crunched for 9s ─────────────────────────────────────────────────────────────────────────────────────────────────…
+
+❯ /compact
+  ⎿  Compacted (ctrl+o to see full summary)
+  ⎿  Referenced file boat.txt
+  ⎿  Referenced file README.md
+
+
+  /compact
+
+
+
+  Say only the word pear.
+
+  ⎿  Queued · ctrl+x ctrl+s to send now
+
+✽ Compacting conversation… · responding (1s · ↓ 234 tokens)
+  ⎿  Tip: Run /install-github-app to tag @claude in your GitHub issues and PRs
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt

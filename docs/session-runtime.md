@@ -167,7 +167,13 @@ The log says error `push: the HTTP client did not build; no push is sent until t
 
 The chat mirror serves a Claude session's chat from its transcript and its screen, and types into its PTY (`chat_mirror.rs`, `transcript_tail.rs`, `server/chat.rs`, the plugin's `chat_entries.rs`, `dialogs.rs` and `dialogs/`; design in `docs/architecture.md` "Chat mirror").
 
-A session's chat follows the record's conversation id. A new id on the transcript file the chat already tails is taken in place, with no reset and no "Conversation cleared" row. While the record's id has no transcript yet but a conversation it forked from (`fork_origin.earlier`, newest first) has one, the mirror tails that transcript, so right after a session is backgrounded the chat keeps showing the original conversation; each registry update re-reads the record while it is on such a fallback, and once the copy's transcript exists the chat is replaced by it with a full unsolicited `Chat`. A chat on the copy's own transcript never goes back to the fallback for the same id: a later read of that id that still lands on the fallback was taken before the copy's file existed and is refused (`regresses_to_fallback`), leaving the mirror untouched; a different id, a held conversation with no path, or the copy's transcript appearing still switches. A move to a conversation forked from the one held adds no "Conversation cleared" row, whether the fork's transcript exists or not; a `/clear` or `/resume` to any other id still opens the new chat with it, and a session whose id stays the same while its transcript path changes gets none. A `GetToolResult` tries the transcripts of the record's conversation candidates in order, so the original's transcript answers while the copy lacks the entry.
+A session's chat follows the record's conversation id. A new id on the transcript file the chat already tails is taken in place, with no reset and no "Conversation cleared" row. While the record's id has no transcript yet but a conversation it forked from (`fork_origin.earlier`, newest first) has one, the mirror tails that transcript, so right after a session is backgrounded the chat keeps showing the original conversation.
+
+Each registry update re-reads the record while it is on such a fallback, and once the copy's transcript exists the chat is replaced by it with a full unsolicited `Chat`.
+
+Reads of the record are applied in the order they were made, under `Inner::reads`, the outermost of the mirror's locks (reads, record, screen, sessions), so an older read never moves a chat on the copy's own transcript back to the original. A chat on a copy with no transcript yet takes the original's at the next load.
+
+A move to a conversation forked from the one held adds no "Conversation cleared" row, whether the fork's transcript exists or not; a `/clear` or `/resume` to any other id still opens the new chat with it, and a session whose id stays the same while its transcript path changes gets none. A `GetToolResult` tries the transcripts of the record's conversation candidates in order, so the original's transcript answers while the copy lacks the entry.
 
 A `LoadChat` that arrives while the mirror is still on its first read of the transcript is answered with `Chat.catching_up: true` (what it holds so far); when the read ends every chat loader gets the whole chat as an unsolicited `Chat`, which a client that reconnected waits for before it replaces its old rows.
 
@@ -185,7 +191,7 @@ The card sits after the live answer written before it. It leaves four ways: the 
 
 A row leaving the screen does not remove the card. No card is taken while a subagent's view is up, with no turn, or while the first read catches up, and a card whose (number, description) already landed or ended is refused, since script numbers restart in a new agent process.
 
-A chat ends in its pending messages, in order of arrival: each one a chat send typed, and each one queued while the agent works, typed in the terminal or sent from the chat. They are one list (`chat_pending.rs`), so a sent message the transcript then records queued shows once.
+A chat ends in its pending messages, in order of arrival: each one a chat send typed, each one queued while the agent works, typed in the terminal or sent from the chat, and the `/compact` of a running compaction. They are one list (`chat_pending.rs`), so a sent message the transcript then records queued shows once.
 
 The queued entries stand in the order the screen lists them. An entry the chat already shows moves when a reading lists another above it: the append names its id in both `removed` and `entries`, which puts it at the end.
 
@@ -200,8 +206,7 @@ A frame that cannot say (a dialog, an overlay, a subagent's view, no input box, 
 When the walk up the queue reaches the screen's top row, the queue may go on above it. Such a reading adds and confirms entries and takes none away, and leaves out the message on that row, whose top may be cut off.
 
 An entry leaves when its record lands: a `user` or `queued_command` message, a slash command's own record, or a shell command's, written only once it ends. A queued entry also leaves on its `remove` record, on Up (which pulls no shell command, and leaves a slash command, known only from the screen, until the listing drops it), and when the session stops. A message recorded queued after the stop leaves nothing pending.
-
-The screen ends entries too: an empty box with no queue drops every queued entry (at once when idle, after 2 s of such readings while working), and a slash or shell command missing from the listing for 2 s goes. A conversation switch or a transcript restart drops the whole list.
+The screen ends entries too: an empty box with no queue drops every queued entry (at once when idle, after 2 s of such readings while working), and a slash or shell command missing from the listing for 2 s goes. The `/compact` held for a running compaction is taken by none of these queue rules; it has its own (below). A conversation switch or a transcript restart drops the whole list.
 
 The screen draws a delivered command as it draws a queued one. So a listed command is not added when it is one of the user messages the chat ends in (thinking, and a live answer with no text yet, do not end that run), or one that landed while still listed. When the listing loses rows of a command, the delivered ones are taken to have left first, since they stand above the queued ones.
 
@@ -269,7 +274,13 @@ A frame that does not say (a dialog, the agents panel holding the keys, no mode 
 
 It ends on the transcript's record of the end (`TranscriptLineFacts.ends_compaction`: the compact boundary, "Compaction canceled.", "Not enough messages to compact." or an "Error during compaction" stderr), unless that record is older than the compaction, as the boundary a forked resume copies is.
 
-It also ends on a readable frame with no spinner row, which a failing compaction's retry row counts as; after 10 s without the words under another spinner text; and on a conversation switch, a transcript restart or the session stopping. A session with hooks off and a headless session show none.
+It also ends on a readable frame with no spinner row; after 10 s without the words under another spinner text, which a row saying a request is being retried counts as; and on a conversation switch, a transcript restart or the session stopping. A session with hooks off and a headless session show none.
+
+`/compact`, with or without instructions, is the one slash command with a pending entry from the moment it is sent. A chat send of it adds the entry at Enter, and one typed in the terminal gets it once the screen shows it running (the plugin's `read_compaction_command`, the topmost `/compact` of the user's rows over the spinner). An automatic compaction shows none.
+
+`PendingSends` holds the entry, numbered by compaction, until its own record lands. A queue listing that shows its row adds no second entry. A record older than the compaction's start, as a fork copies, neither ends the compaction nor lands the entry.
+
+When the screen shows the compaction over, the strip goes at once and the entry stays 2 s for its record. The agent's exit, a conversation switch (`/clear`, a resume) and a transcript restart drop it.
 
 The status watcher also returns the terminal to the main conversation for every Claude session when an agent is in view and a Heads up notice is up, an AskUserQuestion closes, or the box holds the notice's own draft (`view_drive.rs`; design in `docs/architecture.md` "Chat mirror"). It types its keys straight into the PTY, never as owner input: one key per settled read, at most 12 keys and 10 s per drive, no key while a dialog is up. A draft in the agent's box is stashed with ctrl+s only when no stash is held (the stash is one slot), restored in the agent's view afterwards or returned to main's box, and clients hear of it through `DaemonMessage::SessionNotice` on the session-event stream. Every multi-key writer to a PTY (this view switch, the spawn injector, a chat send, a chat pull) takes the session's typing lane (`typing_lane.rs`), and the watcher skips its view return while another writer holds it; the user's own keys never take the lane.
 

@@ -49,7 +49,7 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::background_work::BackgroundWork;
-use crate::chat_pending::{self, LineAge, PendingSends};
+use crate::chat_pending::{self, CompactionStart, LineAge, PendingSends};
 use crate::chat_work::chat_work;
 use crate::live_lines::{LiveLines, PlacedLine};
 use crate::screen::{Screen, SharedScreen, dialogs};
@@ -82,6 +82,13 @@ const COMPACTING_WORDS_GAP: TimeDelta = TimeDelta::seconds(10);
 /// start is worked out from a count of whole seconds.
 const COMPACTING_COUNT_SLACK: TimeDelta = TimeDelta::seconds(2);
 
+/// Whether a record written at `written_at` may tell of the compaction that
+/// began at `since`: an older one is one a forked conversation copied. One
+/// with no time is of the compaction running.
+pub(crate) fn is_of_compaction(written_at: Option<DateTime<Utc>>, since: DateTime<Utc>) -> bool {
+    written_at.is_none_or(|at| at >= since - COMPACTING_COUNT_SLACK)
+}
+
 /// The shortest gap between two sends of the live answers still growing.
 const LIVE_FLUSH_GAP: Duration = Duration::from_millis(100);
 
@@ -94,6 +101,10 @@ static NEXT_PROMPT: AtomicU64 = AtomicU64::new(1);
 /// The next epoch a chat switch starts, unique within the daemon's run, so
 /// no two tails ever carry the same one.
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// The next number of a compaction, or of a wait for one's record, unique
+/// within the daemon's run.
+static NEXT_COMPACTION: AtomicU64 = AtomicU64::new(1);
 
 type Outbox = mpsc::UnboundedSender<DaemonMessage>;
 
@@ -190,6 +201,47 @@ struct Compacting {
     since: DateTime<Utc>,
     /// When the row last said the conversation is being compacted.
     words_seen_at: DateTime<Utc>,
+}
+
+/// The last compaction the screen showed, kept past its end for as long as its
+/// late frames or its record may still come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CompactionRun {
+    number: u64,
+    /// The highest count of seconds its row has shown since it last fell.
+    seconds: Option<u64>,
+    /// Whether the count fell while the compaction was held as running: the
+    /// next one may have started before the first one's end was read.
+    fell: bool,
+}
+
+impl CompactionRun {
+    fn new(seconds: Option<u64>) -> Self {
+        Self {
+            number: NEXT_COMPACTION.fetch_add(1, Ordering::Relaxed),
+            seconds,
+            fell: false,
+        }
+    }
+
+    /// The compaction a row that counts `seconds` is of, after `last`. A
+    /// row's count only rises while one compaction runs, so once `last` is no
+    /// longer `running` a lower count is the next one's, and any other a late
+    /// frame of the same one.
+    fn after(last: Option<Self>, seconds: Option<u64>, running: bool) -> Self {
+        let Some(last) = last else {
+            return Self::new(seconds);
+        };
+        let fell = matches!((seconds, last.seconds), (Some(now), Some(before)) if now < before);
+        if fell && !running {
+            return Self::new(seconds);
+        }
+        Self {
+            seconds: seconds.or(last.seconds),
+            fell: last.fell || fell,
+            ..last
+        }
+    }
 }
 
 /// The time `seconds` before `now`, or `now` when no time is that early.
@@ -343,7 +395,8 @@ impl ChatMirror {
             mirror.take_hook(session_id, found.plan.clone(), found.questions.clone());
             mirror.take_stopped(session_id, found.stopped);
             if let Some(screen) = grid.as_deref() {
-                mirror.take_first_screen(session_id, &found.agent, screen, Utc::now());
+                let wait = mirror.take_first_screen(session_id, &found.agent, screen, Utc::now());
+                self.start_record_wait(session_id, wait);
             }
             mirror.work.clone_from(&found.work);
             mirror.update_work(session_id);
@@ -437,6 +490,9 @@ impl ChatMirror {
         let mirror = sessions.get_mut(session_id)?;
         if !mirror.loaders.values().any(|loader| loader.chat) {
             return None;
+        }
+        if mirror.compaction_is_over() && mirror.plugin.is_compaction_command(text) {
+            mirror.compaction_run = None;
         }
         let id = chat_pending::next_id();
         let entry = mirror.pending.add(&id, text);
@@ -738,6 +794,27 @@ impl ChatMirror {
                 mirror.flush_live(session_id);
             }
         }
+    }
+
+    /// Have `wait`, when a screen began one, end [`chat_pending::GRACE`] from
+    /// now: the held command whose record has not landed by then goes, though
+    /// no frame or line may come any more. Called under the `sessions` lock.
+    fn start_record_wait(&self, session_id: &str, wait: Option<u64>) {
+        let Some(wait) = wait else {
+            return;
+        };
+        let ends_at = Instant::now() + chat_pending::GRACE;
+        let weak = Arc::downgrade(&self.inner);
+        let session_id = session_id.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(ends_at).await;
+            let Some(mirror) = Self::upgrade(&weak) else {
+                return;
+            };
+            if let Some(mirror) = lock(&mirror.inner.sessions).get_mut(&session_id) {
+                mirror.end_record_wait(&session_id, wait);
+            }
+        });
     }
 
     /// Send `session_id`'s changed live answers, or, when `all` (after its
@@ -1552,6 +1629,12 @@ struct SessionMirror {
     /// What the screen's spinner row said of a compaction at its last
     /// reading; none before the first.
     compaction_row: Option<CompactionRow>,
+    /// The compaction the screen last showed, which its command's pending
+    /// entry is held for.
+    compaction_run: Option<CompactionRun>,
+    /// The number of the wait for the record of a held command whose
+    /// compaction the screen shows over; none while one runs.
+    record_wait: Option<u64>,
     /// The `ChatWork` the loaders were last sent.
     work_shown: DaemonMessage,
     /// The model the transcript's newest main-thread reply names; none
@@ -1607,6 +1690,8 @@ impl SessionMirror {
             screen_work: None,
             compacting: None,
             compaction_row: None,
+            compaction_run: None,
+            record_wait: None,
             work_shown: DaemonMessage::ChatWork {
                 session_id: session_id.to_owned(),
                 subagents: Vec::new(),
@@ -1676,7 +1761,7 @@ impl SessionMirror {
             self.pending.clear_landed_old(change);
             LineAge::Old
         } else {
-            self.pending.clear_landed(change);
+            self.pending.clear_landed(change, facts.timestamp);
             LineAge::New
         };
         if let Some(queue) = &facts.queue {
@@ -1685,6 +1770,7 @@ impl SessionMirror {
                 self.pending.drop_queued();
             }
         }
+        self.forget_settled_run();
     }
 
     /// Send the chat loaders the pending entries that came, changed or left
@@ -1705,9 +1791,14 @@ impl SessionMirror {
 
     /// The transcript's first read, or the read after a restart, ended: the
     /// queue the screen last showed decides which of the messages the old
-    /// lines queued still wait, then the loaders are sent the chat.
+    /// lines queued still wait, then the loaders are sent the chat. A
+    /// compaction the screen showed that is over by now ended in what was
+    /// read, whose old lines land no entry the screen gave.
     fn finish_read(&mut self, session_id: &str) {
         let whole = self.chat.catch_up();
+        if self.compacting.is_none() {
+            self.pending.end_compaction();
+        }
         self.pending
             .finish_read(&self.chat.last_prompts(), Instant::now());
         if self.stopped {
@@ -1751,31 +1842,34 @@ impl SessionMirror {
                 self.update_work(session_id);
             }
             self.pending.drop_queued();
+            let plugin = self.plugin;
+            self.pending
+                .drop_compactions(|text| plugin.is_compaction_command(text));
             self.send_pending(session_id);
         }
     }
 
     /// Take what `agent`'s `screen` shows at `now` as a loader registers,
-    /// before its reply.
+    /// before its reply; the wait it began, if any
+    /// ([`Self::take_compaction`]).
     fn take_first_screen(
         &mut self,
         session_id: &str,
         agent: &AgentId,
         screen: &Screen,
         now: DateTime<Utc>,
-    ) {
+    ) -> Option<u64> {
         if let Some(reading) = dialogs::read(agent, screen) {
             self.observe(session_id, reading);
         }
         if let Some(counted) = dialogs::read_work(agent, screen) {
             self.screen_work = Some(counted);
         }
-        if let Some(row) = dialogs::read_compaction(agent, screen) {
-            self.note_compaction(row, now);
-        }
+        let wait = self.take_screen_compaction(session_id, agent, screen, now);
         if let Some(queue) = dialogs::read_queue(agent, screen) {
             self.take_queue(session_id, queue);
         }
+        wait
     }
 
     /// The transcript recorded a rewind: drop the turns it went back past, and send the loaders the chat whole, since
@@ -1926,13 +2020,102 @@ impl SessionMirror {
         }
     }
 
+    /// Take what `agent`'s `screen` says at `now` of a compaction and of the
+    /// command that started it; the wait it began, if any
+    /// ([`Self::take_compaction`]). Called before the frame's queue is taken,
+    /// which may list the command too.
+    fn take_screen_compaction(
+        &mut self,
+        session_id: &str,
+        agent: &AgentId,
+        screen: &Screen,
+        now: DateTime<Utc>,
+    ) -> Option<u64> {
+        let row = dialogs::read_compaction(agent, screen)?;
+        let wait = self.take_compaction(session_id, row, now);
+        if matches!(row, CompactionRow::Running { .. })
+            && let Some(command) = dialogs::read_compaction_command(agent, screen)
+        {
+            self.hold_compaction_command(session_id, &command);
+        }
+        wait
+    }
+
     /// Take what the screen's spinner `row` says at `now` of a compaction,
-    /// telling the loaders of a changed strip.
-    fn take_compaction(&mut self, session_id: &str, row: CompactionRow, now: DateTime<Utc>) {
+    /// telling the loaders of a changed strip. A row that shows none, while
+    /// an entry is held for one, begins a wait for its record, which may be
+    /// written a moment after the spinner goes: the number of the wait, for
+    /// [`ChatMirror::start_record_wait`]. A row that shows one ends the wait.
+    fn take_compaction(
+        &mut self,
+        session_id: &str,
+        row: CompactionRow,
+        now: DateTime<Utc>,
+    ) -> Option<u64> {
         let before = self.compacting_since();
         self.note_compaction(row, now);
         if self.compacting_since() != before {
             self.update_work(session_id);
+        }
+        self.forget_settled_run();
+        if self.compacting.is_some() {
+            self.record_wait = None;
+            return None;
+        }
+        if self.record_wait.is_some() || !self.pending.holds_compaction() {
+            return None;
+        }
+        self.record_wait = Some(NEXT_COMPACTION.fetch_add(1, Ordering::Relaxed));
+        self.record_wait
+    }
+
+    /// Hold the pending entry of `command`, which the screen shows started the
+    /// compaction now running; the loaders hear of a new one.
+    ///
+    /// A count that fell while the last compaction was held as running tells
+    /// the next one only once the last one's command has landed and the same
+    /// command still waits; with none waiting it may be the same compaction
+    /// counting anew.
+    fn hold_compaction_command(&mut self, session_id: &str, command: &str) {
+        let (Some(held), Some(mut run)) = (self.compacting, self.compaction_run) else {
+            return;
+        };
+        if run.fell && self.pending.has_landed(run.number) && self.pending.has_waiting(command) {
+            run = CompactionRun::new(run.seconds);
+            self.compaction_run = Some(run);
+        }
+        let started = CompactionStart {
+            run: run.number,
+            since: held.since,
+        };
+        self.pending.hold_compaction(command, started);
+        self.send_pending(session_id);
+    }
+
+    /// Wait `wait` is over: the entries held go, unless a compaction ran, or
+    /// the chat started over, since it began.
+    fn end_record_wait(&mut self, session_id: &str, wait: u64) {
+        if self.record_wait != Some(wait) || self.compacting.is_some() {
+            return;
+        }
+        self.pending.release_compaction();
+        self.forget_settled_run();
+        self.send_pending(session_id);
+    }
+
+    /// Whether the screen's last reading shows no compaction and none is held
+    /// as running: the next row that shows one is another's.
+    fn compaction_is_over(&self) -> bool {
+        self.compacting.is_none()
+            && !matches!(self.compaction_row, Some(CompactionRow::Running { .. }))
+    }
+
+    /// Forget the last compaction and the wait for its record once it is over
+    /// and nothing is held for it.
+    fn forget_settled_run(&mut self) {
+        if self.compaction_is_over() && !self.pending.holds_compaction() {
+            self.compaction_run = None;
+            self.record_wait = None;
         }
     }
 
@@ -1952,6 +2135,10 @@ impl SessionMirror {
             return;
         }
         let before = self.compaction_row.replace(row);
+        if let CompactionRow::Running { seconds } = row {
+            let running = self.compacting.is_some();
+            self.compaction_run = Some(CompactionRun::after(self.compaction_run, seconds, running));
+        }
         match (row, &mut self.compacting) {
             (CompactionRow::Running { .. }, Some(held)) => held.words_seen_at = now,
             (CompactionRow::Running { seconds }, held) => {
@@ -1975,6 +2162,8 @@ impl SessionMirror {
     fn forget_compaction(&mut self) {
         self.compacting = None;
         self.compaction_row = None;
+        self.compaction_run = None;
+        self.record_wait = None;
     }
 
     /// End the compaction held when a line's `facts` say one ended, and
@@ -1984,10 +2173,7 @@ impl SessionMirror {
         let Some(held) = self.compacting else {
             return false;
         };
-        let ended = facts.ends_compaction
-            && facts
-                .timestamp
-                .is_none_or(|at| at >= held.since - COMPACTING_COUNT_SLACK);
+        let ended = facts.ends_compaction && is_of_compaction(facts.timestamp, held.since);
         if ended {
             self.compacting = None;
         }
@@ -2288,9 +2474,8 @@ impl ChatTap {
         if let Some(counted) = dialogs::read_work(&self.agent, screen) {
             mirror.take_screen_work(&self.session_id, counted);
         }
-        if let Some(row) = dialogs::read_compaction(&self.agent, screen) {
-            mirror.take_compaction(&self.session_id, row, Utc::now());
-        }
+        let wait = mirror.take_screen_compaction(&self.session_id, &self.agent, screen, Utc::now());
+        self.mirror.start_record_wait(&self.session_id, wait);
         if let Some(queue) = dialogs::read_queue(&self.agent, screen) {
             mirror.take_queue(&self.session_id, queue);
         }
@@ -6206,6 +6391,367 @@ pub(crate) mod tests {
                 "the strip a new loader is sent: {:?}",
                 mirror.work_shown
             );
+        }
+
+        /// The chat of `s1` under a paused clock, as its one loader shows it.
+        struct Shown {
+            chat: ChatMirror,
+            epoch: u64,
+            sent: mpsc::UnboundedReceiver<DaemonMessage>,
+            entries: Vec<ChatEntry>,
+            /// Whether the strip shows a compaction.
+            strip: bool,
+            /// The `/compact` entries after each message, pending or not.
+            history: Vec<Vec<bool>>,
+        }
+
+        const WAITS: bool = true;
+        const LANDED: bool = false;
+        const NONE: [bool; 0] = [];
+
+        /// The screen while a `/compact` runs that its row counts `seconds` of,
+        /// another one waiting in the queue when `queued`.
+        fn compact_frame(seconds: u64, queued: bool) -> Screen {
+            const ROW: &str = "\x1b[48;2;50;50;50m❯ /compact\x1b[0m";
+            assert!(RUNNING.contains("(1s · ") && RUNNING.contains("\n❯\n"));
+            let text = RUNNING.replace("(1s · ", &format!("({seconds}s · "));
+            screen_from(&if queued {
+                let hint = "  ⎿  Queued · ctrl+x ctrl+s to send now";
+                text.replace("❯ /compact", &format!("{ROW}\n\n{ROW}\n{hint}"))
+                    .replace("\n❯\n", "\n❯ Press up to edit queued messages\n")
+            } else {
+                text.replace("❯ /compact", ROW)
+            })
+        }
+
+        /// The record of a `/compact` that ran, written at `time`.
+        fn compact_record(uuid: &str, time: Option<DateTime<Utc>>) -> String {
+            let mut record = serde_json::json!({
+                "type": "user", "uuid": uuid,
+                "message": {
+                    "role": "user", "content": "<command-name>/compact</command-name>",
+                },
+            });
+            if let Some(time) = time {
+                record["timestamp"] = serde_json::json!(time.to_rfc3339());
+            }
+            record.to_string()
+        }
+
+        impl Shown {
+            fn new() -> Self {
+                let (mirror, sent) = loaded_mirror();
+                let epoch = mirror.epoch;
+                Self {
+                    chat: holding(mirror),
+                    epoch,
+                    sent,
+                    entries: Vec::new(),
+                    strip: false,
+                    history: Vec::new(),
+                }
+            }
+
+            /// [`Self::new`] with a `/compact` running, counted to 5 seconds.
+            fn running() -> Self {
+                let mut shown = Self::new();
+                shown.see(&compact_frame(5, false));
+                assert_eq!(shown.compacts(), [WAITS]);
+                assert!(shown.strip);
+                shown
+            }
+
+            fn take(&mut self) {
+                while let Ok(msg) = self.sent.try_recv() {
+                    match msg {
+                        DaemonMessage::Chat { entries, .. } => self.entries = entries,
+                        DaemonMessage::ChatAppend {
+                            entries, removed, ..
+                        } => {
+                            self.entries.retain(|entry| {
+                                entry_id(entry)
+                                    .is_none_or(|id| !removed.iter().any(|gone| gone == id))
+                            });
+                            self.entries.extend(entries);
+                        }
+                        DaemonMessage::ChatWork {
+                            compacting_since, ..
+                        } => self.strip = compacting_since.is_some(),
+                        _ => continue,
+                    }
+                    self.history.push(self.compacts());
+                }
+            }
+
+            fn see(&mut self, screen: &Screen) {
+                self.chat
+                    .tap("s1", &agent_registry::default_agent())
+                    .observe(screen);
+                self.take();
+            }
+
+            fn idle(&mut self) {
+                self.see(&screen_from(IDLE));
+                assert!(!self.strip, "the strip goes with the spinner");
+            }
+
+            fn line(&mut self, line: String) {
+                self.chat
+                    .tail_event("s1", self.epoch, claude(), TailEvent::Line(line));
+                self.take();
+            }
+
+            /// The records of a `/compact` that succeeded, its command's `uuid`.
+            fn lands(&mut self, uuid: &str) {
+                self.line(boundary(None));
+                self.line(compact_record(uuid, None));
+            }
+
+            fn send(&mut self) -> String {
+                let id = self.chat.note_sent("s1", "/compact");
+                self.take();
+                id.expect("the chat is loaded")
+            }
+
+            async fn pass(&mut self, millis: u64) {
+                tokio::time::sleep(Duration::from_millis(millis)).await;
+                self.take();
+            }
+
+            /// Whether each `/compact` the loader shows is pending, in order.
+            fn compacts(&self) -> Vec<bool> {
+                let entries = self.entries.iter();
+                entries
+                    .filter_map(|entry| match entry {
+                        ChatEntry::User { text, pending, .. } if text == "/compact" => {
+                            Some(*pending)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn pending_ids(&self) -> Vec<String> {
+                let entries = self.entries.iter();
+                entries
+                    .filter_map(|entry| match entry {
+                        ChatEntry::User {
+                            id, pending: true, ..
+                        } => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_record_after_the_idle_frame_finds_its_entry() {
+            let mut shown = Shown::running();
+            shown.history.clear();
+            shown.idle();
+            shown.pass(100).await;
+            shown.lands("c-1");
+            shown.pass(3_000).await;
+            assert_eq!(shown.compacts(), [LANDED]);
+            assert!(
+                shown.history.iter().all(|compacts| compacts.len() == 1),
+                "one entry throughout: {:?}",
+                shown.history
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_entry_with_no_record_goes_two_seconds_after_the_idle_frame() {
+            let mut shown = Shown::running();
+            shown.idle();
+            shown.pass(1_999).await;
+            assert_eq!(shown.compacts(), [WAITS]);
+            shown.pass(2).await;
+            assert_eq!(shown.compacts(), NONE, "with no other frame or line");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn more_idle_frames_do_not_lengthen_the_wait() {
+            let mut shown = Shown::running();
+            shown.idle();
+            shown.pass(1_500).await;
+            shown.idle();
+            shown.pass(501).await;
+            assert_eq!(shown.compacts(), NONE);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_spinner_that_said_something_else_too_long_leaves_the_same_wait() {
+            let mut shown = Shown::running();
+            let later = Utc::now() + COMPACTING_WORDS_GAP + TimeDelta::seconds(1);
+            lock(&shown.chat.inner.sessions)
+                .get_mut("s1")
+                .expect("the mirror is held")
+                .take_compaction("s1", CompactionRow::OtherSpinner, later);
+            shown.take();
+            assert!(!shown.strip);
+            assert_eq!(shown.compacts(), [WAITS]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn words_back_within_the_wait_keep_the_entry() {
+            let mut shown = Shown::running();
+            let ids = shown.pending_ids();
+            shown.idle();
+            shown.pass(500).await;
+            shown.see(&compact_frame(6, false));
+            shown.pass(5_000).await;
+            assert_eq!(shown.pending_ids(), ids, "it runs on");
+            shown.idle();
+            shown.pass(1_999).await;
+            assert_eq!(shown.pending_ids(), ids, "a whole wait again");
+            shown.pass(2).await;
+            assert_eq!(shown.compacts(), NONE);
+        }
+
+        /// The next `/compact` starts within the first one's wait, the first's
+        /// record landing before or after its first frame.
+        #[tokio::test(start_paused = true)]
+        async fn a_new_one_within_the_wait_has_its_own_entry() {
+            for (sent, record_first) in [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let name = format!("sent {sent}, record first {record_first}");
+                let mut shown = Shown::running();
+                let first = shown.pending_ids();
+                shown.idle();
+                shown.pass(500).await;
+                if record_first {
+                    shown.lands("c-1");
+                }
+                if sent {
+                    shown.send();
+                }
+                shown.see(&compact_frame(0, false));
+                let second = shown.pending_ids().pop().expect("the second waits");
+                assert!(!first.contains(&second), "{name}: its own entry");
+                if !record_first {
+                    assert_eq!(shown.compacts(), [WAITS, WAITS], "{name}");
+                    shown.lands("c-1");
+                }
+                assert_eq!(shown.pending_ids(), [second.as_str()], "{name}");
+                shown.pass(500).await;
+                shown.see(&compact_frame(1, false));
+                shown.pass(700).await;
+                shown.idle();
+                // The first one's wait is over by now, the second's is not.
+                shown.pass(1_000).await;
+                assert_eq!(
+                    shown.pending_ids(),
+                    [second.as_str()],
+                    "{name}: its own wait"
+                );
+                shown.lands("c-2");
+                assert_eq!(shown.compacts(), [LANDED, LANDED], "{name}");
+            }
+        }
+
+        /// The first's record lands before or after the second's first frame.
+        #[tokio::test(start_paused = true)]
+        async fn the_second_of_two_queued_is_held_with_no_frame_between() {
+            for lagging in [false, true] {
+                let mut shown = Shown::running();
+                shown.see(&compact_frame(6, true));
+                assert_eq!(shown.compacts(), [WAITS, WAITS], "lagging {lagging}");
+                let second = shown.pending_ids().remove(1);
+                if lagging {
+                    shown.see(&compact_frame(0, false));
+                }
+                shown.lands("c-1");
+                shown.see(&compact_frame(1, false));
+                assert_eq!(shown.pending_ids(), [second.as_str()], "lagging {lagging}");
+                shown.pass(5_000).await;
+                shown.see(&compact_frame(6, false));
+                assert_eq!(shown.pending_ids(), [second.as_str()], "held, not queued");
+                shown.idle();
+                shown.pass(100).await;
+                assert_eq!(shown.pending_ids(), [second.as_str()]);
+                shown.lands("c-2");
+                assert_eq!(shown.compacts(), [LANDED, LANDED], "lagging {lagging}");
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn late_frames_of_a_landed_one_add_no_entry() {
+            let mut shown = Shown::running();
+            shown.lands("c-1");
+            for seconds in [5, 5, 6] {
+                shown.see(&compact_frame(seconds, false));
+                assert_eq!(shown.compacts(), [LANDED], "{seconds} s");
+            }
+            shown.idle();
+            shown.see(&compact_frame(7, false));
+            assert_eq!(shown.compacts(), [LANDED, WAITS], "the next one");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_exit_or_a_clear_within_the_wait_takes_it_at_once() {
+            for exit in [true, false] {
+                let mut shown = Shown::running();
+                shown.idle();
+                shown.pass(1_000).await;
+                {
+                    let mut sessions = lock(&shown.chat.inner.sessions);
+                    let mirror = sessions.get_mut("s1").expect("the mirror is held");
+                    if exit {
+                        mirror.take_stopped("s1", true);
+                        mirror.take_stopped("s1", false);
+                    } else {
+                        shown.chat.switch("s1", mirror, None, false);
+                    }
+                }
+                shown.take();
+                assert_eq!(shown.compacts(), NONE, "exit {exit}");
+                shown.see(&compact_frame(0, false));
+                let ids = shown.pending_ids();
+                assert_eq!(ids.len(), 1, "exit {exit}");
+                shown.idle();
+                shown.pass(1_500).await;
+                assert_eq!(shown.pending_ids(), ids, "the old timer does nothing");
+                shown.pass(501).await;
+                assert_eq!(shown.compacts(), NONE, "its own does");
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_last_chat_closing_within_the_wait_leaves_the_timer_nothing() {
+            let mut shown = Shown::running();
+            shown.idle();
+            shown.pass(1_000).await;
+            shown.chat.unload("s1", 7);
+            assert_eq!(shown.chat.mirror_count(), 0);
+            shown.history.clear();
+            shown.pass(3_000).await;
+            assert!(shown.history.is_empty(), "nothing is sent");
+            assert_eq!(shown.chat.mirror_count(), 0);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_sent_one_keeps_its_id_until_its_record() {
+            let mut shown = Shown::new();
+            let id = shown.send();
+            shown.see(&compact_frame(0, false));
+            assert_eq!(shown.pending_ids(), [id.as_str()], "running");
+            shown.idle();
+            shown.pass(170).await;
+            assert_eq!(shown.pending_ids(), [id.as_str()], "idle");
+            shown.lands("c-1");
+            assert_eq!(shown.compacts(), [LANDED]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_record_a_fork_copied_lands_no_running_one() {
+            let mut shown = Shown::running();
+            let ids = shown.pending_ids();
+            let old = Utc::now() - TimeDelta::minutes(5);
+            shown.line(compact_record("c-old", Some(old)));
+            assert_eq!(shown.pending_ids(), ids, "older than its start");
+            shown.line(compact_record("c-1", Some(Utc::now())));
+            assert_eq!(shown.pending_ids(), Vec::<String>::new());
         }
 
         #[tokio::test]

@@ -3,7 +3,7 @@
 use agent_api::CompactionRow;
 
 use super::support::{boxed, capture, permission};
-use crate::dialogs::read_compaction;
+use crate::dialogs::{is_compaction_command, read_compaction, read_compaction_command};
 
 fn running(seconds: u64) -> CompactionRow {
     CompactionRow::Running {
@@ -44,11 +44,11 @@ fn every_compaction_capture_reads() {
             Some(running(0)),
         ),
         (
-            "an API error's retry, whose row has no spinner's form",
+            "an API error's retry",
             include_str!(
                 "../../../../../daemon/src/screen/fixtures/claude--v2358-compacting-retry-w119.txt"
             ),
-            Some(CompactionRow::NoSpinner),
+            Some(CompactionRow::OtherSpinner),
         ),
         (
             "an automatic one's ordinary verb",
@@ -67,6 +67,197 @@ fn every_compaction_capture_reads() {
     ];
     for (name, text, expected) in cases {
         assert_eq!(read_compaction(&capture(text)), expected, "{name}");
+    }
+}
+
+/// [`over_the_box`] of a pane 120 columns wide, whose box no row of `above`
+/// is wider than.
+fn over_a_wide_box(above: &[&str]) -> Option<CompactionRow> {
+    let mut screen = boxed(above, &["❯ "]);
+    for row in &mut screen {
+        if row.starts_with('─') {
+            *row = "─".repeat(120);
+        }
+    }
+    read_compaction(&screen)
+}
+
+#[test]
+fn a_failed_request_waiting_to_be_sent_again_is_another_spinner() {
+    let error = "✻ Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)";
+    for wait in ["retrying in 2s", "retrying in 1s", "retrying…"] {
+        for count in ["1/2", "2/2", "10/10"] {
+            let row = format!("{error} · {wait} · attempt {count}");
+            assert_eq!(
+                over_a_wide_box(&[&row, ""]),
+                Some(CompactionRow::OtherSpinner),
+                "{row}"
+            );
+        }
+    }
+    let wrapped: [&[&str]; 2] = [
+        &[
+            "✻ Connection refused — a firewall or proxy may be",
+            "  blocking it (ECONNREFUSED) · retrying in 2s ·",
+            "  attempt 1/2",
+            "",
+        ],
+        &[
+            "✻ Connection refused — a firewall or proxy may be",
+            "  blocking it (ECONNREFUSED) · retrying in",
+            "  2s · attempt 1/2",
+            "                       ◐ medium · /effort",
+        ],
+    ];
+    for above in wrapped {
+        assert_eq!(
+            over_a_wide_box(above),
+            Some(CompactionRow::OtherSpinner),
+            "{above:?}"
+        );
+    }
+}
+
+#[test]
+fn a_retry_quoted_or_over_is_no_spinner() {
+    let retry = "Connection refused (ECONNREFUSED) · retrying in 2s · attempt 1/2";
+    let quoted = format!("  ✻ {retry}");
+    let result = format!("  ⎿  {retry}");
+    let bare = format!("● {retry}");
+    let cases: [&[&str]; 7] = [
+        &["● The row reads:", &quoted, ""],
+        &["❯ /compact", &result, ""],
+        &[&bare, ""],
+        &["✻ Baked for 4s · done 7:36 PM", "", &result, ""],
+        &["✻ Baked for 4s · done 7:36 PM", ""],
+        &["✻ Connection refused · retrying in 2s", ""],
+        &["✻ Connection refused · gave up · attempt 2/2", ""],
+    ];
+    for above in cases {
+        assert_eq!(
+            over_a_wide_box(above),
+            Some(CompactionRow::NoSpinner),
+            "{above:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_compaction_command_is_one() {
+    for text in [
+        "/compact",
+        " /compact ",
+        "/compact keep the plan",
+        "/compact\nkeep the plan",
+    ] {
+        assert!(is_compaction_command(text), "{text:?}");
+    }
+    for text in [
+        "",
+        "compact",
+        "/compacted",
+        "/compact-foo",
+        "please /compact",
+        "/clear",
+        "!compact",
+    ] {
+        assert!(!is_compaction_command(text), "{text:?}");
+    }
+}
+
+/// The command read off the capture `$name` of the daemon's screen fixtures,
+/// `$from` replaced by `$to` in it.
+macro_rules! command_in {
+    ($name:literal) => {
+        command_in!($name, "", "")
+    };
+    ($name:literal, $from:literal, $to:literal) => {{
+        let text = include_str!(concat!(
+            "../../../../../daemon/src/screen/fixtures/",
+            $name,
+            ".txt"
+        ));
+        assert!(text.contains($from), "{} holds {:?}", $name, $from);
+        let text = if $from.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace($from, $to)
+        };
+        let filled = include_str!(concat!(
+            "../../../../../daemon/src/screen/fixtures/",
+            $name,
+            ".filled"
+        ));
+        let filled: Vec<bool> = filled.trim_end().chars().map(|mark| mark == '#').collect();
+        let rows = capture(&text);
+        assert_eq!(rows.len(), filled.len(), "{}: one mark per row", $name);
+        read_compaction_command(&rows, &filled)
+    }};
+}
+
+#[test]
+fn the_running_command_reads_on_every_capture() {
+    let running = [
+        ("plain, 119", command_in!("claude--v2358-compacting-w119")),
+        ("plain, 49", command_in!("claude--v2358-compacting-w49")),
+        ("themed, 119", command_in!("c2358-compacting-w119")),
+        ("themed, 49", command_in!("c2358-compacting-w49")),
+        (
+            "plain, a message queued",
+            command_in!("claude--v2358-compacting-queued-w119"),
+        ),
+        (
+            "themed, a message queued",
+            command_in!("c2358-compacting-queued-w119"),
+        ),
+    ];
+    for (name, command) in running {
+        assert_eq!(command.as_deref(), Some("/compact"), "{name}");
+    }
+    let none = [
+        (
+            "a retry",
+            command_in!("claude--v2358-compacting-retry-w119"),
+        ),
+        (
+            "an ordinary verb",
+            command_in!("claude--v2358-compacting-auto-verb-w119"),
+        ),
+        ("done", command_in!("claude--v2358-compacted-idle-w119")),
+        (
+            "an automatic one",
+            command_in!(
+                "claude--v2358-compacting-auto-verb-w119",
+                "· Thundering…",
+                "· Compacting conversation… (2s · ↓ 280 tokens)"
+            ),
+        ),
+        (
+            "a /compact queued in a turn",
+            command_in!("c2358-queued-slash-w120", "/prepare-release", "/compact"),
+        ),
+    ];
+    for (name, command) in none {
+        assert_eq!(command, None, "{name}");
+    }
+}
+
+#[test]
+fn the_running_command_reads_with_its_instructions() {
+    let commands = [
+        command_in!(
+            "claude--v2358-compacting-w119",
+            "❯ /compact",
+            "❯ /compact keep the plan"
+        ),
+        command_in!(
+            "c2358-compacting-w49",
+            "  /compact",
+            "  /compact keep the plan"
+        ),
+    ];
+    for command in commands {
+        assert_eq!(command.as_deref(), Some("/compact keep the plan"));
     }
 }
 

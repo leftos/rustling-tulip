@@ -133,9 +133,11 @@ The `ask-` screens are a card of three questions (`three-`), one of four (`four-
 
 Each of these `.txt` files has a `.filled` sidecar: one line with a `#` or `.` for each row, saying whether the row's first cell has a background of its own, which the queue reader needs and plain text loses. The tests in the Claude plugin's `dialogs/tests/queue.rs` read the pair.
 
-`claude--v2358-compact*` (Claude Code alone) and `c2358-compacting-*` (with the ui-themes mod) are Claude Code 2.1.358 screens of a `/compact`, at 49 or 119 columns: its spinner row while it runs, `-compacting-retry-` while an API error is retried, `-compacting-auto-verb-` the ordinary verb an automatic one ends on, and `-compacted-idle-` the prompt box once it is done.
+`claude--v2358-compact*` (Claude Code alone) and `c2358-compacting-*` (with the ui-themes mod) are Claude Code 2.1.358 screens of a `/compact`, at 49 or 119 columns: its spinner row while it runs, `-compacting-retry-` while an API error is retried, `-compacting-auto-verb-` the ordinary verb an automatic one ends on, `-compacting-queued-` a message queued while it runs, and `-compacted-idle-` the prompt box once it is done.
 
-The tests in the Claude plugin's `dialogs/tests/compaction.rs` read them.
+Each has a `.filled` sidecar as the queue captures do, since the running `/compact` is told from other rows by its background. A row the coloured recording did not reach is marked as the look draws it elsewhere: a prompt's row has a background, any other has none.
+
+The tests in the Claude plugin's `dialogs/tests/compaction.rs` and the daemon's `server/chat.rs` read them.
 
 `screen/rules.rs` and `screen/dialogs.rs` load each file with `include_str!` as one screen (`screen/fixture_screen.rs`): its lines are the rows, fed to a grid wide enough for the widest of them.
 

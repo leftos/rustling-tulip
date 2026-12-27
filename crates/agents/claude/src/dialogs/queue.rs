@@ -57,9 +57,7 @@ pub(crate) fn read_queue(rows: &[String], dim: &[String], filled: &[bool]) -> Op
         ..QueueReading::default()
     };
     for item in items {
-        let text = item
-            .strip_prefix(CURSOR)
-            .map_or(item.as_str(), str::trim_start);
+        let text = without_cursor(&item);
         reading.items.push(if text.starts_with('/') {
             QueuedItem::Command(text.to_owned())
         } else if let Some(command) = item.strip_prefix(BANG) {
@@ -69,6 +67,23 @@ pub(crate) fn read_queue(rows: &[String], dim: &[String], filled: &[bool]) -> Op
         });
     }
     Some(reading)
+}
+
+/// The texts of the user's messages drawn over the spinner row, top to
+/// bottom, `above` the rows over that row: the ones delivered with nothing
+/// drawn under them yet, then the ones waiting.
+pub(super) fn user_rows_over(above: &[String], filled: &[bool]) -> Vec<String> {
+    let end = hint_row(above, filled).unwrap_or(above.len());
+    let (items, _) = items_above(above, filled, end);
+    items
+        .iter()
+        .map(|item| without_cursor(item).to_owned())
+        .collect()
+}
+
+/// `item` without the cursor a look may draw before it.
+fn without_cursor(item: &str) -> &str {
+    item.strip_prefix(CURSOR).map_or(item, str::trim_start)
 }
 
 /// Whether the box is read and holds no draft: empty, or showing Claude's

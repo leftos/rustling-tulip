@@ -2,6 +2,7 @@
 
 use agent_api::{CompactionRow, KeyHolder};
 
+use super::queue::user_rows_over;
 use super::read_view;
 use super::rows::{box_rules, rule_indices};
 use super::side_panel::left_of_side_panel;
@@ -11,13 +12,17 @@ use crate::rules::{TURN_GLYPHS, is_spinner_line};
 /// What the spinner row says after its glyph while a compaction runs.
 const WORDS: &str = "Compacting conversation";
 
+/// The command that compacts the conversation.
+const COMMAND: &str = "/compact";
+
 /// How many rows over the box the spinner row is looked for in whatever else
 /// stands there: a notice, a survey or a wrapped row can start in the first
 /// column between the two.
 const ROWS_ABOVE_BOX: usize = 8;
 
 /// What the spinner row of the screen whose visible rows are `rows` says of
-/// a running compaction. `None` when the frame does not say: where
+/// a running compaction; a failed request waiting to be sent again is another
+/// spinner. `None` when the frame does not say: where
 /// [`super::read_work`] counts nothing (a dialog is up, the agents panel
 /// holds the keys, no mode line shows), and in a subagent's view, whose
 /// spinner is the subagent's. A frame with no prompt box at all has no
@@ -40,22 +45,94 @@ pub(crate) fn read_compaction(rows: &[String]) -> Option<CompactionRow> {
     Some(spinner_over(&rows[..top]))
 }
 
+/// Whether `text` is the command that compacts the conversation, alone or
+/// with instructions after it.
+pub(crate) fn is_compaction_command(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix(COMMAND)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+/// The `/compact` whose compaction the screen whose visible rows are `rows`
+/// shows running; `filled` says of each row whether its first cell has a
+/// background of its own. `None` while the spinner row does not say that one
+/// runs, and for an automatic one.
+///
+/// Blank rows and the messages queued meanwhile stand between the command and
+/// the spinner, so it is the topmost `/compact` of the user's rows over it.
+/// One still waiting in the queue while an automatic compaction runs is drawn
+/// the same way, and reads as the one running.
+pub(crate) fn read_compaction_command(rows: &[String], filled: &[bool]) -> Option<String> {
+    let Some(CompactionRow::Running { .. }) = read_compaction(rows) else {
+        return None;
+    };
+    let left = left_of_side_panel(rows);
+    let rows = left.as_deref().unwrap_or(rows);
+    let (top, _) = box_rules(rows)?;
+    let above = &rows[..top];
+    let spinner = above
+        .iter()
+        .rposition(|row| matches!(judged(row), Some(CompactionRow::Running { .. })))?;
+    user_rows_over(&above[..spinner], filled)
+        .into_iter()
+        .find(|text| is_compaction_command(text))
+}
+
 /// What the lowest spinner row of `above`, the rows over the box, says. Past
 /// the nearest [`ROWS_ABOVE_BOX`] only the block of indented rows a spinner
 /// heads (a task list, a wrapped tip) is walked over: the first row to start
 /// in the first column is the spinner or there is none.
 fn spinner_over(above: &[String]) -> CompactionRow {
-    let (far, near) = above.split_at(above.len().saturating_sub(ROWS_ABOVE_BOX));
-    near.iter()
+    let near = above.len().saturating_sub(ROWS_ABOVE_BOX);
+    let says = |at: usize| {
+        judged(&above[at])
+            .or_else(|| says_retrying(&above[at..]).then_some(CompactionRow::OtherSpinner))
+    };
+    (near..above.len())
         .rev()
-        .find_map(|row| judged(row))
+        .find_map(says)
         .or_else(|| {
-            far.iter()
+            (0..near)
                 .rev()
-                .find(|row| !row.is_empty() && !row.starts_with(char::is_whitespace))
-                .and_then(|row| judged(row))
+                .find(|&at| !above[at].is_empty() && !above[at].starts_with(char::is_whitespace))
+                .and_then(says)
         })
         .unwrap_or(CompactionRow::NoSpinner)
+}
+
+/// Whether the first of `rows` is the row Claude draws in the spinner's place
+/// while it waits to send a failed request again, the indented rows a narrow
+/// pane wraps it onto included: `✻ Connection refused · retrying in 2s ·
+/// attempt 1/2`, or `retrying…` once the wait is over. The work it belongs to
+/// goes on.
+fn says_retrying(rows: &[String]) -> bool {
+    let Some((first, below)) = rows.split_first() else {
+        return false;
+    };
+    if !first.starts_with(|c| TURN_GLYPHS.contains(c)) {
+        return false;
+    }
+    let wrapped = below
+        .iter()
+        .take_while(|row| row.starts_with(char::is_whitespace) && !row.trim().is_empty());
+    let row = std::iter::once(first)
+        .chain(wrapped)
+        .map(|row| row.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let Some((before, after)) = row.split_once(" · attempt ") else {
+        return false;
+    };
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let counted = after
+        .split_whitespace()
+        .next()
+        .and_then(|count| count.split_once('/'))
+        .is_some_and(|(attempt, of)| is_number(attempt) && is_number(of));
+    counted
+        && before
+            .rsplit_once(" · ")
+            .is_some_and(|(_, wait)| wait.starts_with("retrying in ") || wait == "retrying…")
 }
 
 /// What `row` says when it is a spinner row with its glyph in the first

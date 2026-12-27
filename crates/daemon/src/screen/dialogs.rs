@@ -154,6 +154,29 @@ pub fn read_compaction(agent: &AgentId, screen: &Screen) -> Option<CompactionRow
     plugin.read_compaction(&screen.rows())
 }
 
+/// Whether `text`, sent to `agent`, is the command that has it compact the
+/// conversation, as its plugin says; false for an agent with no registered
+/// plugin.
+#[must_use]
+pub fn is_compaction_command(agent: &AgentId, text: &str) -> bool {
+    agent_registry::plugin(agent).is_some_and(|plugin| plugin.is_compaction_command(text))
+}
+
+/// The command that started the compaction `screen` shows running, as
+/// `agent`'s plugin reads it; `None` for an agent with no registered plugin,
+/// one whose screen does not tell, or a compaction no command started.
+#[must_use]
+pub fn read_compaction_command(agent: &AgentId, screen: &Screen) -> Option<String> {
+    let Some(plugin) = agent_registry::plugin(agent) else {
+        tracing::debug!(
+            "no agent plugin `{}` is registered; its screen tells no compaction's command",
+            agent.0
+        );
+        return None;
+    };
+    plugin.read_compaction_command(&screen.rows(), &screen.filled_rows())
+}
+
 /// The queue of messages waiting for the agent that `screen` shows, as
 /// `agent`'s plugin reads it; `None` for an agent with no registered plugin,
 /// one whose screen shows no queue, or a frame that cannot say.

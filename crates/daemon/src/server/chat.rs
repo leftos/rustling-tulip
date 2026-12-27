@@ -2763,6 +2763,612 @@ mod tests {
         assert_eq!(shown, ["cleared:conv-b", "u-9"]);
     }
 
+    /// `/compact` as a pending entry, from each way it starts to each way it
+    /// ends.
+    mod compaction {
+        use super::*;
+        use crate::chat_mirror::ChatTap;
+        use crate::screen::Screen;
+
+        /// The captures of one look: `/compact` running, a command queued in
+        /// a turn, and a message queued while `/compact` runs, each with its
+        /// rows' backgrounds.
+        struct Look {
+            name: &'static str,
+            running: (&'static str, &'static str),
+            queued: (&'static str, &'static str),
+            message_queued: (&'static str, &'static str),
+        }
+
+        const LOOKS: [Look; 2] = [
+            Look {
+                name: "plain",
+                running: (
+                    include_str!("../screen/fixtures/claude--v2358-compacting-w119.txt"),
+                    include_str!("../screen/fixtures/claude--v2358-compacting-w119.filled"),
+                ),
+                queued: (
+                    include_str!("../screen/fixtures/claude--v2358-queued-slash-w60.txt"),
+                    include_str!("../screen/fixtures/claude--v2358-queued-slash-w60.filled"),
+                ),
+                message_queued: (
+                    include_str!("../screen/fixtures/claude--v2358-compacting-queued-w119.txt"),
+                    include_str!("../screen/fixtures/claude--v2358-compacting-queued-w119.filled"),
+                ),
+            },
+            Look {
+                name: "themed",
+                running: (
+                    include_str!("../screen/fixtures/c2358-compacting-w119.txt"),
+                    include_str!("../screen/fixtures/c2358-compacting-w119.filled"),
+                ),
+                queued: (
+                    include_str!("../screen/fixtures/c2358-queued-slash-w60.txt"),
+                    include_str!("../screen/fixtures/c2358-queued-slash-w60.filled"),
+                ),
+                message_queued: (
+                    include_str!("../screen/fixtures/c2358-compacting-queued-w119.txt"),
+                    include_str!("../screen/fixtures/c2358-compacting-queued-w119.filled"),
+                ),
+            },
+        ];
+
+        /// A turn at work with nothing queued.
+        const WORKING: (&str, &str) = (
+            include_str!("../screen/fixtures/claude--v2358-compacting-auto-verb-w119.txt"),
+            include_str!("../screen/fixtures/claude--v2358-compacting-auto-verb-w119.filled"),
+        );
+        const IDLE: (&str, &str) = (
+            include_str!("../screen/fixtures/claude--v2358-compacted-idle-w119.txt"),
+            include_str!("../screen/fixtures/claude--v2358-compacted-idle-w119.filled"),
+        );
+
+        const COMPACT: &str = "/compact";
+        /// The message the `message_queued` captures show waiting.
+        const MESSAGE: &str = "Say only the word pear.";
+
+        fn frame((capture, filled): (&str, &str)) -> Screen {
+            screen_from(&with_backgrounds(capture, filled.trim_end()))
+        }
+
+        impl Look {
+            fn running(&self) -> Screen {
+                frame(self.running)
+            }
+
+            /// `/compact` waiting in the queue of a turn.
+            fn queued(&self) -> Screen {
+                let (capture, filled) = self.queued;
+                assert!(capture.contains("/prepare-release"), "{}", self.name);
+                frame((&capture.replace("/prepare-release", COMPACT), filled))
+            }
+        }
+
+        /// A chat loader of `s1` and the entries it shows.
+        struct Watched {
+            fx: Fixture,
+            tap: ChatTap,
+            inbox: Inbox,
+            shown: Vec<ChatEntry>,
+        }
+
+        impl Watched {
+            /// A loader of a chat that holds one prompt.
+            async fn new(tag: &str) -> Self {
+                let fx = Fixture::new(tag, Some("conv-a"));
+                fx.append("conv-a", &[user(1)]);
+                Self::of(fx, "u-1").await
+            }
+
+            /// A loader of `fx`'s chat, once its first read brought `last`.
+            async fn of(fx: Fixture, last: &str) -> Self {
+                let (out_tx, inbox) = mpsc::unbounded_channel();
+                fx.load(1, &out_tx, "ra").await;
+                let tap = fx
+                    .hub
+                    .chat_mirror
+                    .tap("s1", &agent_registry::default_agent());
+                let mut watched = Self {
+                    fx,
+                    tap,
+                    inbox,
+                    shown: Vec::new(),
+                };
+                watched.until(last).await;
+                watched
+            }
+
+            /// [`Self::new`] with `/compact` running in `look`, sent from Chat
+            /// or typed in the terminal.
+            async fn running(tag: &str, look: &Look, sent: bool) -> Self {
+                let tag = format!("compact-{tag}-{}-{sent}", look.name);
+                let mut chat = Self::new(&tag).await;
+                if sent {
+                    chat.send(COMPACT);
+                }
+                chat.see(&look.running());
+                assert_eq!(chat.commands(), [WAITING], "{tag}: running");
+                chat
+            }
+
+            fn fold(&mut self, msg: DaemonMessage) {
+                match msg {
+                    DaemonMessage::Chat { entries, .. } => self.shown = entries,
+                    DaemonMessage::ChatAppend {
+                        entries, removed, ..
+                    } => {
+                        self.shown.retain(|entry| !removed.contains(&id_of(entry)));
+                        for entry in entries {
+                            let id = id_of(&entry);
+                            match self.shown.iter_mut().find(|held| id_of(held) == id) {
+                                Some(held) => *held = entry,
+                                None => self.shown.push(entry),
+                            }
+                        }
+                    }
+                    DaemonMessage::ChatScreenChanged { .. } => {}
+                    other => panic!("expected chat messages, got {other:?}"),
+                }
+            }
+
+            /// Take messages until entry `last` shows.
+            async fn until(&mut self, last: &str) {
+                while !self.shown.iter().any(|entry| id_of(entry) == last) {
+                    let msg = next_message(&mut self.inbox).await;
+                    self.fold(msg);
+                }
+            }
+
+            /// Take messages until `count` pending entries show.
+            async fn until_pending(&mut self, count: usize) {
+                while self.pending().len() != count {
+                    let msg = next_message(&mut self.inbox).await;
+                    self.fold(msg);
+                }
+            }
+
+            /// The terminal draws `screen`.
+            fn see(&mut self, screen: &Screen) {
+                self.tap.observe(screen);
+                self.take();
+            }
+
+            /// Take the messages waiting.
+            fn take(&mut self) {
+                for msg in drain(&mut self.inbox) {
+                    self.fold(msg);
+                }
+            }
+
+            /// A chat send of `text` is about to be submitted.
+            fn send(&mut self, text: &str) {
+                let id = self.fx.hub.chat_mirror.note_sent("s1", text);
+                assert!(id.is_some(), "the chat is loaded");
+                for msg in drain(&mut self.inbox) {
+                    self.fold(msg);
+                }
+            }
+
+            /// `lines` are written to the transcript, `last` the last entry
+            /// they add.
+            async fn write(&mut self, lines: &[String], last: &str) {
+                self.fx.append("conv-a", lines);
+                self.until(last).await;
+            }
+
+            fn pending(&self) -> Vec<(String, String)> {
+                pending_of(&self.shown)
+            }
+
+            fn pending_texts(&self) -> Vec<String> {
+                self.pending().into_iter().map(|(_, text)| text).collect()
+            }
+
+            fn pending_id(&self) -> String {
+                let pending = self.pending();
+                assert_eq!(pending.len(), 1, "{pending:?}");
+                pending[0].0.clone()
+            }
+
+            /// Each `/compact` the chat shows, and whether it is pending.
+            fn commands(&self) -> Vec<(&str, bool)> {
+                self.shown
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        ChatEntry::User { text, pending, .. } if text.starts_with(COMPACT) => {
+                            Some((text.as_str(), *pending))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
+        }
+
+        /// `/compact` as a pending entry, and as its own record.
+        const WAITING: (&str, bool) = (COMPACT, true);
+        const LANDED: (&str, bool) = (COMPACT, false);
+
+        /// The record of a compaction's success, which carries no time so
+        /// that it is of the one running.
+        fn boundary() -> String {
+            serde_json::json!({
+                "type": "system", "subtype": "compact_boundary", "uuid": "b-1",
+                "content": "Conversation compacted",
+            })
+            .to_string()
+        }
+
+        /// The record of a command's `output`.
+        fn output(output: &str) -> String {
+            serde_json::json!({
+                "type": "system", "subtype": "local_command", "uuid": "o-1",
+                "content": output,
+            })
+            .to_string()
+        }
+
+        /// `record` with no time, so that it is of the compaction running.
+        fn untimed(record: &str) -> String {
+            let mut record: serde_json::Value =
+                serde_json::from_str(record).expect("a record is JSON");
+            record
+                .as_object_mut()
+                .expect("a record is an object")
+                .remove("timestamp");
+            record.to_string()
+        }
+
+        /// The record of the `/compact` that ran, its `uuid`.
+        fn ran(uuid: &str) -> String {
+            untimed(&command(uuid, 5, "compact"))
+        }
+
+        /// The records of a `/compact` that succeeded, its command's `uuid`.
+        fn success(uuid: &str) -> [String; 2] {
+            [boundary(), ran(uuid)]
+        }
+
+        #[tokio::test]
+        async fn sent_to_an_idle_session_it_shows_until_it_lands() {
+            for look in &LOOKS {
+                let mut chat = Watched::new(&format!("compact-sent-{}", look.name)).await;
+                chat.send(COMPACT);
+                assert_eq!(chat.commands(), [WAITING], "{}: sent", look.name);
+                let id = chat.pending_id();
+                for seen in ["first", "again"] {
+                    chat.see(&look.running());
+                    assert_eq!(chat.commands(), [WAITING], "{}: {seen}", look.name);
+                }
+                assert_eq!(chat.pending_id(), id, "{}: one entry", look.name);
+                chat.write(&success("u-c"), "u-c").await;
+                assert_eq!(chat.commands(), [LANDED], "{}: landed", look.name);
+            }
+        }
+
+        #[tokio::test]
+        async fn typed_in_an_idle_session_it_shows_until_it_lands() {
+            for look in &LOOKS {
+                let mut chat = Watched::running("typed", look, false).await;
+                let id = chat.pending_id();
+                chat.see(&look.running());
+                assert_eq!(chat.commands(), [WAITING], "{}", look.name);
+                assert_eq!(chat.pending_id(), id, "{}: one entry", look.name);
+                chat.write(&success("u-c"), "u-c").await;
+                assert_eq!(chat.commands(), [LANDED], "{}: landed", look.name);
+            }
+        }
+
+        #[tokio::test]
+        async fn in_the_middle_of_a_turn_it_is_one_entry_from_queue_to_record() {
+            for look in &LOOKS {
+                for sent in [true, false] {
+                    let name = format!("compact-queued-{}-{sent}", look.name);
+                    let mut chat = Watched::new(&name).await;
+                    chat.see(&frame(WORKING));
+                    if sent {
+                        chat.send(COMPACT);
+                        assert_eq!(chat.commands(), [WAITING], "{name}: sent");
+                    }
+                    chat.see(&look.queued());
+                    assert_eq!(chat.commands(), [WAITING], "{name}: queued");
+                    let id = chat.pending_id();
+                    // It leaves the queue a moment before the words come.
+                    chat.see(&frame(WORKING));
+                    assert_eq!(chat.commands(), [WAITING], "{name}: between");
+                    chat.see(&look.running());
+                    assert_eq!(chat.commands(), [WAITING], "{name}: running");
+                    assert_eq!(chat.pending_id(), id, "{name}: one entry");
+                    chat.write(&success("u-c"), "u-c").await;
+                    assert_eq!(chat.commands(), [LANDED], "{name}: landed");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn an_automatic_compaction_shows_none() {
+            let (capture, filled) = WORKING;
+            let words = "· Compacting conversation… (2s · ↓ 280 tokens)";
+            assert!(capture.contains("· Thundering…"));
+            let automatic = capture.replace("· Thundering…", words);
+            let mut chat = Watched::new("compact-automatic").await;
+            chat.see(&frame((&automatic, filled)));
+            assert_eq!(chat.pending(), []);
+            chat.write(&[boundary(), user(2)], "u-2").await;
+            assert_eq!(chat.commands(), []);
+        }
+
+        #[tokio::test]
+        async fn its_instructions_show_with_it() {
+            let text = "/compact keep the parser notes";
+            for look in &LOOKS {
+                let (capture, filled) = look.running;
+                let running = frame((&capture.replace(COMPACT, text), filled));
+                for sent in [true, false] {
+                    let name = format!("compact-args-{}-{sent}", look.name);
+                    let mut chat = Watched::new(&name).await;
+                    if sent {
+                        chat.send(text);
+                    }
+                    chat.see(&running);
+                    assert_eq!(chat.commands(), [(text, true)], "{name}");
+                    let record = "<command-name>/compact</command-name>\
+                        <command-args>keep the parser notes</command-args>";
+                    chat.write(&[untimed(&prompt("u-c", 5, None, record))], "u-c")
+                        .await;
+                    assert_eq!(chat.commands(), [(text, false)], "{name}: landed");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_success_lands_it_once() {
+            for look in &LOOKS {
+                for sent in [true, false] {
+                    let mut chat = Watched::running("success", look, sent).await;
+                    chat.write(&success("u-c"), "u-c").await;
+                    assert_eq!(chat.commands(), [LANDED], "{}", look.name);
+                    chat.see(&look.running());
+                    assert_eq!(chat.commands(), [LANDED], "a frame drawn before the end");
+                    chat.see(&frame(IDLE));
+                    assert_eq!(chat.commands(), [LANDED], "idle");
+                    chat.see(&look.running());
+                    assert_eq!(chat.commands(), [LANDED, WAITING], "the next one");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_canceled_and_a_failed_one_land_it_once() {
+            let ends = [
+                (
+                    "esc",
+                    "<local-command-stdout>Compaction canceled.</local-command-stdout>",
+                ),
+                (
+                    "api-error",
+                    "<local-command-stderr>Error during compaction: API Error</local-command-stderr>",
+                ),
+            ];
+            for (end, text) in ends {
+                for look in &LOOKS {
+                    for sent in [true, false] {
+                        let mut chat = Watched::running(end, look, sent).await;
+                        let lines = [ran("u-c"), output(text), user(6)];
+                        chat.write(&lines, "u-6").await;
+                        assert_eq!(chat.commands(), [LANDED], "{end}: {}", look.name);
+                        chat.see(&frame(IDLE));
+                        assert_eq!(chat.commands(), [LANDED], "{end}: {}", look.name);
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn an_api_errors_retries_keep_it() {
+            let retry = frame((
+                include_str!("../screen/fixtures/claude--v2358-compacting-retry-w119.txt"),
+                include_str!("../screen/fixtures/claude--v2358-compacting-retry-w119.filled"),
+            ));
+            for look in &LOOKS {
+                for sent in [true, false] {
+                    let mut chat = Watched::running("retry", look, sent).await;
+                    let id = chat.pending_id();
+                    for (screen, seen) in [
+                        (&retry, "a retry"),
+                        (&look.running(), "the next attempt"),
+                        (&retry, "its retry"),
+                    ] {
+                        chat.see(screen);
+                        assert_eq!(chat.commands(), [WAITING], "{}: {seen}", look.name);
+                        assert_eq!(chat.pending_id(), id, "{}: {seen}", look.name);
+                    }
+                    let text = "<local-command-stderr>Error during compaction: API Error</local-command-stderr>";
+                    let lines = [ran("u-c"), output(text), user(6)];
+                    chat.write(&lines, "u-6").await;
+                    assert_eq!(chat.commands(), [LANDED], "{}: landed", look.name);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn too_few_messages_to_compact_show_it_once() {
+            for sent in [true, false] {
+                let mut chat = Watched::new(&format!("compact-few-{sent}")).await;
+                let mut before = Vec::new();
+                if sent {
+                    chat.send(COMPACT);
+                    before.push(WAITING);
+                }
+                // No frame says a compaction runs.
+                chat.see(&frame(IDLE));
+                assert_eq!(chat.commands(), before, "sent {sent}");
+                let text =
+                    "<local-command-stdout>Not enough messages to compact.</local-command-stdout>";
+                let lines = [ran("u-c"), output(text), user(6)];
+                chat.write(&lines, "u-6").await;
+                assert_eq!(chat.commands(), [LANDED], "sent {sent}");
+            }
+        }
+
+        #[tokio::test]
+        async fn one_with_no_record_leaves_two_seconds_after_the_spinner() {
+            for look in &LOOKS {
+                for sent in [true, false] {
+                    let mut chat = Watched::running("no-record", look, sent).await;
+                    tokio::time::pause();
+                    chat.see(&frame(IDLE));
+                    assert_eq!(chat.commands(), [WAITING], "{}: sent {sent}", look.name);
+                    tokio::time::sleep(Duration::from_millis(1_999)).await;
+                    chat.take();
+                    assert_eq!(chat.commands(), [WAITING], "{}: sent {sent}", look.name);
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                    chat.take();
+                    assert_eq!(chat.commands(), [], "{}: sent {sent}", look.name);
+                    tokio::time::resume();
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn an_agent_that_ends_takes_it_away() {
+            for look in &LOOKS {
+                for (sent, runs) in [(true, true), (false, true), (true, false)] {
+                    let name = format!("{} sent {sent} runs {runs}", look.name);
+                    let mut chat = if runs {
+                        Watched::running("exit", look, sent).await
+                    } else {
+                        let mut chat = Watched::new(&format!("compact-exit-{}", look.name)).await;
+                        chat.send(COMPACT);
+                        chat
+                    };
+                    chat.fx
+                        .hub
+                        .sessions
+                        .update("s1", |record| record.status = SessionStatus::Stopped);
+                    chat.until_pending(0).await;
+                    chat.see(&look.running());
+                    assert_eq!(chat.commands(), [], "{name}: the last frame");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_clear_takes_it_away() {
+            for look in &LOOKS {
+                let mut chat = Watched::running("clear", look, false).await;
+                chat.fx.append("conv-b", &[user(9)]);
+                chat.fx.hub.sessions.update("s1", |record| {
+                    record.conversation_id = Some("conv-b".to_owned());
+                });
+                chat.until("u-9").await;
+                assert_eq!(chat.commands(), [], "{}", look.name);
+            }
+        }
+
+        /// A daemon that starts again: the chat is read anew with `lines` in
+        /// its transcript and `screen` on the terminal.
+        async fn restarted(tag: &str, lines: &[String], screen: Screen, last: &str) -> Watched {
+            let fx = Fixture::new(tag, Some("conv-a"));
+            fx.append("conv-a", lines);
+            fx.hub.sessions.update("s1", |record| {
+                record.screen = Some(Arc::new(Mutex::new(screen)));
+            });
+            let mut chat = Watched::of(fx, last).await;
+            for msg in drain(&mut chat.inbox) {
+                chat.fold(msg);
+            }
+            chat
+        }
+
+        #[tokio::test]
+        async fn a_restart_midway_shows_it_again() {
+            for look in &LOOKS {
+                let name = format!("compact-restart-{}", look.name);
+                let lines = [command("u-old", 1, "compact"), user(2)];
+                let mut chat = restarted(&name, &lines, look.running(), "u-2").await;
+                assert_eq!(chat.commands(), [LANDED, WAITING], "{name}: read");
+                let id = chat.pending_id();
+                chat.see(&look.running());
+                assert_eq!(chat.commands(), [LANDED, WAITING], "{name}: a frame");
+                assert_eq!(chat.pending_id(), id, "{name}");
+                chat.write(&success("u-c"), "u-c").await;
+                assert_eq!(chat.commands(), [LANDED, LANDED], "{name}: landed");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_restart_after_it_ended_shows_only_its_record() {
+            for look in &LOOKS {
+                for (screen, state) in [(look.running(), "stale"), (frame(IDLE), "idle")] {
+                    let name = format!("compact-restart-end-{}-{state}", look.name);
+                    let [ended, record] = success("u-c");
+                    let lines = [user(1), ended, record];
+                    let mut chat = restarted(&name, &lines, screen, "u-c").await;
+                    assert_eq!(chat.commands(), [LANDED], "{name}: read");
+                    if state == "stale" {
+                        chat.see(&look.running());
+                        assert_eq!(chat.commands(), [LANDED], "{name}: a late frame");
+                    }
+                    chat.see(&frame(IDLE));
+                    assert_eq!(chat.commands(), [LANDED], "{name}: idle");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_fork_midway_shows_it_again_once() {
+            for look in &LOOKS {
+                let mut chat = Watched::running("fork", look, false).await;
+                chat.fx.append(
+                    "conv-c",
+                    &[user(1), command("u-old", 1, "compact"), user(2)],
+                );
+                fork_to(&chat.fx, "conv-c", &["conv-a"]);
+                chat.until("u-2").await;
+                chat.see(&look.running());
+                assert_eq!(chat.commands(), [LANDED, WAITING], "{}", look.name);
+                chat.fx.append("conv-c", &success("u-c"));
+                chat.until("u-c").await;
+                assert_eq!(chat.commands(), [LANDED, LANDED], "{}", look.name);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_message_queued_meanwhile_leaves_it_one_entry() {
+            for look in &LOOKS {
+                for sent in [true, false] {
+                    let mut chat = Watched::running("message", look, sent).await;
+                    chat.fx.append("conv-a", &[enqueued(MESSAGE)]);
+                    chat.until_pending(2).await;
+                    for seen in ["first", "again"] {
+                        chat.see(&frame(look.message_queued));
+                        assert_eq!(
+                            chat.pending_texts(),
+                            [COMPACT, MESSAGE],
+                            "{}: sent {sent}, {seen}",
+                            look.name
+                        );
+                    }
+                    chat.write(&success("u-c"), "u-c").await;
+                    chat.see(&frame(look.message_queued));
+                    assert_eq!(chat.commands(), [LANDED], "{}: landed", look.name);
+                    assert_eq!(chat.pending_texts(), [MESSAGE], "{}: landed", look.name);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_restart_with_a_message_queued_shows_both_once() {
+            for look in &LOOKS {
+                let name = format!("compact-restart-message-{}", look.name);
+                let lines = [user(1), enqueued(MESSAGE)];
+                let screen = frame(look.message_queued);
+                let chat = restarted(&name, &lines, screen, "u-1").await;
+                assert_eq!(chat.pending_texts(), [COMPACT, MESSAGE], "{name}");
+            }
+        }
+    }
+
     /// The unfilled prompt the screen `text` shows, as the default agent's
     /// plugin reads it.
     fn read_prompt(text: &str) -> Option<ChatPrompt> {
@@ -5475,6 +6081,39 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_compaction_command_adds_its_pending_entry() {
+            for (tag, text) in [
+                ("send-compact", "/compact"),
+                ("send-compact-args", "/compact keep the plan"),
+            ] {
+                let (fx, mut term) = Fixture::with_terminal(tag, Some("conv-a"), V176);
+                fx.append("conv-a", &[user(1)]);
+                let (a_tx, mut a_rx) = mpsc::unbounded_channel();
+                fx.load(1, &a_tx, "ra").await;
+                ids_until(&mut a_rx, "u-1").await;
+                let (s_tx, mut s_rx) = mpsc::unbounded_channel();
+                send_through(&fx, &mut term, &s_tx, text).await;
+                sent(next_message(&mut s_rx).await, "r-send");
+                let added = pending_added(&mut a_rx);
+                assert!(
+                    matches!(added.as_slice(), [(_, shown)] if shown == text),
+                    "{text}: {added:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_drafted_compaction_command_adds_its_pending_entry() {
+            let added = draft_sent_on("draft-send-compact", &with_box(V176, "/compact")).await;
+            assert!(
+                matches!(added.as_slice(), [(_, shown)] if shown == "/compact"),
+                "{added:?}"
+            );
+            let added = draft_sent_on("draft-send-command", &with_box(V176, "/clear")).await;
+            assert!(added.is_empty(), "{added:?}");
+        }
+
+        #[tokio::test]
         async fn a_command_adds_no_pending_entry() {
             let (fx, mut term) = Fixture::with_terminal("send-command", Some("conv-a"), V176);
             fx.append("conv-a", &[user(1)]);
@@ -5482,7 +6121,7 @@ mod tests {
             fx.load(1, &a_tx, "ra").await;
             ids_until(&mut a_rx, "u-1").await;
             let (s_tx, mut s_rx) = mpsc::unbounded_channel();
-            send_through(&fx, &mut term, &s_tx, "/compact").await;
+            send_through(&fx, &mut term, &s_tx, "/clear").await;
             send_through(&fx, &mut term, &s_tx, " !ls").await;
             sent(next_message(&mut s_rx).await, "r-send");
             sent(next_message(&mut s_rx).await, "r-send");
@@ -5493,7 +6132,7 @@ mod tests {
             assert_eq!(
                 pending_added(&mut a_rx),
                 Vec::<(String, String)>::new(),
-                "a command's record never becomes a user entry"
+                "only a compaction's command waits in the chat"
             );
         }
 

@@ -813,6 +813,16 @@ impl Agent for ClaudePlugin {
         dialogs::read_compaction(rows)
     }
 
+    /// Whether `text` is `/compact`, alone or with instructions.
+    fn is_compaction_command(&self, text: &str) -> bool {
+        dialogs::is_compaction_command(text)
+    }
+
+    /// The `/compact` Claude's screen shows running.
+    fn read_compaction_command(&self, rows: &[String], filled: &[bool]) -> Option<String> {
+        dialogs::read_compaction_command(rows, filled)
+    }
+
     /// The commands waiting in the queue Claude's screen shows.
     fn read_queue(&self, rows: &[String], dim: &[String], filled: &[bool]) -> Option<QueueReading> {
         dialogs::read_queue(rows, dim, filled)

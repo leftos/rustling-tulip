@@ -1103,10 +1103,12 @@ fn bracketed_paste(text: &str) -> Vec<u8> {
     [PASTE_START, text.as_bytes(), PASTE_END].concat()
 }
 
-/// Whether a send of `text` is a command (`/compact`, `!ls`), whose
-/// transcript record never becomes a user entry.
-fn is_command(text: &str) -> bool {
-    text.trim_start().starts_with(['/', '!'])
+/// Whether a send of `text` to `agent` adds a pending entry: a message does,
+/// and of the commands only the one that compacts the conversation. A shell
+/// command's (`!ls`) record never becomes a user entry; a slash command's
+/// does, but most run at once or open a dialog and leave nothing to wait for.
+fn adds_pending_entry(agent: &AgentId, text: &str) -> bool {
+    !text.trim_start().starts_with(['/', '!']) || dialogs::is_compaction_command(agent, text)
 }
 
 /// The refusal for a prompt the session's record says is waiting for an
@@ -1302,8 +1304,8 @@ enum Entered<'a> {
 /// Press Enter under the record's and the screen's locks, once the screen
 /// still shows the paste, or for [`Entered::Draft`] the draft, in main's box
 /// with no dialog and no owner key or waiting prompt came, adding the chat's
-/// pending entry just before (none for a command, nor for a draft whose text
-/// the transcript might not match).
+/// pending entry just before (none for a command but a compaction's, nor for a
+/// draft whose text the transcript might not match).
 fn press_enter(
     target: &TypeTarget,
     turn: &TypingTurn,
@@ -1330,7 +1332,7 @@ fn press_enter(
         return Err(refusal);
     }
     let noted = match entered {
-        Entered::Pasted(text) => (!is_command(text)).then(|| text.to_owned()),
+        Entered::Pasted(text) => adds_pending_entry(&target.agent, text).then(|| text.to_owned()),
         Entered::Draft => noted_draft(&target.agent, &screen),
     };
     let pending = noted.and_then(|text| target.mirror.note_sent(&target.session_id, &text));
@@ -1383,12 +1385,12 @@ fn draft_enter_refusal(
 }
 
 /// The text of the draft `screen`'s box holds, for the chat's pending entry:
-/// only a draft of one row with no paste that is not a command, since a
+/// only a draft of one row with no paste that [`adds_pending_entry`], since a
 /// draft rebuilt from several rows might never match the transcript's text
 /// and its pending entry would never clear.
 fn noted_draft(agent: &AgentId, screen: &Screen) -> Option<String> {
     dialogs::read_draft(agent, screen)
-        .filter(|draft| !draft.pasted && draft.rows == 1 && !is_command(&draft.text))
+        .filter(|draft| !draft.pasted && draft.rows == 1 && adds_pending_entry(agent, &draft.text))
         .map(|draft| draft.text)
 }
 
