@@ -7,8 +7,9 @@
 
 /// One process as listed: its pid, its parent pid, an opaque creation stamp
 /// (the creation `FILETIME` on Windows, the start time in whole seconds
-/// since the epoch on Unix), its console host's pid, masked with `& !3` and
-/// set only where it was looked up (Windows), and its session id (Unix).
+/// since the epoch on Unix), its console host's pid, masked with `& !3`
+/// (Windows, whatever its parent; `None` when it has none or it cannot be
+/// read), and its session id (Unix).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub pid: u32,
@@ -84,9 +85,14 @@ fn protects(created: u64, stamp: u64) -> bool {
 /// Then pids 0, 4 and 1 and every row `protected` names (with its stamp,
 /// when one is given) leave with their whole member subtree and every member
 /// on the path from `root` down to them, and so does every row joined
-/// through a session that holds one of the rows that left; `root` itself
-/// stays unless it is fenced, which leaves nothing. A `root` missing from
-/// `rows` gives an empty list.
+/// through a session or a console host that one of the fenced rows or the
+/// rows under them is on, with its own subtree. A row on such a console host
+/// that joined through its parent stays, but the host itself leaves, since
+/// ending it would end every program on its console; it leaves alone, sparing
+/// neither its parent nor the rows under it. The rows on a path taint
+/// nothing, but the console host each is on leaves alone in the same way.
+/// `root` itself stays unless it is fenced, which leaves nothing. A
+/// `root` missing from `rows` gives an empty list.
 #[must_use]
 pub fn select(rows: &[Row], root: u32, protected: &[Protected]) -> Vec<u32> {
     let Some(root_row) = rows.iter().find(|row| row.pid == root) else {
@@ -102,8 +108,8 @@ pub fn select(rows: &[Row], root: u32, protected: &[Protected]) -> Vec<u32> {
 
 /// The pids of the rows that join `members`' tree by the links [`select`]
 /// follows, top down, none of `members` among them, without the rows
-/// `protected` fences (see [`select`]), the rows under them, and the rows
-/// on the path from `members` down to them. The members' own rows stand in
+/// `protected` fences (see [`select`]), the rows under them, the rows on
+/// the path from `members` down to them, and the console hosts they are on. The members' own rows stand in
 /// for any of `rows` listed under their pids.
 #[must_use]
 pub fn grow(rows: &[Row], members: &[Row], protected: &[Protected]) -> Vec<u32> {
@@ -117,8 +123,8 @@ pub fn grow(rows: &[Row], members: &[Row], protected: &[Protected]) -> Vec<u32> 
 /// (the latest listing) under its pid and joined by `fresh`'s other rows,
 /// and each member's own row (`root`'s and the rows every other member was
 /// selected by) in place of any listed under its pid. A member the
-/// selection leaves out (fenced, under a fenced row, or on the path to
-/// one) is released; one whose only link has exited since is still reached
+/// selection leaves out (fenced, under a fenced row, on the path to one, or
+/// its console host) is released; one whose only link has exited since is still reached
 /// through `seen`.
 #[must_use]
 pub fn release(
@@ -140,10 +146,12 @@ pub fn release(
         .collect()
 }
 
-/// The link a row joined through.
+/// The link a row joined through: its parent, its console host or its
+/// session.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Via {
-    Kin,
+    Parent,
+    Console,
     Session,
 }
 
@@ -175,7 +183,7 @@ impl<'a> Growth<'a> {
             let link = if sessions {
                 session_link(row, &self.leaders).map(|through| (through, Via::Session))
             } else {
-                kin_link(row, &self.created).map(|through| (through, Via::Kin))
+                kin_link(row, &self.created)
             };
             if let Some((through, via)) = link {
                 self.created.insert(row.pid, row.created);
@@ -229,15 +237,17 @@ fn leads(row: &Row) -> bool {
 
 /// The member `row` joins through by kin: its parent when that is a member
 /// created no later than `row`, else its console host when that is a member
-/// created no later than `row`.
-fn kin_link(row: &Row, created: &HashMap<u32, u64>) -> Option<u32> {
+/// created no later than `row`; with which of the two it was.
+fn kin_link(row: &Row, created: &HashMap<u32, u64>) -> Option<(u32, Via)> {
     let older = |pid: &u32| created.get(pid).is_some_and(|&stamp| stamp <= row.created);
     if let Some(parent) = row.parent
         && older(&parent)
     {
-        return Some(parent);
+        return Some((parent, Via::Parent));
     }
-    row.console_host.filter(older)
+    row.console_host
+        .filter(older)
+        .map(|host| (host, Via::Console))
 }
 
 /// The member `row` joins through by its session: the session's leader
@@ -261,14 +271,31 @@ fn fenced(row: &Row, protected: &[Protected]) -> bool {
         })
 }
 
-/// The pids of `joined` without the rows [`cuts`] gives and the rows on the
-/// path down to a fenced row.
+/// The pids of `joined` without the rows [`cuts`] gives, the rows on the
+/// path down to a fenced row, and the console hosts any of those rows are on.
 fn prune(joined: &[Joined<'_>], protected: &[Protected]) -> Vec<u32> {
+    let cut = cuts(joined, protected);
+    let path = path_down(joined, protected);
+    let mut hosts = Tainted::by(joined, &cut, protected).consoles;
+    hosts.extend(
+        joined
+            .iter()
+            .filter(|joined| path.contains(&joined.row.pid))
+            .filter_map(|joined| joined.row.console_host),
+    );
+    joined
+        .iter()
+        .map(|joined| joined.row.pid)
+        .filter(|pid| !cut.contains(pid) && !path.contains(pid) && !hosts.contains(pid))
+        .collect()
+}
+
+/// The pids of the rows of `joined` that lead down to a fenced row.
+fn path_down(joined: &[Joined<'_>], protected: &[Protected]) -> HashSet<u32> {
     let via: HashMap<u32, u32> = joined
         .iter()
         .map(|joined| (joined.row.pid, joined.through))
         .collect();
-    let cut = cuts(joined, protected);
     let mut path: HashSet<u32> = HashSet::new();
     for fenced_row in joined.iter().filter(|joined| fenced(joined.row, protected)) {
         let mut at = via.get(&fenced_row.row.pid).copied();
@@ -279,21 +306,19 @@ fn prune(joined: &[Joined<'_>], protected: &[Protected]) -> Vec<u32> {
             at = via.get(&pid).copied();
         }
     }
-    joined
-        .iter()
-        .map(|joined| joined.row.pid)
-        .filter(|pid| !cut.contains(pid) && !path.contains(pid))
-        .collect()
+    path
 }
 
 /// The rows of `joined` to leave out, to a fixed point whatever their
 /// order: each fenced row, each row joined through one left out, and each
-/// row joined through its session when that session holds a fenced row or
-/// one left out.
+/// row joined through its session or its console host when a fenced row or
+/// one left out, however that one joined, is in that session or on that
+/// host. The tainted hosts themselves are not among them: [`prune`] leaves
+/// them out alone, so nothing under them is cut for it.
 fn cuts(joined: &[Joined<'_>], protected: &[Protected]) -> HashSet<u32> {
     let mut cut: HashSet<u32> = HashSet::new();
     loop {
-        let tainted = tainted_sessions(joined, &cut, protected);
+        let tainted = Tainted::by(joined, &cut, protected);
         let before = cut.len();
         for joined in joined {
             if left_out(joined, &cut, &tainted, protected) {
@@ -306,33 +331,48 @@ fn cuts(joined: &[Joined<'_>], protected: &[Protected]) -> HashSet<u32> {
     }
 }
 
-/// The sessions that hold a row of `joined` that is fenced or in `cut`.
-fn tainted_sessions(
-    joined: &[Joined<'_>],
-    cut: &HashSet<u32>,
-    protected: &[Protected],
-) -> HashSet<u32> {
-    joined
-        .iter()
-        .filter(|joined| cut.contains(&joined.row.pid) || fenced(joined.row, protected))
-        .filter_map(|joined| joined.row.session)
-        .collect()
+/// The sessions and the console hosts that hold a row of the joined ones
+/// that is fenced or cut. A row joined through one is cut; such a console
+/// host is itself left out, since ending it ends every program on it.
+struct Tainted {
+    sessions: HashSet<u32>,
+    consoles: HashSet<u32>,
+}
+
+impl Tainted {
+    /// What the rows of `joined` that are fenced or in `cut` taint.
+    fn by(joined: &[Joined<'_>], cut: &HashSet<u32>, protected: &[Protected]) -> Self {
+        let out: Vec<&Row> = joined
+            .iter()
+            .map(|joined| joined.row)
+            .filter(|row| cut.contains(&row.pid) || fenced(row, protected))
+            .collect();
+        Self {
+            sessions: out.iter().filter_map(|row| row.session).collect(),
+            consoles: out.iter().filter_map(|row| row.console_host).collect(),
+        }
+    }
+
+    /// Whether `joined` joined through a session or a console host tainted
+    /// here.
+    fn holds(&self, joined: &Joined<'_>) -> bool {
+        match joined.via {
+            Via::Parent => false,
+            Via::Console => self.consoles.contains(&joined.through),
+            Via::Session => self.sessions.contains(&joined.through),
+        }
+    }
 }
 
 /// Whether `joined` is left out: fenced, joined through a row in `cut`, or
-/// joined through its session when that session is `tainted`.
+/// joined through a `tainted` session or console host.
 fn left_out(
     joined: &Joined<'_>,
     cut: &HashSet<u32>,
-    tainted: &HashSet<u32>,
+    tainted: &Tainted,
     protected: &[Protected],
 ) -> bool {
-    let in_tainted_session = joined.via == Via::Session
-        && joined
-            .row
-            .session
-            .is_some_and(|session| tainted.contains(&session));
-    fenced(joined.row, protected) || cut.contains(&joined.through) || in_tainted_session
+    fenced(joined.row, protected) || cut.contains(&joined.through) || tainted.holds(joined)
 }
 
 #[cfg(test)]
@@ -656,6 +696,159 @@ mod tests {
             row(902, 10, 140),
         ];
         assert_eq!(select(&rows, 10, &[(900, None)]), [10, 902]);
+    }
+
+    #[test]
+    fn a_fenced_orphan_taints_its_console_host_for_every_orphan_on_it() {
+        let rows = [
+            row(10, 2, 100),
+            row(20, 10, 101),
+            hosted(30, 99, 130, 20),
+            hosted(40, 98, 140, 20),
+            row(41, 40, 150),
+        ];
+        // The host is on the path to the fenced orphan, so it leaves too.
+        assert_eq!(select(&rows, 10, &[(30, None)]), [10]);
+    }
+
+    #[test]
+    fn a_fenced_row_with_a_live_parent_taints_its_console_host_for_orphans_only() {
+        let rows = [
+            row(10, 2, 100),
+            row(20, 10, 101),
+            hosted(30, 10, 130, 20),
+            hosted(40, 98, 140, 20),
+            row(41, 40, 150),
+            hosted(50, 10, 160, 20),
+        ];
+        assert_eq!(select(&rows, 10, &[(30, None)]), [10, 50]);
+    }
+
+    #[test]
+    fn a_cut_child_of_a_fenced_row_taints_its_console_host() {
+        let rows = [
+            row(10, 2, 100),
+            row(20, 10, 101),
+            row(30, 10, 130),
+            hosted(31, 30, 135, 20),
+            hosted(40, 98, 140, 20),
+            row(41, 40, 150),
+        ];
+        assert_eq!(select(&rows, 10, &[(30, None)]), [10]);
+    }
+
+    #[test]
+    fn a_tainted_console_host_leaves_alone_and_never_the_root() {
+        let under_a_parent_of_its_own = [
+            row(10, 2, 100),
+            row(15, 10, 101),
+            row(20, 15, 102),
+            row(21, 20, 103),
+            hosted(30, 10, 130, 20),
+        ];
+        assert_eq!(
+            select(&under_a_parent_of_its_own, 10, &[(30, None)]),
+            [10, 15, 21]
+        );
+        let outside_the_tree = [
+            hosted(10, 2, 100, 50),
+            row(50, 2, 90),
+            hosted(30, 10, 130, 50),
+            hosted(40, 10, 140, 50),
+        ];
+        assert_eq!(select(&outside_the_tree, 10, &[(30, None)]), [10, 40]);
+        let the_root = [row(10, 2, 100), hosted(30, 10, 130, 10), row(40, 10, 140)];
+        assert_eq!(select(&the_root, 10, &[(30, None)]), [10, 40]);
+    }
+
+    #[test]
+    fn a_path_rows_console_host_leaves_alone() {
+        let path_row_on_a_host = [
+            row(10, 2, 100),
+            row(20, 10, 101),
+            hosted(30, 10, 130, 20),
+            hosted(40, 30, 140, 50),
+            row(50, 40, 141),
+        ];
+        assert_eq!(select(&path_row_on_a_host, 10, &[(40, None)]), [10]);
+        // The host taints nothing: an orphan on it is still ended.
+        let mut with_an_orphan = path_row_on_a_host.to_vec();
+        with_an_orphan.push(hosted(60, 99, 150, 20));
+        assert_eq!(select(&with_an_orphan, 10, &[(40, None)]), [10, 60]);
+    }
+
+    #[test]
+    fn the_roots_console_host_stays_unless_a_path_row_is_on_it() {
+        let on_no_host = [
+            hosted(10, 2, 100, 20),
+            row(20, 10, 101),
+            row(30, 10, 130),
+            row(40, 30, 140),
+        ];
+        assert_eq!(select(&on_no_host, 10, &[(40, None)]), [10, 20]);
+        let on_the_roots = [
+            hosted(10, 2, 100, 20),
+            row(20, 10, 101),
+            hosted(30, 10, 130, 20),
+            row(40, 30, 140),
+        ];
+        assert_eq!(select(&on_the_roots, 10, &[(40, None)]), [10]);
+    }
+
+    #[test]
+    fn a_fenced_console_host_is_cut_with_the_orphans_on_it() {
+        let rows = [
+            row(10, 2, 100),
+            row(20, 10, 101),
+            hosted(40, 98, 140, 20),
+            hosted(50, 10, 150, 20),
+        ];
+        assert_eq!(select(&rows, 10, &[(20, None)]), [10, 50]);
+    }
+
+    #[test]
+    fn an_orphan_stays_when_no_client_of_its_console_host_is_fenced_or_cut() {
+        let rows = [
+            row(10, 2, 100),
+            row(20, 10, 101),
+            hosted(30, 10, 130, 20),
+            hosted(40, 98, 140, 20),
+            row(60, 10, 150),
+        ];
+        assert_eq!(select(&rows, 10, &[(60, None)]), [10, 20, 30, 40]);
+    }
+
+    #[test]
+    fn an_orphan_listed_before_what_taints_its_console_host_is_cut() {
+        let rows = [
+            hosted(5, 98, 140, 20),
+            row(20, 10, 101),
+            row(10, 2, 100),
+            hosted(900, 10, 130, 20),
+        ];
+        assert_eq!(select(&rows, 10, &[(900, None)]), [10]);
+        let through_a_cut_child = [
+            hosted(5, 98, 140, 20),
+            row(20, 10, 101),
+            row(10, 2, 100),
+            hosted(901, 900, 135, 20),
+            row(900, 10, 130),
+        ];
+        assert_eq!(select(&through_a_cut_child, 10, &[(900, None)]), [10]);
+    }
+
+    #[test]
+    fn releasing_drops_an_orphan_whose_console_host_held_protected_work_in_either_listing() {
+        let members = [row(10, 2, 100), row(20, 10, 101), hosted(40, 98, 140, 20)];
+        let mut with_client = members.to_vec();
+        with_client.push(hosted(30, 10, 130, 20));
+        let spared = [(30, None)];
+        assert_eq!(release(&members, &with_client, &members, 10, &spared), [10]);
+        assert_eq!(release(&members, &members, &with_client, 10, &spared), [10]);
+        assert_eq!(
+            release(&members, &with_client, &with_client, 10, &[]),
+            [10, 20, 40]
+        );
     }
 
     #[cfg(not(windows))]

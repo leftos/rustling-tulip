@@ -190,14 +190,22 @@ pub struct Snapshot {
     listed: Vec<Row>,
 }
 
+/// The creation `FILETIME` of the process `pid` names, as one number: the
+/// stamp [`snapshot`] takes; `None` when it cannot be opened or read. The
+/// caller must know the pid is still its process: it holds a handle to it
+/// open or has not reaped it.
+#[must_use]
+pub fn created(pid: u32) -> Option<u64> {
+    Handle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?.created()
+}
+
 /// The tree of `root` (see [`select`]) pinned with handles, or `None` when
 /// `root` cannot be opened or its creation time is not `root_created`.
 ///
-/// Every live process is listed with its parent and creation time, both read
-/// through a handle held while they are read (one that cannot be opened is
-/// left out); an orphan, a process whose parent is not listed or was created
-/// after it, also gets its console host. A selected member is kept only when
-/// it opens and its creation time still matches.
+/// Every live process is listed with its parent, creation time and console
+/// host, all read through a handle held while they are read (one that cannot
+/// be opened is left out). A selected member is kept only when it opens and
+/// its creation time still matches.
 #[must_use]
 pub fn snapshot(root: u32, root_created: u64, protected: &[Protected]) -> Option<Snapshot> {
     let handle = Handle::open(root, PIN_ACCESS)?;
@@ -252,8 +260,8 @@ impl Snapshot {
     /// Unpins every member the selection from the root over the pinned
     /// members, the snapshot's listing and the last re-walk's listing
     /// leaves out with `protected`
-    /// (see [`release`]): fenced, under a fenced row, or on the path to one;
-    /// the root stays unless it is fenced itself.
+    /// (see [`release`]): fenced, under a fenced row, on the path to one, or
+    /// its console host; the root stays unless it is fenced itself.
     pub fn release(&mut self, protected: &[Protected]) {
         let rows: Vec<Row> = self.members.iter().map(|member| member.row).collect();
         let kept: HashSet<u32> = release(&rows, &self.seen, &self.listed, self.root, protected)
@@ -316,44 +324,24 @@ impl Snapshot {
 }
 
 /// Every live process that opens for a query, with its creation time, its
-/// parent and, for an orphan, its console host, each read through the handle
-/// held while it is read, so a pid reused after the process list was taken
-/// is read whole as the new process. A process whose parent cannot be read
-/// has no parent link.
+/// parent and its console host, each read through the handle held while it
+/// is read, so a pid reused after the process list was taken is read whole as
+/// the new process. A process whose parent or console host cannot be read has
+/// no such link.
 fn list() -> Vec<Row> {
     let mut pids = Vec::new();
     walk(|entry| pids.push(entry.th32ProcessID));
     let query = nt_query();
-    let opened: Vec<(Row, Handle)> = pids
-        .into_iter()
+    pids.into_iter()
         .filter_map(|pid| {
             let handle = Handle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-            let created = handle.created()?;
-            let row = Row {
+            Some(Row {
                 pid,
                 parent: query.and_then(|query| handle.parent(query)),
-                created,
-                console_host: None,
+                created: handle.created()?,
+                console_host: query.and_then(|query| handle.console_host(query)),
                 session: None,
-            };
-            Some((row, handle))
-        })
-        .collect();
-    let created: HashMap<u32, u64> = opened
-        .iter()
-        .map(|(row, _)| (row.pid, row.created))
-        .collect();
-    opened
-        .into_iter()
-        .map(|(mut row, handle)| {
-            let orphan = row
-                .parent
-                .and_then(|parent| created.get(&parent))
-                .is_none_or(|&stamp| stamp > row.created);
-            if orphan && let Some(query) = query {
-                row.console_host = handle.console_host(query);
-            }
-            row
+            })
         })
         .collect()
 }
@@ -416,18 +404,18 @@ mod tests {
     /// never comes near, failing as "hung".
     const HANG_GUARD_MS: u32 = 120_000;
 
-    /// The rig and the marker ping it leaves behind; dropping it ends both,
-    /// the rig's tree by the root's pid (held by `child`, so never reused)
-    /// and the marker through its own handle.
+    /// The rig and the pings of it a test pinned; dropping it ends all, the
+    /// rig's tree by the root's pid (held by `child`, so never reused) and
+    /// each ping through its own handle.
     struct Rig {
         child: Child,
-        marker: Option<Handle>,
+        pings: Vec<Handle>,
     }
 
     impl Drop for Rig {
         fn drop(&mut self) {
-            if let Some(marker) = &self.marker {
-                let _ = marker.end();
+            for ping in &self.pings {
+                let _ = ping.end();
             }
             let _ = Command::new("taskkill")
                 .args(["/F", "/T", "/PID", &self.child.id().to_string()])
@@ -440,10 +428,8 @@ mod tests {
         }
     }
 
-    /// A ping.exe created after the root, not the root's child, whose parent
-    /// has exited and whose console host is a child of the root: the marker
-    /// ping the rig's inner `cmd` started with `start /b`.
-    fn marker_ping(root: u32, root_created: u64) -> Option<u32> {
+    /// The pids of every running ping.exe.
+    fn pings() -> Vec<u32> {
         let mut pings = Vec::new();
         walk(|entry| {
             let len = entry
@@ -455,25 +441,60 @@ mod tests {
                 pings.push(entry.th32ProcessID);
             }
         });
+        pings
+    }
+
+    /// A ping.exe created after the root, not the root's child, whose parent
+    /// has exited and whose console host is a child of the root: the marker
+    /// ping the rig's inner `cmd` started with `start /b`.
+    fn marker_ping(root: u32, root_created: u64) -> Option<u32> {
+        let pings = pings();
         let rows = list();
-        let parent_of = |pid: u32| {
-            rows.iter()
-                .find(|row| row.pid == pid)
-                .and_then(|row| row.parent)
-        };
+        let listed = |pid: u32| rows.iter().find(|row| row.pid == pid);
         rows.iter()
             .filter(|row| {
                 pings.contains(&row.pid) && row.parent != Some(root) && row.created >= root_created
             })
+            .filter(|row| {
+                row.parent
+                    .and_then(listed)
+                    .is_none_or(|parent| parent.created > row.created)
+            })
             .find(|row| {
                 row.console_host
-                    .is_some_and(|host| parent_of(host) == Some(root))
+                    .and_then(listed)
+                    .is_some_and(|host| host.parent == Some(root))
             })
             .map(|row| row.pid)
     }
 
-    #[test]
-    fn a_tree_is_pinned_and_ended_with_its_orphan_found_through_its_console_host() {
+    /// The ping.exe the root itself runs, its child.
+    fn child_ping(root: u32, root_created: u64) -> Option<u32> {
+        let pings = pings();
+        list()
+            .iter()
+            .find(|row| {
+                pings.contains(&row.pid) && row.parent == Some(root) && row.created >= root_created
+            })
+            .map(|row| row.pid)
+    }
+
+    /// What `find` gives once it gives something, failing as "hung" when it
+    /// never does.
+    fn wait_for(what: &str, find: impl Fn() -> Option<u32>) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(pid) = find() {
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "hung: {what} within 60 s");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// A started rig, its marker ping pinned, with the root's creation time
+    /// and the marker's pid.
+    fn start_rig() -> (Rig, u64, u32) {
         let child = Command::new("cmd.exe")
             .raw_arg(r#"/d /c "cmd /d /c start /b ping -n 600 -w 24741 127.0.0.1 >nul & ping -n 601 127.0.0.1 >nul""#)
             .stdin(Stdio::null())
@@ -484,24 +505,24 @@ mod tests {
             .expect("cmd.exe starts");
         let mut rig = Rig {
             child,
-            marker: None,
+            pings: Vec::new(),
         };
         let root = rig.child.id();
         let created = Handle::open(root, PIN_ACCESS)
             .and_then(|handle| handle.created())
             .expect("the root's creation time");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let marker = loop {
-            if let Some(pid) = marker_ping(root, created) {
-                break pid;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "hung: no marker ping joined the root's console within 60 s"
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        rig.marker = Some(Handle::open(marker, PIN_ACCESS).expect("the marker ping opens"));
+        let marker = wait_for("no marker ping joined the root's console", || {
+            marker_ping(root, created)
+        });
+        rig.pings
+            .push(Handle::open(marker, PIN_ACCESS).expect("the marker ping opens"));
+        (rig, created, marker)
+    }
+
+    #[test]
+    fn a_tree_is_pinned_and_ended_with_its_orphan_found_through_its_console_host() {
+        let (rig, created, marker) = start_rig();
+        let root = rig.child.id();
 
         assert!(snapshot(root, created + 1, &[]).is_none());
         let tree = snapshot(root, created, &[]).expect("the root is proven");
@@ -522,6 +543,46 @@ mod tests {
                 "hung: member {} still runs after the hang guard",
                 member.row.pid
             );
+        }
+    }
+
+    #[test]
+    fn a_protected_childs_console_host_and_the_orphan_on_it_are_left_out() {
+        let (mut rig, created, marker) = start_rig();
+        let root = rig.child.id();
+        let sibling = wait_for("the root started no ping of its own", || {
+            child_ping(root, created)
+        });
+        let ping = Handle::open(sibling, PIN_ACCESS).expect("the root's own ping opens");
+        let stamp = ping.created().expect("the ping's creation time");
+        rig.pings.push(ping);
+        let host = list()
+            .iter()
+            .find(|row| row.pid == root)
+            .and_then(|row| row.console_host)
+            .expect("the root's console host");
+
+        let tree = snapshot(root, created, &[(sibling, Some(stamp))]).expect("the root is proven");
+
+        let pids = tree.pids();
+        assert!(pids.contains(&root), "root {root} not in {pids:?}");
+        assert!(!pids.contains(&sibling), "protected {sibling} in {pids:?}");
+        assert!(!pids.contains(&marker), "marker {marker} in {pids:?}");
+        assert!(!pids.contains(&host), "console host {host} in {pids:?}");
+
+        assert_eq!(tree.kill(true).failed, 0);
+        for member in &tree.members {
+            // SAFETY: the handle is open with SYNCHRONIZE for the snapshot's life;
+            // the wait is only a hang guard.
+            let waited = unsafe { WaitForSingleObject(member.handle.0, HANG_GUARD_MS) };
+            assert_eq!(
+                waited, WAIT_OBJECT_0,
+                "hung: member {} still runs after the hang guard",
+                member.row.pid
+            );
+        }
+        for ping in &rig.pings {
+            assert!(!ping.exited(), "a ping left out of the tree was ended");
         }
     }
 }

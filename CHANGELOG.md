@@ -14,6 +14,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Chat and the Dashboard show how full the context is for every Claude model, and tokens used where the limit isn't known.
 - Chat shows any question, permission or plan a session waits on, as the phone's Home does, with Answer in Terminal when it can't read the terminal.
 - On the phone, a session with background work still running shows a blue ring and word instead of the grey an idle one has.
+- Stopping a background copy or a dispatch run no longer ends a program that shares a console with another running Claude session.
 - Chat shows messages queued while Claude works, in order, until Claude picks them up, including commands and ones typed in the terminal.
 - Chat no longer shows an answer twice, one copy stuck at "writing", after a shell command or a finished background task.
 - The daemon no longer writes to disk about once a second for every working session.

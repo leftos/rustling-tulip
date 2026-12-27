@@ -29,6 +29,25 @@ pub struct Snapshot {
     listed: Vec<Row>,
 }
 
+/// The start time of the process `pid` names, in whole seconds since the
+/// epoch: the stamp [`snapshot`] takes; `None` when it is not listed or its
+/// start time cannot be read. The caller must know the pid is still its
+/// process: it has not reaped it.
+#[must_use]
+pub fn created(pid: u32) -> Option<u64> {
+    let pid = sysinfo::Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::new(),
+    );
+    system
+        .process(pid)
+        .map(sysinfo::Process::start_time)
+        .filter(|&start| start != 0)
+}
+
 /// The tree of `root` (see [`select`]), or `None` when `root` is not
 /// running or its start time does not match `root_stamp` (see
 /// [`stamp_matches`]).
