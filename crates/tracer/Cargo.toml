@@ -42,6 +42,7 @@ interprocess = { version = "2", features = ["tokio"] }
 # files locked inside the worktree and break the cleanup path.
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_JobObjects",

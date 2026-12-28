@@ -18,6 +18,9 @@
 //! builds the tokio runtime or parses the tracer's own CLI, so the daemon's
 //! own invocation is unchanged, a hook event never pays for either, and this
 //! path stays plain synchronous std code.
+//!
+//! [`deliver`], which finds the daemon, checks its proof and posts one event,
+//! is also how the relay (see `relay`) hands on the events it took in.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write as _};
@@ -127,7 +130,7 @@ impl Args {
 /// Whether `session_id` is safe in a request path: the daemon's ids are hex,
 /// dashes and underscores, and any other byte could carry a CRLF or a space
 /// into the request line.
-fn is_safe_session_id(session_id: &str) -> bool {
+pub(crate) fn is_safe_session_id(session_id: &str) -> bool {
     !session_id.is_empty()
         && session_id
             .bytes()
@@ -269,10 +272,13 @@ fn run_from(
     let Some(body) = read_input(stdin, left) else {
         return Outcome::Skipped;
     };
-    let Some(daemon) = read_daemon(config_dir) else {
-        return Outcome::Skipped;
+    let event = Event {
+        session_id: session_id.to_owned(),
+        source,
+        body,
+        stamp: started_nanos,
     };
-    post(&daemon, session_id, source, &body, started_nanos, deadline)
+    deliver(config_dir, &event, deadline)
 }
 
 /// The time left before `deadline`, or `None` once it is spent.
@@ -460,17 +466,31 @@ fn scan(reader: &mut impl BufRead) -> Scanned {
     }
 }
 
-/// POSTs `body` verbatim to the daemon's `/hook/<session id>` route, once the
+/// One hook event on its way to the daemon.
+pub(crate) struct Event {
+    /// The rustling-tulip session it belongs to.
+    pub(crate) session_id: String,
+    pub(crate) source: Source,
+    /// The event's JSON, sent verbatim.
+    pub(crate) body: Vec<u8>,
+    /// Nanoseconds since the Unix epoch, sent as `X-RT-Hook-Time`: the daemon
+    /// orders a session's events by it.
+    pub(crate) stamp: u128,
+}
+
+/// Sends `event` to the daemon `config_dir`'s `daemon.json` names, once its
+/// listener has proved it is that daemon. Blocks, until `deadline` at most.
+pub(crate) fn deliver(config_dir: &Path, event: &Event, deadline: Instant) -> Outcome {
+    let Some(daemon) = read_daemon(config_dir) else {
+        return Outcome::Skipped;
+    };
+    post(&daemon, event, deadline)
+}
+
+/// POSTs `event` to the daemon's `/hook/<session id>` route, once the
 /// listener has proved on the same connection that it holds the daemon token.
-fn post(
-    daemon: &Daemon,
-    session_id: &str,
-    source: Source,
-    body: &[u8],
-    started_nanos: u128,
-    deadline: Instant,
-) -> Outcome {
-    if !is_safe_session_id(session_id) || !is_safe_token(&daemon.token) {
+fn post(daemon: &Daemon, event: &Event, deadline: Instant) -> Outcome {
+    if !is_safe_session_id(&event.session_id) || !is_safe_token(&daemon.token) {
         return Outcome::Skipped;
     }
     let mut challenge = [0u8; 32];
@@ -490,10 +510,18 @@ fn post(
     if let Err(outcome) = prove(daemon, &mut reader, &stream, &challenge, deadline) {
         return outcome;
     }
-    let mut writer = &stream;
+    if !send_event(daemon, event, &stream, deadline) {
+        return Outcome::Skipped;
+    }
+    read_status(&mut reader, &stream, deadline)
+}
+
+/// Writes the hook request for `event`; `false` when a write failed or the
+/// deadline came first.
+fn send_event(daemon: &Daemon, event: &Event, stream: &TcpStream, deadline: Instant) -> bool {
     // Only a user-layer hook names its source; an injected one sends the
     // request it always has.
-    let source_header = match source {
+    let source_header = match event.source {
         Source::Injected => "",
         Source::User => "X-RT-Hook-Source: user\r\n",
     };
@@ -501,30 +529,41 @@ fn post(
         "POST /hook/{session_id} HTTP/1.1\r\n\
          Host: 127.0.0.1:{port}\r\n\
          Authorization: Bearer {token}\r\n\
-         X-RT-Hook-Time: {started_nanos}\r\n\
+         X-RT-Hook-Time: {stamp}\r\n\
          {source_header}\
          Content-Type: application/json\r\n\
          Content-Length: {length}\r\n\
          Connection: close\r\n\
          \r\n",
+        session_id = event.session_id,
         port = daemon.port,
         token = daemon.token,
-        length = body.len(),
+        stamp = event.stamp,
+        length = event.body.len(),
     );
+    let mut writer = stream;
     // Each step gets the time actually left, so the whole run cannot spend the
     // budget once per socket operation.
-    if !arm_write(&stream, deadline) || writer.write_all(request.as_bytes()).is_err() {
-        return Outcome::Skipped;
-    }
-    if !arm_write(&stream, deadline) || writer.write_all(body).is_err() {
-        return Outcome::Skipped;
+    for part in [request.as_bytes(), &event.body] {
+        if !arm_write(stream, deadline) || writer.write_all(part).is_err() {
+            return false;
+        }
     }
     let _ = writer.flush();
-    if !arm_read(&stream, deadline) {
+    true
+}
+
+/// Reads the daemon's answer to the hook request. The daemon answers `204` at
+/// once, and its body says nothing the caller needs, so the status line is all
+/// that is read.
+fn read_status(
+    reader: &mut BufReader<&TcpStream>,
+    stream: &TcpStream,
+    deadline: Instant,
+) -> Outcome {
+    if !arm_read(stream, deadline) {
         return Outcome::NoResponse;
     }
-    // The daemon answers `204` at once, and its body says nothing the shim
-    // needs, so the status line is all it reads.
     let mut status_line = String::new();
     if reader.read_line(&mut status_line).is_err() {
         return Outcome::NoResponse;
@@ -667,7 +706,7 @@ pub(crate) fn unix_nanos() -> u128 {
 
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "tests fail loudly on setup errors")]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Cursor;
     use std::net::TcpListener;
@@ -1367,8 +1406,8 @@ mod tests {
     /// A one-shot fake daemon on a free loopback port: it proves itself for
     /// the token it was given, reads the hook request on the same connection,
     /// answers it and hands the raw bytes back.
-    struct FakeDaemon {
-        port: u16,
+    pub(crate) struct FakeDaemon {
+        pub(crate) port: u16,
         handle: thread::JoinHandle<Exchange>,
     }
 
@@ -1379,7 +1418,7 @@ mod tests {
         }
 
         /// One that proves itself for `token` and answers `204 No Content`.
-        fn answering_for(token: &str) -> Self {
+        pub(crate) fn answering_for(token: &str) -> Self {
             Self::serving(token, NO_CONTENT)
         }
 
@@ -1412,7 +1451,7 @@ mod tests {
         }
 
         /// The hook request the fake read.
-        fn finish(self) -> Vec<u8> {
+        pub(crate) fn finish(self) -> Vec<u8> {
             self.finish_exchange().request
         }
 
@@ -1424,13 +1463,13 @@ mod tests {
     /// A fake listener that answers the proof request with whatever its
     /// `answer` builds from the challenge, then counts the bytes the shim
     /// sends after it: a shim that drops the stream sends none.
-    struct UnprovenFake {
-        port: u16,
-        handle: thread::JoinHandle<usize>,
+    pub(crate) struct UnprovenFake {
+        pub(crate) port: u16,
+        pub(crate) handle: thread::JoinHandle<usize>,
     }
 
     impl UnprovenFake {
-        fn answering(answer: fn(&[u8; 32]) -> String) -> Self {
+        pub(crate) fn answering(answer: fn(&[u8; 32]) -> String) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind the fake listener");
             let port = listener.local_addr().expect("fake listener addr").port();
             let handle = thread::spawn(move || {
@@ -1449,7 +1488,7 @@ mod tests {
     }
 
     /// The `204` proof answer carrying `proof`, with `extra` header lines.
-    fn proof_answer(proof: &[u8; 32], extra: &str) -> String {
+    pub(crate) fn proof_answer(proof: &[u8; 32], extra: &str) -> String {
         format!(
             "HTTP/1.1 204 No Content\r\nx-rt-proof: {}\r\n{extra}\r\n",
             tracer_protocol::to_lower_hex(proof)
@@ -1457,7 +1496,7 @@ mod tests {
     }
 
     /// The proof a daemon holding `token` gives for `challenge`.
-    fn correct_proof(token: &str, challenge: &[u8; 32]) -> [u8; 32] {
+    pub(crate) fn correct_proof(token: &str, challenge: &[u8; 32]) -> [u8; 32] {
         tracer_protocol::daemon_proof(&tracer_protocol::daemon_proof_key(token), challenge)
     }
 
@@ -1514,7 +1553,7 @@ mod tests {
     }
 
     /// Writes the `daemon.json` a daemon would have left in its config dir.
-    fn write_daemon_json(dir: &Path, port: u16, token: &str) {
+    pub(crate) fn write_daemon_json(dir: &Path, port: u16, token: &str) {
         let json = serde_json::json!({
             "protocol_version": 24,
             "port": port,

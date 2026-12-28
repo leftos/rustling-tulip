@@ -53,12 +53,12 @@ pub(crate) fn own_pipe_security_descriptor() -> anyhow::Result<SecurityDescripto
 }
 
 /// The tracer's own user SID and elevation.
-struct OwnToken {
-    user_sid: String,
-    elevated: bool,
+pub(crate) struct OwnToken {
+    pub(crate) user_sid: String,
+    pub(crate) elevated: bool,
 }
 
-fn read_own_token() -> anyhow::Result<OwnToken> {
+pub(crate) fn read_own_token() -> anyhow::Result<OwnToken> {
     let mut token = HANDLE::default();
     // SAFETY: the current process's pseudo-handle needs no closing; `token`
     // receives a handle closed by `OwnedHandle`.

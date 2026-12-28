@@ -1,0 +1,286 @@
+//! Moving a listening socket to another process.
+//!
+//! The receiving process gets its own handle to the same listener: the port,
+//! the options set before the bind and the queue of waiting connections are
+//! shared, and the listener stays open until its last holder closes it or
+//! exits. The sender keeps its copy, and must keep it at least until the
+//! receiver says it holds the listener: on macOS a descriptor whose sender
+//! closed it while it was still in flight has been seen to arrive broken.
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+pub(crate) use unix::{receive_listener, send_listener};
+#[cfg(windows)]
+pub(crate) use windows::{adopt_listener, claim_port_exclusively, share_listener};
+
+#[cfg(test)]
+#[expect(clippy::expect_used, reason = "tests fail loudly on setup errors")]
+mod tests {
+    use super::super::listen;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::process::{Child, Command, Stdio};
+    use std::task::Poll;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    /// Names the driver's port to a test binary run as one of the processes.
+    const DRIVER_ENV: &str = "RT_RELAY_TRANSFER_TEST_PORT";
+    /// A hang guard, never a must-beat bound.
+    const GUARD: Duration = Duration::from_secs(240);
+    /// How many connections wait in the queue at each step.
+    const WAITING: usize = 20;
+
+    /// How a listener travels between two test processes.
+    #[cfg(windows)]
+    mod route {
+        use super::super::{adopt_listener, share_listener};
+        use tokio::net::TcpListener;
+
+        #[derive(Default)]
+        pub(super) struct Route;
+
+        #[expect(
+            clippy::unused_self,
+            reason = "the Unix route keeps its sockets in itself"
+        )]
+        impl Route {
+            pub(super) fn address(&mut self) -> String {
+                std::process::id().to_string()
+            }
+
+            pub(super) fn give(&mut self, listener: &TcpListener, address: &str) -> String {
+                let pid = address.parse().expect("a process id");
+                let bytes = share_listener(listener, pid).expect("share the listener");
+                serde_json::to_string(&bytes).expect("encode the shared listener")
+            }
+
+            pub(super) fn take(&mut self, parcel: &str) -> std::net::TcpListener {
+                let bytes: Vec<u8> = serde_json::from_str(parcel).expect("a parcel");
+                adopt_listener(&bytes).expect("adopt the listener")
+            }
+        }
+    }
+
+    /// How a listener travels between two test processes.
+    #[cfg(unix)]
+    mod route {
+        use super::super::{receive_listener, send_listener};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use tokio::net::TcpListener;
+
+        #[derive(Default)]
+        pub(super) struct Route {
+            inbox: Option<UnixListener>,
+            links: Vec<UnixStream>,
+        }
+
+        impl Route {
+            pub(super) fn address(&mut self) -> String {
+                let path = std::env::temp_dir().join(format!("rt-mv-{}.sock", std::process::id()));
+                let _ = std::fs::remove_file(&path);
+                self.inbox = Some(UnixListener::bind(&path).expect("bind the inbox"));
+                path.to_str().expect("a UTF-8 temp folder").to_owned()
+            }
+
+            pub(super) fn give(&mut self, listener: &TcpListener, address: &str) -> String {
+                let link = UnixStream::connect(address).expect("reach the inbox");
+                send_listener(&link, listener).expect("send the listener");
+                self.links.push(link);
+                "sent".to_owned()
+            }
+
+            pub(super) fn take(&mut self, _parcel: &str) -> std::net::TcpListener {
+                let inbox = self.inbox.take().expect("an inbox");
+                let (link, address) = inbox.accept().expect("a sender");
+                if let Some(path) = address.as_pathname() {
+                    let _ = std::fs::remove_file(path);
+                }
+                let listener = receive_listener(&link).expect("receive the listener");
+                self.links.push(link);
+                listener
+            }
+        }
+    }
+
+    /// One of the processes, as the driver sees it. Killed when dropped.
+    struct Remote {
+        child: Child,
+        link: BufReader<std::net::TcpStream>,
+    }
+
+    impl Remote {
+        fn start() -> Self {
+            let driver = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the driver");
+            let port = driver.local_addr().expect("the driver's address").port();
+            let child = Command::new(std::env::current_exe().expect("the test binary"))
+                .args([
+                    "relay::transfer::tests::holder_process",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(DRIVER_ENV, port.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("start a holder process");
+            let (link, _) = driver.accept().expect("the holder's connection");
+            link.set_read_timeout(Some(GUARD))
+                .expect("set the hang guard");
+            Self {
+                child,
+                link: BufReader::new(link),
+            }
+        }
+
+        /// Sends one command and returns the process's answer to it.
+        fn ask(&mut self, command: &str) -> String {
+            writeln!(self.link.get_mut(), "{command}").expect("send a command");
+            let mut answer = String::new();
+            let read = self.link.read_line(&mut answer).expect("hung: no answer");
+            assert_ne!(read, 0, "the holder process ended on {command:.20?}");
+            answer.trim_end().to_owned()
+        }
+
+        fn kill(&mut self) {
+            self.child.kill().expect("kill the holder process");
+            self.child.wait().expect("wait for the holder process");
+        }
+    }
+
+    impl Drop for Remote {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The process side: it holds at most one listener and obeys one command
+    /// a line until the driver hangs up.
+    #[derive(Default)]
+    struct Holder {
+        route: route::Route,
+        listener: Option<TcpListener>,
+    }
+
+    impl Holder {
+        /// Keeps `listener` with an accept pending on it, so the runtime polls
+        /// it in this process from here on.
+        async fn hold(&mut self, listener: TcpListener) {
+            let waiting =
+                std::future::poll_fn(|cx| Poll::Ready(listener.poll_accept(cx).is_pending()));
+            assert!(waiting.await, "no connection is queued yet");
+            self.listener = Some(listener);
+        }
+
+        async fn obey(&mut self, line: &str) -> String {
+            let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match verb {
+                "bind" => {
+                    let listener = listen::bind(0).expect("bind a free port");
+                    let port = listener.local_addr().expect("the address").port();
+                    self.hold(listener).await;
+                    port.to_string()
+                }
+                "address" => self.route.address(),
+                "give" => {
+                    let listener = self.listener.as_ref().expect("a listener");
+                    self.route.give(listener, rest)
+                }
+                "take" => {
+                    let listener = self.route.take(rest);
+                    listen::tests::assert_options(&listener);
+                    let listener = TcpListener::from_std(listener).expect("register the listener");
+                    self.hold(listener).await;
+                    "taken".to_owned()
+                }
+                "serve" => {
+                    let listener = self.listener.as_ref().expect("a listener");
+                    for _ in 0..WAITING {
+                        let (mut stream, _) = listener.accept().await.expect("accept");
+                        stream.write_all(rest.as_bytes()).await.expect("answer");
+                    }
+                    "served".to_owned()
+                }
+                other => unreachable!("no command {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "a_listener_moves_twice_and_loses_no_waiting_connection runs it as its processes"]
+    fn holder_process() {
+        let Ok(port) = std::env::var(DRIVER_ENV) else {
+            return;
+        };
+        let port: u16 = port.parse().expect("the driver's port");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build the runtime");
+        runtime.block_on(async {
+            let link = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+            let (read, mut write) = link.expect("reach the driver").into_split();
+            let mut lines = tokio::io::BufReader::new(read).lines();
+            let mut holder = Holder::default();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let answer = holder.obey(&line).await + "\n";
+                write
+                    .write_all(answer.as_bytes())
+                    .await
+                    .expect("answer the driver");
+            }
+        });
+    }
+
+    fn connect(port: u16) -> Vec<std::net::TcpStream> {
+        let dial = |_| {
+            let stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            stream
+                .set_read_timeout(Some(GUARD))
+                .expect("set the hang guard");
+            stream
+        };
+        (0..WAITING).map(dial).collect()
+    }
+
+    fn assert_answered(waiting: Vec<std::net::TcpStream>, by: &str) {
+        for mut stream in waiting {
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).expect("hung: no answer");
+            assert_eq!(answer, by);
+        }
+    }
+
+    #[test]
+    fn a_listener_moves_twice_and_loses_no_waiting_connection() {
+        let mut first = Remote::start();
+        let mut second = Remote::start();
+        let mut third = Remote::start();
+        let port: u16 = first.ask("bind").parse().expect("the port");
+
+        let address = second.ask("address");
+        let parcel = first.ask(&format!("give {address}"));
+        assert_eq!(second.ask(&format!("take {parcel}")), "taken");
+        let waiting = connect(port);
+        first.kill();
+        assert_eq!(second.ask("serve second"), "served");
+        assert_answered(waiting, "second");
+        let later = connect(port);
+        assert_eq!(second.ask("serve second"), "served");
+        assert_answered(later, "second");
+
+        let address = third.ask("address");
+        let parcel = second.ask(&format!("give {address}"));
+        assert_eq!(third.ask(&format!("take {parcel}")), "taken");
+        let waiting = connect(port);
+        second.kill();
+        assert_eq!(third.ask("serve third"), "served");
+        assert_answered(waiting, "third");
+    }
+}

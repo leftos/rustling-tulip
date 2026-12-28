@@ -20,6 +20,7 @@ mod job_object;
 mod pipe_security;
 #[cfg(unix)]
 mod proc_tree;
+mod relay;
 mod ring;
 mod supervisor;
 
@@ -74,6 +75,12 @@ fn main() -> anyhow::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "hook") {
         hook::run_from_env(hook::unix_nanos());
         return Ok(());
+    }
+    // `rt-tracer relay` is the resident process hooks post to (see `relay`).
+    // It keeps its own log and never reaches `init_tracing`, which would
+    // truncate the session log an inherited environment names.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "relay") {
+        std::process::exit(relay::run(std::env::args_os().skip(1)));
     }
 
     // The multi-threaded, all-enabled runtime `#[tokio::main]` used to build

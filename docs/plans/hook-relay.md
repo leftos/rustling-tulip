@@ -1,6 +1,31 @@
 # Hook relay: hook events through one resident process
 
-Status: designed and measured, nothing built. Owner: it ships in the next release. The code map and the measurements follow the design; their line numbers are from main at c2d2aff45.
+Status: the serving half of the relay is built (see "What is built"); nothing starts it, and the rest of this design, the handover included, is not built. Owner: it ships in the next release. The code map and the measurements follow the design; their line numbers are from main at c2d2aff45.
+
+## What is built
+
+`rt-tracer relay --config-dir <dir> --port <port> --build <text>` (`crates/tracer/src/relay.rs`, `relay/`) listens on loopback, answers hooks, queues each session's events and delivers them through the shim's `hook::deliver`. It runs on tokio. It ignores the `RUSTLING_TULIP_*` variables, works from the config folder, and holds `relay-{port}.lock` there for its whole life (`docs/on-disk.md`).
+
+Its control channel `rt-relay-{port}` answers `status` and `quit`; any other message gets `unsupported`. `quit` answers what was accepted, empties the queues within their budgets and exits.
+
+`relay/transfer` can move a listening socket between processes and is tested on its own; the relay never calls it. No `take` message, `ensure` or `replace` mode or handover exists: a second start while a relay serves just exits.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Asked to quit (or printed its help) |
+| 1 | Bad arguments or another failure |
+| 3 | A relay already serves or is starting |
+| 4 | The port is held by something else |
+| 5 | Started elevated; nothing is written |
+| 6 | The control channel is held by something else, although this process had the lock and the port |
+
+Rulings that the design below does not state (the limits are the constants in `relay/queue.rs`, `relay/request.rs` and `relay/listen.rs`):
+
+- A session id that is too long or unsafe has its event answered 200 and dropped.
+- Past the total event cap, the oldest event of the queue with the most events is dropped; past the byte cap, that of the queue with the most bytes. The session cap counts sessions with an event waiting or in flight, and a new session past it has its own event dropped.
+- Every log line a request can cause, failed accepts and crashed deliveries included, is counted and written at powers of two.
+- Accepting pauses only when the system is out of handles or memory; any other accept error is retried at once.
+- On macOS, a control socket of another user that refuses the connection counts as a held channel (exit 6).
 
 ## Design
 
@@ -18,6 +43,8 @@ Status: designed and measured, nothing built. Owner: it ships in the next releas
 
 ## Handover
 
+Not built, apart from the socket transfer, the control channel's `status` and `quit`, and `Connection: close` on every answer.
+
 - **The new relay asks the old one for its listening socket** over a private control channel, `rt-relay-{port}` (a named pipe, or a Unix socket on macOS), open to the same user only. Windows duplicates the socket with `WSADuplicateSocketW`, macOS sends it with `SCM_RIGHTS`.
 - **The old relay keeps its copy until it exits**, and accepts again if the new one dies before it serves. The two never accept at the same time; connections made meanwhile wait in the listen queue.
 - **Order holds across it:** the new relay answers and queues its events at once, and forwards none until the old one reports its queue empty, or is dead. Its stamps start above the old one's last.
@@ -31,7 +58,8 @@ The actors, the numbered invariants, the step table and the probes are in the co
 
 ## Parts
 
-- [ ] The relay and its hand-over between versions.
+- [x] The relay: serving, forwarding and its control channel.
+- [ ] Its hand-over between versions.
 - [ ] The daemon keeps it running; `rt.ps1 stop` and the installer know it.
 - [ ] Injected entries go over HTTP.
 - [ ] User entries, migration, the `SessionStart` shim, the login start, and the uninstall clean-up, all together.

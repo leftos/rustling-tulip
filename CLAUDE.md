@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```
 crates/protocol/        shared wire types (serde JSON over WS), one module per area under a short lib.rs root that re-exports them — the contract between daemon and clients
 crates/daemon/          binary = rustling-tulipd: WS server, PTY pool, registry, git/scrollback/orphan logic
-crates/tracer/          binary = rt-tracer.exe: per-session ConPTY supervisor that survives daemon restarts
+crates/tracer/          binary = rt-tracer.exe: per-session ConPTY supervisor that survives daemon restarts; also the hook shim (`hook`) and the hook relay (`relay`, which nothing starts yet)
 crates/tracer-protocol/ stable ABI between daemon and tracer (additive-only; see docs/tracer-abi.md)
 crates/daemon-client/   client-side daemon supervision (ensure-running, handshake, config dir, client identity, stop, and the `isolation` check that a driven run's config, binaries and worktrees dirs, and with `check_isolated_var` its remote-files, dispatch and gates dirs, are absolute and under a `.tmp` folder) shared by the clients
 crates/agents/api/      package agent-api: the typed Agent trait (type Options) and its blanket AgentPlugin adapter, SpawnContext, HeadlessEvent, validate, workspace_prelude, and the conformance check (feature test-support)
