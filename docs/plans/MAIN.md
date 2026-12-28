@@ -20,8 +20,10 @@
 - [ ] RT-2320 Split hook_status apply_report under the complexity limit · release vNext+1
 - [ ] RT-2458 Stop inferring a shell's folder from prompt-like agent output
 - [ ] RT-2540 Report hook events through one resident process instead of an rt-hook.exe per event · release vNext
-  - [/] RT-2542 Run a hook relay process that hands its socket to the next version · release vNext
   - [ ] RT-2543 Keep the hook relay running from the daemon · release vNext
+    - [ ] RT-2561 Share the relay's names and port, and clean up a test daemon's relay · release vNext
+    - [ ] RT-2562 Start and supervise the hook relay from the daemon · release vNext
+    - [ ] RT-2563 Stop the hook relay on uninstall and from rt.ps1 stop · release vNext
   - [ ] RT-2544 Send injected hook entries through the relay over HTTP · release vNext
   - [ ] RT-2545 Move the user-settings hook entries to the relay, with migration and uninstall · release vNext
   - [ ] RT-2546 Drop live lines that arrive after their turn ended, then move MessageDisplay to the relay · release vNext
@@ -54,7 +56,7 @@
 - [ ] RT-1431 Clear a host update in flight when apply-update cannot stop the daemon
 - [ ] RT-1456 Stop apply-update logging a failed .staging removal on every update
 - [ ] RT-1599 Show one toast when a manual update check meets the end of a remote-update countdown
-- [/] RT-2549 Keep a minimized client minimized when an update relaunches it · release vNext
+- [ ] RT-2558 Keep minimized windows right across a second update that follows closely
 
 ## Session lifecycle and daemon CLI
 
@@ -86,6 +88,7 @@
 - [ ] RT-2533 Spare a console host that a protected process attached to later
 - [ ] RT-2534 Wait for a headless stop under way before discarding its worktree
 - [ ] RT-2539 End an orphaned task that has a console of its own when its run is stopped
+- [ ] RT-2560 Count a process that is still exiting as ended when a run is stopped on Windows
 
 ## Build, test and driver tooling
 
@@ -308,7 +311,6 @@
 - [ ] RT-1370 Claim a session's size when it is popped out or its tab is restored by undo
 - [ ] RT-1371 Drop a bound pane's pending size claim once another client claims first
 - [ ] RT-1426 Drop shell-integration dots on a remote pane's cls
-- [/] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds · release vNext
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
 - [ ] RT-2019 Keep colon prompts and relative listings from joining a full-width path row
 - [ ] RT-2550 Redraw only the pane that got output, not every visible pane
@@ -612,7 +614,6 @@
 - [ ] RT-1550 Reap the opener and browser processes the client starts on macOS and Linux
 - [ ] RT-1551 Read a leading // as a local path when building a page URL off Windows
 - [ ] RT-1672 Bind the viewer and font-size shortcuts to Cmd on macOS
-- [ ] RT-2478 Catch a copy's task started after the snapshot on macOS, which the re-walk can miss · release vNext
 - [ ] RT-2494 Fix the nine tests that fail on macOS
 
 ## Dictation
@@ -824,7 +825,7 @@
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
 - [elevated-daemon.md](elevated-daemon.md) — RT-785, RT-787, RT-867, RT-868, RT-869, RT-1841
 - [finished-toast.md](finished-toast.md) — RT-755, RT-757
-- [hook-relay.md](hook-relay.md) — RT-2540, RT-2542, RT-2543, RT-2544, RT-2545, RT-2546
+- [hook-relay.md](hook-relay.md) — RT-2540, RT-2543, RT-2544, RT-2545, RT-2546
 - [hook-status.md](hook-status.md) — RT-277, RT-2540
 - [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-1735, RT-2147, RT-2274, Phone app
 - [mock-pane.md](mock-pane.md) — RT-318, RT-355, RT-356, RT-357, RT-358, RT-395
