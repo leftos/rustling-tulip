@@ -444,7 +444,6 @@
   - [ ] RT-358 Send picks and notes from a mock page back to Claude
   - [ ] RT-395 Show a remote session's mock locally with its files fetched on demand, discarded when the pane closes
 - [ ] RT-344 Mark files fetched from a remote host with Mark-of-the-Web
-- [ ] RT-385 Wrap or scroll long code lines in the rendered Markdown view
 - [ ] RT-661 Plan file-type previewers for the in-app viewer: images, PDF, tables and more
 - [ ] RT-698 Share one file watcher per folder across the daemon's file follows
 - [ ] RT-701 Replace the Fetching toast with the error when a page fetch fails
@@ -470,6 +469,12 @@
 - [ ] RT-1855 Keep host-path copies apart from a repo named C, unc or root in the remote-files folder
 - [ ] RT-2508 Count only the files a folder fetch brought, and say how many were skipped
 - [ ] RT-2523 Keep the same line on top when a refresh inserts lines above a diff view
+- [ ] RT-2564 Wrap long lines in the file viewer and finish Markdown on the phone · release vNext
+  - [ ] RT-2565 Put Share, Wrap lines and Show source in a ⋯ menu on the phone viewer · release vNext
+  - [ ] RT-2566 Wrap long source lines in the file viewer, on the phone and the desktop · release vNext
+  - [ ] RT-2567 Follow Markdown links in the phone viewer, with Back through the files followed · release vNext
+  - [ ] RT-2568 Render Markdown files over 512 KiB, and say on the phone when one is too large · release vNext
+  - [ ] RT-385 Wrap long code lines in rendered Markdown and Chat · release vNext
 
 ## Phone app
 
@@ -841,3 +846,4 @@
 - [screen-status.md](screen-status.md) — RT-289
 - [ssh-remote.md](ssh-remote.md) — RT-536, RT-792, Remote hosts and connections
 - [update-window.md](update-window.md) — RT-2464
+- [viewer-wrap.md](viewer-wrap.md) — RT-385, RT-2564, RT-2565, RT-2566, RT-2567, RT-2568

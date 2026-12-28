@@ -1,6 +1,6 @@
 # File viewer: word wrap and the phone's Markdown
 
-Design for wrapping long lines in the file viewer on the phone and the desktop, and for finishing the phone's Markdown view. Owner ask: "Plan for word wrap when viewing files in the mobile app. Also plan a Markdown viewer in the mobile app."
+Design for RT-2564: wrapping long lines in the file viewer on the phone and the desktop, and finishing the phone's Markdown view. Owner ask: "Plan for word wrap when viewing files in the mobile app. Also plan a Markdown viewer in the mobile app."
 
 The phone already renders a fetched Markdown file (`phone/viewer_view.rs` draws `RootView::viewer_body`, the desktop viewer's body). What is missing there: a way to see the source, links out of the page, whole code lines, and Markdown over the render cap. A source line wider than the page is cut off with no sideways scroll, on both clients.
 
@@ -65,11 +65,11 @@ The Plan detail uses the same cap and is measured with it. A file still over the
 
 ## Steps
 
-- [ ] Wrap source lines: the setting, the layout, selection, find and jump, the desktop toggle and its fold
-- [ ] Wrap code lines in rendered Markdown and Chat (RT-385)
-- [ ] The phone's ⋯ menu: Share, Wrap lines, Show source and Show rendered (needs the setting)
-- [ ] Phone links, and Back through the files followed
-- [ ] Raise the render cap, and say on the phone when a file is over it
+- [ ] RT-2566: wrap source lines: the setting, the layout, selection, find and jump, the desktop toggle and its fold
+- [ ] RT-385: wrap code lines in rendered Markdown and Chat (after RT-2566)
+- [ ] RT-2565: the phone's ⋯ menu: Share, Wrap lines, Show source and Show rendered (after RT-2566)
+- [ ] RT-2567: phone links, and Back through the files followed
+- [ ] RT-2568: raise the render cap, and say on the phone when a file is over it
 
 ## Proof
 
