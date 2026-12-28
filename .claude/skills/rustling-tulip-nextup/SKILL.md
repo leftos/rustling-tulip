@@ -98,7 +98,7 @@ The goal is each release as soon as possible, through Release 2; this overrides 
 ## Concurrency
 
 - Worktrees: `git worktree add ../rustling-tulip.wt/<slug> -b <slug> <base>` from the main checkout, then `branch.<slug>.base` and `branch.<slug>.landOn` recorded as the user-level `nextup` §3 **Base and target** says (`main` and `main` by default).
-- Ceiling: **three** implementers; items inside one project share files, so parallel items come from different projects or from a project whose subplan says its steps separate.
+- Ceiling: **five** heavy runs (owner ruling); items inside one project often share files, so parallel items come from different projects, or from one project when their file sets are disjoint.
 - Depends on, where file lists hide it: the dependencies an issue or its design file names (P4.4b → P4.12c, P4.12b → P4.12c, P4.11 → P4.15b, hook status → the attention feed and the Dashboard); a protocol message one item adds and another item's view consumes.
 - Context: read the figure at every landing with `bash ~/.claude/tools/context-usage/context-usage.sh`; refill stops at the user-level `nextup`'s context line.
 
