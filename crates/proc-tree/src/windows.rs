@@ -724,6 +724,13 @@ mod tests {
         (rig, created, marker)
     }
 
+    /// How many members a kill failed to end. After a re-walk `failed` counts
+    /// the unsettled too, and those can be any program that has just started
+    /// on this machine, another job's included.
+    fn members_failed(counts: Counts) -> usize {
+        counts.failed - counts.unsettled
+    }
+
     /// What the helper process prints before its leaf's pid.
     const LEAF: &str = "leaf=";
 
@@ -891,7 +898,7 @@ mod tests {
         .expect("the process list");
         assert!(tree.pids().contains(&leaf), "the leaf joined the tree");
         let counts = tree.kill(true);
-        assert_eq!(counts.failed, 0, "{counts:?}");
+        assert_eq!(members_failed(counts), 0, "{counts:?}");
     }
 
     /// Lets the suspended process `pid` run.
@@ -1045,7 +1052,7 @@ mod tests {
         assert!(!pids.contains(&marker), "marker {marker} in {pids:?}");
         assert!(!pids.contains(&host), "console host {host} in {pids:?}");
         let counts = tree.kill(true);
-        assert_eq!(counts.failed, 0, "{counts:?}");
+        assert_eq!(members_failed(counts), 0, "{counts:?}");
         assert!(!host_handle.exited(), "the console host was ended");
         for ping in &rig.pings {
             assert!(!ping.exited(), "a ping left out of the tree was ended");
@@ -1078,7 +1085,7 @@ mod tests {
         assert!(pids.contains(&marker), "marker {marker} not in {pids:?}");
         assert!(!pids.contains(&leaf), "protected {leaf} in {pids:?}");
         let counts = tree.kill(true);
-        assert_eq!(counts.failed, 0, "{counts:?}");
+        assert_eq!(members_failed(counts), 0, "{counts:?}");
         // SAFETY: the handle is open with SYNCHRONIZE for the rig's life; the
         // wait is only a hang guard.
         let waited = unsafe { WaitForSingleObject(rig.pings[1].0, HANG_GUARD_MS) };
