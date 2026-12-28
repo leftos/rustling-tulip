@@ -11,12 +11,14 @@
 //! - `queue` stamps the events and decides which goes next,
 //! - `control` answers `status`, `quit` and `take` on a private channel,
 //! - `give` hands the listener over to the newer relay that sent `take`,
-//! - `peer` watches that relay's process, and ends it when the handover fails,
+//! - `take` takes the listener over from the relay that serves,
+//! - `peer` watches the other relay's process in a handover, and can end it,
 //! - `transfer` moves the listening socket to another process.
 //!
 //! One relay runs per port. A starter holds `relay-<port>.lock` in the config
 //! folder until it serves, and whoever finds the lock free asks the control
-//! channel for a relay that serves already. Its log never holds a body, a header's
+//! channel for a relay that serves already. With `--replace` it takes over from
+//! one of another build. Its log never holds a body, a header's
 //! value or the daemon's token, and what a request can make it log is counted
 //! and written ever more rarely, since any local user can send one.
 
@@ -26,6 +28,7 @@ mod listen;
 mod peer;
 mod queue;
 mod request;
+mod take;
 mod transfer;
 
 use crate::hook::{self, Event, Outcome};
@@ -53,7 +56,7 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 const WORKER_THREADS: usize = 2;
 
 /// The command line after `rt-tracer`.
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(
     name = "rt-tracer relay",
     about = "rustling-tulip hook relay: takes hook events on a loopback port and hands them to the daemon"
@@ -70,6 +73,10 @@ struct Args {
     /// Names this build in the `status` answer.
     #[arg(long)]
     build: String,
+
+    /// Take over from a relay of another build that serves the port.
+    #[arg(long)]
+    replace: bool,
 }
 
 /// How the process ends.
@@ -89,6 +96,8 @@ enum Exit {
     ChannelHeld,
     /// Whatever holds the control channel does not answer.
     Unanswered,
+    /// The relay that serves did not hand over, and serves on.
+    NotHandedOver,
 }
 
 impl Exit {
@@ -101,6 +110,7 @@ impl Exit {
             Self::Elevated => 5,
             Self::ChannelHeld => 6,
             Self::Unanswered => 7,
+            Self::NotHandedOver => 8,
         }
     }
 }
@@ -140,6 +150,12 @@ struct Timing {
     /// How long a process the system agreed to end is waited for: after this,
     /// it is taken to run no more code.
     peer_end: Duration,
+    /// How long an old relay has for each answer before it lets go.
+    answer: Duration,
+    /// How long an old relay's process has to end once this one serves.
+    old_end: Duration,
+    /// How often an old relay's channel name is tried for.
+    name: Duration,
 }
 
 impl Timing {
@@ -151,6 +167,9 @@ impl Timing {
         adopted: Duration::from_secs(1),
         serving: Duration::from_secs(1),
         peer_end: Duration::from_millis(500),
+        answer: Duration::from_secs(2),
+        old_end: Duration::from_secs(10),
+        name: Duration::from_millis(100),
     };
 }
 
@@ -204,16 +223,20 @@ fn run_with(
     }
     #[cfg(unix)]
     let raised = raise_open_file_limit();
-    let lock = take_lock(&config).and_then(|lock| {
-        find_nobody(config.port, timing.find)?;
-        Ok(lock)
+    let found = take_lock(&config).and_then(|lock| {
+        let place = find_place(&config, timing.find)?;
+        Ok((lock, place))
     });
-    start_log(&config.config_dir, lock.is_ok());
+    let is_alone = matches!(found, Ok((_, Place::Free)));
+    let log = start_log(&config.config_dir, is_alone);
     #[cfg(unix)]
     if let Err(err) = raised {
         warn!(?err, "relay: could not raise the limit of open files");
     }
-    let served = lock.and_then(|lock| serve_here(config, lock, timing));
+    let served = found.and_then(|(lock, place)| {
+        let start = Start { lock, place, log };
+        serve_here(config, start, timing)
+    });
     match served {
         Ok(exit) => exit,
         Err(stop) => {
@@ -230,22 +253,40 @@ fn fail_unlogged(stderr: &mut impl Write, cause: &anyhow::Error) -> Exit {
     Exit::Failed
 }
 
+/// What a starter that holds the lock found on the control channel.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// Nobody.
+    Free,
+    /// A relay of another build, which this one is to replace, and the process
+    /// it says it is.
+    Taken { pid: Option<u32> },
+}
+
+/// What a relay starts with.
+struct Start {
+    lock: File,
+    place: Place,
+    /// The log, unless stderr stands in for it.
+    log: Option<Log>,
+}
+
 /// Serves from the config folder: a relay left in the folder it was started
 /// from would keep that folder from being removed.
-fn serve_here(config: Args, lock: File, timing: Timing) -> Result<Exit, Stop> {
+fn serve_here(config: Args, start: Start, timing: Timing) -> Result<Exit, Stop> {
     std::env::set_current_dir(&config.config_dir).context("enter the config folder")?;
     let config_dir = config.config_dir.clone();
     let deliver: Deliver =
         Arc::new(move |event, deadline| hook::deliver(&config_dir, event, deadline));
-    serve_on_runtime(config, lock, timing, deliver)
+    serve_on_runtime(config, start, timing, deliver)
 }
 
-/// Serves on a runtime of its own. `lock` is let go once the relay has the port
-/// and the control channel: a starter that takes it from then on finds this
-/// relay there.
+/// Serves on a runtime of its own. The lock is let go once the relay has the
+/// port and the control channel: a starter that takes it from then on finds
+/// this relay there.
 fn serve_on_runtime(
     config: Args,
-    lock: File,
+    start: Start,
     timing: Timing,
     deliver: Deliver,
 ) -> Result<Exit, Stop> {
@@ -255,8 +296,11 @@ fn serve_on_runtime(
         .build()
         .context("build the tokio runtime")?;
     let served = runtime.block_on(async {
+        if let Place::Taken { pid } = start.place {
+            return take::take_over(config, start, pid, timing, deliver).await;
+        }
         let relay = Relay::start(config, timing, deliver)?;
-        drop(lock);
+        drop(start);
         Ok(relay.serve().await)
     });
     drop(runtime);
@@ -339,19 +383,22 @@ fn take_lock(config: &Args) -> Result<File, Stop> {
     }
 }
 
-/// Makes sure that nobody has the control channel of the relay on `port`, within
-/// `wait`. Must not run inside a tokio runtime.
-fn find_nobody(port: u16, wait: Duration) -> Result<(), Stop> {
+/// Finds out within `wait` whether this relay may have the control channel of
+/// its port, at once or by taking over. Must not run inside a tokio runtime.
+fn find_place(config: &Args, wait: Duration) -> Result<Place, Stop> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("build a tokio runtime")?;
     let holder = runtime
-        .block_on(control::find(port, wait))
+        .block_on(control::find(config.port, wait))
         .context("look for a relay that already serves")?;
     let (exit, cause) = match holder {
-        Holder::Nobody => return Ok(()),
-        Holder::Relay(build) => (
+        Holder::Nobody => return Ok(Place::Free),
+        Holder::Relay { build, pid } if config.replace && build != config.build => {
+            return Ok(Place::Taken { pid });
+        }
+        Holder::Relay { build, .. } => (
             Exit::AlreadyRunning,
             anyhow!("a relay already serves: build {build:?}"),
         ),
@@ -367,10 +414,52 @@ fn find_nobody(port: u16, wait: Duration) -> Result<(), Stop> {
     Err(Stop { exit, cause })
 }
 
-/// Logs to `relay.log` in `config_dir`, or to stderr when it cannot be opened.
-/// Only a relay that holds the lock and found no other may set a full log
+/// The log file, which can be started afresh while it is written.
+#[derive(Clone)]
+struct Log {
+    path: PathBuf,
+    file: Arc<Mutex<File>>,
+}
+
+impl Log {
+    fn open(path: PathBuf) -> io::Result<Self> {
+        let file = Arc::new(Mutex::new(open_log(&path)?));
+        Ok(Self { path, file })
+    }
+
+    /// Sets a full log aside and goes on in a new one. Only a relay that has
+    /// taken over may do that here: until then the old one writes the log too.
+    fn set_aside_when_full(&self) -> io::Result<()> {
+        let mut file = lock(&self.file);
+        set_full_log_aside(&self.path)?;
+        *file = open_log(&self.path)?;
+        Ok(())
+    }
+}
+
+impl Write for Log {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        lock(&self.file).write(line)
+    }
+
+    /// Holds the lock for the whole line, so that no two mix.
+    fn write_all(&mut self, line: &[u8]) -> io::Result<()> {
+        lock(&self.file).write_all(line)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        lock(&self.file).flush()
+    }
+}
+
+fn open_log(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Logs to `relay.log` in `config_dir` and returns that log, or logs to stderr
+/// when it cannot be opened. Only a relay that holds the lock and found no other may set a full log
 /// aside: another one may be writing it.
-fn start_log(config_dir: &Path, is_alone: bool) {
+fn start_log(config_dir: &Path, is_alone: bool) -> Option<Log> {
     let path = config_dir.join("relay.log");
     let set_aside = if is_alone {
         set_full_log_aside(&path)
@@ -381,16 +470,22 @@ fn start_log(config_dir: &Path, is_alone: bool) {
         .with_target(false)
         .with_ansi(false)
         .compact();
-    match OpenOptions::new().create(true).append(true).open(&path) {
-        Ok(file) => builder.with_writer(Mutex::new(file)).init(),
+    let log = match Log::open(path.clone()) {
+        Ok(log) => {
+            let writer = log.clone();
+            builder.with_writer(move || writer.clone()).init();
+            Some(log)
+        }
         Err(err) => {
             builder.with_writer(io::stderr).init();
             warn!(?err, "relay: could not open {}", path.display());
+            None
         }
-    }
+    };
     if let Err(err) = set_aside {
         warn!(?err, "relay: could not set the full log aside");
     }
+    log
 }
 
 fn set_full_log_aside(path: &Path) -> io::Result<()> {
@@ -431,15 +526,9 @@ impl Relay {
             },
             cause: err.context("open the control channel"),
         })?;
-        info!(
-            port,
-            build = config.build,
-            version = env!("CARGO_PKG_VERSION"),
-            pid = std::process::id(),
-            "relay: serving"
-        );
         let listener = Arc::new(listener);
         let shared = Shared::new(config, timing, deliver, Arc::downgrade(&listener));
+        shared.announce();
         Ok(Self {
             listener,
             control,
@@ -447,34 +536,43 @@ impl Relay {
         })
     }
 
-    /// Serves until asked to quit, then answers the connections it accepted,
-    /// sends what is queued and lets go of everything it holds. A handover does
-    /// all that itself before it lets this end.
+    /// Serves until told to end.
     async fn serve(self) -> Exit {
-        let shared = self.shared;
-        let mut want = shared.want.subscribe();
-        let control = tokio::spawn(control::serve(self.control, Arc::clone(&shared)));
-        let is_quit = loop {
-            listen::accept_while_wanted(&self.listener, &shared, &mut want).await;
-            shared.accepting.send_replace(false);
-            let decided = want.wait_for(|want| *want != Want::Pause).await;
-            match decided.map_or(Want::Quit, |want| *want) {
-                Want::Accept | Want::Pause => shared.accepting.send_replace(true),
-                Want::Quit => break true,
-                Want::Leave => break false,
-            };
-        };
-        if is_quit {
-            // Whoever connects from here on is refused at once, not left waiting.
-            drop(self.listener);
-            shared.finish_accepted().await;
-        }
-        control.abort();
-        // Always the cancellation: the channel is closed once it is reported.
-        let _ = control.await;
-        info!("relay: quit");
-        Exit::Quit
+        let control = control::serve(self.control, Arc::clone(&self.shared));
+        serve_beside(control, self.listener, self.shared).await
     }
+}
+
+/// Serves `listener`, with `control` running beside it, until asked to quit,
+/// then answers the connections it accepted, sends what is queued and lets go of
+/// everything it holds. A handover does all that itself before it lets this end.
+async fn serve_beside(
+    control: impl Future<Output = ()> + Send + 'static,
+    listener: Arc<TcpListener>,
+    shared: Arc<Shared>,
+) -> Exit {
+    let mut want = shared.want.subscribe();
+    let control = tokio::spawn(control);
+    let is_quit = loop {
+        listen::accept_while_wanted(&listener, &shared, &mut want).await;
+        shared.accepting.send_replace(false);
+        let decided = want.wait_for(|want| *want != Want::Pause).await;
+        match decided.map_or(Want::Quit, |want| *want) {
+            Want::Accept | Want::Pause => shared.accepting.send_replace(true),
+            Want::Quit => break true,
+            Want::Leave => break false,
+        };
+    };
+    if is_quit {
+        // Whoever connects from here on is refused at once, not left waiting.
+        drop(listener);
+        shared.finish_accepted().await;
+    }
+    control.abort();
+    // Always the cancellation: the channel is closed once it is reported.
+    let _ = control.await;
+    info!("relay: quit");
+    Exit::Quit
 }
 
 /// Counts one kind of thing that requests make the relay log.
@@ -562,6 +660,44 @@ impl Shared {
             last_outcome: Mutex::new(None),
             counts: Counts::default(),
         }
+    }
+
+    /// What a relay shares that may not accept yet, nor forward what it will
+    /// have accepted.
+    fn waiting(
+        config: Args,
+        timing: Timing,
+        deliver: Deliver,
+        listener: Weak<TcpListener>,
+    ) -> Self {
+        let queues = Queues::new(None, timing.budget);
+        Self {
+            queues: Mutex::new(queues),
+            want: watch::Sender::new(Want::Pause),
+            ..Self::new(config, timing, deliver, listener)
+        }
+    }
+
+    /// Logs that this relay serves from now on.
+    fn announce(&self) {
+        info!(
+            port = self.config.port,
+            build = self.config.build,
+            version = env!("CARGO_PKG_VERSION"),
+            pid = std::process::id(),
+            "relay: serving"
+        );
+    }
+
+    /// Stamps every event above `last`.
+    fn stamp_above(&self, last: u128) {
+        lock(&self.queues).stamp_above(last);
+    }
+
+    /// Lets the events go that came in so far, and all later ones.
+    fn open_forwarding(self: &Arc<Self>) {
+        lock(&self.queues).open(Instant::now());
+        self.forward();
     }
 
     /// Claims the relay for a handover, until [`Shared::end_handover`].
@@ -781,6 +917,9 @@ mod tests {
         adopted: GUARD,
         serving: GUARD,
         peer_end: GUARD,
+        answer: GUARD,
+        old_end: GUARD,
+        name: Duration::from_millis(20),
     };
     const GUARD: Duration = Duration::from_secs(600);
 
@@ -826,6 +965,7 @@ mod tests {
             config_dir: config_dir.to_owned(),
             port,
             build: "test-build".to_owned(),
+            replace: false,
         }
     }
 
@@ -1149,7 +1289,8 @@ mod tests {
     /// The code a start on `port` exits with for what it finds on the control
     /// channel; `None` when it may go on.
     async fn start_finds(port: u16, wait: Duration) -> Option<i32> {
-        let found = tokio::task::spawn_blocking(move || find_nobody(port, wait)).await;
+        let config = config(Path::new("nowhere"), port);
+        let found = tokio::task::spawn_blocking(move || find_place(&config, wait)).await;
         let stop = found.expect("the search does not panic").err()?;
         Some(stop.exit.code())
     }
@@ -1195,6 +1336,37 @@ mod tests {
         let leaving = control::client::answer_once(leaving, "");
         let (code, _leaving) = tokio::join!(start_finds(port, GUARD), leaving);
         assert_eq!(code, None, "it left without an answer");
+    }
+
+    #[tokio::test]
+    async fn a_replacing_start_takes_over_from_another_build_only() {
+        let find = async |port: u16, build: &str, wait: Duration| {
+            let mut config = config(Path::new("nowhere"), port);
+            (config.build, config.replace) = (build.to_owned(), true);
+            let found = tokio::task::spawn_blocking(move || find_place(&config, wait)).await;
+            let place = found.expect("the search does not panic");
+            place.map_err(|stop| stop.exit.code())
+        };
+        assert_eq!(find(free_port(), "b", GUARD).await, Ok(Place::Free));
+
+        let (deliver, _deliveries) = held_delivery();
+        let relay = Running::start(scratch_dir("found"), &deliver);
+        assert_eq!(
+            find(relay.port, "other", GUARD).await,
+            Ok(Place::Taken {
+                pid: Some(std::process::id())
+            })
+        );
+        assert_eq!(find(relay.port, "test-build", GUARD).await, Err(3));
+        relay.quit().await;
+
+        let (port, _silent) = held_channel();
+        // It is never answered, so this wait only ever runs out.
+        assert_eq!(find(port, "b", Duration::from_millis(1)).await, Err(7));
+        let (port, foreign) = held_channel();
+        let foreign = control::client::answer_once(foreign, "{\"type\":\"hello\"}\n");
+        let (found, _foreign) = tokio::join!(find(port, "b", GUARD), foreign);
+        assert_eq!(found, Err(6));
     }
 
     #[tokio::test]
@@ -1308,6 +1480,12 @@ mod tests {
         assert_eq!(find, Duration::from_secs(2));
         assert_eq!(adopted, Duration::from_secs(1));
         assert_eq!(serving + peer_end, Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn the_standard_waits_of_a_takeover_are_two_seconds_and_ten() {
+        assert_eq!(Timing::STANDARD.answer, Duration::from_secs(2));
+        assert_eq!(Timing::STANDARD.old_end, Duration::from_secs(10));
     }
 
     #[tokio::test]
@@ -1426,8 +1604,13 @@ mod tests {
             let config = config(&config_dir, port);
             let lock = take_lock(&config).expect("the lock is free");
             let deliver = Arc::clone(&deliver);
+            let start = Start {
+                lock,
+                place: Place::Free,
+                log: None,
+            };
             let relay =
-                std::thread::spawn(move || serve_on_runtime(config, lock, PATIENT, deliver));
+                std::thread::spawn(move || serve_on_runtime(config, start, PATIENT, deliver));
             if is_serving(port, || relay.is_finished()).await {
                 break (port, relay);
             }

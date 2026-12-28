@@ -6,10 +6,11 @@ use std::net::TcpListener;
 use std::os::windows::io::{AsRawSocket, FromRawSocket as _};
 use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 use windows::Win32::Networking::WinSock::{
-    FROM_PROTOCOL_INFO, SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT,
-    WSA_FLAG_OVERLAPPED, WSADATA, WSADuplicateSocketW, WSAPROTOCOL_INFOW, WSASocketW, WSAStartup,
-    setsockopt,
+    FROM_PROTOCOL_INFO, SO_ACCEPTCONN, SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET,
+    WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSADuplicateSocketW,
+    WSAPROTOCOL_INFOW, WSASocketW, WSAStartup, getsockopt, setsockopt,
 };
+use windows::core::PSTR;
 
 /// Winsock 2.2, as `WSAStartup` takes it.
 const WINSOCK_VERSION: u16 = 0x0202;
@@ -28,6 +29,33 @@ pub(crate) fn claim_port_exclusively(socket: &impl AsRawSocket) -> io::Result<()
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Whether `socket` refuses to share its port.
+pub(super) fn is_exclusive(socket: &impl AsRawSocket) -> io::Result<bool> {
+    is_set(socket, SO_EXCLUSIVEADDRUSE)
+}
+
+/// Whether `socket` listens.
+pub(super) fn is_listening(socket: &impl AsRawSocket) -> io::Result<bool> {
+    is_set(socket, SO_ACCEPTCONN)
+}
+
+/// Whether the boolean `option` of `socket` is on.
+fn is_set(socket: &impl AsRawSocket, option: i32) -> io::Result<bool> {
+    let raw = SOCKET(usize::try_from(socket.as_raw_socket()).map_err(io::Error::other)?);
+    let mut value = [0u8; 4];
+    let mut size = 4;
+    // SAFETY: `raw` is open for as long as `socket` is borrowed, and `value` is
+    // writable for the `size` bytes the call is told.
+    let got = unsafe {
+        let value = PSTR(value.as_mut_ptr());
+        getsockopt(raw, SOL_SOCKET, option, value, &raw mut size)
+    };
+    if got != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(value != [0; 4])
 }
 
 /// Shares `listener` with the process `pid` and returns the bytes that
@@ -49,10 +77,6 @@ pub(crate) fn share_listener(listener: &impl AsRawSocket, pid: u32) -> io::Resul
 
 /// Opens the listener another process shared with this one. The handle is not
 /// inherited by child processes, and the listener is non-blocking.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a relay only gives its listener away")
-)]
 pub(crate) fn adopt_listener(bytes: &[u8]) -> io::Result<TcpListener> {
     if bytes.len() != INFO_SIZE {
         return Err(io::Error::new(

@@ -4,6 +4,7 @@
 use std::io;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd as _, OwnedFd, RawFd};
+#[cfg(test)]
 use std::os::unix::net::UnixStream;
 use tokio::io::Interest;
 
@@ -70,15 +71,69 @@ pub(super) fn send_descriptors(
     usize::try_from(sent).map_err(io::Error::other)
 }
 
-/// Receives the listener [`send_listener`] sent over `link`. The descriptor is
-/// closed in child programs, and the listener is non-blocking. A message with
-/// anything but one descriptor is refused, and what it carried is closed. Only
-/// the first byte of data is read.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a relay only gives its listener away")
-)]
+/// Whether `socket` listens. macOS does not answer the portable question
+/// (`SO_ACCEPTCONN`), but tells the state of a TCP socket.
+#[cfg(target_os = "macos")]
+pub(super) fn is_listening(socket: &impl AsRawFd) -> io::Result<bool> {
+    /// From `netinet/tcp_fsm.h`.
+    const TCPS_LISTEN: u8 = 1;
+    // The first byte of the answer.
+    let mut state = 0u8;
+    let mut size: libc::socklen_t = 1;
+    // SAFETY: the descriptor is open for as long as `socket` is borrowed, and
+    // `state` is writable for the `size` bytes the call is told, which gets no
+    // more of the answer than that.
+    let got = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_CONNECTION_INFO,
+            (&raw mut state).cast(),
+            &raw mut size,
+        )
+    };
+    if got != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(state == TCPS_LISTEN)
+}
+
+/// Whether `socket` listens.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn is_listening(socket: &impl AsRawFd) -> io::Result<bool> {
+    let mut listens: libc::c_int = 0;
+    let mut size: libc::socklen_t = 4;
+    // SAFETY: the descriptor is open for as long as `socket` is borrowed, and
+    // `listens` is writable for the `size` bytes the call is told.
+    let got = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ACCEPTCONN,
+            (&raw mut listens).cast(),
+            &raw mut size,
+        )
+    };
+    if got != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(listens != 0)
+}
+
+/// Receives the listener [`send_listener`] sent over `link`. Only the first
+/// byte of data is read.
+#[cfg(test)]
 pub(crate) fn receive_listener(link: &UnixStream) -> io::Result<TcpListener> {
+    let (byte, descriptors) = receive_byte(link)?;
+    if byte.is_none() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    into_listener(descriptors)
+}
+
+/// Receives the next byte on `link`, `None` at its end, and the descriptors
+/// that came with it. A plain read would lose those.
+pub(crate) fn receive_byte(link: &impl AsRawFd) -> io::Result<(Option<u8>, Vec<OwnedFd>)> {
     let mut byte = [0u8; 1];
     let mut control: ControlBuffer = [0; CONTROL_SIZE as usize / 8];
     let mut data = one_byte(&mut byte);
@@ -87,13 +142,21 @@ pub(crate) fn receive_listener(link: &UnixStream) -> io::Result<TcpListener> {
     let read = retry(|| unsafe { libc::recvmsg(link.as_raw_fd(), &raw mut message, 0) })?;
     // SAFETY: `recvmsg` filled `message`, and `control`, which it points at, is
     // alive and not otherwise used.
-    let mut descriptors = unsafe { take_descriptors(&raw const message) };
-    if read == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
+    let descriptors = unsafe { take_descriptors(&raw const message) };
+    if message.msg_flags & libc::MSG_CTRUNC != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the message carried more than there is room for",
+        ));
     }
-    let is_cut_short = message.msg_flags & libc::MSG_CTRUNC != 0;
-    let (Some(descriptor), true, false) = (descriptors.pop(), descriptors.is_empty(), is_cut_short)
-    else {
+    Ok(((read > 0).then_some(byte[0]), descriptors))
+}
+
+/// Makes the one descriptor in `descriptors` a listener that is non-blocking
+/// and closed in child programs. Any other number is refused, and all are
+/// closed.
+pub(crate) fn into_listener(mut descriptors: Vec<OwnedFd>) -> io::Result<TcpListener> {
+    let (Some(descriptor), true) = (descriptors.pop(), descriptors.is_empty()) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the message did not carry exactly one listener",

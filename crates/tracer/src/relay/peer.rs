@@ -1,5 +1,5 @@
-//! The process at the other end of a control connection: how a relay that gives
-//! its listener away watches that process and, when the handover fails, ends it.
+//! The process at the other end of a control connection: how each relay of a
+//! handover watches the other's process and, when it must, ends it.
 
 pub(super) use system::Peer;
 

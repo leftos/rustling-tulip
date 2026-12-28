@@ -15,10 +15,16 @@ use super::{Timing, run_as};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 /// The relay's port, for the test binary run as one; the config folder is
 /// `config` in the folder it starts in.
 const PORT_ENV: &str = "RT_RELAY_PROCESS_TEST_PORT";
+/// The relay's build, and whether it is started with `--replace`.
+const BUILD_ENV: &str = "RT_RELAY_PROCESS_TEST_BUILD";
+const REPLACE_ENV: &str = "RT_RELAY_PROCESS_TEST_REPLACE";
+/// Set for a relay that gives the one it replaces no time to end.
+const IMPATIENT_ENV: &str = "RT_RELAY_PROCESS_TEST_IMPATIENT";
 
 #[test]
 #[ignore = "a_relay_process_reports_how_it_ended runs it as the relay"]
@@ -26,19 +32,23 @@ fn relay_process() {
     let Ok(port) = std::env::var(PORT_ENV) else {
         return;
     };
+    let build = std::env::var(BUILD_ENV).expect("the build");
     let line = [
         "relay",
         "--config-dir",
         "config",
         "--build",
-        "b1",
+        &build,
         "--port",
         &port,
     ];
+    let replace = std::env::var_os(REPLACE_ENV).map(|_| "--replace");
+    let old_end = std::env::var_os(IMPATIENT_ENV).map_or(PATIENT.old_end, |_| Duration::ZERO);
+    let timing = Timing { old_end, ..PATIENT };
     let code = run_as(
-        line.into_iter().map(OsString::from),
+        line.into_iter().chain(replace).map(OsString::from),
         Ok(false),
-        PATIENT,
+        timing,
         &mut std::io::stderr(),
     );
     // Relative on purpose: it lands in the folder the relay worked in.
@@ -47,12 +57,29 @@ fn relay_process() {
 }
 
 /// A relay process, killed when dropped.
-struct Relay(Child);
+pub(super) struct Relay(Child);
 
 impl Relay {
-    /// Starts one in `dir`, with a session's log named in its environment.
+    /// Starts one of build `b1` in `dir`.
     fn start(dir: &Path, port: u16) -> Self {
+        Self::start_as(dir, port, "b1", &[])
+    }
+
+    /// Starts one that is to take over from a relay of another build.
+    pub(super) fn replacing(dir: &Path, port: u16, build: &str) -> Self {
+        Self::start_as(dir, port, build, &[REPLACE_ENV])
+    }
+
+    /// The same, but it ends that relay unless that has ended by itself at once.
+    pub(super) fn replacing_impatiently(dir: &Path, port: u16, build: &str) -> Self {
+        Self::start_as(dir, port, build, &[REPLACE_ENV, IMPATIENT_ENV])
+    }
+
+    /// Starts one in `dir` with each of `marks` set in its environment, and a
+    /// session's log named there.
+    fn start_as(dir: &Path, port: u16, build: &str, marks: &[&str]) -> Self {
         let child = Command::new(std::env::current_exe().expect("the test binary"))
+            .envs(marks.iter().map(|mark| (mark, "1")))
             .args([
                 "relay::process_tests::relay_process",
                 "--exact",
@@ -61,6 +88,7 @@ impl Relay {
             ])
             .current_dir(dir)
             .env(PORT_ENV, port.to_string())
+            .env(BUILD_ENV, build)
             .env("RUSTLING_TULIP_TRACER_LOG", dir.join("session.log"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -68,8 +96,24 @@ impl Relay {
         Self(child.expect("start a relay process"))
     }
 
-    fn exit_code(&mut self) -> Option<i32> {
+    pub(super) fn exit_code(&mut self) -> Option<i32> {
         self.0.wait().expect("wait for the relay process").code()
+    }
+
+    /// The process's id.
+    pub(super) fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Ends it as a crash would, unless it is ending by itself.
+    pub(super) fn kill(&mut self) {
+        // Windows refuses this for a process that is on its way out.
+        let _ = self.0.kill();
+        self.0.wait().expect("wait for the relay process");
+    }
+
+    pub(super) fn has_ended(&mut self) -> bool {
+        self.0.try_wait().expect("look at the relay").is_some()
     }
 }
 
@@ -81,19 +125,22 @@ impl Drop for Relay {
 }
 
 /// A folder for relay processes, with their config folder in it.
-fn relay_dir(name: &str) -> PathBuf {
+pub(super) fn relay_dir(name: &str) -> PathBuf {
     let dir = scratch_dir(name);
     std::fs::create_dir(dir.join("config")).expect("create the config folder");
     dir
 }
 
 /// Starts a relay process in `dir` that serves, and returns its port.
-async fn serving_in(dir: &Path) -> (u16, Relay) {
+pub(super) async fn serving_in(dir: &Path) -> (u16, Relay) {
+    serving_as(dir, &[]).await
+}
+
+async fn serving_as(dir: &Path, marks: &[&str]) -> (u16, Relay) {
     loop {
         let port = free_port();
-        let mut relay = Relay::start(dir, port);
-        let has_ended = || relay.0.try_wait().expect("look at the relay").is_some();
-        if is_serving(port, has_ended).await {
+        let mut relay = Relay::start_as(dir, port, "b1", marks);
+        if is_serving(port, || relay.has_ended()).await {
             return (port, relay);
         }
         assert_eq!(relay.exit_code(), Some(4), "only a held port is retried");
@@ -184,6 +231,22 @@ async fn a_new_relay_slower_than_the_standard_waits_still_takes_over() {
     taker.ask(r#"say {"type":"serving"}"#);
 
     assert_eq!(taker.ask("hear"), r#"{"type":"drained"}"#);
+    assert_eq!(relay.exit_code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn only_a_replacing_start_of_another_build_takes_over() {
+    let dir = relay_dir("process-replace");
+    // With nobody there, it starts as any other.
+    let (port, mut relay) = serving_as(&dir, &[REPLACE_ENV]).await;
+    assert_eq!(Relay::replacing(&dir, port, "b1").exit_code(), Some(3));
+    let mut other = Relay::start_as(&dir, port, "b2", &[]);
+    assert_eq!(other.exit_code(), Some(3));
+
+    let mut client = Client::connect(port).await;
+    assert_eq!(client.ask(r#"{"type":"status"}"#).await["build"], "b1");
+    client.ask(r#"{"type":"quit"}"#).await;
     assert_eq!(relay.exit_code(), Some(0));
     let _ = std::fs::remove_dir_all(&dir);
 }

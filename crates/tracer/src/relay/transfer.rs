@@ -12,14 +12,37 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 #[cfg(all(test, unix))]
 pub(crate) use unix::receive_listener;
 #[cfg(unix)]
-pub(crate) use unix::send_listener;
-#[cfg(all(test, windows))]
-pub(crate) use windows::adopt_listener;
+pub(crate) use unix::{into_listener, receive_byte, send_listener};
 #[cfg(windows)]
-pub(crate) use windows::{claim_port_exclusively, share_listener};
+pub(crate) use windows::{adopt_listener, claim_port_exclusively, share_listener};
+
+/// Checks that `listener`, which another process passed on, listens on `port`
+/// of 127.0.0.1 as this program's own bind has it.
+pub(super) fn check_listener(listener: &TcpListener, port: u16) -> io::Result<()> {
+    let wrong = |what: String| Err(io::Error::new(io::ErrorKind::InvalidData, what));
+    let expected = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let address = listener.local_addr()?;
+    if address != expected {
+        return wrong(format!("the socket is on {address}, not on {expected}"));
+    }
+    #[cfg(windows)]
+    if !windows::is_exclusive(listener)? {
+        return wrong("the socket would share its port".to_owned());
+    }
+    #[cfg(windows)]
+    let listens = windows::is_listening(listener)?;
+    #[cfg(unix)]
+    let listens = unix::is_listening(listener)?;
+    if !listens {
+        return wrong("the socket does not listen".to_owned());
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "tests fail loudly on setup errors")]
@@ -275,6 +298,44 @@ pub(super) mod tests {
             stream.read_to_string(&mut answer).expect("hung: no answer");
             assert_eq!(answer, by);
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_listener_on_the_right_port_passes_the_check() {
+        let listener = listen::bind(0).expect("bind a free port");
+        let listener = listener.into_std().expect("take it from the runtime");
+        let port = listener.local_addr().expect("its address").port();
+        super::check_listener(&listener, port).expect("it is as it should be");
+        assert!(super::check_listener(&listener, port ^ 1).is_err(), "port");
+
+        let everywhere = std::net::TcpListener::bind("0.0.0.0:0").expect("bind");
+        let port = everywhere.local_addr().expect("its address").port();
+        assert!(super::check_listener(&everywhere, port).is_err(), "address");
+
+        let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+        #[cfg(windows)]
+        super::claim_port_exclusively(&socket).expect("claim the port");
+        let any = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        socket.bind(any).expect("bind a free port");
+        let port = socket.local_addr().expect("its address").port();
+        let deaf = unlistening(socket);
+        assert!(super::check_listener(&deaf, port).is_err(), "deaf");
+    }
+
+    /// `socket`, which does not listen, as a listener.
+    #[cfg(windows)]
+    fn unlistening(socket: tokio::net::TcpSocket) -> std::net::TcpListener {
+        use std::os::windows::io::{FromRawSocket as _, IntoRawSocket as _};
+        // SAFETY: the socket is given up here, so the listener alone owns it.
+        unsafe { std::net::TcpListener::from_raw_socket(socket.into_raw_socket()) }
+    }
+
+    /// `socket`, which does not listen, as a listener.
+    #[cfg(unix)]
+    fn unlistening(socket: tokio::net::TcpSocket) -> std::net::TcpListener {
+        use std::os::fd::{FromRawFd as _, IntoRawFd as _};
+        // SAFETY: the socket is given up here, so the listener alone owns it.
+        unsafe { std::net::TcpListener::from_raw_fd(socket.into_raw_fd()) }
     }
 
     #[test]

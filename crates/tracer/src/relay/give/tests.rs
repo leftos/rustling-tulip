@@ -3,6 +3,8 @@
 
 #![expect(clippy::expect_used, reason = "tests fail loudly on setup errors")]
 
+mod pair;
+
 use super::*;
 use crate::relay::control::{channel_name, client, client::Client, parse};
 use crate::relay::tests::{OK, PATIENT, Running, answer, held_channel, held_delivery, scratch_dir};

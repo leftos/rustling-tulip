@@ -91,6 +91,17 @@ fn to_hex(bytes: &[u8]) -> String {
     digits.map(digit).collect()
 }
 
+/// The bytes `text` spells in hex, two digits each.
+#[cfg(windows)]
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    let byte = |&[high, low]: &[u8; 2]| u8::try_from(digit(high)? << 4 | digit(low)?).ok();
+    pairs.iter().map(byte).collect()
+}
+
 /// The channel's name for the relay on `port`.
 pub(super) fn channel_name(port: u16) -> String {
     tracer_protocol::socket_name_with_prefix("rt-relay", &port.to_string())
@@ -99,7 +110,7 @@ pub(super) fn channel_name(port: u16) -> String {
 #[cfg(windows)]
 mod channel {
     use anyhow::Context as _;
-    pub(super) use interprocess::local_socket::tokio::Stream;
+    pub(in crate::relay) use interprocess::local_socket::tokio::Stream;
     use interprocess::local_socket::tokio::{Listener, prelude::*};
     use interprocess::local_socket::{GenericNamespaced, ListenerOptions};
     use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
@@ -110,16 +121,14 @@ mod channel {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Pipes::PeekNamedPipe;
 
-    /// A client's end of a connection.
-    pub(in crate::relay) type Dialled = DuplexPipeStream<Bytes>;
-
     /// Connects to the pipe `name`, waiting up to `wait` for its owner to be
     /// ready for another client. That wait blocks a thread of the runtime, which
     /// no timeout around it could cut short.
-    pub(super) async fn connect(name: &str, wait: Duration) -> io::Result<Dialled> {
+    pub(super) async fn connect(name: &str, wait: Duration) -> io::Result<Stream> {
         let path = format!(r"\\.\pipe\{name}");
         let wait = interprocess::ConnectWaitMode::Timeout(wait);
-        Dialled::connect_by_path_with_wait_mode(path.as_str(), wait).await
+        let pipe = DuplexPipeStream::<Bytes>::connect_by_path_with_wait_mode(path.as_str(), wait);
+        Ok(Stream::NamedPipe(pipe.await?.into()))
     }
 
     /// The process at the other end of `stream`, as the system names it.
@@ -127,7 +136,7 @@ mod channel {
         Ok(stream.peer_creds()?.pid())
     }
 
-    /// Whether the client still has its end of `stream` open and has sent
+    /// Whether the other side still has its end of `stream` open and has sent
     /// nothing that is still unread: the pipe tells of a closed end only once it
     /// is empty.
     pub(super) fn is_waiting(stream: &Stream) -> io::Result<bool> {
@@ -182,14 +191,11 @@ mod channel {
     use std::time::Duration;
     use tokio::net::{UnixListener, UnixStream};
 
-    pub(super) type Stream = UnixStream;
-
-    /// A client's end of a connection.
-    pub(in crate::relay) type Dialled = UnixStream;
+    pub(in crate::relay) type Stream = UnixStream;
 
     /// Connects to the socket `name`, whose owner must be this user. It either
     /// connects or fails at once, so there is nothing to wait for.
-    pub(super) async fn connect(name: &str, _: Duration) -> io::Result<Dialled> {
+    pub(super) async fn connect(name: &str, _: Duration) -> io::Result<Stream> {
         let stream = UnixStream::connect(name).await?;
         if stream.peer_cred()?.uid() != super::super::effective_user() {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -203,7 +209,7 @@ mod channel {
         Ok(pid.and_then(|pid| u32::try_from(pid).ok()))
     }
 
-    /// Whether the client still has its end of `stream` open. The system tells
+    /// Whether the other side still has its end of `stream` open. The system tells
     /// of a closed end beside whatever is still unread.
     pub(super) fn is_waiting(stream: &UnixStream) -> io::Result<bool> {
         let mut look = libc::pollfd {
@@ -311,8 +317,11 @@ pub(super) fn is_taken(err: &anyhow::Error) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Holder {
     Nobody,
-    /// A relay, of this build.
-    Relay(String),
+    /// A relay, of this build, and the process it says it is.
+    Relay {
+        build: String,
+        pid: Option<u32>,
+    },
     /// Something that takes connections and does not answer.
     Silent,
     /// Another user's process, or something that is not a relay.
@@ -327,6 +336,12 @@ pub(super) async fn find(port: u16, wait: Duration) -> io::Result<Holder> {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(err)) => holder_behind(err),
     }
+}
+
+/// Connects to the channel of the relay on `port`, within `wait`.
+pub(super) async fn dial(port: u16, wait: Duration) -> io::Result<Link> {
+    let stream = timeout(wait, channel::connect(&channel_name(port), wait)).await;
+    Ok(Link::new(stream.map_err(|_| io::ErrorKind::TimedOut)??))
 }
 
 /// Who has the channel when connecting to it failed with `err`.
@@ -355,7 +370,13 @@ async fn ask_status(port: u16, wait: Duration) -> io::Result<Holder> {
     let answer = parse(&line);
     let text = |field: &str| answer.get(field).and_then(Value::as_str);
     Ok(match (text("type"), text("build")) {
-        (Some("status"), Some(build)) => Holder::Relay(build.to_owned()),
+        (Some("status"), Some(build)) => Holder::Relay {
+            build: build.to_owned(),
+            pid: answer
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok()),
+        },
         _ => Holder::Other,
     })
 }
@@ -377,25 +398,30 @@ pub(super) async fn serve(channel: Channel, shared: Arc<Shared>) {
     }
 }
 
-/// The relay's end of one client's connection.
+/// A relay's end of a control connection, one it took or one it dialled.
 pub(super) struct Link {
     peer_pid: Option<u32>,
     stream: BufReader<channel::Stream>,
     /// What has arrived of the next line.
     line: Vec<u8>,
+    /// The descriptors that came with an offer.
+    #[cfg(unix)]
+    descriptors: Vec<std::os::fd::OwnedFd>,
 }
 
 impl Link {
     fn new(stream: channel::Stream) -> Self {
         let peer_pid = channel::peer_pid(&stream).unwrap_or_else(|err| {
-            // Only a handover needs it, and is refused without it.
-            warn!(?err, "relay: a control client's process is unknown");
+            // Only a handover needs it, and fails without it.
+            warn!(?err, "relay: a control connection's process is unknown");
             None
         });
         Self {
             peer_pid,
             stream: BufReader::new(stream),
             line: Vec::new(),
+            #[cfg(unix)]
+            descriptors: Vec::new(),
         }
     }
 
@@ -412,12 +438,58 @@ impl Link {
     }
 
     pub(super) async fn send(&mut self, answer: &Answer<'_>) -> io::Result<()> {
-        let line = answer.line()?;
-        self.stream.get_mut().write_all(&line).await
+        self.send_line(&answer.line()?).await
     }
 
-    /// Whether the client is still connected and waits for an answer to all it
-    /// sent.
+    /// Sends `line`, its end included.
+    pub(super) async fn send_line(&mut self, line: &[u8]) -> io::Result<()> {
+        self.stream.get_mut().write_all(line).await
+    }
+
+    /// [`Link::next_line`] for a line that may bring a listener, which
+    /// [`Link::adopt`] opens.
+    #[cfg(windows)]
+    pub(super) async fn next_offer(&mut self) -> Option<Vec<u8>> {
+        self.next_line().await
+    }
+
+    /// [`Link::next_line`] for a line that may bring a listener, which
+    /// [`Link::adopt`] opens. Nothing on the link may have been read otherwise.
+    #[cfg(unix)]
+    pub(super) async fn next_offer(&mut self) -> Option<Vec<u8>> {
+        let link = self.stream.get_ref();
+        while !self.line.ends_with(b"\n") {
+            let receive = || super::transfer::receive_byte(link);
+            let received = link.async_io(tokio::io::Interest::READABLE, receive).await;
+            let (byte, descriptors) = received
+                .inspect_err(|err| warn!(?err, "relay: could not read an offer"))
+                .ok()?;
+            self.descriptors.extend(descriptors);
+            self.line.push(byte?);
+            if self.line.len() as u64 > LINE_LIMIT {
+                return None;
+            }
+        }
+        Some(std::mem::take(&mut self.line))
+    }
+
+    /// Opens the listener that `offer` brought.
+    #[cfg(windows)]
+    #[expect(clippy::unused_self, reason = "on Unix the link holds the listener")]
+    pub(super) fn adopt(&mut self, offer: &Value) -> io::Result<std::net::TcpListener> {
+        let description = offer.get("socket").and_then(Value::as_str);
+        let description = description.and_then(from_hex);
+        super::transfer::adopt_listener(&description.ok_or(io::ErrorKind::InvalidData)?)
+    }
+
+    /// Opens the listener that the offer brought.
+    #[cfg(unix)]
+    pub(super) fn adopt(&mut self, _: &Value) -> io::Result<std::net::TcpListener> {
+        super::transfer::into_listener(std::mem::take(&mut self.descriptors))
+    }
+
+    /// Whether the other side is still connected and waits for an answer to all
+    /// it sent.
     pub(super) fn is_waiting(&self) -> io::Result<bool> {
         Ok(self.stream.buffer().is_empty() && channel::is_waiting(self.stream.get_ref())?)
     }
@@ -514,7 +586,7 @@ fn status(config: &Args) -> Answer<'_> {
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "tests fail loudly on setup errors")]
 pub(super) mod client {
-    use super::channel::{self, Dialled};
+    use super::channel::{self, Stream};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
     /// A hang guard, never a must-beat bound.
@@ -554,7 +626,7 @@ pub(super) mod client {
         channel
     }
 
-    pub(crate) struct Client(BufReader<Dialled>);
+    pub(crate) struct Client(BufReader<Stream>);
 
     impl Client {
         pub(crate) async fn connect(port: u16) -> Self {
@@ -639,6 +711,15 @@ mod tests {
         text.expect("a readable descriptor")
     }
 
+    #[test]
+    fn hex_is_read_back_and_anything_else_refused() {
+        let bytes = [0u8, 9, 0x5a, 0xff];
+        assert_eq!(from_hex(&to_hex(&bytes)).as_deref(), Some(&bytes[..]));
+        for text in ["0", "0g", "+1", "\u{e9}"] {
+            assert_eq!(from_hex(text), None, "{text}");
+        }
+    }
+
     #[tokio::test]
     async fn the_pipe_admits_only_the_system_and_its_own_user() {
         let name = format!("rt-relay-test-{}", std::process::id());
@@ -696,6 +777,7 @@ mod tests {
             config_dir: std::env::temp_dir(),
             port: 1,
             build: "test-build".to_owned(),
+            replace: false,
         };
         let deliver: super::super::Deliver = Arc::new(|_, _| Outcome::Posted);
         let timing = super::super::Timing::STANDARD;

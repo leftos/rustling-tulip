@@ -123,12 +123,13 @@ impl Queues {
     }
 
     /// Lets the events go from `now` on.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a relay that starts alone starts open")
-    )]
     pub(super) fn open(&mut self, now: Instant) {
         self.opened.get_or_insert(now);
+    }
+
+    /// Stamps every later event above `last`, whatever the clock says.
+    pub(super) fn stamp_above(&mut self, last: u128) {
+        self.last_stamp = self.last_stamp.max(last);
     }
 
     /// Stops using the clock for stamps, which it last says is `nanos`: each
@@ -366,6 +367,20 @@ mod tests {
         assert_eq!(queues.freeze(500), 902, "a clock set back");
 
         for (id, stamp) in [("a", 100), ("b", 151), ("c", 152), ("d", 902)] {
+            assert_eq!(next(&mut queues, now), Some(event(id, stamp)));
+        }
+    }
+
+    #[test]
+    fn stamps_start_above_the_last_one_of_another_relay() {
+        let now = Instant::now();
+        let mut queues = Queues::new(Some(now), BUDGET);
+        queues.stamp_above(500);
+        for (id, nanos) in [("a", 100), ("b", 101), ("c", 900)] {
+            queues.push(arrival(id, 1), nanos, now);
+        }
+
+        for (id, stamp) in [("a", 501), ("b", 502), ("c", 900)] {
             assert_eq!(next(&mut queues, now), Some(event(id, stamp)));
         }
     }
