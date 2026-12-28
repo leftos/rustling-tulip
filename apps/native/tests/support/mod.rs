@@ -31,11 +31,11 @@ use protocol::{
 };
 use rustling_tulip_native::{
     Activity, BadgeOverlay, Clip, ClipSource, Clock, Connection, ContainerKind, FileFilter,
-    FilePicker, FolderPicker, HandshakeInfo, LogPaths, NetCommand, NetDeps, NetEvent,
-    NoTaskbarBadge, NoToastPlacer, Notifier, NotifyKind, NotifyState, OpenFailure, OpenLocalFuture,
-    Opener, PairingAction, PairingActionSink, PairingToast, PhysicalRect, QuitFn, RootDeps,
-    RootShape, RootView, SavePicker, ScPanel, SilentNotifier, SilentSounder, Sounder, TaskbarBadge,
-    ToastPlacer, TranscriptView, Transport, WorkArea, bind_keys, log_paths,
+    FilePicker, FolderPicker, HandshakeInfo, LogPaths, MinimizedQuery, NetCommand, NetDeps,
+    NetEvent, NoTaskbarBadge, NoToastPlacer, Notifier, NotifyKind, NotifyState, OpenFailure,
+    OpenLocalFuture, Opener, PairingAction, PairingActionSink, PairingToast, PhysicalRect, QuitFn,
+    RootDeps, RootShape, RootView, SavePicker, ScPanel, SilentNotifier, SilentSounder, Sounder,
+    TaskbarBadge, ToastPlacer, TranscriptView, Transport, WorkArea, bind_keys, log_paths,
     phone::PhoneRoot,
     phone::push::{FakePushPlatform, PushPlatform},
     remote_access::Autostart,
@@ -2078,6 +2078,24 @@ pub struct Harness<'a> {
     updater: Arc<UpdaterRecorder>,
     /// The fake-daemon ends of every host the window opened after This PC.
     extra_hosts: ExtraHosts,
+    /// The windows the client is told are minimized.
+    minimized: Rc<MinimizedWindows>,
+}
+
+/// The windows a spec says are minimized, as gpui's test windows cannot be
+/// asked.
+#[derive(Default)]
+pub struct MinimizedWindows(RefCell<HashSet<WindowId>>);
+
+impl MinimizedWindows {
+    /// The client's question, answered from `windows`.
+    fn query(windows: &Rc<Self>) -> MinimizedQuery {
+        let windows = Rc::clone(windows);
+        Rc::new(move |window| {
+            let id = window.window_handle().window_id();
+            windows.0.borrow().contains(&id)
+        })
+    }
 }
 
 /// A folder picker that answers with the folder a spec set, as the test
@@ -3452,6 +3470,7 @@ impl<'a> Harness<'a> {
         let tokens = Arc::new(MemoryTokens::default());
         let opened = Rc::new(RefCell::new(Vec::new()));
         let extra_hosts = ExtraHosts::default();
+        let minimized = Rc::new(MinimizedWindows::default());
         let deps = RootDeps {
             open_host: fake_transport_sharing((tx, rx), &opened, &extra_hosts),
             ui_dir: Some(dir.path().to_path_buf()),
@@ -3471,6 +3490,7 @@ impl<'a> Harness<'a> {
             autostart: autostart.clone(),
             tokens: tokens.clone(),
             updater: updater.clone(),
+            is_minimized: MinimizedWindows::query(&minimized),
             shape: RootShape::Desktop,
         };
         let (root, cx) =
@@ -3496,6 +3516,7 @@ impl<'a> Harness<'a> {
             tokens,
             updater,
             extra_hosts,
+            minimized,
         };
         harness.count_the_window_hovered();
         harness.connect();
@@ -3536,6 +3557,7 @@ impl<'a> Harness<'a> {
         let tokens = Arc::new(MemoryTokens::default());
         let opened = Rc::new(RefCell::new(Vec::new()));
         let extra_hosts = ExtraHosts::default();
+        let minimized = Rc::new(MinimizedWindows::default());
         let deps = RootDeps {
             open_host: fake_transport_sharing((tx, rx), &opened, &extra_hosts),
             ui_dir: Some(dir.path().to_path_buf()),
@@ -3555,6 +3577,7 @@ impl<'a> Harness<'a> {
             autostart: autostart.clone(),
             tokens: tokens.clone(),
             updater: updater.clone(),
+            is_minimized: MinimizedWindows::query(&minimized),
             shape: RootShape::Desktop,
         };
         let (root, cx) =
@@ -3580,6 +3603,7 @@ impl<'a> Harness<'a> {
             tokens,
             updater,
             extra_hosts,
+            minimized,
         };
         harness.count_the_window_hovered();
         harness.pin_contrast();
@@ -3621,6 +3645,7 @@ impl<'a> Harness<'a> {
         let tokens = Arc::new(MemoryTokens::default());
         let opened = Rc::new(RefCell::new(Vec::new()));
         let extra_hosts = ExtraHosts::default();
+        let minimized = Rc::new(MinimizedWindows::default());
         let deps = RootDeps {
             open_host: fake_transport_extra_only(&opened, &extra_hosts),
             ui_dir: Some(dir.path().to_path_buf()),
@@ -3640,6 +3665,7 @@ impl<'a> Harness<'a> {
             autostart: autostart.clone(),
             tokens: tokens.clone(),
             updater: updater.clone(),
+            is_minimized: MinimizedWindows::query(&minimized),
             shape: RootShape::Phone,
         };
         let (phone, mut cx) = cx.add_window_view(move |window, cx| {
@@ -3672,6 +3698,7 @@ impl<'a> Harness<'a> {
             tokens,
             updater,
             extra_hosts,
+            minimized,
         };
         harness.count_the_window_hovered();
         harness.pin_contrast();
@@ -3691,6 +3718,21 @@ impl<'a> Harness<'a> {
     /// The updater the client checks, installs and reads back through.
     pub fn updater(&self) -> &UpdaterRecorder {
         &self.updater
+    }
+
+    /// Minimizes the main window, as far as the client can tell.
+    pub fn minimize_main(&mut self) {
+        let id = self
+            .cx
+            .update(|window, _| window.window_handle().window_id());
+        self.minimized.0.borrow_mut().insert(id);
+    }
+
+    /// Minimizes the one open pop-out, as far as the client can tell.
+    pub fn minimize_popout(&mut self) {
+        let mut popout = self.popout_window();
+        let id = popout.update(|window, _| window.window_handle().window_id());
+        self.minimized.0.borrow_mut().insert(id);
     }
 
     /// How many times the view asked the app to quit.

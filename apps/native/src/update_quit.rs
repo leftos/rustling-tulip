@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use futures::channel::oneshot;
-use gpui::{App, Entity};
+use gpui::{App, Context, Entity};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::core::PCWSTR;
@@ -146,12 +146,21 @@ pub(crate) fn watch(root: &Entity<RootView>, cx: &mut App) {
         if fired.await.is_err() {
             return;
         }
-        tracing::info!("update: an installer asked this client to quit; keeping sessions running");
-        if root.update(cx, RootView::request_quit).is_err() {
+        if root.update(cx, RootView::on_installer_quit).is_err() {
             tracing::debug!("update: the window closed before the quit signal");
         }
     })
     .detach();
+}
+
+impl RootView {
+    /// An installer asked this client to quit: it does as Restart to update
+    /// does, keeping sessions running. The listener calls this, and the specs
+    /// do in its place, since the event is one per login session.
+    pub fn on_installer_quit(&mut self, cx: &mut Context<Self>) {
+        tracing::info!("update: an installer asked this client to quit; keeping sessions running");
+        self.request_quit_for_update(cx);
+    }
 }
 
 #[cfg(test)]

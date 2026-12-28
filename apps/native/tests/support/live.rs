@@ -1048,7 +1048,9 @@ impl<'a> Harness<'a> {
         let autostart = Arc::new(super::AutostartRecorder::default());
         let updater = Arc::new(super::UpdaterRecorder::default());
         let opened = Rc::new(RefCell::new(Vec::new()));
+        let minimized = Rc::new(super::MinimizedWindows::default());
         let deps = RootDeps {
+            is_minimized: super::MinimizedWindows::query(&minimized),
             start_mode: rustling_tulip_native::start_guard::StartMode::Normal,
             open_host: make_transport(&opened),
             ui_dir: Some(ui_dir),
@@ -1092,6 +1094,7 @@ impl<'a> Harness<'a> {
             tokens,
             updater,
             extra_hosts: super::ExtraHosts::default(),
+            minimized,
         }
     }
 

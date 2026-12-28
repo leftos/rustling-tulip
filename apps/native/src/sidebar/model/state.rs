@@ -429,6 +429,14 @@ impl SidebarModel {
         self.ui.last_installed_version = Some(version.to_owned());
     }
 
+    /// Records the windows a quit for an update found minimized.
+    pub fn set_minimized_for_update(
+        &mut self,
+        minimized: Option<crate::window_state::MinimizedForUpdate>,
+    ) {
+        self.ui.minimized_for_update = minimized;
+    }
+
     /// The folder Add repo's picker opens at, once a repo was added.
     pub fn last_repo_dir(&self) -> Option<&str> {
         self.ui.last_repo_dir.as_deref()

@@ -2,6 +2,7 @@
 //! versions wrote.
 
 use super::*;
+use crate::window_state::{MinimizedForUpdate, take_saved_start};
 
 /// Notification settings that each differ from the default.
 fn changed_notifications() -> NotificationSettings {
@@ -16,6 +17,92 @@ fn changed_notifications() -> NotificationSettings {
         finished_grace_secs: 10,
         account_switches: false,
     }
+}
+
+/// The main window and one pop-out, minimized as an update quit the client.
+fn minimized_main_and_popout() -> MinimizedForUpdate {
+    MinimizedForUpdate {
+        main: true,
+        popouts: vec![PopoutKey::Tab {
+            tab_id: "t1".to_owned(),
+        }],
+    }
+}
+
+/// The layout file in `dir` as JSON.
+fn ui_file(dir: &TestDir) -> serde_json::Value {
+    let text = std::fs::read_to_string(dir.0.join(UI_FILE)).expect("read the layout file");
+    serde_json::from_str(&text).expect("the layout file is JSON")
+}
+
+#[test]
+fn a_file_without_the_minimized_windows_loads_none() {
+    let dir = TestDir::new("without-minimized");
+    std::fs::write(dir.0.join(UI_FILE), r#"{ "sidebar_width": 333.0 }"#).expect("write");
+
+    let state = load_ui_state(&dir.0);
+
+    assert!((state.sidebar_width - 333.0).abs() < f32::EPSILON);
+    assert_eq!(state.minimized_for_update, None);
+}
+
+#[test]
+fn a_partial_minimized_windows_field_loads() {
+    let dir = TestDir::new("partial-minimized");
+    let text = r#"{ "minimized_for_update": { "main": true } }"#;
+    std::fs::write(dir.0.join(UI_FILE), text).expect("write");
+
+    let expected = MinimizedForUpdate {
+        main: true,
+        popouts: Vec::new(),
+    };
+    assert_eq!(load_ui_state(&dir.0).minimized_for_update, Some(expected));
+}
+
+#[test]
+fn no_minimized_window_is_not_written() {
+    let dir = TestDir::new("empty-minimized");
+    for none in [None, Some(MinimizedForUpdate::default())] {
+        let state = UiState {
+            minimized_for_update: none.clone(),
+            ..UiState::default()
+        };
+        save_ui_state(&dir.0, &state).expect("save");
+
+        assert_eq!(ui_file(&dir).get("minimized_for_update"), None, "{none:?}");
+    }
+}
+
+#[test]
+fn a_start_takes_the_minimized_windows_and_keeps_every_other_field() {
+    let dir = TestDir::new("take-minimized");
+    let state = UiState {
+        sidebar_width: 333.0,
+        active_tab_id: Some("t1".to_owned()),
+        window: Some(WindowState {
+            x: 1.0,
+            y: 2.0,
+            width: 900.0,
+            height: 600.0,
+            maximized: true,
+            display_uuid: None,
+            frame: true,
+        }),
+        minimized_for_update: Some(minimized_main_and_popout()),
+        ..UiState::default()
+    };
+    save_ui_state(&dir.0, &state).expect("save");
+
+    let (window, minimized) = take_saved_start(&dir.0);
+
+    assert_eq!(window, state.window);
+    assert_eq!(minimized, state.minimized_for_update);
+    let left = UiState {
+        minimized_for_update: None,
+        ..state
+    };
+    assert_eq!(load_ui_state(&dir.0), left);
+    assert_eq!(take_saved_start(&dir.0), (left.window, None), "taken once");
 }
 
 #[test]
@@ -65,6 +152,7 @@ fn ui_state_round_trips() {
         viewer_markdown_rendered: false,
         window: None,
         popouts: Vec::new(),
+        minimized_for_update: Some(minimized_main_and_popout()),
         general: GeneralSettings {
             copy_on_select: false,
             click_through_inactive_pane: false,

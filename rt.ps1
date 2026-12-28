@@ -1289,7 +1289,8 @@ function Get-E2eTestFile {
 }
 
 function Invoke-NativeSmoke {
-    Invoke-NativeSpecFile -Verb native-smoke -TestFiles 'smoke_window', 'ellipsis_real_text', 'window_place' -Slot light -Name smoke -Features driver -Filter 'not test(/live_drive_/)'
+    $files = 'smoke_window', 'ellipsis_real_text', 'window_place', 'window_relaunch'
+    Invoke-NativeSpecFile -Verb native-smoke -TestFiles $files -Slot light -Name smoke -Features driver -Filter 'not test(/live_drive_/)'
 }
 
 # The live drive check reads the foreground window and cursor of the desktop

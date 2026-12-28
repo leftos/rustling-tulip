@@ -3923,6 +3923,186 @@ fn quitting_keeps_the_saved_popouts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_quit_for_an_update_saves_the_minimized_popout(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));
+    pop_out(&mut h, "t1", "p1");
+    h.minimize_popout();
+
+    h.send(DaemonMessage::HostUpdateLaunched {
+        update_id: "u1".to_owned(),
+    });
+
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    let saved = saved_ui(&dir);
+    assert_eq!(
+        saved["minimized_for_update"],
+        json!({
+            "main": false,
+            "popouts": [{ "kind": "pane", "tab_id": "t1", "pane_id": "p1" }],
+        })
+    );
+    assert_eq!(saved["popouts"], json!([saved_pane("t1", "p1")]));
+}
+
+/// Has the saved pop-outs `keys` reopen minimized, as a start after an
+/// update does before anything has loaded.
+fn reopen_minimized(h: &mut Harness<'_>, keys: Vec<PopoutKey>) {
+    h.root_update(move |root, _, _| root.reopen_minimized(keys));
+}
+
+/// Whether the client minimized the one open pop-out as it opened.
+fn popout_opened_minimized(h: &mut Harness<'_>) -> bool {
+    h.popout_window().platform_window().minimize_count() > 0
+}
+
+/// Quits for an update as This PC's daemon asks, and gives the pop-outs saved
+/// as minimized.
+fn minimized_after_update_quit(h: &mut Harness<'_>, dir: &TestDir) -> serde_json::Value {
+    h.send(DaemonMessage::HostUpdateLaunched {
+        update_id: "u1".to_owned(),
+    });
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    saved_ui(dir)["minimized_for_update"]["popouts"].clone()
+}
+
+#[gpui::test]
+fn a_popout_saved_minimized_reopens_minimized(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(&dir, &json!({ "popouts": [saved_pane("t1", "p1")] }));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t1", "p1")]);
+
+    h.load(&Fixture::single(session("s1").build()));
+
+    assert_eq!(h.window_count(), 2);
+    assert!(popout_opened_minimized(&mut h));
+}
+
+#[gpui::test]
+fn a_popout_saved_showing_does_not_reopen_minimized(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(&dir, &json!({ "popouts": [saved_pane("t1", "p1")] }));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t2", "p2")]);
+
+    h.load(&Fixture::single(session("s1").build()));
+
+    assert_eq!(h.window_count(), 2);
+    assert!(!popout_opened_minimized(&mut h));
+}
+
+#[gpui::test]
+fn a_minimized_popout_closed_and_opened_again_opens_normally(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(&dir, &json!({ "popouts": [saved_pane("t1", "p1")] }));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t1", "p1")]);
+    h.load(&Fixture::single(session("s1").build()));
+    assert!(popout_opened_minimized(&mut h));
+
+    assert!(h.close_popout());
+    assert_eq!(pop_out(&mut h, "t1", "p1"), OpenOutcome::Opened);
+
+    assert!(!popout_opened_minimized(&mut h));
+}
+
+#[gpui::test]
+fn a_minimized_popout_whose_pane_moved_while_the_client_was_down_reopens_minimized(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    seed_ui(&dir, &json!({ "popouts": [saved_pane("t9", "p1")] }));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t9", "p1")]);
+
+    h.load(&Fixture::single(session("s1").build()));
+
+    assert_eq!(h.window_count(), 2);
+    assert!(popout_opened_minimized(&mut h));
+}
+
+#[gpui::test]
+fn a_minimized_popout_whose_pane_moved_before_its_host_listed_reopens_minimized(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    seed_saved_popouts(&dir, &json!([saved_p3()]));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t2", "p3")]);
+    let fixture = two_tab_fixture();
+    h.load(&fixture);
+    assert_eq!(h.window_count(), 1, "p3 waits for the remote host's list");
+
+    let mut moved = fixture.tabs.clone();
+    moved[1] = tab("t5", &support::remote_pane("p3", "b2"));
+    h.send(DaemonMessage::Tabs { tabs: moved });
+    h.host(&saved_remote()).connect();
+    remote_lists(&mut h, &["b1", "b2"]);
+
+    assert_eq!(h.window_count(), 2);
+    assert!(popout_opened_minimized(&mut h));
+}
+
+#[gpui::test]
+fn a_minimized_session_popout_on_a_dropped_key_reopens_minimized(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_two_paths(&dir, &json!([saved_session_popout("d1", SSH_KEY)]));
+    let mut h = Harness::open(cx, &dir);
+    let on_ssh = PopoutKey::session(&HostKey::of(&ssh_box()), "d1");
+    reopen_minimized(&mut h, vec![on_ssh]);
+    h.load(&Fixture::single(session("a1").build()));
+    welcome_as(&mut h, &saved_remote(), DAEMON);
+    welcome_as(&mut h, &ssh_box(), DAEMON);
+
+    remote_lists(&mut h, &["d1"]);
+
+    assert_eq!(h.window_count(), 2);
+    assert!(popout_opened_minimized(&mut h));
+}
+
+#[gpui::test]
+fn an_update_quit_before_the_first_tab_list_keeps_the_minimized_popouts(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_ui(&dir, &json!({ "popouts": [saved_pane("t1", "p1")] }));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t1", "p1")]);
+
+    let minimized = minimized_after_update_quit(&mut h, &dir);
+
+    assert_eq!(minimized, json!([saved_pane("t1", "p1")["key"]]));
+    assert_eq!(saved_ui(&dir)["popouts"], json!([saved_pane("t1", "p1")]));
+}
+
+#[gpui::test]
+fn an_update_quit_before_a_hosts_list_keeps_its_minimized_popout(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_saved_popouts(&dir, &json!([saved_p3()]));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t2", "p3")]);
+    h.load(&two_tab_fixture());
+    assert_eq!(h.window_count(), 1, "p3 waits for the remote host's list");
+
+    let minimized = minimized_after_update_quit(&mut h, &dir);
+
+    assert_eq!(minimized, json!([saved_p3()["key"]]));
+}
+
+#[gpui::test]
+fn a_waiting_popout_the_user_opened_is_no_longer_kept_minimized(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    seed_saved_popouts(&dir, &json!([saved_p3()]));
+    let mut h = Harness::open(cx, &dir);
+    reopen_minimized(&mut h, vec![pane_key("t2", "p3")]);
+    h.load(&two_tab_fixture());
+
+    assert_eq!(pop_out(&mut h, "t2", "p3"), OpenOutcome::Opened);
+    let minimized = minimized_after_update_quit(&mut h, &dir);
+
+    assert_eq!(minimized, serde_json::Value::Null);
+}
+
+#[gpui::test]
 fn popouts_reopen_once_tabs_and_sessions_arrive(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     seed_ui(&dir, &json!({ "popouts": [saved_pane("t1", "p1")] }));

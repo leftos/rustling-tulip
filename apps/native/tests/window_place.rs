@@ -3,7 +3,9 @@
 //!
 //! A window place saved by v0.23.4-alpha or earlier opens on the window rect
 //! it was saved from, its window never shown. A pop-out placed behind the main
-//! window stays behind it, both windows cloaked and never activated.
+//! window stays behind it, both windows cloaked and never activated. A window
+//! an update's restart opens minimized is never in front, and comes back at
+//! its saved place.
 #![cfg(windows)]
 #![expect(
     clippy::expect_used,
@@ -12,14 +14,15 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, DevicePixels, IntoElement, Pixels,
-    Render, Window, WindowBounds, WindowOptions, div, point, px, size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, DevicePixels, IntoElement,
+    Pixels, Render, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustling_tulip_native::window_order::{BehindOutcome, place_behind, place_behind_when_shown};
-use rustling_tulip_native::{SavedPopout, placement};
+use rustling_tulip_native::{FirstShow, SavedPopout, placement};
 use serde_json::json;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
@@ -29,8 +32,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, SW_SHOWMINNOACTIVE,
-    SW_SHOWNA, SetWindowLongPtrW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_EX_NOACTIVATE,
+    GetWindowLongW, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
+    SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNA, SetWindowLongPtrW, ShowWindow, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WINDOWPLACEMENT, WS_EX_NOACTIVATE,
 };
 use windows::core::BOOL;
 
@@ -505,4 +509,136 @@ fn a_minimized_popout_placed_behind_stays_minimized() {
     assert_eq!(after.state, Show::Minimized, "{after:?}");
     assert_shown_behind(&before, &after);
     assert_eq!(after.rect, before.rect, "the pop-out moved or resized");
+}
+
+/// Where a window is, and where Windows restores it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Whereabouts {
+    state: Show,
+    /// The window rect: left, top, right and bottom.
+    rect: [i32; 4],
+    /// The rect it has when neither minimized nor maximized.
+    normal: [i32; 4],
+}
+
+fn read_whereabouts(raw: RawWindowHandle) -> Whereabouts {
+    let placed = read_placed(raw, raw);
+    let mut placement = WINDOWPLACEMENT {
+        length: u32::try_from(size_of::<WINDOWPLACEMENT>()).expect("a small struct"),
+        ..Default::default()
+    };
+    // SAFETY: a plain query on this live window, writing only the local,
+    // whose `length` names its own size.
+    unsafe { GetWindowPlacement(hwnd_of(raw), &raw mut placement) }.expect("the placement");
+    let normal = placement.rcNormalPosition;
+    Whereabouts {
+        state: placed.state,
+        rect: placed.rect,
+        normal: [normal.left, normal.top, normal.right, normal.bottom],
+    }
+}
+
+/// A window opened minimized: as it was created, once gpui had shown it, and
+/// after the user's restore.
+struct OpenedMinimized {
+    created: Whereabouts,
+    shown: Whereabouts,
+    in_front: bool,
+    restored: Whereabouts,
+}
+
+/// Opens a cloaked window from a saved place with the options and the first
+/// step the app gives one it keeps minimized, then restores it.
+fn open_minimized(maximized: bool) -> OpenedMinimized {
+    let result = Rc::new(RefCell::new(None));
+    let seen = result.clone();
+    gpui_platform::application().run(move |cx: &mut App| {
+        let rect = saved_rect();
+        let saved: SavedPopout = serde_json::from_value(json!({
+            "key": { "kind": "tab", "tab_id": "t1" },
+            "window": {
+                "x": f32::from(rect.origin.x),
+                "y": f32::from(rect.origin.y),
+                "width": f32::from(rect.size.width),
+                "height": f32::from(rect.size.height),
+                "maximized": maximized,
+                "frame": true,
+            }
+        }))
+        .expect("a saved place");
+        let created = Rc::new(RefCell::new(None));
+        let built = created.clone();
+        let options =
+            FirstShow::Minimized.options(placement(saved.window.as_ref(), (1100, 720), cx));
+        let opened = cx.open_window_sync(options, move |window, cx| {
+            keep_out_of_sight(window);
+            let raw = raw_handle(window);
+            *built.borrow_mut() = Some((raw, read_whereabouts(raw)));
+            FirstShow::Minimized.begin(window);
+            cx.new(|_| Empty)
+        });
+        opened.expect("opening a window");
+        let (raw, created) = created.take().expect("the window was built");
+        cx.spawn(async move |cx| {
+            wait_until_visible(raw, cx).await;
+            let shown = read_whereabouts(raw);
+            // SAFETY: plain query, then restoring a live, cloaked window, as
+            // its taskbar button does.
+            let in_front = unsafe {
+                let in_front = GetForegroundWindow() == hwnd_of(raw);
+                let _ = ShowWindow(hwnd_of(raw), SW_RESTORE);
+                in_front
+            };
+            *result.borrow_mut() = Some(OpenedMinimized {
+                created,
+                shown,
+                in_front,
+                restored: read_whereabouts(raw),
+            });
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    seen.borrow_mut().take().expect("the window was shown")
+}
+
+/// Waits for gpui's first show of the window, at most [`TRIES`] looks.
+async fn wait_until_visible(raw: RawWindowHandle, cx: &mut AsyncApp) {
+    for _ in 0..TRIES {
+        // SAFETY: a plain query on a live window's handle.
+        if unsafe { IsWindowVisible(hwnd_of(raw)) }.as_bool() {
+            return;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(1))
+            .await;
+    }
+    // Never shown: the caller's read of its state fails the spec.
+}
+
+#[test]
+#[ignore = "opens a window: run through rt.ps1 native-smoke"]
+fn a_window_opened_minimized_restores_to_its_saved_place() {
+    let opened = open_minimized(false);
+
+    assert_eq!(opened.shown.state, Show::Minimized, "{:?}", opened.shown);
+    assert!(!opened.in_front, "the minimized window took the foreground");
+    assert_eq!(opened.created.state, Show::Normal, "{:?}", opened.created);
+    assert_eq!(opened.restored, opened.created);
+}
+
+#[test]
+#[ignore = "opens a window: run through rt.ps1 native-smoke"]
+fn a_window_saved_maximized_and_opened_minimized_restores_maximized() {
+    let opened = open_minimized(true);
+
+    assert_eq!(opened.shown.state, Show::Minimized, "{:?}", opened.shown);
+    assert!(!opened.in_front, "the minimized window took the foreground");
+    assert_eq!(
+        opened.created.state,
+        Show::Maximized,
+        "{:?}",
+        opened.created
+    );
+    assert_eq!(opened.restored, opened.created);
 }

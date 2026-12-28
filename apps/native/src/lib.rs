@@ -353,7 +353,7 @@ use crate::undo::UndoShelf;
 use crate::vscode_suggestion::VscodeSuggestions;
 use crate::whats_new_view::WhatsNew;
 use crate::window_layouts::WindowLayouts;
-use crate::window_state::{RestoreRect, WindowState};
+use crate::window_state::{MinimizedForUpdate, RestoreRect, WindowState};
 use crate::workspace_creator_view::WorkspaceCreatorDialog;
 
 pub use crate::activity_track::{
@@ -443,6 +443,7 @@ pub use crate::viewer_tab::{
     MarkdownMode, OPEN_FAILED_TITLE as VIEWER_OPEN_FAILED_TITLE, ViewerLoad, ViewerOrigin,
     ViewerTab,
 };
+pub use crate::window_state::{FirstShow, MinimizedQuery};
 pub use crate::worktrees_manager_view::{WorktreesButton, WorktreesRow};
 
 const PADDING: f32 = 6.0;
@@ -728,6 +729,8 @@ pub struct RootDeps {
     /// How this start opens: after two panicked starts it closes the tabs
     /// This PC sends, and after three it also sets the UI settings aside.
     pub start_mode: start_guard::StartMode,
+    /// Asks whether a window is minimized, as a quit for an update records it.
+    pub is_minimized: MinimizedQuery,
     /// Which client this root serves.
     pub shape: RootShape,
 }
@@ -777,40 +780,35 @@ pub(crate) fn live_seams(kind: protocol::ClientKind) -> LiveSeams {
 
 /// Opens the client's window on a live daemon connection, focusing
 /// `wanted_session` once it arrives. A driven run (`drive`, which the driver
-/// gate decided) starts the driver endpoint once the window is open.
+/// gate decided) starts the driver endpoint once the window is open. A client
+/// an update started (`updated`) keeps the windows minimized that were when it
+/// quit.
 pub fn open_main_window(
     wanted_session: Option<String>,
     drive: bool,
     start_mode: start_guard::StartMode,
+    updated: bool,
     cx: &mut App,
 ) {
     bind_keys(cx);
     fonts::register_bundled(cx);
     let offscreen = offscreen::requested();
-    // The cloaked window opens as it always has, whatever was saved.
-    let saved = if offscreen {
-        None
-    } else {
-        saved_window_state()
-    };
-    let (display_id, window_bounds) = window_placement(saved.as_ref(), cx);
+    let (saved, minimized) = saved_start(updated, offscreen);
+    let show = first_show(offscreen, minimized.main, true);
     let opened = cx.open_window_sync(
-        WindowOptions {
-            window_bounds: Some(window_bounds),
-            display_id,
-            // gpui activates any window it shows, so a cloaked window is
-            // opened hidden and shown by `show_cloaked`.
-            focus: !offscreen,
-            show: !offscreen,
-            ..Default::default()
-        },
+        show.options(window_placement(saved.as_ref(), cx)),
         move |window, cx| {
             if offscreen {
                 offscreen::show_cloaked(window, WINDOW_SIZE);
             }
+            show.begin(window);
             #[cfg(windows)]
             session_end::install(window);
-            let root = cx.new(|cx| RootView::new(wanted_session, start_mode, window, cx));
+            let root = cx.new(|cx| {
+                let mut root = RootView::new(wanted_session, start_mode, window, cx);
+                root.reopen_minimized(minimized.popouts);
+                root
+            });
             #[cfg(windows)]
             update_quit::watch(&root, cx);
             if drive {
@@ -825,8 +823,23 @@ pub fn open_main_window(
         cx.quit();
         return;
     }
-    if !offscreen {
+    // Activating the app would restore a minimized window.
+    if show == FirstShow::InFront {
         cx.activate(true);
+    }
+}
+
+/// How a window first shows: cloaked in an `offscreen` run, else minimized
+/// when it was, else in front (`activate`) or without taking the focus.
+fn first_show(offscreen: bool, minimized: bool, activate: bool) -> FirstShow {
+    if offscreen {
+        FirstShow::Cloaked
+    } else if minimized {
+        FirstShow::Minimized
+    } else if activate {
+        FirstShow::InFront
+    } else {
+        FirstShow::Unfocused
     }
 }
 
@@ -844,16 +857,24 @@ fn start_driver(_window: &mut Window, _root: &gpui::Entity<RootView>, _cx: &mut 
     tracing::error!("the driver endpoint runs on Windows only; this run is not driven");
 }
 
-/// The main window's place saved in `native-ui.json`, if the config dir
-/// resolves and the file holds one.
-fn saved_window_state() -> Option<WindowState> {
-    match daemon_client::config_dir() {
-        Ok(dir) => load_ui_state(&dir).window,
-        Err(err) => {
-            tracing::warn!("the window opens at its default place: {err:#}");
-            None
+/// What `native-ui.json` says of this start, if the config dir resolves: the
+/// main window's saved place, and the windows an update's restart keeps
+/// minimized, which are taken from the file. A cloaked window opens as it
+/// always has, so an `offscreen` run leaves the file alone.
+fn saved_start(updated: bool, offscreen: bool) -> (Option<WindowState>, MinimizedForUpdate) {
+    let (window, minimized) = if offscreen {
+        (None, None)
+    } else {
+        match daemon_client::config_dir() {
+            Ok(dir) => window_state::take_saved_start(&dir),
+            Err(err) => {
+                tracing::warn!("the window opens at its default place: {err:#}");
+                (None, None)
+            }
         }
-    }
+    };
+    let minimized = window_state::start_minimized(minimized, updated, offscreen);
+    (window, minimized)
 }
 
 /// The monitor and bounds the main window opens with, from `saved`.
@@ -956,8 +977,20 @@ enum PopoutPlace {
     /// display, in front.
     Fresh,
     /// Reopened at launch from `native-ui.json`: at its saved place, else at
-    /// its cascade place, behind the main window.
-    Restored(Option<WindowState>),
+    /// its cascade place, behind the main window or `minimized`.
+    Restored {
+        window: Option<WindowState>,
+        minimized: bool,
+    },
+}
+
+/// A saved pop-out on its way to reopen at launch.
+#[derive(Debug, Clone)]
+struct ReturningPopout {
+    saved: SavedPopout,
+    /// Whether it was minimized when an update quit the app, read under the
+    /// key it was saved with, whatever key it has since moved to.
+    minimized: bool,
 }
 
 /// How far a launch's reopening of the pop-outs saved at the last quit has
@@ -997,11 +1030,9 @@ struct PopoutOpening {
     key: PopoutKey,
     display_id: Option<DisplayId>,
     bounds: WindowBounds,
-    /// Whether the window comes to the front as it opens.
-    activate: bool,
-    /// The main window, which a window that does not come to the front opens
-    /// behind.
-    main: AnyWindowHandle,
+    show: FirstShow,
+    /// The main window, when this one opens behind it.
+    behind: Option<AnyWindowHandle>,
     title: String,
     /// What takes the keyboard in the window: the popped terminal, or a
     /// popped diff tab's view.
@@ -1029,31 +1060,25 @@ fn open_popout_now(root: &gpui::WeakEntity<RootView>, opening: PopoutOpening, cx
         key,
         display_id,
         bounds,
-        activate,
-        main,
+        show,
+        behind,
         title,
         focus,
     } = opening;
-    let offscreen = offscreen::requested();
     let (min_width, min_height) = POPOUT_MIN_SIZE;
     let view_root = root.clone();
     let view_key = key.clone();
     let shown_title = title.clone();
     let opened = cx.open_window_sync(
         WindowOptions {
-            window_bounds: Some(bounds),
             window_min_size: Some(size(px(min_width.into()), px(min_height.into()))),
-            display_id,
-            // As the main window: a cloaked window opens hidden and is
-            // shown by `show_cloaked`, never activated.
-            focus: !offscreen && activate,
-            show: !offscreen,
-            ..Default::default()
+            ..show.options((display_id, bounds))
         },
         move |window, cx| {
-            if offscreen {
+            if show == FirstShow::Cloaked {
                 offscreen::show_cloaked(window, POPOUT_SIZE);
             }
+            show.begin(window);
             window.set_window_title(&title);
             if let Some(focus) = &focus {
                 focus.focus(window, cx);
@@ -1061,7 +1086,6 @@ fn open_popout_now(root: &gpui::WeakEntity<RootView>, opening: PopoutOpening, cx
             cx.new(|cx| PopoutView::new(view_root, view_key, window, cx))
         },
     );
-    let behind = (!(activate || offscreen)).then_some(main);
     let popout = opened.as_ref().ok().map(|handle| (*handle).into());
     window_order::place_behind_once_open(popout, behind, cx);
     let recorded = root.update(cx, |root, cx| match opened {
@@ -1256,7 +1280,12 @@ pub struct RootView {
     popout_restore: PopoutRestore,
     /// The saved pop-outs of remote hosts' sessions the launch's restore
     /// left for their host's session list, in saved order.
-    popouts_awaiting_hosts: Vec<SavedPopout>,
+    popouts_awaiting_hosts: Vec<ReturningPopout>,
+    /// The pop-outs an update's restart reopens minimized, by the keys they
+    /// were saved with, until the restore takes them.
+    popouts_to_minimize: Vec<PopoutKey>,
+    /// Asks whether a window is minimized.
+    is_minimized: MinimizedQuery,
     /// The remote hosts whose session list has arrived this launch.
     remote_lists_in: HashSet<HostKey>,
     /// The hosts that have sent their session list since their latest
@@ -1879,6 +1908,7 @@ impl RootView {
                 daemon_client::updates_dir().map_err(|err| format!("{err:#}")),
                 update::checks_allowed() && !offscreen::requested(),
             )),
+            is_minimized: Rc::new(window_state::is_minimized),
             shape: RootShape::Desktop,
         };
         let mut root = Self::with_transport(deps, window, cx);
@@ -2004,6 +2034,7 @@ impl RootView {
             tokens,
             updater,
             start_mode,
+            is_minimized,
             shape,
         } = deps;
         let quit = start_guard_view::stable_on_quit(quit, ui_dir.clone());
@@ -2083,6 +2114,8 @@ impl RootView {
             phone_terminal: None,
             popout_restore: PopoutRestore::Waiting,
             popouts_awaiting_hosts: Vec::new(),
+            popouts_to_minimize: Vec::new(),
+            is_minimized,
             remote_lists_in: HashSet::new(),
             lists_since_welcome: HashSet::new(),
             lists_since_foreground: HashSet::new(),
@@ -2449,7 +2482,12 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> OpenOutcome {
-        self.open_popout_at(key, &PopoutPlace::Fresh, window, cx)
+        let opened = key.clone();
+        let outcome = self.open_popout_at(key, &PopoutPlace::Fresh, window, cx);
+        if outcome == OpenOutcome::Opened {
+            self.forget_minimized_popout(&opened);
+        }
+        outcome
     }
 
     /// Opens `key` as [`Self::open_popout`] does, its window at `place`, and
@@ -2491,7 +2529,7 @@ impl RootView {
                     self.open_session_slot(&session, window, cx);
                 }
                 let saved_place = match place {
-                    PopoutPlace::Restored(saved) => saved.clone(),
+                    PopoutPlace::Restored { window, .. } => window.clone(),
                     PopoutPlace::Fresh => None,
                 };
                 let adopted = self.adopt_open_popouts();
@@ -2549,7 +2587,8 @@ impl RootView {
     /// Opens the window for `key`, already in the registry, at `place`: a
     /// saved place, else its cascade place on the main window's display. Its
     /// terminal or diff takes the keyboard in that window; only a fresh
-    /// pop-out comes to the front.
+    /// pop-out comes to the front, and one an update's restart found minimized
+    /// reopens that way.
     fn open_popout_window(
         &mut self,
         key: PopoutKey,
@@ -2560,22 +2599,31 @@ impl RootView {
         let cascade = self.popouts.cascade_index(&key).unwrap_or(0);
         let main_display = window.display(cx).map(|display| display.id());
         let cascaded = || WindowBounds::Windowed(popout_bounds(main_display, cascade, cx));
-        let (display_id, bounds, activate) = match place {
-            PopoutPlace::Fresh => (main_display, cascaded(), true),
-            PopoutPlace::Restored(None) => (main_display, cascaded(), false),
-            PopoutPlace::Restored(Some(saved)) => {
-                let (display_id, bounds) = placement(Some(saved), POPOUT_SIZE, cx);
-                (display_id, bounds, false)
+        let (display_id, bounds) = match place {
+            PopoutPlace::Restored {
+                window: Some(saved),
+                ..
+            } => placement(Some(saved), POPOUT_SIZE, cx),
+            PopoutPlace::Fresh | PopoutPlace::Restored { window: None, .. } => {
+                (main_display, cascaded())
             }
         };
+        let (activate, minimized) = match place {
+            PopoutPlace::Fresh => (true, false),
+            PopoutPlace::Restored { minimized, .. } => (false, *minimized),
+        };
+        let show = first_show(offscreen::requested(), minimized, activate);
+        let behind = show
+            .opens_behind((self.is_minimized)(window))
+            .then(|| window.window_handle());
         let title = self.popout_title(&key);
         let focus = self.popout_focus(&key, cx);
         let opening = PopoutOpening {
             key,
             display_id,
             bounds,
-            activate,
-            main: window.window_handle(),
+            show,
+            behind,
             title,
             focus,
         };
@@ -2583,6 +2631,53 @@ impl RootView {
         // The new window draws at once and reads this view, so it opens once
         // this update is over.
         cx.defer(move |cx| open_popout_now(&root, opening, cx));
+    }
+
+    /// The saved pop-outs named in `popouts` reopen minimized, as they were
+    /// when an update quit the app; call it before the first tab list.
+    pub fn reopen_minimized(&mut self, popouts: Vec<PopoutKey>) {
+        self.popouts_to_minimize = popouts;
+    }
+
+    /// The user opened `key`'s pop-out while the saved one was still waiting
+    /// to reopen minimized: it is no longer kept minimized.
+    fn forget_minimized_popout(&mut self, key: &PopoutKey) {
+        let mut waiting = std::mem::take(&mut self.popouts_to_minimize);
+        waiting.retain(|saved| self.current_popout_key(saved) != *key);
+        self.popouts_to_minimize = waiting;
+        let mut awaiting = std::mem::take(&mut self.popouts_awaiting_hosts);
+        for entry in &mut awaiting {
+            if self.current_popout_key(&entry.saved.key) == *key {
+                entry.minimized = false;
+            }
+        }
+        self.popouts_awaiting_hosts = awaiting;
+    }
+
+    /// The key a pop-out saved as `key` reopens under now: a session's on its
+    /// host's rehost target, a moved pane's under its new tab.
+    fn current_popout_key(&self, key: &PopoutKey) -> PopoutKey {
+        let key = self
+            .rehosted_session_key(key)
+            .unwrap_or_else(|| key.clone());
+        self.followed_popout(&SavedPopout { key, window: None }).key
+    }
+
+    /// The pop-outs still waiting to reopen minimized, by the keys they are
+    /// saved with, for a quit for another update to keep.
+    pub(crate) fn popouts_waiting_minimized(&self) -> Vec<PopoutKey> {
+        let saved = &self.sidebar.ui_state().popouts;
+        let awaiting = self
+            .popouts_awaiting_hosts
+            .iter()
+            .filter(|entry| entry.minimized)
+            .map(|entry| &entry.saved.key);
+        self.popouts_to_minimize
+            .iter()
+            .chain(awaiting)
+            .filter(|key| saved.iter().any(|entry| entry.key == **key))
+            .cloned()
+            .collect()
     }
 
     /// The terminal `key`'s pop-out gives the keyboard to: a pane pop-out's
@@ -4799,20 +4894,58 @@ impl RootView {
     fn restore_popouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let main_was_active = window.is_window_active();
         let earlier = self.sidebar.take_saved_popouts();
-        let saved = popouts::follow_saved_moves(earlier.clone(), self.tabs.tabs());
-        let (saved, awaiting) = self.split_awaited_popouts(saved);
+        let minimized = std::mem::take(&mut self.popouts_to_minimize);
+        let returning = earlier
+            .iter()
+            .map(|entry| ReturningPopout {
+                minimized: minimized.contains(&entry.key),
+                saved: self.followed_popout(entry),
+            })
+            .collect();
+        let (now, awaiting) = self.split_awaited_popouts(returning);
+        let reopened = self.reopen_saved_popouts(now, window, cx);
+        let restored = self.sidebar.take_saved_popouts();
+        let mut kept = self.open_popouts_saved(&[restored, earlier.clone()].concat());
+        kept.extend(awaiting.iter().map(|entry| entry.saved.clone()));
+        if kept != earlier {
+            self.schedule_ui_save(cx);
+        }
+        self.sidebar.set_saved_popouts(kept);
+        self.popouts_awaiting_hosts = awaiting;
+        if reopened && main_was_active && !offscreen::requested() {
+            // Each pop-out window opens deferred; this runs after them.
+            let main = window.window_handle();
+            cx.defer(move |cx| {
+                if let Err(err) = main.update(cx, |_, window, _| window.activate_window()) {
+                    tracing::debug!("the main window closed as pop-outs reopened: {err:#}");
+                }
+            });
+        }
+    }
+
+    /// Opens each of `returning` not already open; one that cannot open is
+    /// logged and passed over. Returns whether any opened.
+    fn reopen_saved_popouts(
+        &mut self,
+        returning: Vec<ReturningPopout>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let (mut tried, mut reopened) = (0_usize, 0_usize);
-        for entry in saved {
-            if self.popouts.is_open(&entry.key) {
+        for ReturningPopout { saved, minimized } in returning {
+            if self.popouts.is_open(&saved.key) {
                 continue;
             }
             tried += 1;
-            let key = entry.key.clone();
+            let key = saved.key;
             if self.popout_pane_forgotten(&key) {
                 tracing::info!(?key, "a saved pop-out's pane is gone or being forgotten");
                 continue;
             }
-            let place = PopoutPlace::Restored(entry.window);
+            let place = PopoutPlace::Restored {
+                window: saved.window,
+                minimized,
+            };
             if self.open_popout_at(key.clone(), &place, window, cx) == OpenOutcome::Opened {
                 reopened += 1;
             } else {
@@ -4823,23 +4956,7 @@ impl RootView {
         if dropped > 0 {
             tracing::info!(reopened, dropped, "saved pop-outs dropped at launch");
         }
-        let restored = self.sidebar.take_saved_popouts();
-        let mut kept = self.open_popouts_saved(&[restored, earlier.clone()].concat());
-        kept.extend(awaiting.iter().cloned());
-        if kept != earlier {
-            self.schedule_ui_save(cx);
-        }
-        self.sidebar.set_saved_popouts(kept);
-        self.popouts_awaiting_hosts = awaiting;
-        if reopened > 0 && main_was_active && !offscreen::requested() {
-            // Each pop-out window opens deferred; this runs after them.
-            let main = window.window_handle();
-            cx.defer(move |cx| {
-                if let Err(err) = main.update(cx, |_, window, _| window.activate_window()) {
-                    tracing::debug!("the main window closed as pop-outs reopened: {err:#}");
-                }
-            });
-        }
+        reopened > 0
     }
 
     /// Splits the saved pop-outs into those the restore tries now and those
@@ -4851,10 +4968,11 @@ impl RootView {
     /// connection to and that never listed is dropped.
     fn split_awaited_popouts(
         &self,
-        saved: Vec<SavedPopout>,
-    ) -> (Vec<SavedPopout>, Vec<SavedPopout>) {
+        returning: Vec<ReturningPopout>,
+    ) -> (Vec<ReturningPopout>, Vec<ReturningPopout>) {
         let (mut now, mut awaiting) = (Vec::new(), Vec::new());
-        for mut entry in saved {
+        for mut returning in returning {
+            let entry = &mut returning.saved;
             if let Some(key) = self.rehosted_session_key(&entry.key) {
                 tracing::info!(from = ?entry.key, to = ?key, "a saved pop-out follows its session to the host that reaches its daemon");
                 entry.key = key;
@@ -4867,9 +4985,9 @@ impl RootView {
             if host_gone {
                 tracing::info!(key = ?entry.key, "a saved pop-out's host is not connected; dropped");
             } else if self.unlisted_hosts(&entry.key).is_empty() {
-                now.push(entry);
+                now.push(returning);
             } else {
-                awaiting.push(entry);
+                awaiting.push(returning);
             }
         }
         (now, awaiting)
@@ -4939,7 +5057,7 @@ impl RootView {
     /// content is gone is dropped.
     fn restore_awaited_popouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.popouts_awaiting_hosts.iter().any(|entry| {
-            self.unlisted_hosts(&self.followed_popout(entry).key)
+            self.unlisted_hosts(&self.followed_popout(&entry.saved).key)
                 .is_empty()
         }) {
             return;
@@ -4957,48 +5075,81 @@ impl RootView {
     /// pop-out whose pane is gone or being forgotten, or one that does not
     /// open, is dropped and un-saved.
     fn reopen_awaited_popouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (due, mut changed) = self.take_due_popouts();
+        for (was, entry) in due {
+            changed |= self.reopen_due_popout(&was, entry, window, cx);
+        }
+        if changed {
+            self.schedule_ui_save(cx);
+        }
+    }
+
+    /// Takes from the awaited pop-outs those whose hosts have all listed,
+    /// each as the key it is saved with and as it stands in the layout now,
+    /// and says whether the saved list changed: a session of a host the
+    /// window let go is saved on that host's rehost target.
+    fn take_due_popouts(&mut self) -> (Vec<(PopoutKey, ReturningPopout)>, bool) {
         let awaiting = std::mem::take(&mut self.popouts_awaiting_hosts);
         let (mut due, mut rest) = (Vec::new(), Vec::new());
         let mut changed = false;
         for mut was in awaiting {
-            if let Some(key) = self.rehosted_session_key(&was.key) {
-                tracing::info!(from = ?was.key, to = ?key, "a saved pop-out follows its session to the host that reaches its daemon");
+            if let Some(key) = self.rehosted_session_key(&was.saved.key) {
+                tracing::info!(from = ?was.saved.key, to = ?key, "a saved pop-out follows its session to the host that reaches its daemon");
                 changed |= self.sidebar.rekey_saved_popout(
-                    &was.key,
+                    &was.saved.key,
                     key.clone(),
                     SavedKeyClash::KeepExisting,
                 );
-                was.key = key;
+                was.saved.key = key;
             }
-            let entry = self.followed_popout(&was);
-            if self.unlisted_hosts(&entry.key).is_empty() {
-                due.push((was, entry));
+            let entry = ReturningPopout {
+                saved: self.followed_popout(&was.saved),
+                minimized: was.minimized,
+            };
+            if self.unlisted_hosts(&entry.saved.key).is_empty() {
+                due.push((was.saved.key, entry));
             } else {
                 rest.push(was);
             }
         }
         self.popouts_awaiting_hosts = rest;
-        for (was, entry) in due {
-            if entry.key != was.key {
-                changed |= self.sidebar.forget_saved_popout(&was.key);
-            }
-            if self.popouts.is_open(&entry.key) {
-                continue;
-            }
-            if self.popout_pane_forgotten(&entry.key) {
-                tracing::info!(key = ?entry.key, "a saved pop-out's pane is gone or being forgotten; dropped");
-                changed |= self.sidebar.forget_saved_popout(&entry.key);
-                continue;
-            }
-            let place = PopoutPlace::Restored(entry.window.clone());
-            if self.open_popout_at(entry.key.clone(), &place, window, cx) != OpenOutcome::Opened {
-                tracing::info!(key = ?entry.key, "a saved pop-out's session is not on its host; dropped");
-                changed |= self.sidebar.forget_saved_popout(&entry.key);
-            }
+        (due, changed)
+    }
+
+    /// Reopens `entry`, saved as `was`, or drops and un-saves it; returns
+    /// whether the saved list changed.
+    fn reopen_due_popout(
+        &mut self,
+        was: &PopoutKey,
+        entry: ReturningPopout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ReturningPopout { saved, minimized } = entry;
+        let key = saved.key;
+        let changed = key != *was && self.sidebar.forget_saved_popout(was);
+        if self.popouts.is_open(&key) {
+            return changed;
         }
-        if changed {
-            self.schedule_ui_save(cx);
+        if self.popout_pane_forgotten(&key) {
+            tracing::info!(
+                ?key,
+                "a saved pop-out's pane is gone or being forgotten; dropped"
+            );
+            return self.sidebar.forget_saved_popout(&key) || changed;
         }
+        let place = PopoutPlace::Restored {
+            window: saved.window,
+            minimized,
+        };
+        if self.open_popout_at(key.clone(), &place, window, cx) == OpenOutcome::Opened {
+            return changed;
+        }
+        tracing::info!(
+            ?key,
+            "a saved pop-out's session is not on its host; dropped"
+        );
+        self.sidebar.forget_saved_popout(&key) || changed
     }
 
     /// The open pop-outs as the saved list keeps them, in open order, each

@@ -234,6 +234,7 @@ fn main() {
         daemon_client::autostart::refresh_registration();
     }
     let (args, updated_from) = take_updated_from(std::env::args().skip(1));
+    let updated = updated_from.is_some();
     if let Some(version) = updated_from {
         tracing::info!(%version, "started by an update from this version");
     }
@@ -256,7 +257,7 @@ fn main() {
                 clear_run_mark_on_quit(dir, cx);
             }
             start_no_tabs_timer(guard_dir, cx);
-            rustling_tulip_native::open_main_window(wanted_session, drive, start_mode, cx);
+            rustling_tulip_native::open_main_window(wanted_session, drive, start_mode, updated, cx);
         });
 }
 

@@ -4,20 +4,24 @@
 //! to [`crate::quit`].
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FontWeight, Keystroke, Task, Window, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, ClickEvent, Context, FontWeight, Keystroke, Task, Window,
+    div, prelude::*, px,
 };
 use protocol::{BranchCleanup, ClientMessage};
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use crate::RootView;
 use crate::connection::State;
 use crate::net::NetCommand;
 use crate::notice_view::modal_panel;
+use crate::popouts::PopoutKey;
 use crate::quit::{BODY, Counts, ExitButton, ExitDialog, TITLE, Walk, covered, removal_messages};
 use crate::session_menu::backdrop;
 use crate::session_menu::{ConfirmOwner, dialog_button, dialog_look};
 use crate::target::HostKey;
 use crate::ui_theme::theme;
+use crate::window_state::MinimizedForUpdate;
+use crate::{RootView, offscreen};
 
 /// Quits the app: `cx.quit()` in the binary, a recorder in the specs.
 pub type QuitFn = Box<dyn Fn(&mut App)>;
@@ -194,6 +198,64 @@ impl RootView {
         self.keep_closed_popouts(cx);
         self.flush_ui_save();
         self.quitter.request(cx);
+    }
+
+    /// Quits the app as [`Self::request_quit`] does, for an update that then
+    /// starts it again: first saves which of the main window and the open
+    /// pop-outs are minimized, and the pop-outs still waiting to reopen so,
+    /// for that start to keep them that way. A cloaked run records nothing.
+    pub(crate) fn request_quit_for_update(&mut self, cx: &mut Context<Self>) {
+        if offscreen::requested() {
+            self.request_quit(cx);
+            return;
+        }
+        let main = self.layouts.main();
+        let popouts: Vec<(PopoutKey, AnyWindowHandle)> = self
+            .popout_windows
+            .iter()
+            .map(|(key, popout)| (key.clone(), popout.handle.into()))
+            .collect();
+        let is_minimized = Rc::clone(&self.is_minimized);
+        let root = cx.weak_entity();
+        // A window cannot be asked during its own update, which this may be.
+        cx.defer(move |cx| {
+            let main = cx
+                .windows()
+                .into_iter()
+                .find(|handle| handle.window_id() == main);
+            let mut asked = |handle: AnyWindowHandle| {
+                handle
+                    .update(cx, |_, window, _| is_minimized(window))
+                    .unwrap_or_else(|err| {
+                        tracing::debug!("a window closed as the app quits for an update: {err:#}");
+                        false
+                    })
+            };
+            let popouts = popouts
+                .into_iter()
+                .filter_map(|(key, handle)| asked(handle).then_some(key))
+                .collect();
+            let main = main.is_some_and(asked);
+            let minimized = MinimizedForUpdate { main, popouts };
+            if let Err(err) = root.update(cx, |root, cx| root.quit_saving(minimized, cx)) {
+                tracing::warn!("the app is gone before its quit for an update: {err:#}");
+            }
+        });
+    }
+
+    /// Saves `minimized` and quits. A quit already asked for keeps what it
+    /// saved: its windows may be closing.
+    fn quit_saving(&mut self, mut minimized: MinimizedForUpdate, cx: &mut Context<Self>) {
+        if !self.quitter.requested() {
+            // The write forgets the pop-outs closed before it.
+            self.keep_closed_popouts(cx);
+            minimized.popouts.extend(self.popouts_waiting_minimized());
+            let minimized = Some(minimized).filter(|minimized| !minimized.is_empty());
+            tracing::info!(?minimized, "update: windows to open minimized again");
+            self.sidebar.set_minimized_for_update(minimized);
+            self.save_ui();
+        }
+        self.request_quit(cx);
     }
 
     /// Cancel: the dialog closes and the keyboard goes back where it was.

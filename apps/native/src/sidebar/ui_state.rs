@@ -27,7 +27,7 @@ use crate::phone::quick_replies::ReplyGroup;
 use crate::plan::PlanFilter;
 use crate::popouts::SavedPopout;
 use crate::source_control::ScUiState;
-use crate::window_state::WindowState;
+use crate::window_state::{MinimizedForUpdate, WindowState};
 
 /// The six [`UiState`] fields that make the app's look, held apart: the
 /// look `native-ui.json` keeps while Settings previews another.
@@ -180,6 +180,11 @@ pub struct UiState {
     /// launch. An entry that does not decode is dropped on load.
     #[serde(default, deserialize_with = "decodable_popouts")]
     pub popouts: Vec<SavedPopout>,
+    /// The windows a quit for an update found minimized, which the start that
+    /// follows it takes and keeps minimized. Left out of the file when there
+    /// are none.
+    #[serde(default, skip_serializing_if = "none_minimized")]
+    pub minimized_for_update: Option<MinimizedForUpdate>,
     /// The Settings modal's General tab.
     #[serde(default, deserialize_with = "general_migrated")]
     pub general: GeneralSettings,
@@ -253,6 +258,15 @@ pub struct UiState {
     pub perf_tracked: Option<Vec<String>>,
 }
 
+/// Whether `minimized` names no window, so the file leaves it out.
+#[expect(
+    clippy::ref_option,
+    reason = "serde's skip_serializing_if passes a reference to the field"
+)]
+fn none_minimized(minimized: &Option<MinimizedForUpdate>) -> bool {
+    minimized.as_ref().is_none_or(MinimizedForUpdate::is_empty)
+}
+
 /// A layout saved before the diff tabs' whitespace toggle existed shows
 /// whitespace changes.
 fn include_whitespace_by_default() -> bool {
@@ -306,6 +320,7 @@ impl Default for UiState {
             viewer_markdown_rendered: true,
             window: None,
             popouts: Vec::new(),
+            minimized_for_update: None,
             general: GeneralSettings::default(),
             title: TitleSettings::default(),
             notifications: NotificationSettings::default(),

@@ -262,8 +262,19 @@ impl RootView {
                 message,
             }) => {
                 tracing::warn!(?from, %to, %message, "update: did not install");
-                let title = format!("Update to {to} didn't install");
-                self.push_toast(ToastKind::Error, &title, Some(message), cx);
+                // Sticky: the client may have come back minimized, where a
+                // toast that expires goes unseen.
+                self.push_toast_spec(
+                    ToastSpec {
+                        kind: ToastKind::Error,
+                        title: format!("Update to {to} didn't install"),
+                        detail: Some(message),
+                        key: None,
+                        sticky: true,
+                        actions: Vec::new(),
+                    },
+                    cx,
+                );
             }
             None => {
                 if active
@@ -537,7 +548,7 @@ impl RootView {
         match self.update.updater.start_installer(ready) {
             Ok(()) => {
                 tracing::info!(version = %ready.version, "update: restarting to install");
-                self.request_quit(cx);
+                self.request_quit_for_update(cx);
             }
             Err(err) if err.is::<AlreadyRunning>() => {
                 tracing::warn!("update: another update is running");
@@ -722,7 +733,7 @@ impl RootView {
             self.dismiss_toast_key(&toast_key(&update.update_id), cx);
         }
         self.dismiss_toast_key(&toast_key(update_id), cx);
-        self.request_quit(cx);
+        self.request_quit_for_update(cx);
     }
 
     /// The countdown toast's Cancel: asks This PC's daemon to cancel the

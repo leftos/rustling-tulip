@@ -1486,6 +1486,16 @@ A newer release shows only the footer notice. Automatic checks and Settings' `Ch
 
 The press starts the installer detached and quits through the Keep-sessions-running path, so sessions keep running in their tracers and the new client comes back on the new version. A second update while one runs is refused with the toast `An update is already running`; an installer that cannot be started gives the toast `Couldn't start the update`. A client of this build also quits the same way, with no exit dialog, when a setup the user ran by hand sets the quit-for-update event (`update_quit.rs`, `docs/auto-update.md` decision 6).
 
+A window minimized when the client quits for an update comes back minimized: the main window, and each pop-out, on its own. The quits that count are Restart to update (an `UpdateYourself` countdown included), a host update's launch and a setup's quit-for-update event; no other quit records anything, and a cloaked client records nothing (`RootView::request_quit_for_update`).
+
+The record is `native-ui.json`'s one-shot `minimized_for_update` ([on-disk.md](on-disk.md)), which the next start that is not cloaked clears and honours only when it carries `--updated-from`, so a start by hand opens normally.
+
+A pop-out is matched by the key it was saved under, so one whose pane moved to another tab, or whose session moved to another host, still reopens minimized. A second quit for an update keeps the pop-outs still waiting to reopen, and one the user opens meanwhile is no longer kept minimized.
+
+The client being replaced writes the record, so the first update onto the release that brings this behaviour restores the windows. `native.log` records at info "update: windows to open minimized again".
+
+Windows opens such a window shown and unfocused and minimizes it before gpui's first show; macOS opens it unshown and then minimizes it, since it would otherwise draw it first (`window_state::FirstShow`).
+
 On macOS the press unpacks the zip beside the installed app and starts the staged daemon's `apply-update`, which swaps the whole bundle once the client has quit (`docs/auto-update.md` decision 6). The unpack runs on the UI thread, so the window pauses for a few seconds, and a bundle the update cannot replace (translocated, or in a folder the client cannot write) is refused with the same `Couldn't start the update` toast and nothing changed. There is no update lock off Windows.
 
 Settings → General has an Updates section: a `Check for updates` toggle (`settings-general-check-updates`, saved as `general.check_updates`, default on; off stops the automatic checks and downloads).
@@ -1504,7 +1514,11 @@ They mirror the daemon's `SubagentListing` message: until the first one arrives 
 
 The client's own filter is `info`, or `info,status_trace=debug` with the switch on, through the reload handle in `logging.rs`; the saved switch is applied at startup, and a `RUST_LOG` set at launch wins (the switch is still saved and sent, the filter is not reloaded).
 
-The first launch after an update reads the result once: the toast `Updated to {version}` (also after a manual install over an older saved version; sticky, so only its × closes it, with a `What's new` action that opens the What's new window on the changelog from the replaced version through the installed one, in the main window when raised from a pop-out), or `Update to {version} didn't install` with the recorded message as its detail, after which the ready update is offered again. The `--updated-from <version>` launch argument that marks it is stripped before the client reads its other arguments.
+The first launch after an update reads the result once: the toast `Updated to {version}` (also after a manual install over an older saved version; sticky, so only its × closes it, with a `What's new` action that opens the What's new window on the changelog from the replaced version through the installed one, in the main window when raised from a pop-out).
+
+A failed update shows `Update to {version} didn't install` with the recorded message as its detail (also sticky, since a client that came back minimized would let a timed one expire unseen), after which the ready update is offered again.
+
+The `--updated-from <version>` launch argument that marks it is stripped before the client reads its other arguments.
 
 The What's new window (`whats_new_view.rs`) is a modal titled `What's new in {version}` with a scrolling Markdown body whose web links open in the browser, a `Close` button and Esc to close. It shows `Loading the changelog…` while the fetch runs (it times out after 30 s), `No release notes for this version.` when there are none, and on failure `Couldn't load the changelog` with the error and an `Open the releases page` button. Where the notes come from is in [auto-update.md](./auto-update.md) ("What's new").
 
@@ -1776,6 +1790,8 @@ Controls grow to fit their contents: a button, row, card, toast or dialog takes 
 
 The window's restore rect, maximized flag and monitor are saved in native-ui.json and restored on that monitor (the primary when it is gone); fullscreen is not restored.
 
+A main window minimized when the client quit for an update opens minimized after it: no window is restored, no focus is taken, and restoring it by hand gives its saved place, maximized included ("Updates").
+
 The saved rect is the window's visible frame; a place saved by v0.23.4-alpha or earlier, the main window's or a pop-out's, is converted on Windows when its window opens, so the window comes back where it was (`window_state::to_frame`).
 
 The title reads `(N) Tab — rustling-tulip` with N the active tab's sessions that need you (`Tab — rustling-tulip` at zero), or `(busy/total)` / `(idle/total)` in those count modes, set 350 ms after its last change. Closing the window runs the quit flow (keep running, stop keeping worktrees, stop removing them with per-session branch fate, or abandon), waiting for `shutdown_ack`.
@@ -1832,11 +1848,13 @@ The terminal slot a session pop-out draws is `popout:<host key>:<id>` for a remo
 
 Once per launch, when the tabs and sessions have both arrived (a remote session's pop-out, and a pane or tab pop-out holding a remote session, waits for that host's session list), the client reopens them in saved order at their saved places, on the primary display when the monitor is gone and at the cascade place when the entry never moved.
 
-On Windows each reopened pop-out goes directly behind the main window without being activated, and a maximized one stays maximized (`window_order.rs`). The placement waits for gpui to show the window (`place_behind_when_shown`), since the show raises it and would undo an earlier one.
+On Windows each reopened pop-out goes directly behind the main window without being activated, and a maximized one stays maximized (`window_order.rs`). None is placed behind a minimized main window. The placement waits for gpui to show the window (`place_behind_when_shown`), since the show raises it and would undo an earlier one.
 
 A pop-out not shown in time is placed anyway, and `native.log` records at warn "a pop-out was not shown in time; putting it behind the main window anyway". macOS and a cloaked run make no placement.
 
 A restore leaves the keyboard in the main window and raises it only if it was active, and an entry whose pane, tab or session is gone is dropped (a pane that moved reopens under its new tab). A saved pane pop-out whose remote session is gone, or is being forgotten, never opens; `native.log` records at info "a saved pop-out's pane is gone or being forgotten; dropped". A reconnect reopens nothing.
+
+After an update's restart, a pop-out that was minimized reopens minimized and is not placed behind the main window ("Updates").
 
 Quitting closes the pop-outs with the app after saving the open set, and the exit dialog counts sessions only. Closing every window, the main one included, keeps the pop-outs for the next launch. A missing `popouts` key or a value that is not a list loads as empty, and an entry whose key does not decode is dropped alone.
 

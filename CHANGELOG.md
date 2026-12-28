@@ -31,6 +31,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Chat shows a running script's card while Claude Code's file panel is open.
 - Opening a chat around a /clear no longer jumps back to the old conversation or drops its waiting messages.
 - Pop-out windows that reopen when the app starts stay behind the main window instead of covering it.
+- A window that was minimized stays minimized when an update restarts the app.
 
 ## v0.23.8-alpha
 

@@ -406,6 +406,8 @@ fn phone_deps() -> RootDeps {
             update_core::checks_allowed(),
         )),
         start_mode: crate::start_guard::StartMode::Normal,
+        // A phone app never quits for an update.
+        is_minimized: Rc::new(|_| false),
         shape: RootShape::Phone,
     }
 }

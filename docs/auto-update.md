@@ -74,7 +74,8 @@ Velopack was considered and not used. It would replace the NSIS installer and ad
 
    NSIS removes `.staging` afterwards. Under `/UPDATE` it writes only the uninstall key's `DisplayVersion`, after exit 0, leaving the Run value, the desktop shortcut and PATH as they are. A normal install writes them as before, and on a non-zero exit shows `apply-update`'s message and aborts.
 8. **After the restart.**
-   - The client reads `last-result.json` once and deletes it, and drops the `--updated-from <v>` launch argument. Success shows the sticky toast `Updated to {version}` with a `What's new` action (decision 13). Failure shows `Update to {version} didn't install` with the recorded message as its detail, and the ready update stays offered.
+   - The client reads `last-result.json` once and deletes it, and drops the `--updated-from <v>` launch argument. Success shows the sticky toast `Updated to {version}` with a `What's new` action (decision 13). Failure shows `Update to {version} didn't install` with the recorded message as its detail, in a toast that stays until closed, and the ready update stays offered.
+   - A window that was minimized when the client quit for the update comes back minimized: the quit records it in `native-ui.json`, and the start carrying `--updated-from` honours it ([native-client.md](./native-client.md) "Updates").
    - `.old` files are deleted at the next launch. On macOS the launch also deletes `rustling-tulip.app.old` and every `.rustling-tulip-update-*` folder beside the running bundle (`update::clean_at_launch`).
 9. **Daemon takeover.**
    - `daemon.json` gains `build_version` (the daemon's `CARGO_PKG_VERSION`).

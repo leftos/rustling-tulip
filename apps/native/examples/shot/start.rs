@@ -227,6 +227,7 @@ pub(super) fn deps(
         wanted: None,
         now,
         quit: Box::new(|cx: &mut App| cx.quit()),
+        is_minimized: std::rc::Rc::new(|_| false),
         open: Arc::new(NoOpener),
         notify: Arc::new(NoNotifier),
         toast_placer: Arc::new(SystemToastPlacer),

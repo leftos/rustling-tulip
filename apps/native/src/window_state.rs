@@ -1,12 +1,18 @@
 //! The main window's size, position and monitor: what `native-ui.json` keeps
 //! of them and how the window opens from it.
 
+use std::path::Path;
+use std::rc::Rc;
+
 #[cfg(windows)]
 use gpui::PlatformDisplay;
-use gpui::{Bounds, Pixels, Size, Window, WindowBounds, point, px, size};
+use gpui::{Bounds, DisplayId, Pixels, Size, Window, WindowBounds, WindowOptions, point, px, size};
 #[cfg(any(windows, test))]
 use gpui::{DevicePixels, Edges, Point};
 use serde::{Deserialize, Serialize};
+
+use crate::popouts::PopoutKey;
+use crate::sidebar::{load_ui_state, save_ui_state};
 
 /// The main window's place as saved: its restore rect in logical pixels,
 /// whether it was maximized, and the monitor it was on.
@@ -26,6 +32,106 @@ pub struct WindowState {
     #[serde(default)]
     pub frame: bool,
 }
+
+/// The windows that were minimized when the client quit for an update.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MinimizedForUpdate {
+    /// Whether the main window was.
+    pub main: bool,
+    /// The open pop-outs that were.
+    pub popouts: Vec<PopoutKey>,
+}
+
+impl MinimizedForUpdate {
+    /// Whether no window was minimized.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.main && self.popouts.is_empty()
+    }
+}
+
+/// Reads the main window's saved place from the layout file in `dir`, and
+/// takes from it the windows a quit for an update left minimized: they are
+/// cleared in the file at once, so only this start sees them.
+pub(crate) fn take_saved_start(dir: &Path) -> (Option<WindowState>, Option<MinimizedForUpdate>) {
+    let mut ui = load_ui_state(dir);
+    let minimized = ui.minimized_for_update.take();
+    if minimized.is_some()
+        && let Err(err) = save_ui_state(dir, &ui)
+    {
+        tracing::warn!("clearing the windows an update left minimized: {err:#}");
+    }
+    (ui.window, minimized)
+}
+
+/// The windows this start keeps minimized: those `saved` by the quit for an
+/// update, when an update started this client (`updated`) and it is not
+/// cloaked (`offscreen`); else none.
+pub(crate) fn start_minimized(
+    saved: Option<MinimizedForUpdate>,
+    updated: bool,
+    offscreen: bool,
+) -> MinimizedForUpdate {
+    saved.filter(|_| updated && !offscreen).unwrap_or_default()
+}
+
+/// How a window first shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstShow {
+    /// Hidden, for `offscreen::show_cloaked` to show: gpui activates any
+    /// window it shows in front.
+    Cloaked,
+    /// Minimized, never on the screen first.
+    Minimized,
+    /// In front, with the keyboard.
+    InFront,
+    /// On the screen, taking no focus.
+    Unfocused,
+}
+
+impl FirstShow {
+    /// The options of a window that opens at `place` and first shows this
+    /// way. Its build closure must also call [`Self::begin`].
+    #[must_use]
+    pub fn options(self, place: (Option<DisplayId>, WindowBounds)) -> WindowOptions {
+        let (display_id, window_bounds) = place;
+        let show = match self {
+            Self::Cloaked => false,
+            // macOS draws a window it shows before it minimizes it, while
+            // Windows needs the show, which gpui then does minimized.
+            Self::Minimized => !cfg!(target_os = "macos"),
+            Self::InFront | Self::Unfocused => true,
+        };
+        WindowOptions {
+            window_bounds: Some(window_bounds),
+            display_id,
+            focus: self == Self::InFront,
+            show,
+            ..Default::default()
+        }
+    }
+
+    /// Whether a window that first shows this way is put behind the main one:
+    /// one that opens on the screen without the focus, unless the main window
+    /// is minimized and has no place to be behind.
+    #[must_use]
+    pub fn opens_behind(self, main_minimized: bool) -> bool {
+        self == Self::Unfocused && !main_minimized
+    }
+
+    /// Minimizes `window`, which is being built, when it opens minimized. On
+    /// Windows gpui's first show, still to come, then shows it that way.
+    pub fn begin(self, window: &Window) {
+        if self == Self::Minimized {
+            window.minimize_window();
+        }
+    }
+}
+
+/// Asks whether a window is minimized: [`is_minimized`] in the app, a fake in
+/// the specs, since gpui's test windows panic when asked for their handle.
+pub type MinimizedQuery = Rc<dyn Fn(&Window) -> bool>;
 
 /// What [`to_frame`] needs to know of the monitor a window opens on.
 #[cfg(any(windows, test))]
@@ -277,8 +383,32 @@ pub fn is_minimized(window: &Window) -> bool {
     unsafe { IsIconic(hwnd) }.as_bool()
 }
 
-/// Whether `window` is minimized; only Windows is asked.
-#[cfg(not(windows))]
+/// Whether `window` is minimized to the Dock. gpui has no such query, so this
+/// asks `AppKit`. Only for a real window, as on Windows.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn is_minimized(window: &Window) -> bool {
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let raw = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw());
+    let handle = match raw {
+        Ok(RawWindowHandle::AppKit(handle)) => handle,
+        other => {
+            tracing::debug!("the window has no AppKit view ({other:?}); taken as not minimized");
+            return false;
+        }
+    };
+    // SAFETY: the `NSView` of a window gpui still owns, borrowed for this
+    // call, on the main thread, where AppKit frees views.
+    let view = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) };
+    view.and_then(|view| view.window())
+        .is_some_and(|window| window.isMiniaturized())
+}
+
+/// Whether `window` is minimized; only Windows and macOS are asked.
+#[cfg(not(any(windows, target_os = "macos")))]
 #[must_use]
 pub fn is_minimized(_window: &Window) -> bool {
     false
@@ -522,6 +652,52 @@ mod tests {
         ] {
             let state = to_window_state(bounds, None).expect("a rect with an area is saved");
             assert!(state.frame, "{bounds:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_keeps_windows_minimized_only_after_an_update_and_never_cloaked() {
+        let popout = || PopoutKey::Tab {
+            tab_id: "t1".to_owned(),
+        };
+        let of = |main, popouts| MinimizedForUpdate { main, popouts };
+        let saved = [
+            None,
+            Some(of(true, Vec::new())),
+            Some(of(false, vec![popout()])),
+            Some(of(true, vec![popout()])),
+        ];
+        for saved in saved {
+            for (updated, offscreen) in [(true, false), (true, true), (false, false), (false, true)]
+            {
+                let expected = match &saved {
+                    Some(saved) if updated && !offscreen => saved.clone(),
+                    _ => MinimizedForUpdate::default(),
+                };
+                assert_eq!(
+                    start_minimized(saved.clone(), updated, offscreen),
+                    expected,
+                    "{saved:?}, updated {updated}, offscreen {offscreen}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_unfocused_window_opens_behind_and_never_a_minimized_one() {
+        for show in [
+            FirstShow::Cloaked,
+            FirstShow::Minimized,
+            FirstShow::InFront,
+            FirstShow::Unfocused,
+        ] {
+            for main_minimized in [false, true] {
+                assert_eq!(
+                    show.opens_behind(main_minimized),
+                    show == FirstShow::Unfocused && !main_minimized,
+                    "{show:?}, main minimized {main_minimized}"
+                );
+            }
         }
     }
 

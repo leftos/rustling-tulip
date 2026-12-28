@@ -230,6 +230,120 @@ fn restart_to_update_starts_the_installer_and_quits_keeping_sessions(cx: &mut Te
     assert_eq!(shutdowns(&mut h), 0, "the daemon keeps running");
 }
 
+/// What `native-ui.json` keeps of the windows an update's restart opens
+/// minimized; `None` with no such field, or no file.
+fn saved_minimized(dir: &TestDir) -> Option<serde_json::Value> {
+    if !dir.path().join("native-ui.json").exists() {
+        return None;
+    }
+    saved_ui(dir).get("minimized_for_update").cloned()
+}
+
+#[gpui::test]
+fn restart_to_update_saves_that_the_main_window_is_minimized(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = ready_update(cx, &dir, &updater);
+    h.minimize_main();
+
+    h.click_on("footer-update");
+
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    assert_eq!(
+        saved_minimized(&dir),
+        Some(json!({ "main": true, "popouts": [] }))
+    );
+}
+
+#[gpui::test]
+fn restart_to_update_with_no_window_minimized_saves_none(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = ready_update(cx, &dir, &updater);
+
+    h.click_on("footer-update");
+
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    assert_eq!(saved_minimized(&dir), None);
+}
+
+#[gpui::test]
+fn a_host_update_launch_saves_that_the_main_window_is_minimized(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = opened(cx, &dir, &updater);
+    h.minimize_main();
+
+    h.send(DaemonMessage::HostUpdateLaunched {
+        update_id: "u1".to_owned(),
+    });
+
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    assert_eq!(
+        saved_minimized(&dir),
+        Some(json!({ "main": true, "popouts": [] }))
+    );
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn an_installers_quit_saves_that_the_main_window_is_minimized(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = opened(cx, &dir, &updater);
+    h.minimize_main();
+
+    h.root_update(|root, _, cx| root.on_installer_quit(cx));
+
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    assert_eq!(
+        saved_minimized(&dir),
+        Some(json!({ "main": true, "popouts": [] }))
+    );
+}
+
+#[gpui::test]
+fn a_failed_installer_start_saves_no_minimized_window(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = ready_update(cx, &dir, &updater);
+    h.minimize_main();
+    updater.fail_installs("access is denied");
+
+    h.click_on("footer-update");
+
+    assert_eq!(h.quit_requests(), 0, "the client stays");
+    assert_eq!(saved_minimized(&dir), None);
+}
+
+#[gpui::test]
+fn the_exit_dialogs_quit_saves_no_minimized_window(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    let mut h = opened(cx, &dir, &updater);
+    h.minimize_main();
+
+    assert!(!h.cx.simulate_close(), "the exit dialog asks first");
+    h.cx.run_until_parked_with_frame();
+    h.click_on("exit-keep-running");
+
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    assert_eq!(saved_minimized(&dir), None);
+}
+
+#[gpui::test]
+fn closing_the_window_saves_no_minimized_window(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").exited(0).build()));
+    h.minimize_main();
+
+    assert!(h.cx.simulate_close(), "nothing to ask about: it may close");
+    h.cx.run_until_parked_with_frame();
+
+    assert_eq!(h.quit_requests(), 1, "the client quits");
+    assert_eq!(saved_minimized(&dir), None);
+}
+
 #[gpui::test]
 fn settings_offers_restart_to_update_once_an_update_is_ready(cx: &mut TestAppContext) {
     let dir = TestDir::new();
@@ -384,6 +498,25 @@ fn a_failed_update_says_it_did_not_install(cx: &mut TestAppContext) {
             Some(message.to_owned())
         )]
     );
+}
+
+#[gpui::test]
+fn a_failed_updates_toast_stays_until_dismissed(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let updater = Arc::new(UpdaterRecorder::default());
+    updater.set_last_result(LastResult {
+        from: Some("0.1.0".to_owned()),
+        to: "0.99.0".to_owned(),
+        ok: false,
+        message: "nothing was changed".to_owned(),
+    });
+    let mut h = opened(cx, &dir, &updater);
+
+    h.advance(Duration::from_secs(60));
+
+    let kinds: Vec<ToastKind> =
+        h.root(|root, _| root.toasts().iter().map(|toast| toast.kind).collect());
+    assert_eq!(kinds, [ToastKind::Error]);
 }
 
 /// Whether the What's new window is open, its title and its text.
