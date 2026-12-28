@@ -302,18 +302,48 @@ pub fn kill_tree(root: u32, snapshot: &[Proc]) {
 #[expect(clippy::expect_used, reason = "tests fail loudly on setup errors")]
 mod tests {
     use super::*;
+    use std::ops::{Deref, DerefMut};
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, ExitStatus};
     use sysinfo::UpdateKind;
 
     /// Hang guard only: a poll that has not seen its condition by then fails.
     const HANG_GUARD: Duration = Duration::from_secs(60);
     const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+    /// A child that leads a process group of its own. Dropping it, also when an
+    /// assertion fails, kills the whole group and reaps the child.
+    struct GroupGuard(Child);
+
+    impl Deref for GroupGuard {
+        type Target = Child;
+
+        fn deref(&self) -> &Child {
+            &self.0
+        }
+    }
+
+    impl DerefMut for GroupGuard {
+        fn deref_mut(&mut self) -> &mut Child {
+            &mut self.0
+        }
+    }
+
+    impl Drop for GroupGuard {
+        fn drop(&mut self) {
+            if let Ok(pgid) = i32::try_from(self.0.id()) {
+                signal_group(pgid, libc::SIGKILL);
+            }
+            // A failed reap cannot be acted on here, and panicking in a drop
+            // during an unwind would abort the test process.
+            let _ = self.0.wait();
+        }
+    }
+
     /// `/bin/sh` as the leader of a session of its own, like the PTY shell:
     /// a background job, a grandchild left behind by an exited subshell (it
     /// reparents to pid 1), and a foreground `sleep 602`.
-    fn spawn_session_tree() -> Child {
+    fn spawn_session_tree() -> GroupGuard {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "sleep 600 & sh -c \"sleep 601 &\"; sleep 602"]);
         // SAFETY: the closure runs in the forked child before exec and calls
@@ -326,7 +356,7 @@ mod tests {
                 Ok(())
             });
         }
-        command.spawn().expect("spawn /bin/sh")
+        GroupGuard(command.spawn().expect("spawn /bin/sh"))
     }
 
     /// The command line of each pid, joined with spaces.
@@ -353,20 +383,40 @@ mod tests {
             .collect()
     }
 
-    /// Polls the snapshot of `root` until it holds both `sleep 600` and
-    /// `sleep 601`, failing past the hang guard.
-    fn snapshot_with_both_sleeps(root: u32) -> Vec<Proc> {
+    /// Polls the snapshot of `root` until it holds `sleep 600`, `sleep 601`
+    /// and the foreground `sleep 602`, failing past the hang guard. The shell
+    /// may start `sleep 602` after the other two are already running, and a
+    /// tree kill of a snapshot without it leaves the shell waiting for it.
+    fn snapshot_with_all_sleeps(root: u32) -> Vec<Proc> {
         let started = Instant::now();
         loop {
             let snap = snapshot(root);
             let pids: Vec<i32> = snap.iter().map(|p| p.pid).collect();
             let lines = command_lines(&pids);
-            if lines.iter().any(|l| l == "sleep 600") && lines.iter().any(|l| l == "sleep 601") {
+            let all = ["sleep 600", "sleep 601", "sleep 602"]
+                .iter()
+                .all(|sleep| lines.iter().any(|l| l == sleep));
+            if all {
                 return snap;
             }
             assert!(
                 started.elapsed() < HANG_GUARD,
-                "hang guard: the snapshot never held both sleeps; last: {lines:?}"
+                "hang guard: the snapshot never held all three sleeps; last: {lines:?}"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// Polls until `shell` has exited and reaps it, failing past the hang guard.
+    fn wait_for_exit(shell: &mut Child) -> ExitStatus {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = shell.try_wait().expect("reap the shell") {
+                return status;
+            }
+            assert!(
+                started.elapsed() < HANG_GUARD,
+                "hang guard: the shell never exited"
             );
             std::thread::sleep(POLL_INTERVAL);
         }
@@ -382,14 +432,14 @@ mod tests {
     fn snapshot_finds_background_jobs_and_a_reparented_grandchild() {
         let mut shell = spawn_session_tree();
         let root = shell.id();
-        let snap = snapshot_with_both_sleeps(root);
+        let snap = snapshot_with_all_sleeps(root);
         let leader = i32::try_from(root).expect("pid fits i32");
         assert!(
             snap.iter().any(|p| p.pid == leader),
             "the session leader is in the snapshot: {snap:?}"
         );
         kill_tree(root, &snap);
-        shell.wait().expect("reap the shell");
+        wait_for_exit(&mut shell);
     }
 
     #[test]
@@ -397,7 +447,7 @@ mod tests {
         let mut shell = spawn_session_tree();
         let root = shell.id();
         let leader = i32::try_from(root).expect("pid fits i32");
-        let snap = snapshot_with_both_sleeps(root);
+        let snap = snapshot_with_all_sleeps(root);
         kill_tree(root, &snap);
         let started = Instant::now();
         loop {
@@ -425,12 +475,12 @@ mod tests {
     fn kill_tree_leaves_the_root_to_the_group_kill() {
         let mut shell = spawn_session_tree();
         let root = shell.id();
-        let snap = snapshot_with_both_sleeps(root);
+        let snap = snapshot_with_all_sleeps(root);
         kill_tree(root, &snap);
         // The tree kill ends the foreground `sleep 602`, so the shell runs to
         // the end of its script and exits on its own; a shell that was
         // signalled itself would report the signal instead.
-        let status = shell.wait().expect("reap the shell");
+        let status = wait_for_exit(&mut shell);
         assert_eq!(
             status.signal(),
             None,
@@ -452,11 +502,13 @@ mod tests {
 
     #[test]
     fn kill_tree_skips_a_pid_whose_start_time_changed() {
-        let mut child = Command::new("sleep")
-            .arg("600")
-            .process_group(0)
-            .spawn()
-            .expect("spawn sleep");
+        let mut child = GroupGuard(
+            Command::new("sleep")
+                .arg("600")
+                .process_group(0)
+                .spawn()
+                .expect("spawn sleep"),
+        );
         let pid = i32::try_from(child.id()).expect("pid fits i32");
         let mut sys = System::new();
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
