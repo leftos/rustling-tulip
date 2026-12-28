@@ -608,6 +608,128 @@ const RUN_MATCH_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(2);
 /// A gate run's key: its gate's pid and when it took its slot.
 pub(crate) type RunKey = (u32, DateTime<Utc>);
 
+/// The key a run of the history is asked for with: its slot start, or its
+/// process start before it took a slot; none for a run with neither.
+#[must_use]
+pub(crate) fn history_key(run: &GateHistoryRun) -> Option<RunKey> {
+    Some((run.pid, run.started.or(run.process_start)?))
+}
+
+/// Whether `a` and `b` are one moment, give or take [`RUN_MATCH_WINDOW`].
+fn near(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
+    (a - b).abs() <= RUN_MATCH_WINDOW
+}
+
+/// How a history run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunStands {
+    /// It waits for its slot.
+    Queued,
+    Running {
+        since: DateTime<Utc>,
+    },
+    /// It ended with its [`run_result`], even while its gate is still live.
+    Ended,
+    /// Its gate is live, and nothing says since when it runs.
+    Unknown,
+}
+
+/// How `run` stands. A parent or covered run takes no slot, so with no start
+/// it runs since its process started.
+fn run_stands(run: &GateHistoryRun) -> RunStands {
+    if !run_running(run) {
+        return RunStands::Ended;
+    }
+    let since = |at: Option<DateTime<Utc>>| {
+        at.map_or(RunStands::Unknown, |since| RunStands::Running { since })
+    };
+    match run.state {
+        GateRunState::Running if run.started.is_none() => RunStands::Queued,
+        GateRunState::Parent | GateRunState::Covered => since(run.started.or(run.process_start)),
+        GateRunState::Ok | GateRunState::Failed | GateRunState::Abandoned => RunStands::Ended,
+        GateRunState::Running | GateRunState::Unrecorded | GateRunState::Unknown => {
+            since(run.started)
+        }
+    }
+}
+
+/// Whether `run` still waits for its slot.
+fn run_queued(run: &GateHistoryRun) -> bool {
+    run_stands(run) == RunStands::Queued
+}
+
+/// Whether `key` names the history's `run`: its pid, with its slot start,
+/// its process start or the start of the builder's slot it was sent back from
+/// near the key's. A run the history last showed queued
+/// may have taken its slot since, at a time only its claim holds; its gate
+/// is live and so alone in its pid, so any later start is its own.
+#[must_use]
+pub(crate) fn key_of_run(run: &GateHistoryRun, (pid, at): RunKey) -> bool {
+    let sent_back = run.remote_take.as_ref().and_then(|take| take.started);
+    let times = [run.started, run.process_start, sent_back];
+    run.pid == pid
+        && (times.into_iter().flatten().any(|time| near(time, at))
+            || (run_queued(run) && run.process_start.is_some_and(|start| at >= start)))
+}
+
+/// The history's run `key` names, `open` before `runs` and an ended entry
+/// before one still going.
+#[must_use]
+pub(crate) fn history_run_of<'a>(
+    key: RunKey,
+    runs: &'a [GateHistoryRun],
+    open: &'a [GateHistoryRun],
+) -> Option<&'a GateHistoryRun> {
+    let named = || open.iter().chain(runs).filter(|run| key_of_run(run, key));
+    named()
+        .find(|run| run_stands(run) == RunStands::Ended)
+        .or_else(|| named().next())
+}
+
+/// Whether `a` and `b` name one run: the same pid at about the same time, or
+/// both times of the history's `run`.
+#[must_use]
+pub(crate) fn same_run(a: RunKey, b: RunKey, run: Option<&GateHistoryRun>) -> bool {
+    (a.0 == b.0 && near(a.1, b.1))
+        || run.is_some_and(|run| key_of_run(run, a) && key_of_run(run, b))
+}
+
+/// Whether `run` gave the slot it took at `taken` back: a builder sent it
+/// back since, so that claim's end is not the run's.
+fn gave_back(run: &GateHistoryRun, taken: DateTime<Utc>) -> bool {
+    run.remote_take
+        .as_ref()
+        .and_then(|take| take.fell_back_at)
+        .is_some_and(|back| taken <= back)
+}
+
+/// The history's entry of the gate `pid` waiting for its slot.
+#[must_use]
+pub(crate) fn queued_run<'a>(
+    pid: u32,
+    runs: &'a [GateHistoryRun],
+    open: &'a [GateHistoryRun],
+) -> Option<&'a GateHistoryRun> {
+    open.iter()
+        .chain(runs)
+        .find(|run| run.pid == pid && run_queued(run))
+}
+
+/// The slot the history's `run` took, named as [`GateClaimSeen::slot`] is;
+/// none for a run that took none.
+#[must_use]
+pub(crate) fn run_slot(run: &GateHistoryRun) -> Option<String> {
+    if run.kind == "critical" {
+        return run.started.map(|_| run.kind.clone());
+    }
+    let pool = if run.remote {
+        run.host.as_deref().unwrap_or("remote")
+    } else {
+        &run.kind
+    };
+    run.slot.map(|slot| format!("{pool} {slot}"))
+}
+
 /// A claim This PC's gate state showed, as the client remembers it: the
 /// slot it held, named as the Gates rows name it (`heavy 0`, `remote 0`,
 /// `<builder> 0`, `critical`), and the claim.
@@ -651,12 +773,20 @@ impl GateClaims {
         }
     }
 
-    /// The remembered claim of run `key`.
+    /// The remembered claim of run `key`, else the newest of the same run,
+    /// the history's `run` telling the times of one apart from another's. A
+    /// claim the run gave back to a builder is none of its.
     #[must_use]
-    pub(crate) fn get(&self, key: RunKey) -> Option<&GateClaimSeen> {
-        self.seen
-            .iter()
+    pub(crate) fn get(&self, key: RunKey, run: Option<&GateHistoryRun>) -> Option<&GateClaimSeen> {
+        let held = || {
+            self.seen
+                .iter()
+                .rev()
+                .filter(|((_, taken), _)| !run.is_some_and(|run| gave_back(run, *taken)))
+        };
+        held()
             .find(|(held, _)| *held == key)
+            .or_else(|| held().find(|(held, _)| same_run(*held, key, run)))
             .map(|(_, seen)| seen)
     }
 }
@@ -715,65 +845,191 @@ fn named_claims(state: &GateState) -> Vec<(String, &GateClaim)> {
 /// How a gate log tab's run stands, as its header's chip shows it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum GateTabStatus {
-    /// The live gate state holds its busy claim, taken at `since`.
+    /// The history shows it waiting for its slot, and it has no claim yet.
+    Queued,
+    /// The live gate state holds its busy claim, taken at `since`, or the
+    /// history alone shows it running.
     Running { since: DateTime<Utc> },
-    /// Its claim is gone; `result` is the matching history run's, none
+    /// Its claim is gone or was never seen; `result` is the matching history run's, none
     /// while no history run matches yet.
     Ended {
         result: Option<RunResult>,
         held_seconds: Option<f64>,
         status: Option<i64>,
     },
-    /// Neither the client's claim memory nor the gate state knows it.
+    /// Neither the client's claim memory, the gate state nor the history
+    /// knows it.
     Unknown,
 }
 
-/// Whether `state` holds a busy claim of run `key`.
-fn claim_busy(state: &GateState, (pid, started): RunKey) -> bool {
-    every_slot(state).any(|slot| {
-        slot.state == GateSlotState::Busy
-            && slot
-                .claim
-                .as_ref()
-                .is_some_and(|claim| claim.pid == Some(pid) && claim.started == Some(started))
-    })
+/// When the busy claim `state` holds of run `key`, the history's `run`, took
+/// its slot; none without one.
+pub(crate) fn claim_busy_since(
+    state: &GateState,
+    key: RunKey,
+    run: Option<&GateHistoryRun>,
+) -> Option<DateTime<Utc>> {
+    every_slot(state)
+        .filter(|slot| slot.state == GateSlotState::Busy)
+        .filter_map(|slot| slot.claim.as_ref())
+        .filter_map(|claim| claim.pid.zip(claim.started))
+        .find(|held| same_run(*held, key, run))
+        .map(|(_, since)| since)
+}
+
+/// The history's row of a gate log tab's run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HistoryRow<'a> {
+    pub(crate) run: &'a GateHistoryRun,
+    /// Whether the row is one kept after a later reply came without it.
+    pub(crate) left: bool,
+}
+
+impl HistoryRow<'_> {
+    /// Whether the run was still going when it left the history, so no reply
+    /// will say how it ended.
+    fn left_going(self) -> bool {
+        self.left && run_stands(self.run) != RunStands::Ended
+    }
+}
+
+/// The two lists of a history reply, `runs` then `open`.
+pub(crate) type HistoryLists<'a> = (&'a [GateHistoryRun], &'a [GateHistoryRun]);
+
+/// The last history row of each gate log tab of one host, so a run that
+/// leaves the history keeps its result, slot and log in its tab.
+#[derive(Debug, Default)]
+pub(crate) struct KeptRuns {
+    kept: Vec<KeptRun>,
+}
+
+/// A tab's run key with the last history row it named.
+#[derive(Debug)]
+struct KeptRun {
+    key: RunKey,
+    run: GateHistoryRun,
+    /// Whether the last reply came without it.
+    left: bool,
+}
+
+impl KeptRuns {
+    /// Takes a history reply for the tabs' `keys`: each keeps the reply's
+    /// row, else the one kept before, else its row in the reply `replaced` by
+    /// this one. A key with no tab goes.
+    pub(crate) fn answered(
+        &mut self,
+        keys: &[RunKey],
+        reply: HistoryLists<'_>,
+        replaced: Option<HistoryLists<'_>>,
+    ) {
+        let row = |key, (runs, open): HistoryLists<'_>| history_run_of(key, runs, open).cloned();
+        let kept = keys
+            .iter()
+            .filter_map(|&key| {
+                let listed = row(key, reply);
+                let left = listed.is_none();
+                let before = || self.kept.iter().find(|kept| kept.key == key);
+                let run = listed
+                    .or_else(|| before().map(|kept| kept.run.clone()))
+                    .or_else(|| row(key, replaced?))?;
+                Some(KeptRun { key, run, left })
+            })
+            .collect();
+        self.kept = kept;
+    }
+
+    /// Drops every row whose key is not one of the tabs' `keys`.
+    pub(crate) fn retain(&mut self, keys: &[RunKey]) {
+        self.kept.retain(|kept| keys.contains(&kept.key));
+    }
+
+    /// The row kept for the tab of `key`, else for a tab naming the same run
+    /// by another of its times.
+    #[must_use]
+    pub(crate) fn get(&self, key: RunKey) -> Option<HistoryRow<'_>> {
+        self.kept
+            .iter()
+            .find(|kept| kept.key == key)
+            .or_else(|| self.kept.iter().find(|kept| key_of_run(&kept.run, key)))
+            .map(|kept| HistoryRow {
+                run: &kept.run,
+                left: kept.left,
+            })
+    }
+}
+
+/// What a gate log tab's host can tell of its run, for
+/// [`waits_for_history`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HistoryAsk {
+    /// The host has a gate state and its daemon knows the history request.
+    pub(crate) can_ask: bool,
+    /// The host answered a history request since it connected.
+    pub(crate) answered: bool,
+    /// The host's gate state shows the run's busy claim.
+    pub(crate) claim_busy: bool,
+}
+
+/// Whether a gate log tab whose run stands as `status`, with the history's
+/// `row` of it, waits for its host's next history reply: one that can still
+/// change what the tab shows and that no gate state push will bring.
+#[must_use]
+pub(crate) fn waits_for_history(
+    status: GateTabStatus,
+    row: Option<HistoryRow<'_>>,
+    ask: HistoryAsk,
+) -> bool {
+    ask.can_ask
+        && match status {
+            GateTabStatus::Queued => true,
+            GateTabStatus::Running { .. } => !ask.claim_busy,
+            GateTabStatus::Ended { result: None, .. } => !row.is_some_and(HistoryRow::left_going),
+            GateTabStatus::Ended { .. } => false,
+            GateTabStatus::Unknown => !ask.answered,
+        }
 }
 
 /// The status of run `key`'s gate log tab: unknown with no gate state;
-/// running while `state` holds its busy claim; else, when the claim
-/// memory has it (`remembered`), ended with the result of the history run
-/// (`open` first, then `runs`) of its pid that started within 2 s of it
-/// and is no longer running, or with no result while none is; else
+/// running while `state` holds its busy claim; ended with the result of its
+/// history `row` once that run has ended; ended with no result when the run
+/// left the history while going, or while only the claim memory
+/// (`remembered`) says it is over; else as the history run stands; else
 /// unknown.
 #[must_use]
 pub(crate) fn gate_tab_status(
     key: RunKey,
     state: Option<&GateState>,
     remembered: bool,
-    runs: &[GateHistoryRun],
-    open: &[GateHistoryRun],
+    row: Option<HistoryRow<'_>>,
 ) -> GateTabStatus {
-    let (pid, started) = key;
     let Some(state) = state else {
         return GateTabStatus::Unknown;
     };
-    if claim_busy(state, key) {
-        return GateTabStatus::Running { since: started };
+    if let Some(since) = claim_busy_since(state, key, row.map(|row| row.run)) {
+        return GateTabStatus::Running { since };
     }
-    if !remembered {
-        return GateTabStatus::Unknown;
-    }
-    let run = open.iter().chain(runs).find(|run| {
-        run.pid == pid
-            && !run_running(run)
-            && run
-                .started
-                .is_some_and(|at| (at - started).abs() <= RUN_MATCH_WINDOW)
-    });
-    GateTabStatus::Ended {
-        result: run.map(run_result),
-        held_seconds: run.and_then(|run| run.held_seconds),
-        status: run.and_then(|run| run.status),
+    let no_result = GateTabStatus::Ended {
+        result: None,
+        held_seconds: None,
+        status: None,
+    };
+    let Some(row) = row else {
+        return if remembered {
+            no_result
+        } else {
+            GateTabStatus::Unknown
+        };
+    };
+    match run_stands(row.run) {
+        RunStands::Ended => GateTabStatus::Ended {
+            result: Some(run_result(row.run)),
+            held_seconds: row.run.held_seconds,
+            status: row.run.status,
+        },
+        _ if row.left || remembered => no_result,
+        RunStands::Queued => GateTabStatus::Queued,
+        RunStands::Running { since } => GateTabStatus::Running { since },
+        RunStands::Unknown => GateTabStatus::Unknown,
     }
 }
 
@@ -1197,6 +1453,8 @@ mod tests {
             remote_take: None,
             cold: None,
             critical_pid: None,
+            log: None,
+            log_overwritten: false,
         }
     }
 
@@ -1486,6 +1744,19 @@ mod tests {
         state(vec![pool(GateSlotKind::Heavy, 1, vec![])])
     }
 
+    /// [`gate_tab_status`] of run `key` with the row a history of `runs` and
+    /// `open` holds of it.
+    fn status_of(
+        key: RunKey,
+        state: Option<&GateState>,
+        remembered: bool,
+        runs: &[GateHistoryRun],
+        open: &[GateHistoryRun],
+    ) -> GateTabStatus {
+        let row = history_run_of(key, runs, open).map(|run| HistoryRow { run, left: false });
+        gate_tab_status(key, state, remembered, row)
+    }
+
     /// A failed run (exit 1) of `pid` that took its slot `late_ms` after
     /// [`key`]'s start.
     fn failed_run(pid: u32, late_ms: i64) -> GateHistoryRun {
@@ -1504,7 +1775,7 @@ mod tests {
             vec![busy(0, logged(4100))],
         )]);
         assert_eq!(
-            gate_tab_status(key(4100), Some(&live), true, &[], &[]),
+            status_of(key(4100), Some(&live), true, &[], &[]),
             GateTabStatus::Running { since: key(4100).1 }
         );
         let held = state(vec![pool(
@@ -1516,7 +1787,7 @@ mod tests {
             }],
         )]);
         assert_ne!(
-            gate_tab_status(key(4100), Some(&held), true, &[], &[]),
+            status_of(key(4100), Some(&held), true, &[], &[]),
             GateTabStatus::Running { since: key(4100).1 },
             "a claim on a slot that is not busy is not running"
         );
@@ -1532,7 +1803,7 @@ mod tests {
         };
         let runs = [decoy, failed_run(4100, 1500)];
         assert_eq!(
-            gate_tab_status(key(4100), Some(&empty), true, &runs, &[]),
+            status_of(key(4100), Some(&empty), true, &runs, &[]),
             GateTabStatus::Ended {
                 result: Some(RunResult::Failed),
                 held_seconds: Some(60.0),
@@ -1545,7 +1816,7 @@ mod tests {
             ..ok
         }];
         assert_eq!(
-            gate_tab_status(key(4100), Some(&empty), true, &runs, &open),
+            status_of(key(4100), Some(&empty), true, &runs, &open),
             GateTabStatus::Ended {
                 result: Some(RunResult::Ok),
                 held_seconds: Some(60.0),
@@ -1559,7 +1830,7 @@ mod tests {
     fn gate_tab_status_ignores_a_history_run_started_over_2s_away() {
         let runs = [failed_run(4100, 2500), failed_run(4100, -2500)];
         assert_eq!(
-            gate_tab_status(key(4100), Some(&idle()), true, &runs, &[]),
+            status_of(key(4100), Some(&idle()), true, &runs, &[]),
             GateTabStatus::Ended {
                 result: None,
                 held_seconds: None,
@@ -1576,15 +1847,520 @@ mod tests {
             status: None,
         };
         let empty = idle();
+        assert_eq!(status_of(key(4100), Some(&empty), true, &[], &[]), ended);
         assert_eq!(
-            gate_tab_status(key(4100), Some(&empty), true, &[], &[]),
+            status_of(key(4100), Some(&empty), false, &[], &[]),
+            GateTabStatus::Unknown,
+            "no memory, no claim and no history run: unknown"
+        );
+    }
+
+    /// Gate `pid`'s run as the history shows it waiting for its slot, its
+    /// process started ten minutes before [`key`]'s start.
+    fn waiting_run(pid: u32) -> GateHistoryRun {
+        GateHistoryRun {
+            process_start: Some(key(pid).1 - chrono::TimeDelta::minutes(10)),
+            started: None,
+            running: true,
+            held_seconds: None,
+            status: None,
+            ..history_run(pid, GateRunState::Running, 0)
+        }
+    }
+
+    #[test]
+    fn gate_tab_status_falls_back_to_the_history_with_no_claim_seen() {
+        let runs = [failed_run(4100, 0)];
+        let by_start = status_of(key(4100), Some(&idle()), false, &runs, &[]);
+        assert_eq!(
+            by_start,
+            GateTabStatus::Ended {
+                result: Some(RunResult::Failed),
+                held_seconds: Some(60.0),
+                status: Some(1),
+            }
+        );
+        let process = (4100, runs[0].process_start.expect("a process start"));
+        assert_eq!(
+            status_of(process, Some(&idle()), false, &runs, &[]),
+            by_start,
+            "its process start names it too"
+        );
+    }
+
+    #[test]
+    fn gate_tab_status_follows_a_queued_run_into_its_claim() {
+        let queued = [waiting_run(4100)];
+        let asked = history_key(&queued[0]).expect("a queued run has a key");
+        assert_eq!(
+            status_of(asked, Some(&idle()), false, &queued, &[]),
+            GateTabStatus::Queued
+        );
+        let live = state(vec![pool(
+            GateSlotKind::Heavy,
+            1,
+            vec![busy(0, logged(4100))],
+        )]);
+        let running = GateTabStatus::Running { since: key(4100).1 };
+        assert_eq!(
+            status_of(asked, Some(&live), true, &queued, &[]),
+            running,
+            "a history from before the slot was taken"
+        );
+        let taken = [GateHistoryRun {
+            started: Some(key(4100).1),
+            ..waiting_run(4100)
+        }];
+        assert_eq!(
+            status_of(asked, Some(&live), true, &taken, &[]),
+            running,
+            "a history from after it"
+        );
+        assert_eq!(
+            status_of(asked, Some(&idle()), false, &taken, &[]),
+            running,
+            "the history alone says it runs"
+        );
+    }
+
+    #[test]
+    fn gate_tab_status_keeps_another_run_of_the_pid_out() {
+        let live = state(vec![pool(
+            GateSlotKind::Heavy,
+            1,
+            vec![busy(0, logged(4100))],
+        )]);
+        let old = GateHistoryRun {
+            process_start: Some(key(4100).1 - chrono::TimeDelta::days(1)),
+            started: Some(key(4100).1 - chrono::TimeDelta::days(1)),
+            ..history_run(4100, GateRunState::Ok, 5)
+        };
+        let asked = history_key(&old).expect("a run with a start has a key");
+        assert_eq!(
+            status_of(asked, Some(&live), false, &[old], &[]),
+            GateTabStatus::Ended {
+                result: Some(RunResult::Ok),
+                held_seconds: Some(60.0),
+                status: Some(0),
+            }
+        );
+    }
+
+    /// `minutes` after [`key`]'s start.
+    fn later(minutes: i64) -> DateTime<Utc> {
+        key(0).1 + chrono::TimeDelta::minutes(minutes)
+    }
+
+    /// [`waiting_run`] of `pid` sent back at `later(1)` by the builder it took
+    /// a slot of at [`key`]'s start.
+    fn sent_back_run(pid: u32) -> GateHistoryRun {
+        GateHistoryRun {
+            remote_take: Some(protocol::GateRemoteTake {
+                started: Some(key(pid).1),
+                waited_seconds: None,
+                fell_back_at: Some(later(1)),
+            }),
+            slot: None,
+            ..waiting_run(pid)
+        }
+    }
+
+    /// Gate `pid`'s claim of a slot taken at `started`.
+    fn claimed_at(pid: u32, started: DateTime<Utc>) -> GateClaim {
+        GateClaim {
+            started: Some(started),
+            ..logged(pid)
+        }
+    }
+
+    /// A gate state whose one heavy slot `claim` keeps busy.
+    fn busy_with(claim: GateClaim) -> GateState {
+        state(vec![pool(GateSlotKind::Heavy, 1, vec![busy(0, claim)])])
+    }
+
+    /// [`gate_tab_status`] of `asked` as the view reads it: the claims seen
+    /// so far and the history's `run`.
+    fn read(
+        asked: RunKey,
+        now: &GateState,
+        claims: &GateClaims,
+        run: &GateHistoryRun,
+    ) -> GateTabStatus {
+        let run = key_of_run(run, asked).then_some(run);
+        let remembered = claims.get(asked, run).is_some();
+        let row = run.map(|run| HistoryRow { run, left: false });
+        gate_tab_status(asked, Some(now), remembered, row)
+    }
+
+    #[test]
+    fn a_run_a_builder_sent_back_is_one_run_through_its_three_slots() {
+        let asked = key(4100);
+        let mut claims = GateClaims::default();
+        let away = busy_with(claimed_at(4100, asked.1));
+        claims.remember(&away);
+        let on_builder = GateHistoryRun {
+            started: Some(asked.1),
+            ..waiting_run(4100)
+        };
+        assert_eq!(
+            read(asked, &away, &claims, &on_builder),
+            GateTabStatus::Running { since: asked.1 },
+            "on the builder"
+        );
+
+        let back = sent_back_run(4100);
+        assert_eq!(
+            read(asked, &idle(), &claims, &back),
+            GateTabStatus::Queued,
+            "sent back"
+        );
+        assert!(
+            claims.get(asked, Some(&back)).is_none(),
+            "the claim it gave back is no slot of its"
+        );
+        assert_eq!(run_slot(&back), None);
+
+        let here = busy_with(claimed_at(4100, later(2)));
+        claims.remember(&here);
+        let local = GateHistoryRun {
+            started: Some(later(2)),
+            ..back
+        };
+        assert_eq!(
+            read(asked, &here, &claims, &local),
+            GateTabStatus::Running { since: later(2) },
+            "on its local slot"
+        );
+        let seen = claims.get(asked, Some(&local)).expect("the local claim");
+        assert_eq!(seen.claim.started, Some(later(2)));
+        assert!(same_run(asked, (4100, later(2)), Some(&local)));
+    }
+
+    #[test]
+    fn a_claim_given_back_is_skipped_for_a_newer_one() {
+        let asked = key(4100);
+        let run = sent_back_run(4100);
+        let mut claims = GateClaims::default();
+        claims.remember(&busy_with(claimed_at(4100, later(1))));
+        assert!(
+            claims.get(asked, Some(&run)).is_none(),
+            "one taken at the moment of the fallback is given back too"
+        );
+        claims.remember(&busy_with(claimed_at(4100, later(3))));
+        claims.remember(&busy_with(claimed_at(4100, asked.1)));
+        for started in [None, Some(later(3))] {
+            let run = GateHistoryRun {
+                started,
+                ..run.clone()
+            };
+            let seen = claims.get(asked, Some(&run)).expect("the newer claim");
+            assert_eq!(seen.claim.started, Some(later(3)), "{started:?}");
+        }
+    }
+
+    /// Every state a history run can be in.
+    const STATES: [GateRunState; 8] = [
+        GateRunState::Ok,
+        GateRunState::Failed,
+        GateRunState::Abandoned,
+        GateRunState::Running,
+        GateRunState::Unrecorded,
+        GateRunState::Parent,
+        GateRunState::Covered,
+        GateRunState::Unknown,
+    ];
+
+    /// Gate 4100's run in `run_state`, its own gate live or not, started at
+    /// [`key`]'s start or not at all.
+    fn run_in(run_state: GateRunState, live: bool, started: bool) -> GateHistoryRun {
+        GateHistoryRun {
+            state: run_state,
+            running: live,
+            started: started.then_some(key(4100).1),
+            ..waiting_run(4100)
+        }
+    }
+
+    #[test]
+    fn a_live_runs_status_follows_its_state() {
+        let took = key(4100).1;
+        let began = waiting_run(4100).process_start.expect("a process start");
+        let ended = |result| GateTabStatus::Ended {
+            result: Some(result),
+            held_seconds: None,
+            status: None,
+        };
+        for run_state in STATES {
+            for started in [true, false] {
+                let run = run_in(run_state, true, started);
+                let since = if started { took } else { began };
+                let expected = match run_state {
+                    GateRunState::Running if !started => GateTabStatus::Queued,
+                    GateRunState::Running | GateRunState::Parent | GateRunState::Covered => {
+                        GateTabStatus::Running { since }
+                    }
+                    GateRunState::Ok => ended(RunResult::Ok),
+                    GateRunState::Failed => ended(RunResult::Failed),
+                    GateRunState::Abandoned => ended(RunResult::Abandoned),
+                    GateRunState::Unrecorded | GateRunState::Unknown if started => {
+                        GateTabStatus::Running { since }
+                    }
+                    GateRunState::Unrecorded | GateRunState::Unknown => GateTabStatus::Unknown,
+                };
+                let asked = history_key(&run).expect("a key");
+                assert_eq!(
+                    status_of(asked, Some(&idle()), false, &[run], &[]),
+                    expected,
+                    "{run_state:?}, started: {started}"
+                );
+            }
+        }
+        let timeless = GateHistoryRun {
+            process_start: None,
+            ..run_in(GateRunState::Parent, true, false)
+        };
+        let row = HistoryRow {
+            run: &timeless,
+            left: false,
+        };
+        assert_eq!(
+            gate_tab_status(key(4100), Some(&idle()), false, Some(row)),
+            GateTabStatus::Unknown,
+            "with no time at all"
+        );
+    }
+
+    #[test]
+    fn a_run_that_is_not_live_has_ended_with_its_result() {
+        for run_state in STATES {
+            if run_state == GateRunState::Running {
+                continue;
+            }
+            for started in [true, false] {
+                let run = run_in(run_state, false, started);
+                let expected = GateTabStatus::Ended {
+                    result: Some(run_result(&run)),
+                    held_seconds: None,
+                    status: None,
+                };
+                let asked = history_key(&run).expect("a key");
+                assert_eq!(
+                    status_of(asked, Some(&idle()), true, &[run], &[]),
+                    expected,
+                    "{run_state:?}, started: {started}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_running_run_with_no_start_is_queued() {
+        for run_state in STATES {
+            for started in [true, false] {
+                let run = [run_in(run_state, true, started)];
+                assert_eq!(
+                    queued_run(4100, &run, &[]).is_some(),
+                    run_state == GateRunState::Running && !started,
+                    "{run_state:?}, started: {started}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_run_that_was_going_ended_with_no_result() {
+        let ended = GateTabStatus::Ended {
+            result: None,
+            held_seconds: None,
+            status: None,
+        };
+        let going = waiting_run(4100);
+        let asked = history_key(&going).expect("a key");
+        let left = |run| Some(HistoryRow { run, left: true });
+        assert_eq!(
+            gate_tab_status(asked, Some(&idle()), false, left(&going)),
             ended
         );
         assert_eq!(
-            gate_tab_status(key(4100), Some(&empty), false, &[failed_run(4100, 0)], &[]),
-            GateTabStatus::Unknown,
-            "no memory and no claim: unknown"
+            gate_tab_status(asked, Some(&busy_with(logged(4100))), true, left(&going)),
+            GateTabStatus::Running { since: key(4100).1 },
+            "its busy claim says it runs"
         );
+        let failed = failed_run(4100, 0);
+        assert_eq!(
+            gate_tab_status(key(4100), Some(&idle()), false, left(&failed)),
+            GateTabStatus::Ended {
+                result: Some(RunResult::Failed),
+                held_seconds: Some(60.0),
+                status: Some(1),
+            },
+            "a run that had ended keeps its result"
+        );
+    }
+
+    #[test]
+    fn a_tabs_row_is_kept_once_its_run_leaves_the_history() {
+        let asked = key(4100);
+        let failed = failed_run(4100, 0);
+        let listed = [failed.clone()];
+        let keys = [asked];
+        let mut kept = KeptRuns::default();
+        kept.answered(&keys, (&listed, &[]), None);
+        let row = |run, left| Some(HistoryRow { run, left });
+        assert_eq!(kept.get(asked), row(&failed, false), "still listed");
+        kept.answered(&keys, (&[], &[]), Some((&listed, &[])));
+        kept.answered(&keys, (&[], &[]), Some((&[], &[])));
+        assert_eq!(kept.get(asked), row(&failed, true), "left the history");
+        let took = (4100, failed.process_start.expect("a process start"));
+        assert_eq!(kept.get(took), row(&failed, true), "by its other time");
+        assert_eq!(kept.get(key(4101)), None);
+
+        kept.answered(&keys, (&[], &listed), Some((&[], &[])));
+        assert_eq!(kept.get(asked), row(&failed, false), "listed again");
+        kept.answered(&[], (&[], &listed), None);
+        assert_eq!(kept.get(asked), None, "a reply drops a key with no tab");
+
+        kept.answered(&keys, (&[], &[]), Some((&listed, &[])));
+        assert_eq!(
+            kept.get(asked),
+            row(&failed, true),
+            "a tab opened since the replaced reply takes its row"
+        );
+        kept.retain(&keys);
+        assert!(kept.get(asked).is_some());
+        kept.retain(&[key(4101)]);
+        assert_eq!(kept.get(asked), None, "its tab closed");
+    }
+
+    #[test]
+    fn a_tab_waits_for_what_only_the_history_can_tell() {
+        let ask = HistoryAsk {
+            can_ask: true,
+            answered: true,
+            claim_busy: false,
+        };
+        let first = HistoryAsk {
+            answered: false,
+            ..ask
+        };
+        let claimed = HistoryAsk {
+            claim_busy: true,
+            ..ask
+        };
+        let running = GateTabStatus::Running { since: key(4100).1 };
+        let ended = |result| GateTabStatus::Ended {
+            result,
+            held_seconds: None,
+            status: None,
+        };
+        let (going, failed) = (waiting_run(4100), failed_run(4100, 0));
+        let row = |run, left| Some(HistoryRow { run, left });
+        let passed = ended(Some(RunResult::Ok));
+        let table = [
+            (
+                "queued",
+                GateTabStatus::Queued,
+                row(&going, false),
+                ask,
+                true,
+            ),
+            ("running, no claim", running, row(&going, false), ask, true),
+            ("running, its claim busy", running, None, claimed, false),
+            ("ended, no result", ended(None), None, ask, true),
+            (
+                "ended, listed as going",
+                ended(None),
+                row(&going, false),
+                ask,
+                true,
+            ),
+            (
+                "ended, left while going",
+                ended(None),
+                row(&going, true),
+                ask,
+                false,
+            ),
+            (
+                "ended with a result",
+                passed,
+                row(&failed, false),
+                first,
+                false,
+            ),
+            (
+                "ended with a kept result",
+                passed,
+                row(&failed, true),
+                ask,
+                false,
+            ),
+            (
+                "unknown, no reply yet",
+                GateTabStatus::Unknown,
+                None,
+                first,
+                true,
+            ),
+            (
+                "unknown after a reply",
+                GateTabStatus::Unknown,
+                None,
+                ask,
+                false,
+            ),
+        ];
+        for (name, status, row, ask, waits) in table {
+            assert_eq!(waits_for_history(status, row, ask), waits, "{name}");
+            let mute = HistoryAsk {
+                can_ask: false,
+                ..ask
+            };
+            assert!(
+                !waits_for_history(status, row, mute),
+                "{name}, on a host with no history to ask for"
+            );
+        }
+    }
+
+    #[test]
+    fn gate_claim_memory_finds_a_queued_runs_claim_by_its_process_start() {
+        let mut claims = GateClaims::default();
+        claims.remember(&state(vec![pool(
+            GateSlotKind::Heavy,
+            1,
+            vec![busy(0, logged(4100))],
+        )]));
+        let run = waiting_run(4100);
+        let asked = history_key(&run).expect("a queued run has a key");
+        assert!(claims.get(asked, None).is_none(), "nothing ties them");
+        let seen = claims.get(asked, Some(&run)).expect("the run's claim");
+        assert_eq!(seen.claim, logged(4100));
+    }
+
+    #[test]
+    fn a_history_runs_slot_is_named_as_the_rows_name_it() {
+        let run = history_run(4100, GateRunState::Ok, 5);
+        assert_eq!(run_slot(&run).as_deref(), Some("heavy 0"));
+        let remote = GateHistoryRun {
+            remote: true,
+            slot: Some(2),
+            ..run.clone()
+        };
+        assert_eq!(run_slot(&remote).as_deref(), Some("remote 2"));
+        let builder = GateHistoryRun {
+            host: Some("mac-1".to_owned()),
+            ..remote
+        };
+        assert_eq!(run_slot(&builder).as_deref(), Some("mac-1 2"));
+        let critical = GateHistoryRun {
+            kind: "critical".to_owned(),
+            slot: None,
+            ..run.clone()
+        };
+        assert_eq!(run_slot(&critical).as_deref(), Some("critical"));
+        let none = GateHistoryRun { slot: None, ..run };
+        assert_eq!(run_slot(&none), None);
     }
 
     #[test]
@@ -1602,7 +2378,7 @@ mod tests {
             status: None,
         };
         assert_eq!(
-            gate_tab_status(
+            status_of(
                 key(4100),
                 Some(&idle()),
                 true,
@@ -1617,7 +2393,7 @@ mod tests {
             ..still
         };
         assert_eq!(
-            gate_tab_status(key(4100), Some(&idle()), true, &[unrecorded_live], &[]),
+            status_of(key(4100), Some(&idle()), true, &[unrecorded_live], &[]),
             ended,
             "a run whose gate is still live has no result yet"
         );
@@ -1626,11 +2402,11 @@ mod tests {
     #[test]
     fn gate_tab_status_is_unknown_without_gate_state() {
         assert_eq!(
-            gate_tab_status(key(4100), None, true, &[failed_run(4100, 0)], &[]),
+            status_of(key(4100), None, true, &[failed_run(4100, 0)], &[]),
             GateTabStatus::Unknown
         );
         assert_eq!(
-            gate_tab_status(key(4100), None, true, &[], &[]),
+            status_of(key(4100), None, true, &[], &[]),
             GateTabStatus::Unknown
         );
     }
@@ -1650,14 +2426,16 @@ mod tests {
         });
         claims.remember(&live);
         claims.remember(&state(vec![pool(GateSlotKind::Light, 2, vec![])]));
-        let seen = claims.get(key(4100)).expect("the finished claim is kept");
+        let seen = claims
+            .get(key(4100), None)
+            .expect("the finished claim is kept");
         assert_eq!(seen.slot, "light 1");
         assert_eq!(seen.claim, logged(4100));
         assert_eq!(
-            claims.get(key(4300)).map(|seen| seen.slot.as_str()),
+            claims.get(key(4300), None).map(|seen| seen.slot.as_str()),
             Some("remote 0")
         );
-        assert!(claims.get(key(4200)).is_none(), "a claim with no log");
+        assert!(claims.get(key(4200), None).is_none(), "a claim with no log");
     }
 
     #[test]
@@ -1666,16 +2444,19 @@ mod tests {
         let bound = u32::try_from(CLAIM_MEMORY).expect("a small bound");
         let slots = (0..bound).map(|n| busy(n, logged(n))).collect();
         claims.remember(&state(vec![pool(GateSlotKind::Heavy, bound, slots)]));
-        assert!(claims.get(key(0)).is_some() && claims.get(key(bound - 1)).is_some());
+        assert!(claims.get(key(0), None).is_some() && claims.get(key(bound - 1), None).is_some());
         claims.remember(&state(vec![pool(
             GateSlotKind::Heavy,
             2,
             vec![busy(0, logged(0)), busy(1, logged(9999))],
         )]));
-        assert!(claims.get(key(0)).is_some(), "seen again: newest");
-        assert!(claims.get(key(9999)).is_some(), "the new claim");
-        assert!(claims.get(key(1)).is_none(), "the least recently seen goes");
-        assert!(claims.get(key(2)).is_some());
+        assert!(claims.get(key(0), None).is_some(), "seen again: newest");
+        assert!(claims.get(key(9999), None).is_some(), "the new claim");
+        assert!(
+            claims.get(key(1), None).is_none(),
+            "the least recently seen goes"
+        );
+        assert!(claims.get(key(2), None).is_some());
         assert_eq!(claims.seen.len(), CLAIM_MEMORY);
     }
 }

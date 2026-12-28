@@ -1375,6 +1375,8 @@ pub fn gate_history_run(
         remote_take: None,
         cold: None,
         critical_pid: None,
+        log: None,
+        log_overwritten: false,
     }
 }
 

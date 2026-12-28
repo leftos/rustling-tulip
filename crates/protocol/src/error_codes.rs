@@ -73,6 +73,8 @@ pub const ACCOUNT_REFUSED: &str = "account_refused";
 pub const ACCOUNT_UNSUPPORTED: &str = "account_unsupported";
 /// An account write failed.
 pub const ACCOUNT_FAILED: &str = "account_failed";
+/// The gate run's log has been overwritten by a later run.
+pub const LOG_OVERWRITTEN: &str = "log_overwritten";
 /// A gate slot count write failed.
 pub const GATE_WRITE_FAILED: &str = "gate_write_failed";
 /// A request carried more data than the daemon accepts, such as a file over
@@ -115,6 +117,7 @@ pub const ALL: &[&str] = &[
     ACCOUNT_REFUSED,
     ACCOUNT_UNSUPPORTED,
     ACCOUNT_FAILED,
+    LOG_OVERWRITTEN,
     GATE_WRITE_FAILED,
     TOO_LARGE,
     UPDATE_REFUSED,

@@ -11,6 +11,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -541,6 +542,8 @@ fn history_run_of(run: &::gate_state::HistoryRun) -> protocol::GateHistoryRun {
             }),
         cold: run.cold,
         critical_pid: run.critical_pid,
+        log: run.log.clone(),
+        log_overwritten: false,
     }
 }
 
@@ -567,9 +570,12 @@ pub(crate) struct HistoryLists {
 
 /// Converts the gate's journal history to the lists the wire carries.
 pub(crate) fn history_to_wire(history: &::gate_state::History) -> HistoryLists {
+    let mut runs: Vec<_> = history.runs.iter().map(history_run_of).collect();
+    let mut open: Vec<_> = history.open.iter().map(history_run_of).collect();
+    mark_overwritten(&mut runs, &mut open);
     HistoryLists {
-        runs: history.runs.iter().map(history_run_of).collect(),
-        open: history.open.iter().map(history_run_of).collect(),
+        runs,
+        open,
         summary: history.summary.iter().map(summary_of).collect(),
     }
 }
@@ -860,18 +866,32 @@ pub(crate) fn live_gate_reads(_root: GatesRoot) -> GateReads {
 /// Whether this host is set up to run gates, asked before a slot-count write or a history read.
 pub(crate) type InstalledCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// How many gate runs' logs a hub remembers for [`GateHub::gate_log`]; past it the oldest is dropped.
+/// How many claims' logs, and apart from them how many history runs' logs, a hub remembers for [`GateHub::gate_log`];
+/// past it the oldest is dropped.
 pub(crate) const GATE_LOG_MEMORY: usize = 256;
+
+/// How far a history run's slot start or process start may lie from the start a run is asked for with and still be that
+/// run's.
+const RUN_MATCH_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(2);
+
+/// Why a hub has no log to give for a gate run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoGateLog {
+    /// The hub knows no such run, or none that names a log.
+    Unknown,
+    /// A later run has written its own log over this run's.
+    Overwritten,
+}
 
 /// A gate run's key: its busy claim's gate pid and slot start.
 type RunKey = (u32, DateTime<Utc>);
 
 /// The absolute logs of the busy claims a hub published, by run, the oldest first. The publish site is its only
-/// writer and [`GateHub::gate_log`] its only reader, so a followed path only ever comes from a published claim.
+/// writer and [`GateHub::gate_log`] its only reader, so its paths only ever come from published claims.
 #[derive(Default)]
 struct GateLogMemory {
     order: VecDeque<RunKey>,
-    logs: HashMap<RunKey, PathBuf>,
+    logs: HashMap<RunKey, LoggedPath>,
 }
 
 impl GateLogMemory {
@@ -880,7 +900,7 @@ impl GateLogMemory {
     /// least recently published one.
     fn remember(&mut self, state: &protocol::GateState) {
         for (key, log) in published_claims(state).filter_map(claim_log) {
-            if self.logs.insert(key, log).is_some()
+            if self.logs.insert(key, LoggedPath::new(log)).is_some()
                 && let Some(at) = self.order.iter().position(|held| *held == key)
             {
                 self.order.remove(at);
@@ -892,6 +912,192 @@ impl GateLogMemory {
                 self.logs.remove(&oldest);
             }
         }
+    }
+}
+
+/// Who a gate run is and when it ran.
+#[derive(Debug, Clone, Copy)]
+struct RunTimes {
+    pid: u32,
+    process_start: Option<DateTime<Utc>>,
+    /// The slot start.
+    started: Option<DateTime<Utc>>,
+    /// The slot start on the builder of a run that was sent back, whose `started` the journal clears.
+    remote_started: Option<DateTime<Utc>>,
+}
+
+impl RunTimes {
+    /// The times of `run`.
+    fn of(run: &protocol::GateHistoryRun) -> Self {
+        Self {
+            pid: run.pid,
+            process_start: run.process_start,
+            started: run.started,
+            remote_started: run.remote_take.as_ref().and_then(|take| take.started),
+        }
+    }
+
+    /// What a claim alone says of its run: its pid and slot start.
+    fn claimed(pid: u32, started: DateTime<Utc>) -> Self {
+        Self {
+            pid,
+            process_start: None,
+            started: Some(started),
+            remote_started: None,
+        }
+    }
+
+    /// When the run's gate began, so far as is known: its process start, else its slot start.
+    fn begin(&self) -> Option<DateTime<Utc>> {
+        self.process_start.or(self.started)
+    }
+
+    /// Whether this run has overwritten the log of `earlier`, a run naming the same path: gate removes the log at
+    /// its path as it prepares its own, so another run that began later has.
+    fn overwrites(&self, earlier: &Self) -> bool {
+        !self.same_run(earlier)
+            && matches!((self.begin(), earlier.begin()), (Some(own), Some(other)) if own > other)
+    }
+
+    /// Whether `other` is this run as another read showed it: one gate process, which may have taken its slot since.
+    fn same_run(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && self.process_start == other.process_start
+            && (self.process_start.is_some() || self.started == other.started)
+    }
+
+    /// Whether this is gate `pid`'s run that took its slot, or whose process started, within [`RUN_MATCH_WINDOW`] of
+    /// `at`.
+    fn is(&self, pid: u32, at: DateTime<Utc>) -> bool {
+        self.pid == pid
+            && [self.started, self.process_start, self.remote_started]
+                .into_iter()
+                .flatten()
+                .any(|time| (time - at).abs() <= RUN_MATCH_WINDOW)
+    }
+}
+
+/// A run's absolute log, with the key two spellings of one path share.
+struct LoggedPath {
+    path: PathBuf,
+    key: String,
+}
+
+impl LoggedPath {
+    fn new(path: PathBuf) -> Self {
+        let key = log_key(&path);
+        Self { path, key }
+    }
+}
+
+/// The key of the absolute log `path`, as [`crate::paths::normalize_path_key`] gives it.
+fn log_key(path: &Path) -> String {
+    crate::paths::normalize_path_key(&path.to_string_lossy())
+}
+
+/// One run of the gate's journal that names a log, as [`HistoryLogMemory`] keeps it.
+struct HistoryRunLog {
+    times: RunTimes,
+    command: String,
+    log: LoggedPath,
+}
+
+impl HistoryRunLog {
+    /// What is kept of `run`; `None` when it names no log that can be made absolute.
+    fn of(run: &protocol::GateHistoryRun) -> Option<Self> {
+        Some(Self {
+            times: RunTimes::of(run),
+            command: run.command.clone(),
+            log: LoggedPath::new(absolute_log(run.log.as_deref()?, run.cwd.as_deref())?),
+        })
+    }
+}
+
+/// The logs and commands of the runs the gate's journal named one for, the oldest first: apart from
+/// [`GateLogMemory`], whose claims a history's many runs would push out. [`GateHub::read_history`] is its only writer,
+/// so its paths only ever come from the gate's journal.
+#[derive(Default)]
+struct HistoryLogMemory {
+    runs: VecDeque<HistoryRunLog>,
+}
+
+impl HistoryLogMemory {
+    /// Remember every run of `lists` that names a log, then drop the oldest past [`GATE_LOG_MEMORY`]. The lists come
+    /// newest first, so they are taken from their end.
+    fn remember(&mut self, lists: &HistoryLists) {
+        let runs = lists.runs.iter().rev().chain(lists.open.iter().rev());
+        for run in runs.filter_map(HistoryRunLog::of) {
+            self.runs.retain(|held| !held.times.same_run(&run.times));
+            self.runs.push_back(run);
+        }
+        while self.runs.len() > GATE_LOG_MEMORY {
+            self.runs.pop_front();
+        }
+    }
+
+    /// The remembered run of gate `pid` with a time near `at`, as [`RunTimes::is`] says.
+    fn find(&self, pid: u32, at: DateTime<Utc>) -> Option<&HistoryRunLog> {
+        self.runs.iter().rev().find(|run| run.times.is(pid, at))
+    }
+}
+
+/// [`GateHub::gate_log`]'s answer for the run `asked` names, from what the two memories hold.
+fn judge_log(
+    claims: &GateLogMemory,
+    history: &HistoryLogMemory,
+    asked: RunKey,
+) -> Result<PathBuf, NoGateLog> {
+    let (pid, started) = asked;
+    let known = history.find(pid, started);
+    let (log, times) = match claims.logs.get(&asked) {
+        Some(log) => (
+            log,
+            known.map_or_else(|| RunTimes::claimed(pid, started), |run| run.times),
+        ),
+        None => known
+            .map(|run| (&run.log, run.times))
+            .ok_or(NoGateLog::Unknown)?,
+    };
+    let by_history = history
+        .runs
+        .iter()
+        .any(|run| run.log.key == log.key && run.times.overwrites(&times));
+    // Claims of one gate on one path are one run, such as its claim on a builder and its claim after it was sent
+    // back; a pid used again is told apart by the history.
+    let by_claim = claims.logs.iter().any(|(&(other, at), held)| {
+        other != pid
+            && held.key == log.key
+            && history
+                .find(other, at)
+                .map_or_else(|| RunTimes::claimed(other, at), |run| run.times)
+                .overwrites(&times)
+    });
+    if by_history || by_claim {
+        return Err(NoGateLog::Overwritten);
+    }
+    Ok(log.path.clone())
+}
+
+/// Set `log_overwritten` on every run of both lists whose path a later run of either list names.
+fn mark_overwritten(runs: &mut [protocol::GateHistoryRun], open: &mut [protocol::GateHistoryRun]) {
+    let mut keys: HashMap<PathBuf, String> = HashMap::new();
+    let mut logged = Vec::new();
+    for run in runs.iter_mut().chain(open) {
+        let log = run.log.as_deref();
+        if let Some(path) = log.and_then(|log| absolute_log(log, run.cwd.as_deref())) {
+            let key = keys.entry(path).or_insert_with_key(|path| log_key(path));
+            logged.push((key.clone(), RunTimes::of(run), run));
+        }
+    }
+    let mut newest: HashMap<String, RunTimes> = HashMap::new();
+    for (key, times, _) in &logged {
+        let held = newest.entry(key.clone()).or_insert(*times);
+        if times.begin() > held.begin() {
+            *held = *times;
+        }
+    }
+    for (key, times, run) in logged {
+        run.log_overwritten = newest.get(&key).is_some_and(|last| last.overwrites(&times));
     }
 }
 
@@ -912,17 +1118,24 @@ fn published_claims(state: &protocol::GateState) -> impl Iterator<Item = &protoc
         .filter_map(|slot| slot.claim.as_ref())
 }
 
-/// A claim's run and absolute log, a relative log joined to the claim's folder; `None` for a claim missing its pid,
-/// slot start or log, and for a relative log with no folder or whose join is still not absolute.
+/// A claim's run and absolute log; `None` for a claim missing its pid, slot start or log, and for a log
+/// [`absolute_log`] cannot place.
 fn claim_log(claim: &protocol::GateClaim) -> Option<(RunKey, PathBuf)> {
     let key = (claim.pid?, claim.started?);
-    let log = Path::new(claim.log.as_deref()?);
+    let path = absolute_log(claim.log.as_deref()?, claim.cwd.as_deref())?;
+    Some((key, path))
+}
+
+/// `log` as an absolute path, a relative one joined to the run's folder `cwd`; `None` for a relative log with no
+/// folder or whose join is still not absolute.
+fn absolute_log(log: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let log = Path::new(log);
     let path = if log.is_absolute() {
         log.to_path_buf()
     } else {
-        Path::new(claim.cwd.as_deref()?).join(log)
+        Path::new(cwd?).join(log)
     };
-    path.is_absolute().then_some((key, path))
+    path.is_absolute().then_some(path)
 }
 
 /// A wire gate state whose heavy pool holds one busy slot per claim, for tests of what a hub remembers of them.
@@ -979,6 +1192,17 @@ pub(crate) struct GateHub {
     root: Arc<GatesRoot>,
     repoll: Arc<Notify>,
     logs: Arc<Mutex<GateLogMemory>>,
+    history_logs: Arc<Mutex<HistoryLogMemory>>,
+    misses: Arc<MissReads>,
+}
+
+/// The journal read the log lookups that miss share.
+#[derive(Default)]
+struct MissReads {
+    /// Held by the miss reading; dropped with it, so a waiter takes over a read nobody finished.
+    turn: tokio::sync::Mutex<()>,
+    /// How many of these reads have finished.
+    finished: AtomicU64,
 }
 
 impl GateHub {
@@ -1026,6 +1250,8 @@ impl GateHub {
             root,
             repoll: Arc::new(Notify::new()),
             logs: Arc::default(),
+            history_logs: Arc::default(),
+            misses: Arc::default(),
         }
     }
 
@@ -1051,9 +1277,19 @@ impl GateHub {
         Arc::clone(&self.counts_path)
     }
 
-    /// The read of the gate's run history.
-    pub(crate) fn history(&self) -> HistorySource {
-        Arc::clone(&self.history)
+    /// Read the gate's run history on a blocking thread, naming runs' repos from `repos`, and remember its runs' logs
+    /// for [`GateHub::gate_log`]. A read that fails or stops is an empty history.
+    pub(crate) async fn read_history(&self, repos: RepoFolders) -> HistoryLists {
+        let read = Arc::clone(&self.history);
+        let lists = match tokio::task::spawn_blocking(move || read(repos)).await {
+            Ok(lists) => lists.unwrap_or_default(),
+            Err(failure) => {
+                warn!(error = %failure, "gate state: the history read stopped; no history shown");
+                HistoryLists::default()
+            }
+        };
+        lock(&self.history_logs).remember(&lists);
+        lists
     }
 
     /// The window read of the gate's runs for the Dashboard's tracks.
@@ -1073,11 +1309,43 @@ impl GateHub {
         self.current.borrow()
     }
 
-    /// The absolute log of the gate run whose busy claim this hub published with gate `pid` and slot start
-    /// `started`, among the last [`GATE_LOG_MEMORY`] runs it published, finished runs included; `None` for any
-    /// other run.
-    pub(crate) fn gate_log(&self, pid: u32, started: DateTime<Utc>) -> Option<PathBuf> {
-        lock(&self.logs).logs.get(&(pid, started)).cloned()
+    /// The absolute log of a gate run this hub knows: the one whose busy claim it published with gate `pid` and slot
+    /// start `started`, else the one of `pid` a history read named with a slot start or a process start near
+    /// `started`. Each source keeps its last [`GATE_LOG_MEMORY`] runs, finished runs included. A run whose log a
+    /// later run has written over is [`NoGateLog::Overwritten`].
+    pub(crate) fn gate_log(&self, pid: u32, started: DateTime<Utc>) -> Result<PathBuf, NoGateLog> {
+        judge_log(&lock(&self.logs), &lock(&self.history_logs), (pid, started))
+    }
+
+    /// [`GateHub::gate_log`], reading the gate's history once when no run it knows matches: a daemon started since the
+    /// run was listed has served no history yet. Misses share one read: a miss waits for one already going and looks
+    /// again rather than start its own.
+    pub(crate) async fn find_gate_log(
+        &self,
+        pid: u32,
+        started: DateTime<Utc>,
+        repos: RepoFolders,
+    ) -> Result<PathBuf, NoGateLog> {
+        // Taken before the first lookup, so a read that finishes after it is one this miss need not repeat.
+        let finished = self.misses.finished.load(Ordering::SeqCst);
+        match self.gate_log(pid, started) {
+            Err(NoGateLog::Unknown) => {}
+            known => return known,
+        }
+        let _turn = self.misses.turn.lock().await;
+        if self.misses.finished.load(Ordering::SeqCst) == finished {
+            self.read_history(repos).await;
+            self.misses.finished.fetch_add(1, Ordering::SeqCst);
+        }
+        self.gate_log(pid, started)
+    }
+
+    /// The command of the run of gate `pid` a history read named with a time near `started`, when it names one.
+    pub(crate) fn history_command(&self, pid: u32, started: DateTime<Utc>) -> Option<String> {
+        lock(&self.history_logs)
+            .find(pid, started)
+            .map(|run| run.command.clone())
+            .filter(|command| !command.trim().is_empty())
     }
 
     /// Store `state` and, when it differs from the current one by more than its moment and ages, broadcast it on
@@ -1200,10 +1468,10 @@ mod tests {
     use crate::state::AppState;
 
     use super::{
-        GATE_LOG_MEMORY, GateHub, GateReader, POLL_INTERVAL, RepoFolders, busy_wire_state,
-        command_key, counts_path_under, gate_installed, history_to_wire, inner_command,
-        inputs_under, installed_under, read_once, same_state, spawn_poll, ticket_of, to_wire,
-        waiting_of,
+        GATE_LOG_MEMORY, GateHub, GateReader, HistoryLists, NoGateLog, POLL_INTERVAL, RepoFolders,
+        busy_wire_state, command_key, counts_path_under, gate_installed, history_to_wire,
+        inner_command, inputs_under, installed_under, read_once, same_state, spawn_poll, ticket_of,
+        to_wire, waiting_of,
     };
 
     /// The moment a test describes.
@@ -2024,6 +2292,7 @@ mod tests {
             remote_take: None,
             cold: Some(false),
             critical_pid: Some(9),
+            log: Some("X:\\dev\\repo\\.tmp\\a.log".to_owned()),
         }
     }
 
@@ -2056,6 +2325,8 @@ mod tests {
             remote_take: None,
             cold: Some(false),
             critical_pid: Some(9),
+            log: Some("X:\\dev\\repo\\.tmp\\a.log".to_owned()),
+            log_overwritten: false,
         }
     }
 
@@ -2732,10 +3003,18 @@ mod tests {
         let log = absolute_log("41.log");
         let claim = log_claim(41, None, &log.display().to_string());
         hub.publish(Some(busy_wire_state(vec![claim])), &events);
-        assert_eq!(hub.gate_log(41, start()), Some(log));
-        assert_eq!(hub.gate_log(42, start()), None, "another pid");
+        assert_eq!(hub.gate_log(41, start()), Ok(log));
+        assert_eq!(
+            hub.gate_log(42, start()),
+            Err(NoGateLog::Unknown),
+            "another pid"
+        );
         let later = start() + chrono::Duration::seconds(1);
-        assert_eq!(hub.gate_log(41, later), None, "another slot start");
+        assert_eq!(
+            hub.gate_log(41, later),
+            Err(NoGateLog::Unknown),
+            "another slot start"
+        );
     }
 
     #[test]
@@ -2745,10 +3024,10 @@ mod tests {
         let joined = log_claim(41, Some(&cwd), ".tmp/a.log");
         let no_cwd = log_claim(42, None, ".tmp/b.log");
         hub.publish(Some(busy_wire_state(vec![joined, no_cwd])), &events);
-        assert_eq!(hub.gate_log(41, start()), Some(cwd.join(".tmp/a.log")));
+        assert_eq!(hub.gate_log(41, start()), Ok(cwd.join(".tmp/a.log")));
         assert_eq!(
             hub.gate_log(42, start()),
-            None,
+            Err(NoGateLog::Unknown),
             "a relative log with no cwd"
         );
     }
@@ -2760,7 +3039,7 @@ mod tests {
         let claim = log_claim(41, None, &log.display().to_string());
         hub.publish(Some(busy_wire_state(vec![claim])), &events);
         hub.publish(Some(busy_wire_state(Vec::new())), &events);
-        assert_eq!(hub.gate_log(41, start()), Some(log));
+        assert_eq!(hub.gate_log(41, start()), Ok(log));
     }
 
     #[test]
@@ -2779,13 +3058,17 @@ mod tests {
             publish(pid);
         }
         assert!(
-            hub.gate_log(0, start()).is_some(),
+            hub.gate_log(0, start()).is_ok(),
             "the memory holds its bound"
         );
         publish(bound);
-        assert_eq!(hub.gate_log(0, start()), None, "the oldest is dropped");
-        assert!(hub.gate_log(1, start()).is_some());
-        assert!(hub.gate_log(bound, start()).is_some());
+        assert_eq!(
+            hub.gate_log(0, start()),
+            Err(NoGateLog::Unknown),
+            "the oldest is dropped"
+        );
+        assert!(hub.gate_log(1, start()).is_ok());
+        assert!(hub.gate_log(bound, start()).is_ok());
     }
 
     #[test]
@@ -2802,14 +3085,317 @@ mod tests {
         }
         assert_eq!(
             hub.gate_log(100_000, start()),
-            Some(held),
+            Ok(held),
             "a run still published is kept"
         );
         assert_eq!(
             hub.gate_log(0, start()),
-            None,
+            Err(NoGateLog::Unknown),
             "the least recently published run is dropped"
         );
-        assert!(hub.gate_log(1, start()).is_some());
+        assert!(hub.gate_log(1, start()).is_ok());
+    }
+
+    /// A journal run of gate `pid` whose process started `minute` minutes past 09:00, logging to `log` from `cwd`.
+    fn run_at(pid: u32, minute: u32, cwd: &Path, log: &str) -> HistoryRun {
+        let mut run = journal_run(RunState::Ok, pid);
+        run.process_start = format!("2026-10-01T09:{minute:02}:00Z");
+        run.started = Some(format!("2026-10-01T09:{minute:02}:01Z"));
+        run.cwd = Some(cwd.display().to_string());
+        run.log = Some(log.to_owned());
+        run
+    }
+
+    /// Each run's `log_overwritten` on the wire, `runs` then `open`.
+    fn overwritten_flags(runs: Vec<HistoryRun>, open: Vec<HistoryRun>) -> (Vec<bool>, Vec<bool>) {
+        let wire = history_to_wire(&History {
+            runs,
+            open,
+            summary: Vec::new(),
+        });
+        let flags = |list: &[GateHistoryRun]| list.iter().map(|run| run.log_overwritten).collect();
+        (flags(&wire.runs), flags(&wire.open))
+    }
+
+    #[test]
+    fn an_older_run_is_overwritten_by_a_newer_run_on_its_path() {
+        let cwd = std::env::temp_dir().join("repo");
+        let older = run_at(1, 0, &cwd, ".tmp/a.log");
+        let newer = run_at(2, 5, &cwd, ".tmp/a.log");
+        assert_eq!(
+            overwritten_flags(vec![older], vec![newer]),
+            (vec![true], vec![false])
+        );
+    }
+
+    #[test]
+    fn a_relative_and_an_absolute_spelling_of_one_path_overwrite() {
+        let cwd = std::env::temp_dir().join("repo");
+        let absolute = cwd.join(".tmp").join("a.log").display().to_string();
+        let older = run_at(1, 0, &cwd, ".tmp/a.log");
+        let newer = run_at(2, 5, &cwd, &absolute);
+        assert_eq!(
+            overwritten_flags(vec![newer, older], Vec::new()),
+            (vec![false, true], Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_newer_queued_run_overwrites_before_it_takes_a_slot() {
+        let cwd = std::env::temp_dir().join("repo");
+        let older = run_at(1, 0, &cwd, ".tmp/a.log");
+        let mut queued = run_at(2, 5, &cwd, ".tmp/a.log");
+        queued.started = None;
+        assert_eq!(
+            overwritten_flags(vec![older], vec![queued]),
+            (vec![true], vec![false])
+        );
+    }
+
+    #[test]
+    fn runs_on_different_paths_do_not_overwrite_each_other() {
+        let cwd = std::env::temp_dir().join("repo");
+        let older = run_at(1, 0, &cwd, ".tmp/a.log");
+        let newer = run_at(2, 5, &cwd, ".tmp/b.log");
+        assert_eq!(
+            overwritten_flags(vec![newer, older], Vec::new()),
+            (vec![false, false], Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_run_in_both_lists_does_not_overwrite_itself() {
+        let cwd = std::env::temp_dir().join("repo");
+        let finished = run_at(1, 0, &cwd, ".tmp/a.log");
+        let mut queued = run_at(1, 0, &cwd, ".tmp/a.log");
+        queued.started = None;
+        assert_eq!(
+            overwritten_flags(vec![finished], vec![queued]),
+            (vec![false], vec![false])
+        );
+    }
+
+    #[test]
+    fn a_claim_is_overwritten_by_a_later_claim_on_its_path() {
+        let (hub, events) = log_hub();
+        let log = absolute_log("shared.log");
+        let path = log.display().to_string();
+        let later = start() + chrono::Duration::minutes(1);
+        let older = log_claim(41, None, &path);
+        let newer = GateClaim {
+            started: Some(later),
+            ..log_claim(42, None, &path)
+        };
+        hub.publish(Some(busy_wire_state(vec![older, newer])), &events);
+        assert_eq!(hub.gate_log(41, start()), Err(NoGateLog::Overwritten));
+        assert_eq!(hub.gate_log(42, later), Ok(log));
+    }
+
+    /// A hub whose every history read parks until the returned sender is dropped, its journal holding one run of gate
+    /// 41 logging to `log`; with the count of its reads.
+    fn parked_hub(log: &Path) -> (GateHub, std::sync::mpsc::Sender<()>, Arc<AtomicUsize>) {
+        let lists = HistoryLists {
+            runs: vec![logged_run(41, log)],
+            ..HistoryLists::default()
+        };
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let parked = Mutex::new(parked);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let source = Arc::new(move |_: RepoFolders| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let parked = parked.lock().unwrap_or_else(PoisonError::into_inner);
+            // Ends when the sender drops; the bound only keeps a failed test from hanging.
+            let _ = parked.recv_timeout(Duration::from_secs(120));
+            Some(lists.clone())
+        });
+        (GateHub::new(Arc::new(|| None), source), release, reads)
+    }
+
+    #[tokio::test]
+    async fn two_misses_at_once_read_the_journal_once() {
+        let log = absolute_log("41.log");
+        let (hub, release, reads) = parked_hub(&log);
+        let mut first = std::pin::pin!(hub.find_gate_log(41, now(), no_repos()));
+        let mut second = std::pin::pin!(hub.find_gate_log(41, now(), no_repos()));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+        drop(release);
+
+        assert_eq!(first.await, Ok(log.clone()));
+        assert_eq!(second.await, Ok(log));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_miss_whose_reader_was_dropped_reads_for_itself() {
+        let log = absolute_log("41.log");
+        let (hub, release, reads) = parked_hub(&log);
+        let mut second = std::pin::pin!(hub.find_gate_log(41, now(), no_repos()));
+        {
+            let mut first = std::pin::pin!(hub.find_gate_log(41, now(), no_repos()));
+            assert!(futures::poll!(&mut first).is_pending());
+            assert!(futures::poll!(&mut second).is_pending());
+        }
+        drop(release);
+
+        assert_eq!(second.await, Ok(log));
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn an_overwritten_run_is_answered_without_a_journal_read() {
+        let log = absolute_log("shared.log");
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let mut older = logged_run(41, &log);
+        older.process_start = Some(start() - chrono::Duration::hours(1));
+        older.started = None;
+        let lists = HistoryLists {
+            runs: vec![logged_run(42, &log), older],
+            ..HistoryLists::default()
+        };
+        let source = Arc::new(move |_: RepoFolders| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(lists.clone())
+        });
+        let hub = GateHub::new(Arc::new(|| None), source);
+        hub.read_history(no_repos()).await;
+        let at = start() - chrono::Duration::hours(1);
+
+        let found = hub.find_gate_log(41, at, no_repos()).await;
+
+        assert_eq!(found, Err(NoGateLog::Overwritten));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    /// The wire run of gate `pid` logging to `log`, whose process started at [`START`] and which took its slot at
+    /// [`NOW`].
+    fn logged_run(pid: u32, log: &Path) -> GateHistoryRun {
+        GateHistoryRun {
+            log: Some(log.display().to_string()),
+            ..wire_run(GateRunState::Ok, pid)
+        }
+    }
+
+    /// A hub whose gate history is `runs`, already read once.
+    async fn history_hub(runs: Vec<GateHistoryRun>) -> GateHub {
+        let lists = HistoryLists {
+            runs,
+            ..HistoryLists::default()
+        };
+        let source = Arc::new(move |_: RepoFolders| Some(lists.clone()));
+        let hub = GateHub::new(Arc::new(|| None), source);
+        hub.read_history(no_repos()).await;
+        hub
+    }
+
+    /// A run's log reaches the wire as the journal holds it, and a run without one carries none.
+    #[test]
+    fn gate_history_carries_each_runs_log() {
+        let mut lent = journal_run(RunState::Parent, 2);
+        lent.log = None;
+        let history = History {
+            runs: vec![journal_run(RunState::Ok, 1), lent],
+            open: Vec::new(),
+            summary: Vec::new(),
+        };
+        let logs: Vec<Option<String>> = history_to_wire(&history)
+            .runs
+            .into_iter()
+            .map(|run| run.log)
+            .collect();
+        assert_eq!(logs, [Some("X:\\dev\\repo\\.tmp\\a.log".to_owned()), None]);
+    }
+
+    #[tokio::test]
+    async fn gate_log_resolves_a_history_run_by_its_start_and_its_process_start() {
+        let log = absolute_log("41.log");
+        let hub = history_hub(vec![logged_run(41, &log)]).await;
+        let second = chrono::Duration::seconds(1);
+        for at in [now(), start(), now() + second, start() - second] {
+            assert_eq!(hub.gate_log(41, at), Ok(log.clone()), "{at}");
+        }
+        for at in [now() + second * 3, start() - second * 3] {
+            assert_eq!(
+                hub.gate_log(41, at),
+                Err(NoGateLog::Unknown),
+                "{at} is another run"
+            );
+        }
+        assert_eq!(
+            hub.gate_log(42, now()),
+            Err(NoGateLog::Unknown),
+            "another pid"
+        );
+    }
+
+    /// A run a builder sent back has its start cleared, the remote slot's start kept in its remote take.
+    #[tokio::test]
+    async fn a_run_sent_back_by_its_builder_is_found_by_its_remote_start() {
+        let log = absolute_log("41.log");
+        let remote_start = now() + chrono::Duration::hours(1);
+        let mut run = logged_run(41, &log);
+        run.started = None;
+        run.remote_take = Some(GateRemoteTake {
+            started: Some(remote_start),
+            waited_seconds: None,
+            fell_back_at: None,
+        });
+        let hub = history_hub(vec![run]).await;
+        assert_eq!(hub.gate_log(41, remote_start), Ok(log));
+    }
+
+    #[tokio::test]
+    async fn gate_log_tells_two_history_runs_of_one_pid_apart() {
+        let (old, new) = (absolute_log("old.log"), absolute_log("new.log"));
+        let day = chrono::Duration::days(1);
+        let mut earlier = logged_run(41, &old);
+        earlier.process_start = Some(start() - day);
+        earlier.started = Some(now() - day);
+        let hub = history_hub(vec![logged_run(41, &new), earlier]).await;
+        assert_eq!(hub.gate_log(41, now()), Ok(new));
+        assert_eq!(hub.gate_log(41, now() - day), Ok(old));
+    }
+
+    #[tokio::test]
+    async fn a_history_run_without_a_log_resolves_to_none() {
+        let lent = GateHistoryRun {
+            log: None,
+            ..wire_run(GateRunState::Parent, 41)
+        };
+        let hub = history_hub(vec![lent]).await;
+        assert_eq!(hub.gate_log(41, now()), Err(NoGateLog::Unknown));
+    }
+
+    #[tokio::test]
+    async fn history_runs_do_not_push_out_a_remembered_claim() {
+        let runs = (0..300u32)
+            .map(|pid| logged_run(1000 + pid, &absolute_log(&format!("{pid}.log"))))
+            .collect();
+        let source = Arc::new(move |_: RepoFolders| {
+            Some(HistoryLists {
+                runs: Vec::clone(&runs),
+                ..HistoryLists::default()
+            })
+        });
+        let hub = GateHub::new(Arc::new(|| None), source);
+        let (events, _) = broadcast::channel(16);
+        let log = absolute_log("41.log");
+        let claim = log_claim(41, None, &log.display().to_string());
+        hub.publish(Some(busy_wire_state(vec![claim])), &events);
+
+        hub.read_history(no_repos()).await;
+        assert_eq!(hub.gate_log(41, start()), Ok(log), "the claim is kept");
+        assert_eq!(
+            hub.gate_log(1000, now()),
+            Ok(absolute_log("0.log")),
+            "the newest history run is kept"
+        );
+        assert_eq!(
+            hub.gate_log(1299, now()),
+            Err(NoGateLog::Unknown),
+            "the oldest history run past the bound is dropped"
+        );
     }
 }

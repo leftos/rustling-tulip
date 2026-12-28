@@ -30,7 +30,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, ScrollEvent, SharedString, Stateful, Window,
     div, prelude::*, px,
 };
-use protocol::error_codes::NOT_FOUND;
+use protocol::error_codes::{LOG_OVERWRITTEN, NOT_FOUND};
 use protocol::{
     ClientMessage, DaemonMessage, FEATURE_FILE_TAIL, FEATURE_GATE_LOG_TAIL, FollowSource,
     GateState, TabContent, TabEntry,
@@ -56,6 +56,10 @@ pub const GATE_WAITING: &str = "Waiting for the gate's log\u{2026}";
 fn gate_run_gone(host: &str) -> String {
     format!("{host}'s daemon no longer knows this gate run, so its log cannot be followed.")
 }
+
+/// What a gate log tab says in place of lines once a later run has written
+/// over its run's log.
+pub const GATE_LOG_OVERWRITTEN: &str = "A later run has overwritten this log.";
 
 /// The muted first line of a gate log tab whose log is not shown from its
 /// start.
@@ -165,12 +169,13 @@ fn with_held(word: &str, held_seconds: Option<f64>) -> String {
 }
 
 /// What a gate log tab's state chip says at `now`; none for a run
-/// neither the gate state nor the claim memory knows.
+/// neither the gate state, the claim memory nor the history knows.
 fn chip_text(status: GateTabStatus, now: DateTime<Utc>) -> Option<String> {
     let (result, held_seconds) = match status {
         GateTabStatus::Running { since } => {
             return Some(format!("Running \u{b7} {}", elapsed_text(since, now)));
         }
+        GateTabStatus::Queued => return Some("Queued".to_owned()),
         GateTabStatus::Unknown => return None,
         GateTabStatus::Ended {
             result,
@@ -188,11 +193,12 @@ fn chip_text(status: GateTabStatus, now: DateTime<Utc>) -> Option<String> {
 }
 
 /// The colour of a gate log tab's state chip: the accent while running,
-/// the Gates panel's ok glyph colour for a pass, danger for a bad end,
-/// muted otherwise.
+/// the queue rows' ochre while queued, the Gates panel's ok glyph colour for
+/// a pass, danger for a bad end, muted otherwise.
 fn chip_color(status: GateTabStatus, t: &UiTheme) -> u32 {
     match status {
         GateTabStatus::Running { .. } => t.accent,
+        GateTabStatus::Queued => t.ochre,
         GateTabStatus::Ended {
             result: Some(RunResult::Ok),
             ..
@@ -335,6 +341,8 @@ enum FollowBody<'a> {
     Refused(&'a str),
     /// The daemon no longer knows the gate run.
     RunGone,
+    /// A later run has overwritten the gate run's log.
+    Overwritten,
     /// The file's lines, oldest first.
     Lines(Vec<&'a str>),
 }
@@ -370,6 +378,7 @@ fn body_note(body: &FollowBody<'_>, source: FollowedSource<'_>, host: &str) -> O
         (FollowBody::Waiting, FollowedSource::GateLog { .. }) => Some(GATE_WAITING.to_owned()),
         (FollowBody::Refused(message), _) => Some((*message).to_owned()),
         (FollowBody::RunGone, _) => Some(gate_run_gone(host)),
+        (FollowBody::Overwritten, _) => Some(GATE_LOG_OVERWRITTEN.to_owned()),
         (FollowBody::Lines(_), _) => None,
     }
 }
@@ -493,7 +502,20 @@ impl RootView {
         }
     }
 
+    /// Whether `followed` is a gate log a later run has overwritten, as its
+    /// host's history says.
+    fn log_overwritten(&self, followed: &Followed<'_>) -> bool {
+        let FollowedSource::GateLog { pid, started } = followed.source else {
+            return false;
+        };
+        self.gate_history_run(&followed.host, (pid, started))
+            .is_some_and(|row| row.run.log_overwritten)
+    }
+
     fn follow_body_of(&self, followed: &Followed<'_>) -> FollowBody<'_> {
+        if self.log_overwritten(followed) {
+            return FollowBody::Overwritten;
+        }
         let mut state = self.follow_host_state(followed);
         // A gate log never ends with a session: until its host's gate state
         // arrives it waits.
@@ -503,12 +525,15 @@ impl RootView {
         }
         let tail = self.chat.tails.tab(followed.tab_id);
         let body = follow_body(state, tail);
-        // A run the daemon no longer knows says so in words.
-        let gone = gate && tail.and_then(Tail::error_code) == Some(NOT_FOUND);
-        if gone && matches!(body, FollowBody::Refused(_)) {
-            return FollowBody::RunGone;
+        if !gate || !matches!(body, FollowBody::Refused(_)) {
+            return body;
         }
-        body
+        // These refusals of a gate log say so in words of the client's own.
+        match tail.and_then(Tail::error_code) {
+            Some(NOT_FOUND) => FollowBody::RunGone,
+            Some(LOG_OVERWRITTEN) => FollowBody::Overwritten,
+            _ => body,
+        }
     }
 
     /// The gate run gate log tab `tab_id` follows, with its host.
@@ -552,8 +577,7 @@ impl RootView {
     #[must_use]
     pub fn follow_tab_slot(&self, tab_id: &str) -> Option<String> {
         let (host, key) = self.gate_run_of(tab_id)?;
-        let seen = self.gate_claim_seen(&host, key)?;
-        Some(seen.slot.clone())
+        self.gate_run_slot(&host, key)
     }
 
     /// The banner under gate log tab `tab_id`'s header, for a failed,
@@ -564,11 +588,12 @@ impl RootView {
     }
 
     /// The log of gate run `key` of `host`, a path on that host: the
-    /// remembered claim's, else the live one's.
+    /// remembered claim's, else the live one's, else the history's.
     fn gate_run_log(&self, host: &HostKey, key: RunKey) -> Option<String> {
         self.gate_claim_seen(host, key)
             .and_then(|seen| seen.claim.log.clone())
             .or_else(|| claim_log(self.gates_ui.state(host), key.0, key.1))
+            .or_else(|| self.gate_history_run(host, key)?.run.log.clone())
     }
 
     /// The host and session of every follow tab that may ask for its file
@@ -591,28 +616,37 @@ impl RootView {
     /// `UntailFile`), and a tab whose host is ready and which reads nothing
     /// yet starts (the follow's first reader sends the `TailFile` to the
     /// session's host). A tab whose host does not follow files, or no
-    /// longer lists its session, asks for nothing.
+    /// longer lists its session, asks for nothing. A gate log tab whose log
+    /// was overwritten stops reading and does not start again. The history
+    /// rows kept for closed gate log tabs go.
     pub(crate) fn sync_follow_tabs(&mut self) {
+        self.prune_kept_gate_runs();
+        let in_layout: HashSet<String> = self
+            .follow_tabs()
+            .into_iter()
+            .map(|tab| tab.tab_id.to_owned())
+            .collect();
         let wanted: Vec<(String, HostKey, FollowSource, bool)> = self
             .follow_tabs()
             .into_iter()
+            .filter(|tab| !self.log_overwritten(tab))
             .map(|tab| {
                 let ready = self.follow_host_state(&tab).ready();
                 (tab.tab_id.to_owned(), tab.host, tab.source.to_wire(), ready)
             })
             .collect();
-        let in_layout: HashSet<&str> = wanted.iter().map(|(tab_id, ..)| tab_id.as_str()).collect();
+        let reading: HashSet<&str> = wanted.iter().map(|(tab_id, ..)| tab_id.as_str()).collect();
         let untails = self
             .chat
             .tails
             .tab_ids()
             .into_iter()
-            .filter(|tab_id| !in_layout.contains(tab_id.as_str()))
+            .filter(|tab_id| !reading.contains(tab_id.as_str()))
             .filter_map(|tab_id| self.chat.tails.close_tab(&tab_id))
             .collect();
         self.send_untails(untails);
         self.follow_scrolls
-            .retain(|tab_id, _| in_layout.contains(tab_id.as_str()));
+            .retain(|tab_id, _| in_layout.contains(tab_id));
         for (tab_id, host, source, ready) in &wanted {
             self.follow_scrolls.entry(tab_id.clone()).or_default();
             if !ready || self.chat.tails.tab(tab_id).is_some() {
@@ -702,7 +736,7 @@ impl RootView {
                 let cut = gate && self.chat.tails.tab(tab_id).is_some_and(Tail::cut);
                 self.follow_lines(tab_id, lines, cut, cx)
             }
-            FollowBody::Refused(_) | FollowBody::RunGone => {
+            FollowBody::Refused(_) | FollowBody::RunGone | FollowBody::Overwritten => {
                 let name = format!("follow-tab-refused-{tab_id}");
                 div()
                     .driver_id(move || name)
@@ -740,16 +774,15 @@ impl RootView {
     /// host's name when that is not This PC, Follow while the tab is scrolled
     /// up, and Copy path and Open in default app, which need the path; under
     /// it a failed run's banner. The slot and the path come from the client's
-    /// claim memory, so they stay once the run ends. A remote host's path is
-    /// no path here, so its tab has no Open in default app.
+    /// claim memory, so they stay once the run ends, and for a run it never saw
+    /// busy from the history. A remote host's path is no path here, so its tab
+    /// has no Open in default app.
     fn gate_log_header(&self, followed: &Followed<'_>, key: RunKey, cx: &mut Context<Self>) -> Div {
         let (tab_id, host) = (followed.tab_id, &followed.host);
         let t = theme(cx);
         let offset = fonts::ui_text_size(cx);
         let name = self.tabs.tab(tab_id).map_or_default(|tab| tab.name.clone());
-        let slot = self
-            .gate_claim_seen(host, key)
-            .map(|seen| seen.slot.clone());
+        let slot = self.gate_run_slot(host, key);
         let log = self.gate_run_log(host, key);
         let status = self.gate_tab_status(host, key);
         let row = Self::follow_header_row(tab_id, offset, &t)

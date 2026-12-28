@@ -2,6 +2,7 @@
 use super::connection::ConnCtx;
 use super::git::repo_path_or_err;
 use super::{Hub, StateEvent, TabEvent};
+use crate::gate_state::NoGateLog;
 use crate::registry::{reorder_containers, set_session_order};
 use chrono::Utc;
 use protocol::{
@@ -788,27 +789,40 @@ fn live_claim_command(
         .filter(|command| !command.trim().is_empty())
 }
 
+/// The refusal of a tab for a run whose log the hub cannot give.
+fn gate_log_refusal(why: NoGateLog, pid: u32, started: chrono::DateTime<Utc>) -> FollowRefusal {
+    match why {
+        NoGateLog::Unknown => FollowRefusal {
+            code: protocol::error_codes::NOT_FOUND,
+            message: format!(
+                "unknown gate run: pid {pid} started {}",
+                started.to_rfc3339()
+            ),
+        },
+        NoGateLog::Overwritten => FollowRefusal {
+            code: protocol::error_codes::LOG_OVERWRITTEN,
+            message: "a later run has overwritten this log".to_owned(),
+        },
+    }
+}
+
 /// The name of a tab following the log of gate run (`pid`, `started`): its
-/// command as a short name while the live gate state still holds its claim,
-/// else its log file's name. A run this daemon has not published is refused
-/// as not found.
+/// command as a short name from its claim while the live gate state holds it,
+/// else from the gate's history; its log file's name when neither names one.
+/// A run this daemon neither published nor served in a history is refused as
+/// not found.
 fn gate_log_tab_name(
     hub: &Hub,
     pid: u32,
     started: chrono::DateTime<Utc>,
 ) -> anyhow::Result<String> {
     let gate = hub.gate_state.as_ref();
-    let Some(log) = gate.and_then(|gate| gate.gate_log(pid, started)) else {
-        return Err(FollowRefusal {
-            code: protocol::error_codes::NOT_FOUND,
-            message: format!(
-                "unknown gate run: pid {pid} started {}",
-                started.to_rfc3339()
-            ),
-        }
-        .into());
-    };
-    let command = gate.and_then(|gate| live_claim_command(gate.current().as_ref(), pid, started));
+    let found = gate.map_or(Err(NoGateLog::Unknown), |gate| gate.gate_log(pid, started));
+    let log = found.map_err(|why| gate_log_refusal(why, pid, started))?;
+    let command = gate.and_then(|gate| {
+        live_claim_command(gate.current().as_ref(), pid, started)
+            .or_else(|| gate.history_command(pid, started))
+    });
     Ok(command.map_or_else(
         || {
             log.file_name().map_or_else(
@@ -836,7 +850,7 @@ fn foreign_gate_tab_name(command: Option<&str>, pid: u32) -> String {
 /// daemon, which this one cannot check, and a local session is not checked
 /// either: whether it and its file are there is the follow's business. A
 /// local gate log follow is checked: its run must be one this daemon
-/// published. `run_command` names a foreign gate run's tab and nothing else.
+/// published or served in a history. `run_command` names a foreign gate run's tab and nothing else.
 fn open_follow_tab(
     hub: &Hub,
     client_id: &str,
@@ -2209,6 +2223,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_finished_gate_runs_tab_is_named_after_its_command() {
+        let (mut hub, scratch) = test_hub("open-gate-finished");
+        let mut run = crate::dashboard::tracks::test_run(
+            protocol::GateRunState::Ok,
+            None,
+            Some(gate_started()),
+        );
+        run.pid = GATE_PID;
+        run.command = r"C:\tools\cargo.exe nextest run -p daemon".to_owned();
+        run.log = Some(scratch.path().join("run-4242.log").display().to_string());
+        let lists = crate::gate_state::HistoryLists {
+            runs: vec![run],
+            ..crate::gate_state::HistoryLists::default()
+        };
+        crate::server::test_support::enable_gate_state_with_history(
+            &mut hub,
+            None,
+            None,
+            Arc::new(move |_| Some(lists.clone())),
+        );
+        let gate = hub.gate_state.clone().expect("the hub serves gates");
+        gate.read_history(crate::gate_state::RepoFolders::default())
+            .await;
+
+        let msg = dispatch_one(&hub, open_follow("g1", gate_source(GATE_PID), None)).await;
+
+        assert!(
+            matches!(msg, DaemonMessage::FollowTabOpened { .. }),
+            "a run the history named opens a tab: {msg:?}"
+        );
+        let layout = hub.state.client_layout("c1");
+        assert_eq!(layout.len(), 1, "{layout:?}");
+        assert_eq!(layout[0].name, "cargo nextest run -p daemon");
+    }
+
+    #[tokio::test]
     async fn reopening_a_gate_log_tab_focuses_it() {
         let (hub, _scratch) = gate_hub("reopen-gate", Some("cargo build"));
         let mut events = hub.tab_events.subscribe();
@@ -2266,6 +2316,38 @@ mod tests {
                 "a refused gate log stores no tab"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_overwritten_gate_log_tab_is_refused() {
+        let (mut hub, scratch) = test_hub("open-gate-overwritten");
+        let log = scratch.path().join("gate").join("run.log");
+        let claim = |pid, started| protocol::GateClaim {
+            pid: Some(pid),
+            started: Some(started),
+            log: Some(log.display().to_string()),
+            ..protocol::GateClaim::default()
+        };
+        let later = gate_started() + chrono::Duration::minutes(1);
+        let claims = vec![claim(GATE_PID, gate_started()), claim(GATE_PID + 1, later)];
+        crate::server::test_support::enable_gate_state(
+            &mut hub,
+            Some(crate::gate_state::busy_wire_state(claims)),
+            None,
+        );
+
+        let msg = dispatch_one(&hub, open_follow("g1", gate_source(GATE_PID), None)).await;
+
+        assert!(
+            matches!(
+                &msg,
+                DaemonMessage::Error { message, code: Some(code), .. }
+                    if code == "log_overwritten"
+                        && message == "open follow tab failed: a later run has overwritten this log"
+            ),
+            "{msg:?}"
+        );
+        assert_eq!(hub.state.client_layout("c1").len(), 0);
     }
 
     #[tokio::test]

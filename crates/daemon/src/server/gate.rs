@@ -9,7 +9,7 @@ use tracing::warn;
 
 use super::Hub;
 use super::connection::ConnCtx;
-use crate::gate_state::{GateHub, HistoryLists, RepoFolders};
+use crate::gate_state::{GateHub, RepoFolders};
 
 /// The message a write gets when the counts file's place cannot be read.
 const NO_COUNTS_FILE: &str = "the gate's counts file could not be found";
@@ -35,7 +35,8 @@ fn served(hub: &Hub) -> Option<&GateHub> {
 }
 
 /// Read the gate's run history and answer it from a task of its own, the
-/// read on a blocking thread. The registered repos are snapshotted first, so
+/// read on a blocking thread and its runs' logs remembered before the answer
+/// goes, so a run the client then asks for is known. The registered repos are snapshotted first, so
 /// no lock is held across the read. A read that fails or stops answers an
 /// empty history: the view shows no history and its slots stay up.
 fn history(hub: &Hub, request_id: Option<String>, ctx: &ConnCtx<'_>) {
@@ -47,24 +48,11 @@ fn history(hub: &Hub, request_id: Option<String>, ctx: &ConnCtx<'_>) {
         ));
         return;
     };
-    let repos = hub.state.with_persisted(|state| {
-        RepoFolders::new(
-            state
-                .repos
-                .iter()
-                .map(|repo| (repo.path.as_str(), repo.name.as_str())),
-        )
-    });
-    let read = gate.history();
+    let repos = RepoFolders::registered(&hub.state);
+    let gate = gate.clone();
     let out_tx = ctx.out_tx.clone();
     tokio::spawn(async move {
-        let lists = match tokio::task::spawn_blocking(move || read(repos)).await {
-            Ok(lists) => lists.unwrap_or_default(),
-            Err(failure) => {
-                warn!(error = %failure, "gate state: the history read stopped; no history shown");
-                HistoryLists::default()
-            }
-        };
+        let lists = gate.read_history(repos).await;
         let _ = out_tx.send(DaemonMessage::GateHistory {
             request_id,
             runs: lists.runs,
@@ -196,7 +184,8 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use crate::gate_state::{
-        GateHub, GateReader, HistoryLists, HistorySource, POLL_INTERVAL, RepoFolders, spawn_poll,
+        GateHub, GateReader, HistoryLists, HistorySource, NoGateLog, POLL_INTERVAL, RepoFolders,
+        spawn_poll,
     };
     use crate::server::Hub;
     use crate::server::accounts::fake::{HANG, ask_as, dispatch_local, next_reply};
@@ -587,6 +576,8 @@ mod tests {
             remote_take: None,
             cold: None,
             critical_pid: None,
+            log: None,
+            log_overwritten: false,
         }
     }
 
@@ -682,5 +673,34 @@ mod tests {
         let reply = ask_as(&hub, ask_history("h1"), &tailnet).await;
 
         assert_eq!(history_of(reply), (Some("h1".to_owned()), history));
+    }
+
+    #[tokio::test]
+    async fn a_served_history_makes_its_runs_logs_known() {
+        let log = std::env::temp_dir().join("gate-logs").join("7.log");
+        let started: chrono::DateTime<chrono::Utc> =
+            "2026-10-01T11:00:00.5Z".parse().expect("a moment");
+        let run = GateHistoryRun {
+            started: Some(started),
+            log: Some(log.display().to_string()),
+            ..history_run(7)
+        };
+        let read = move |_| {
+            Some(HistoryLists {
+                runs: vec![run.clone()],
+                ..HistoryLists::default()
+            })
+        };
+        let (hub, _scratch) = history_hub("gate-history-logs", source(read));
+        let gate = hub.gate_state.clone().expect("the hub serves gates");
+        assert_eq!(
+            gate.gate_log(7, started),
+            Err(NoGateLog::Unknown),
+            "not before it is served"
+        );
+
+        ask_as(&hub, ask_history("h1"), &AuthKind::Local).await;
+
+        assert_eq!(gate.gate_log(7, started), Ok(log));
     }
 }

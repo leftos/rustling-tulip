@@ -427,6 +427,14 @@ pub struct GateHistoryRun {
     /// builder.
     #[serde(default)]
     pub critical_pid: Option<u32>,
+    /// The run's log, a path on the daemon's host, as the gate's journal
+    /// holds it; `None` for a run lent or covered before it queued, and from
+    /// a daemon that does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// Whether a later run has overwritten this run's log.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_overwritten: bool,
 }
 
 /// The remote slot a routed run held before it fell back to run locally.

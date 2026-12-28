@@ -567,7 +567,40 @@ fn gate_history_run(state: GateRunState, pid: u32) -> GateHistoryRun {
         }),
         cold: Some(true),
         critical_pid: Some(4900),
+        log: Some(r"X:\dev\repo.wt\rt-1\.tmp\test.log".to_owned()),
+        log_overwritten: false,
     }
+}
+
+#[test]
+fn a_gate_history_run_without_a_log_omits_it() {
+    let run = GateHistoryRun {
+        log: None,
+        ..gate_history_run(GateRunState::Ok, 7)
+    };
+    let sent = serde_json::to_string(&run).expect("serializes");
+    assert!(!sent.contains("\"log\""), "{sent}");
+    let back: GateHistoryRun = serde_json::from_str(&sent).expect("decodes an older daemon's row");
+    assert_eq!(back, run);
+}
+
+#[test]
+fn a_gate_history_run_sends_log_overwritten_only_when_set() {
+    let kept = gate_history_run(GateRunState::Ok, 7);
+    let sent = serde_json::to_string(&kept).expect("serializes");
+    assert!(!sent.contains("log_overwritten"), "{sent}");
+    let back: GateHistoryRun =
+        serde_json::from_str(&sent).expect("decodes a row without the field");
+    assert!(!back.log_overwritten);
+
+    let gone = GateHistoryRun {
+        log_overwritten: true,
+        ..kept
+    };
+    let sent = serde_json::to_string(&gone).expect("serializes");
+    assert!(sent.contains(r#""log_overwritten":true"#), "{sent}");
+    let back: GateHistoryRun = serde_json::from_str(&sent).expect("decodes");
+    assert_eq!(back, gone);
 }
 
 #[test]

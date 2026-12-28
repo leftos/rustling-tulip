@@ -627,3 +627,571 @@ fn a_hosts_claims_outlive_a_drop_and_go_when_it_is_forgotten(cx: &mut TestAppCon
     assert_eq!(slot(&mut h, "g2"), None, "forgotten with the host");
     assert_eq!(slot(&mut h, "g1").as_deref(), Some("heavy 0"));
 }
+
+/// The id of the `GateHistory` the client sent since the last read, asked
+/// again 15 s later when none was.
+fn history_id(h: &mut Harness<'_>) -> String {
+    let ask = |h: &mut Harness<'_>| {
+        h.sent().into_iter().find_map(|msg| match msg {
+            ClientMessage::GateHistory { request_id } => request_id,
+            _ => None,
+        })
+    };
+    if let Some(id) = ask(h) {
+        return id;
+    }
+    h.advance(std::time::Duration::from_secs(15));
+    ask(h).expect("the history is asked for")
+}
+
+/// Answers the client's next `GateHistory` with `run` alone.
+fn history_shows(h: &mut Harness<'_>, run: &protocol::GateHistoryRun) {
+    let id = history_id(h);
+    h.send(gate_history_msg(
+        Some(id),
+        vec![run.clone()],
+        Vec::new(),
+        Vec::new(),
+    ));
+}
+
+/// The gate log sources of the `OpenFollowTab`s sent since the last read.
+fn opens(h: &mut Harness<'_>) -> Vec<FollowSource> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::OpenFollowTab { source, .. } => Some(source),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_queued_runs_tab_follows_it_into_running_and_ended(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.click_on("activity-gates");
+    let ended = {
+        let mut run = gate_history_run(4200, "cargo clippy", "other", 0, GateRunState::Ok, 0);
+        run.log = Some(dir.path().join("q.log").display().to_string());
+        run
+    };
+    let mut queued = ended.clone();
+    queued.state = GateRunState::Running;
+    queued.running = true;
+    queued.started = None;
+    queued.slot = None;
+    queued.held_seconds = None;
+    queued.status = None;
+    let run = Run {
+        pid: 4200,
+        started: queued.process_start.expect("the run has a process start"),
+        log: dir.path().join("q.log"),
+    };
+    let source = FollowSource::GateLog {
+        pid: run.pid,
+        started: run.started,
+    };
+    history_shows(&mut h, &queued);
+    h.click_on("gates-queue-0");
+    assert_eq!(opens(&mut h), std::slice::from_ref(&source));
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.click_on("tab-g1");
+    assert_eq!(chip(&mut h).as_deref(), Some("Queued"));
+    assert_eq!(h.root(|root, _| root.follow_tab_slot("g1")), None);
+    h.click_on("follow-tab-copy-path-g1");
+    assert_eq!(h.clipboard(), Some(run.log.display().to_string()));
+
+    // The run takes heavy 0; the history still shows it queued.
+    let mut state = gate_state_full("BOX", &run.log);
+    state.queue.clear();
+    state.pools[0].waiting.clear();
+    let claim = state.pools[0].slots[0]
+        .claim
+        .as_mut()
+        .expect("heavy-0 holds a claim");
+    claim.pid = Some(run.pid);
+    claim.started = ended.started;
+    h.send(gate_state_msg(Some(state)));
+    let text = chip(&mut h).expect("a running run has a chip");
+    assert!(text.starts_with("Running \u{b7} "), "{text}");
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_slot("g1")).as_deref(),
+        Some("heavy 0")
+    );
+    h.sent();
+    h.click_on("gates-slot-heavy-0");
+    assert_eq!(
+        opens(&mut h),
+        std::slice::from_ref(&source),
+        "the busy row focuses the queued run's tab"
+    );
+
+    run_ends(&mut h, &dir);
+    assert_eq!(chip(&mut h).as_deref(), Some("Ended"), "no result yet");
+    history_shows(&mut h, &ended);
+    assert_eq!(chip(&mut h).as_deref(), Some("Passed \u{b7} 1m 48s"));
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_slot("g1")).as_deref(),
+        Some("heavy 0")
+    );
+    h.sent();
+    h.click_on("gates-recent-0");
+    assert_eq!(opens(&mut h), [source], "and so does its recent row");
+}
+
+#[gpui::test]
+fn a_finished_runs_tab_reads_its_header_from_the_history(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.click_on("activity-gates");
+    let mut entry = gate_history_run(6001, "cargo test", "repo", 1, GateRunState::Failed, 5);
+    let run = Run {
+        pid: 6001,
+        started: entry.started.expect("a finished run has a start"),
+        log: dir.path().join("old.log"),
+    };
+    entry.log = Some(run.log.display().to_string());
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.click_on("tab-g1");
+    assert_eq!(chip(&mut h), None, "nothing knows the run yet");
+    history_shows(&mut h, &entry);
+    assert_eq!(chip(&mut h).as_deref(), Some("Failed \u{b7} 1m 48s"));
+    assert_eq!(
+        banner(&mut h).as_deref(),
+        Some("The gate failed with exit 1.")
+    );
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_slot("g1")).as_deref(),
+        Some("heavy 1")
+    );
+    h.click_on("follow-tab-copy-path-g1");
+    assert_eq!(h.clipboard(), Some(run.log.display().to_string()));
+}
+
+/// Gate 4200's run in the history, going since its process started seven
+/// minutes ago and waiting for a slot, logging to `log`.
+fn queued_entry(log: &std::path::Path) -> protocol::GateHistoryRun {
+    let mut run = gate_history_run(4200, "cargo clippy", "other", 0, GateRunState::Running, 0);
+    run.process_start = Some(Utc::now() - chrono::Duration::minutes(7));
+    run.log = Some(log.display().to_string());
+    run.running = true;
+    run.started = None;
+    run.slot = None;
+    run.held_seconds = None;
+    run
+}
+
+/// [`gate_state_full`] with nothing waiting, no remote claim and heavy 0
+/// free.
+fn quiet_state(log: &std::path::Path) -> protocol::GateState {
+    let mut state = gate_state_full("BOX", log);
+    state.queue.clear();
+    state.pools[0].waiting.clear();
+    if let Some(remote) = &mut state.remote {
+        remote.slots[0].claim = None;
+        remote.slots[0].state = protocol::GateSlotState::Free;
+    }
+    state.pools[0].slots[0].claim = None;
+    state.pools[0].slots[0].state = protocol::GateSlotState::Free;
+    state
+}
+
+/// `slot` busy with gate 4200's claim, taken at `started` and logging to
+/// `log`.
+fn take(slot: &mut protocol::GateSlot, started: DateTime<Utc>, log: &std::path::Path) {
+    slot.state = protocol::GateSlotState::Busy;
+    slot.claim = Some(protocol::GateClaim {
+        pid: Some(4200),
+        started: Some(started),
+        cwd: None,
+        command: Some("cargo clippy".to_owned()),
+        log: Some(log.display().to_string()),
+        timeout_seconds: None,
+        command_key: None,
+        repo: None,
+    });
+}
+
+fn slot(h: &mut Harness<'_>) -> Option<String> {
+    h.root(|root, _| root.follow_tab_slot("g1"))
+}
+
+/// The request ids of the `GateHistory`s This PC's daemon was sent since the
+/// last read.
+fn history_asks(h: &mut Harness<'_>) -> Vec<String> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::GateHistory { request_id } => request_id,
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one `GateHistory` This PC's daemon was sent since the last read is
+/// answered with `runs`.
+fn answer_ask(h: &mut Harness<'_>, runs: Vec<protocol::GateHistoryRun>) {
+    let asks = history_asks(h);
+    assert_eq!(asks.len(), 1, "one GateHistory: {asks:?}");
+    h.send(gate_history_msg(
+        asks.into_iter().next(),
+        runs,
+        Vec::new(),
+        Vec::new(),
+    ));
+}
+
+/// The next `GateHistory` is answered with no run at all.
+fn history_empties(h: &mut Harness<'_>) {
+    let id = history_id(h);
+    h.send(gate_history_msg(
+        Some(id),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ));
+}
+
+/// How many `UntailGateLog`s `sent` holds.
+fn untails(sent: &[ClientMessage]) -> usize {
+    sent.iter()
+        .filter(|msg| matches!(msg, ClientMessage::UntailGateLog { .. }))
+        .count()
+}
+
+const OVERWRITTEN: &str = "A later run has overwritten this log.";
+
+#[gpui::test]
+fn a_tab_opened_on_a_builder_follows_its_run_back_here(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.click_on("activity-gates");
+    let log = dir.path().join("q.log");
+    let taken = Utc::now() - chrono::Duration::minutes(5);
+    let run = Run {
+        pid: 4200,
+        started: taken,
+        log: log.clone(),
+    };
+
+    let mut away = quiet_state(&log);
+    let remote = away.remote.as_mut().expect("the fixture has a remote pool");
+    take(&mut remote.slots[0], taken, &log);
+    h.send(gate_state_msg(Some(away)));
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.click_on("tab-g1");
+    assert_eq!(slot(&mut h).as_deref(), Some("remote 0"));
+    h.send(gate_log_tail(&run, b"away\n", true));
+
+    // The builder sends it back: it waits for a slot here.
+    let mut back = queued_entry(&log);
+    back.remote_take = Some(protocol::GateRemoteTake {
+        started: Some(taken),
+        waited_seconds: None,
+        fell_back_at: Some(taken + chrono::Duration::minutes(1)),
+    });
+    h.send(gate_state_msg(Some(quiet_state(&log))));
+    history_shows(&mut h, &back);
+    assert_eq!(chip(&mut h).as_deref(), Some("Queued"));
+    assert_eq!(slot(&mut h), None, "the builder's slot is no longer its");
+
+    // It takes heavy 0.
+    let retaken = taken + chrono::Duration::minutes(2);
+    let mut here = quiet_state(&log);
+    take(&mut here.pools[0].slots[0], retaken, &log);
+    h.send(gate_state_msg(Some(here)));
+    back.started = Some(retaken);
+    back.slot = Some(0);
+    history_shows(&mut h, &back);
+    let text = chip(&mut h).expect("a running run has a chip");
+    assert!(text.starts_with("Running \u{b7} "), "{text}");
+    assert_eq!(slot(&mut h).as_deref(), Some("heavy 0"));
+    let sent = h.sent();
+    assert_eq!(untails(&sent), 0, "{sent:?}");
+    assert!(tail_requests(&sent, &run).is_empty(), "{sent:?}");
+    h.send(gate_log_tail(&run, b"here\n", false));
+    assert_eq!(
+        lines(&mut h),
+        Some(vec!["away".to_owned(), "here".to_owned()])
+    );
+
+    h.click_on("gates-slot-heavy-0");
+    assert_eq!(
+        opens(&mut h),
+        [FollowSource::GateLog {
+            pid: run.pid,
+            started: run.started,
+        }],
+        "its busy row focuses the tab"
+    );
+}
+
+/// This PC's panel showing and gate log tab `g1` of a failed run no claim
+/// was seen of, which the history listed once and then dropped.
+fn left_history<'a>(cx: &'a mut TestAppContext, dir: &TestDir) -> (Harness<'a>, Run) {
+    let mut h = Harness::with(cx, dir, &Fixture::default());
+    gate_daemon(&mut h, dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.click_on("activity-gates");
+    let mut entry = gate_history_run(6001, "cargo test", "repo", 1, GateRunState::Failed, 5);
+    let run = Run {
+        pid: 6001,
+        started: entry.started.expect("a finished run has a start"),
+        log: dir.path().join("old.log"),
+    };
+    entry.log = Some(run.log.display().to_string());
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.click_on("tab-g1");
+    history_shows(&mut h, &entry);
+    history_empties(&mut h);
+    (h, run)
+}
+
+fn assert_kept(h: &mut Harness<'_>, when: &str) {
+    assert_eq!(
+        chip(h).as_deref(),
+        Some("Failed \u{b7} 1m 48s"),
+        "the result {when}"
+    );
+    assert_eq!(slot(h).as_deref(), Some("heavy 1"), "the slot {when}");
+}
+
+#[gpui::test]
+fn a_finished_run_that_leaves_the_history_keeps_its_header(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = left_history(cx, &dir);
+    history_empties(&mut h);
+    assert_kept(&mut h, "after two replies without it");
+    assert_eq!(
+        banner(&mut h).as_deref(),
+        Some("The gate failed with exit 1.")
+    );
+    h.click_on("follow-tab-copy-path-g1");
+    assert_eq!(h.clipboard(), Some(run.log.display().to_string()));
+}
+
+#[gpui::test]
+fn closing_a_tab_drops_the_row_kept_for_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = left_history(cx, &dir);
+    assert_kept(&mut h, "before the close");
+    h.send(DaemonMessage::TabRemoved {
+        tab_id: "g1".to_owned(),
+    });
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    assert_eq!(chip(&mut h), None, "the new tab knows nothing of the run");
+    assert_eq!(slot(&mut h), None);
+}
+
+#[gpui::test]
+fn a_reconnect_keeps_the_row_of_a_run_that_left_the_history(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = left_history(cx, &dir);
+    h.reconnect_with_features(&[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.send(gate_state_msg(Some(quiet_state(&run.log))));
+    assert_kept(&mut h, "before the new connection's first reply");
+    history_empties(&mut h);
+    assert_kept(&mut h, "after it");
+}
+
+#[gpui::test]
+fn a_reconnect_keeps_a_queued_run_queued_and_asks_at_once(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    let entry = queued_entry(&dir.path().join("q.log"));
+    let run = Run {
+        pid: entry.pid,
+        started: entry.process_start.expect("the run has a process start"),
+        log: dir.path().join("q.log"),
+    };
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.click_on("tab-g1");
+    answer_ask(&mut h, vec![entry]);
+    h.reconnect_with_features(&[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.sent();
+    h.send(gate_state_msg(Some(quiet_state(&run.log))));
+    assert_eq!(
+        chip(&mut h).as_deref(),
+        Some("Queued"),
+        "no reply dropped it"
+    );
+    assert_eq!(history_asks(&mut h).len(), 1, "the new connection is asked");
+}
+
+#[gpui::test]
+fn a_run_going_when_it_left_the_history_ended_and_asks_no_more(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    let entry = queued_entry(&dir.path().join("q.log"));
+    let run = Run {
+        pid: entry.pid,
+        started: entry.process_start.expect("the run has a process start"),
+        log: dir.path().join("q.log"),
+    };
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.click_on("tab-g1");
+    answer_ask(&mut h, vec![entry]);
+    assert_eq!(chip(&mut h).as_deref(), Some("Queued"));
+    h.advance(std::time::Duration::from_secs(15));
+    answer_ask(&mut h, Vec::new());
+    assert_eq!(chip(&mut h).as_deref(), Some("Ended"));
+    for _ in 0..4 {
+        h.advance(std::time::Duration::from_secs(15));
+        assert_eq!(history_asks(&mut h), [""; 0], "nothing more to learn");
+    }
+}
+
+#[gpui::test]
+fn a_restarted_client_asks_for_its_tabs_run_at_once(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let entry = gate_history_run(6001, "cargo test", "repo", 1, GateRunState::Failed, 5);
+    let run = Run {
+        pid: 6001,
+        started: entry.started.expect("a finished run has a start"),
+        log: dir.path().join("old.log"),
+    };
+    // The tab is in the layout before the host's first gate state.
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.reconnect_with_features(&[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.sent();
+    h.send(gate_state_msg(Some(quiet_state(&run.log))));
+    answer_ask(&mut h, vec![entry]);
+    assert_eq!(chip(&mut h).as_deref(), Some("Failed \u{b7} 1m 48s"));
+}
+
+#[gpui::test]
+fn an_unknown_runs_tab_asks_once_then_at_the_slow_cadence(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let run = gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    let unknown = Run {
+        pid: run.pid + 1000,
+        ..run
+    };
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&unknown),
+    });
+    answer_ask(&mut h, Vec::new());
+    h.advance(std::time::Duration::from_secs(15));
+    assert_eq!(history_asks(&mut h), [""; 0], "not every 15 s");
+    h.advance(std::time::Duration::from_secs(59));
+    assert_eq!(history_asks(&mut h), [""; 0], "nor before a minute");
+    h.advance(std::time::Duration::from_secs(1));
+    assert_eq!(history_asks(&mut h).len(), 1, "once a minute");
+}
+
+/// `run`'s history entry in `state`, its log overwritten by a later run.
+fn overwritten_entry(run: &Run, state: GateRunState) -> protocol::GateHistoryRun {
+    let mut entry = gate_history_run(run.pid, "cargo nextest run", "repo", 0, state, 1);
+    entry.started = Some(run.started);
+    entry.log = Some(run.log.display().to_string());
+    entry.log_overwritten = true;
+    entry
+}
+
+#[gpui::test]
+fn an_overwritten_log_shows_the_note_and_stops_its_follow(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = shown_tab(cx, &dir);
+    h.send(gate_log_tail(&run, b"mine\n", true));
+    h.sent();
+    run_ends(&mut h, &dir);
+    // The panel is hidden: the reply alone brings the note.
+    answer_ask(&mut h, vec![overwritten_entry(&run, GateRunState::Failed)]);
+    assert_eq!(untails(&h.sent()), 1, "the follow stops");
+    assert_eq!(note(&mut h).as_deref(), Some(OVERWRITTEN));
+    assert_eq!(lines(&mut h), None);
+    assert!(
+        drawn(&mut h, "follow-tab-refused-g1"),
+        "in the danger colour"
+    );
+    assert_eq!(chip(&mut h).as_deref(), Some("Failed \u{b7} 1m 48s"));
+    assert_eq!(slot(&mut h).as_deref(), Some("heavy 0"));
+    assert_eq!(
+        banner(&mut h).as_deref(),
+        Some("The gate failed with exit 1.")
+    );
+
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    h.reconnect_with_features(&[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.send(gate_state_msg(Some(quiet_state(&run.log))));
+    let sent = h.sent();
+    assert!(
+        tail_requests(&sent, &run).is_empty(),
+        "nor does it start again: {sent:?}"
+    );
+    assert_eq!(untails(&sent), 0, "{sent:?}");
+    assert_eq!(note(&mut h).as_deref(), Some(OVERWRITTEN));
+}
+
+#[gpui::test]
+fn an_overwritten_log_on_one_host_leaves_the_others_alone(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let features = [FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL];
+    let (mut h, run) = same_run_on_two_hosts(cx, &dir, &features);
+    h.send(gate_log_tail(&run, b"here\n", true));
+    h.host(&saved_remote())
+        .send(gate_log_tail(&run, b"there\n", true));
+    h.host(&saved_remote()).sent();
+    run_ends(&mut h, &dir);
+    answer_ask(&mut h, vec![overwritten_entry(&run, GateRunState::Ok)]);
+    assert_eq!(note(&mut h).as_deref(), Some(OVERWRITTEN));
+    assert_eq!(untails(&h.sent()), 1);
+    assert_eq!(
+        h.root(|root, _| root.follow_tab_lines("g2")),
+        Some(vec!["there".to_owned()]),
+        "the same path on another host is another file"
+    );
+    assert_eq!(untails(&h.host(&saved_remote()).sent()), 0);
+}
+
+#[gpui::test]
+fn a_follow_refused_as_overwritten_shows_the_note(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let run = gate_daemon(&mut h, &dir, &[FEATURE_GATE_STATE, FEATURE_GATE_LOG_TAIL]);
+    h.send(DaemonMessage::TabUpdated {
+        tab: gate_tab(&run),
+    });
+    let sent = h.sent();
+    let request = tail_requests(&sent, &run)
+        .pop()
+        .expect("the tab asks for its log");
+    h.click_on("tab-g1");
+    h.send(DaemonMessage::Error {
+        message: "the log was overwritten".to_owned(),
+        code: Some(protocol::error_codes::LOG_OVERWRITTEN.to_owned()),
+        request_id: Some(request),
+    });
+    assert_eq!(note(&mut h).as_deref(), Some(OVERWRITTEN));
+    assert!(
+        drawn(&mut h, "follow-tab-refused-g1"),
+        "in the danger colour"
+    );
+    let text = chip(&mut h).expect("the chip stays");
+    assert!(text.starts_with("Running \u{b7} "), "{text}");
+}

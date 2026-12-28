@@ -620,6 +620,208 @@ fn a_click_on_a_busy_row_opens_its_log(cx: &mut TestAppContext) {
     assert_eq!(h.opened(), [], "and nothing opens");
 }
 
+/// The sources, hosts and names of the `OpenFollowTab`s the client sent since
+/// the last read.
+fn named_opens(h: &mut Harness<'_>) -> Vec<(FollowSource, Option<String>, Option<String>)> {
+    h.sent()
+        .into_iter()
+        .filter_map(|msg| match msg {
+            ClientMessage::OpenFollowTab {
+                source, host, name, ..
+            } => Some((source, host, name)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The passed run of gate `pid` that ended `ago` minutes ago, logging to
+/// `log`, with the source its row asks for.
+fn logged_run(pid: u32, log: &str, ago: i64) -> (protocol::GateHistoryRun, FollowSource) {
+    let mut run = gate_history_run(
+        pid,
+        "cargo test",
+        "repo",
+        0,
+        protocol::GateRunState::Ok,
+        ago,
+    );
+    run.log = Some(log.to_owned());
+    let started = run.started.expect("a finished run has a start");
+    (run, FollowSource::GateLog { pid, started })
+}
+
+#[gpui::test]
+fn a_click_on_a_recent_row_opens_its_log(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    opened(&mut h);
+    let id = one_history(&mut h);
+    let (run, source) = logged_run(5001, "C:/gate/a.log", 1);
+    let (mut lent, _) = logged_run(5002, "", 2);
+    lent.log = None;
+    let runs = vec![run, lent];
+    h.send(gate_history_msg(Some(id), runs, Vec::new(), Vec::new()));
+
+    h.click_on("gates-recent-0");
+    assert_eq!(
+        named_opens(&mut h),
+        [(source, None, Some("cargo test".to_owned()))]
+    );
+    assert_eq!(h.opened(), [], "nothing opens in the default app");
+    h.click_on("gates-recent-1");
+    assert_eq!(named_opens(&mut h), [], "a run with no log opens nothing");
+}
+
+#[gpui::test]
+fn a_row_whose_log_was_overwritten_opens_nothing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    full(&mut h, &dir);
+    let sent = history_sent(&mut h);
+    let id = sent.into_iter().flatten().next().expect("a GateHistory");
+    let (mut gone, _) = logged_run(5001, "C:/gate/a.log", 1);
+    gone.log_overwritten = true;
+    let (kept, source) = logged_run(5002, "C:/gate/a.log", 0);
+    // The queue ticket and the waiting gate are both gate 4200.
+    let (mut queued, _) = logged_run(4200, "C:/gate/q.log", 1);
+    queued.state = protocol::GateRunState::Running;
+    queued.running = true;
+    queued.started = None;
+    queued.log_overwritten = true;
+    h.send(gate_history_msg(
+        Some(id),
+        vec![queued, kept, gone],
+        Vec::new(),
+        Vec::new(),
+    ));
+
+    for row in ["gates-queue-0", "gates-wait-heavy-0", "gates-recent-2"] {
+        h.click_on(row);
+        assert_eq!(follow_opens(&mut h), [], "{row}");
+    }
+    assert_eq!(h.opened(), [], "nor does anything open in the default app");
+    h.click_on("gates-recent-1");
+    assert_eq!(
+        follow_opens(&mut h),
+        [(source, None)],
+        "the run that wrote the log last still opens it"
+    );
+}
+
+#[gpui::test]
+fn two_recent_runs_of_one_pid_open_two_tabs(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    opened(&mut h);
+    let id = one_history(&mut h);
+    let (new, new_source) = logged_run(5001, "C:/gate/new.log", 1);
+    let (old, old_source) = logged_run(5001, "C:/gate/old.log", 30);
+    h.send(gate_history_msg(
+        Some(id),
+        vec![new, old],
+        Vec::new(),
+        Vec::new(),
+    ));
+
+    h.click_on("gates-recent-0");
+    assert_eq!(follow_opens(&mut h), [(new_source.clone(), None)]);
+    h.send(DaemonMessage::TabUpdated {
+        tab: protocol::TabEntry {
+            id: "g1".to_owned(),
+            name: "cargo test".to_owned(),
+            content: protocol::TabContent::Follow {
+                source: new_source.clone(),
+                host: None,
+            },
+            created_at: chrono::Utc::now(),
+            picked_layout: None,
+        },
+    });
+    h.sent();
+    h.click_on("gates-recent-1");
+    assert_eq!(
+        follow_opens(&mut h),
+        [(old_source, None)],
+        "the older run is asked for by its own start"
+    );
+    h.click_on("gates-recent-0");
+    assert_eq!(follow_opens(&mut h), [(new_source, None)]);
+}
+
+#[gpui::test]
+fn a_remote_hosts_recent_row_opens_its_log_on_that_host(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = saved_remote_over(cx, &dir, &Fixture::default(), &[]);
+    remote_pushed(&mut h);
+    opened(&mut h);
+    let id = one_remote_history(&mut h);
+    let (run, source) = logged_run(5001, "/home/me/gate.log", 1);
+    h.host(&saved_remote()).send(gate_history_msg(
+        Some(id),
+        vec![run],
+        Vec::new(),
+        Vec::new(),
+    ));
+    h.sent();
+
+    h.click_on(&remote_id("recent-0"));
+    assert_eq!(
+        named_opens(&mut h),
+        [(
+            source,
+            Some(REMOTE.to_owned()),
+            Some("cargo test".to_owned())
+        )]
+    );
+    assert_eq!(h.opened(), [], "a remote path never opens here");
+}
+
+#[gpui::test]
+fn a_queued_row_opens_its_log_once_the_history_names_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    full(&mut h, &dir);
+    let rows = ["gates-queue-0", "gates-wait-heavy-0"];
+    let id = h.sent().into_iter().find_map(|msg| match msg {
+        ClientMessage::GateHistory { request_id } => request_id,
+        _ => None,
+    });
+    let id = if let Some(id) = id {
+        id
+    } else {
+        h.advance(Duration::from_secs(15));
+        one_history(&mut h)
+    };
+    for row in rows {
+        h.click_on(row);
+        assert_eq!(follow_opens(&mut h), [], "{row}: no history yet");
+    }
+
+    // The queue ticket and the waiting gate are both gate 4200.
+    let (mut run, _) = logged_run(4200, "C:/gate/q.log", 1);
+    run.state = protocol::GateRunState::Running;
+    run.running = true;
+    run.started = None;
+    run.held_seconds = None;
+    run.status = None;
+    let started = run.process_start.expect("the run has a process start");
+    let source = FollowSource::GateLog { pid: 4200, started };
+    h.send(gate_history_msg(
+        Some(id),
+        vec![run],
+        Vec::new(),
+        Vec::new(),
+    ));
+    for row in rows {
+        h.click_on(row);
+        assert_eq!(
+            named_opens(&mut h),
+            [(source.clone(), None, Some("cargo test".to_owned()))],
+            "{row}"
+        );
+    }
+}
+
 #[gpui::test]
 fn a_click_on_a_remote_busy_row_opens_its_log_on_that_host(cx: &mut TestAppContext) {
     let dir = TestDir::new();

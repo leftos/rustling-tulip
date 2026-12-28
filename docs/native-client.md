@@ -447,7 +447,7 @@ The reply is `ViewerTabOpened { id, tab_id }`, and an empty path is refused with
 
 Viewer tabs survive a `state.json` reload and are copied verbatim when a client clones another client's layout. The path is the client's own local path: on a remote host it puts a local path in the host's `state.json`, which the daemon never reads. The client draws the tab's body as the text viewer (see "Text viewer").
 
-A follow tab (`TabContent::Follow { source, host }`, `follow_tab_view.rs`) follows a session's file, as `tail -f` does; it is a different thing from a pane follow, which shows a run or subagent in place of a session. Its source is a `FollowSource`, `File { session_id, path }` or `GateLog { pid, started }` (a gate run's log, below), and `host` names the daemon of the session or gate run.
+A follow tab (`TabContent::Follow { source, host }`, `follow_tab_view.rs`) follows a session's file, as `tail -f` does; it is a different thing from a pane follow, which shows a run or subagent in place of a session. Its source is a `FollowSource`, `File { session_id, path }` or `GateLog { pid, started }` (a gate run's log, below; `started` is its slot start, or its process start when asked for before it took a slot), and `host` names the daemon of the session or gate run.
 
 `RootView::open_follow_tab` sends `OpenFollowTab` to This PC's daemon, which keeps the layout, with the path as given; the daemon opens or focuses by exact `(source, host)` and answers `FollowTabOpened`, which activates the tab (`docs/wire-protocol.md`). The pill reads the file's name and the tab has no panes.
 
@@ -459,15 +459,27 @@ While a follow tab is in the layout the client sends `TailFile` to its session's
 
 Undo of a closed follow tab focuses an open follow tab of the same source and host instead of restoring a second one.
 
-A gate log follow tab (`GateLog { pid, started }`, the busy claim's pid and slot start, opened from a Gates row of any host) follows a gate run's log through its host's `TailGateLog` (`docs/wire-protocol.md`) rather than `TailFile`.
+A gate log follow tab (`GateLog { pid, started }`, opened from a Gates row of any host; see "Gates" for which rows) follows a gate run's log through its host's `TailGateLog` (`docs/wire-protocol.md`) rather than `TailFile`.
 
 The pill reads the gate's short command as the Gates rows show it (`protocol::short_command`, shared by daemon and client), cut to 60 characters ending in `…`; with a blank command it reads the log file's name for This PC's run and `Gate log <pid>` for a remote one.
 
 Its header holds, left to right, the tab name, the slot muted ("heavy 0", "remote 0", a builder's name plus index, "critical"), a state chip, the log path muted and ellipsized, the host's name when it is not This PC (`follow-tab-host-<id>`), a Follow button shown only while scrolled up that resumes following, and Copy path and Open in default app buttons, which stay enabled after the run ends (the client remembers up to 256 claims per host, kept across reconnects).
 
-A remote host's tab has no Open in default app. The chip reads "Running · <elapsed>" in the accent colour, "Passed · <held>", "Failed · <held>", "Timed out · <held>" and "Abandoned" in the danger colour for the last three, and "Ended" muted, also while history still lists the run running; there is no chip when the run is unknown or its host has no gate state. The result is the history run with the tab's pid whose slot start is within 2 s, open runs first.
+For a run the client never saw busy, the slot and the log path come from the history's row of it.
 
-A bad result adds a banner under the header: "The gate failed with exit <status>.", "The gate failed.", "The gate timed out." or "The gate was abandoned." A muted first line "Earlier lines are not shown" marks a log not read from its start or one the 2,000-line cap cut. A `not_found` refusal reads "{host}'s daemon no longer knows this gate run, so its log cannot be followed."
+A remote host's tab has no Open in default app. The chip reads "Queued" in ochre while the history shows the run waiting for its slot, "Running · <elapsed>" in the accent colour, "Passed · <held>", "Failed · <held>", "Timed out · <held>" and "Abandoned" in the danger colour for the last three, and "Ended" muted.
+
+A run is Running while its host's gate state holds its busy claim, or when the history alone shows it running and the client remembers no claim of it. With no busy claim and an ended history row, the chip reads that row's result.
+
+"Ended" means the claim the client remembers is gone and no ended row matches yet, or the run left the history while still going. There is no chip when the run is unknown or its host has no gate state.
+
+A tab finds its run by pid and a time within 2 s of its own: the slot start, the process start, or the start of a builder's slot the run was sent back from. A run listed as queued also matches any time after its process start, and an ended entry wins over one still going.
+
+The client keeps, in memory, the last history row each open gate log tab named, across reconnects, so a run that drops out of the history keeps its result, slot and log in its tab. A click on a row whose run a tab already follows focuses that tab.
+
+A bad result adds a banner under the header: "The gate failed with exit <status>.", "The gate failed.", "The gate timed out." or "The gate was abandoned." A muted first line "Earlier lines are not shown" marks a log not read from its start or one the 2,000-line cap cut. Once the history marks the run's log overwritten, the tab stops its follow and reads "A later run has overwritten this log." in place of the lines, as it does on a `log_overwritten` refusal.
+
+A `not_found` refusal reads "{host}'s daemon no longer knows this gate run, so its log cannot be followed."
 
 Selectors: `follow-tab-state-<id>`, `follow-tab-follow-<id>`, `follow-tab-banner-<id>`, `follow-tab-cut-<id>`, `follow-tab-copy-path-<id>`, `follow-tab-open-<id>`. Notes read "Waiting for the gate's log…" (also while its host has pushed no gate state yet: the tab asks for the log only once the first gate state arrives) and "{host}'s daemon does not follow gate logs" when that daemon lacks `gate_log_tail`.
 
@@ -1563,6 +1575,10 @@ Each local pool, heavy first, has a header (`HEAVY · 2 of 3 busy`, busy countin
 
 A click on a busy row whose claim reports a pid, a slot start and a log opens, or focuses, that run's gate log follow tab (see "Follow tab" above); a busy row lacking any of them opens its log in the OS default app on This PC, and on a remote host does nothing. The right-click menu copies the command, the folder or the log path (a part the gate did not report is a disabled row). There is no Stop gate item: gate-state has no stop API, and a stop would bring job-object code into the daemon.
 
+A click on a Recent runs row whose history run has a log opens that run's tab the same way.
+
+A waiting gate's row and a queue ticket do once the history names the log of their queued run. A run whose log a later run has overwritten, and a Last 7 days row, open nothing.
+
 Gates waiting for a pool are listed under it with their folder, command and time waited, oldest first. Below the pools sit the critical block (who holds the critical gate and how many wait), the remote and builder pools, and the queue of tickets, oldest first.
 
 The history comes from `GateHistory`, a separate pull of each section's daemon. Recent runs lists up to five runs that are running or ended in the last 2 h, running ones first and then newest end first, open runs and journal runs merged by pid and process start, covered runs left out because their parent's row shows the work.
@@ -1575,7 +1591,9 @@ A busy row, a waiting gate and a queue ticket append the usual time after the ti
 
 The footer pill `Gates <taken>/<total>` (`footer-gates`), shown while This PC has a gate state, counts This PC's taken slots over the local pools' counts, and a click shows the panel. While the history holds a run that failed or timed out in the last 10 minutes the pill carries a danger-coloured tail, ` · ✕ failed · <repo> · <ago> ago`, the repo left out when unknown.
 
-History is requested from each host with a gate state when the view opens, every 15 s while it shows (or while a gate log tab waits for its ended run's result) and otherwise every 60 s, one request per host at a time (a new one waits for the unanswered one).
+History is requested from each host with a gate state when the view opens, every 15 s while it shows or a gate log tab waits for a reply, and otherwise every 60 s, one request per host at a time (a new one waits for the unanswered one).
+
+With the panel hidden, a gate log tab waits for a reply while its run is queued, runs with no busy claim in the gate state, or has ended with no result yet (unless it left the history while going), and while its run is unknown and its host has not answered since it connected.
 
 A refusal is logged at info and consumed, with no toast. A host that answers `unsupported_message` shows no history blocks and is not asked again until its next `Welcome`.
 

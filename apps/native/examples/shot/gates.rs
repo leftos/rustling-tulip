@@ -56,6 +56,8 @@ pub(super) fn shot_gate_history(now: DateTime<Utc>, request_id: Option<String>) 
             remote_take: None,
             cold: None,
             critical_pid: None,
+            log: None,
+            log_overwritten: false,
         }
     };
     let mut running = run(

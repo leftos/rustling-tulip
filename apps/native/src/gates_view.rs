@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -23,7 +24,9 @@ use protocol::{
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::{ellipsized, truncating};
 use crate::fonts::{self, DEFAULT_FAMILY, ui_px, ui_px_at};
-use crate::gates::{self, GateClaimSeen, GateRow, GateTabStatus, RunKey};
+use crate::gates::{
+    self, GateClaimSeen, GateRow, GateTabStatus, HistoryAsk, HistoryLists, HistoryRow, RunKey,
+};
 use crate::needs_you;
 use crate::open::OpenJob;
 use crate::open_view::Then;
@@ -111,6 +114,9 @@ struct HostGates {
     /// The claims the host's gate state showed, kept after they leave it
     /// for the gate log tabs; across reconnects too.
     claims: gates::GateClaims,
+    /// The last history row of each gate log tab of the host, across
+    /// reconnects too.
+    kept: gates::KeptRuns,
 }
 
 /// A `GateHistory` reply as the panel keeps it.
@@ -118,6 +124,12 @@ pub(crate) struct History {
     pub(crate) runs: Vec<GateHistoryRun>,
     pub(crate) open: Vec<GateHistoryRun>,
     pub(crate) summary: Vec<GateCommandSummary>,
+}
+
+impl History {
+    fn lists(&self) -> HistoryLists<'_> {
+        (&self.runs, &self.open)
+    }
 }
 
 /// The open row menu: the host whose row it is, where it opened and the
@@ -140,6 +152,27 @@ impl HostGates {
             .iter()
             .find(|(k, _)| *k == kind)
             .map(|(_, message)| message.as_str())
+    }
+
+    /// The history's row of gate run `key`: the last reply's, else the one
+    /// kept for its gate log tab.
+    fn history_run(&self, key: RunKey) -> Option<HistoryRow<'_>> {
+        self.history
+            .as_ref()
+            .and_then(|history| gates::history_run_of(key, &history.runs, &history.open))
+            .map(|run| HistoryRow { run, left: false })
+            .or_else(|| self.kept.get(key))
+    }
+
+    /// What the host can tell of gate run `key`, whose history row is `row`.
+    fn history_ask(&self, key: RunKey, row: Option<HistoryRow<'_>>) -> HistoryAsk {
+        HistoryAsk {
+            can_ask: self.state.is_some() && !self.history_unsupported,
+            answered: self.history.is_some(),
+            claim_busy: self.state.as_ref().is_some_and(|state| {
+                gates::claim_busy_since(state, key, row.map(|row| row.run)).is_some()
+            }),
+        }
     }
 
     /// The summary rows of the last history reply; none before one.
@@ -205,12 +238,6 @@ impl GatesUi {
         self.hosts.get(host)?.history.as_ref()
     }
 
-    fn history_unsupported(&self, host: &HostKey) -> bool {
-        self.hosts
-            .get(host)
-            .is_some_and(|gates| gates.history_unsupported)
-    }
-
     /// Whether any host with a gate state is one to ask for its history.
     fn any_history_source(&self) -> bool {
         self.hosts
@@ -249,7 +276,7 @@ impl GatesUi {
     }
 
     /// Drops `host`'s gate state and everything kept for it but its
-    /// remembered claims: the pending writes, the refusals, the history, its
+    /// remembered claims and its tabs' history rows: the pending writes, the refusals, the history, its
     /// pending request and the row menu, which no later answer can end once
     /// the state is gone. With no state left on any host the history timers
     /// stop.
@@ -270,7 +297,8 @@ impl GatesUi {
         }
     }
 
-    /// Forgets everything of `host`, its remembered claims included: it
+    /// Forgets everything of `host`, its remembered claims and its tabs'
+    /// history rows included: it
     /// moved to another daemon, or is no host of the window's any more.
     pub(crate) fn forget_host(&mut self, host: &HostKey) {
         self.forget_state(host);
@@ -278,16 +306,38 @@ impl GatesUi {
     }
 
     /// Keeps `host`'s `GateHistory` reply to `request_id` when it answers
-    /// the request pending there; returns whether it did.
-    fn history_answered(&mut self, host: &HostKey, request_id: &str, history: History) -> bool {
+    /// the request pending there, with its rows of the runs `tabs` the host's
+    /// gate log tabs name; returns whether it did.
+    fn history_answered(
+        &mut self,
+        host: &HostKey,
+        request_id: &str,
+        history: History,
+        tabs: &[RunKey],
+    ) -> bool {
         let Some(gates) = self.hosts.get_mut(host) else {
             return false;
         };
         let answered = gates.history_ended(request_id);
         if answered {
+            let replaced = gates.history.as_ref().map(History::lists);
+            gates.kept.answered(tabs, history.lists(), replaced);
             gates.history = Some(history);
         }
         answered
+    }
+
+    /// Drops the history rows kept for gate log tabs that are none of
+    /// `tabs`, each its host and run.
+    fn retain_kept(&mut self, tabs: &[(HostKey, RunKey)]) {
+        for (host, gates) in &mut self.hosts {
+            let keys: Vec<RunKey> = tabs
+                .iter()
+                .filter(|(tab_host, _)| tab_host == host)
+                .map(|(_, key)| *key)
+                .collect();
+            gates.kept.retain(&keys);
+        }
     }
 
     /// Ends This PC's pending write `request_id` answers; returns whether
@@ -319,11 +369,21 @@ struct Block<'a> {
     remote: bool,
 }
 
-/// One host's section as its blocks draw it: whose it is and the moment, text
-/// sizes and colours they share.
+/// A run of the history that has a log, as its row's click asks for its tab.
+struct LoggedRun {
+    key: RunKey,
+    command: String,
+}
+
+/// What a click on a history run's row does.
+type RunOpener = Rc<dyn Fn(&LoggedRun, &mut Window, &mut gpui::App)>;
+
+/// One host's section as its blocks draw it: whose it is, what a click on a
+/// history run's row does and the moment, text sizes and colours they share.
 struct Section<'a> {
     host: &'a HostKey,
     gates: &'a HostGates,
+    open_run: RunOpener,
     now: DateTime<Utc>,
     offset: i8,
     shift: i8,
@@ -338,6 +398,24 @@ impl Section<'_> {
             None => format!("gates-{rest}"),
             Some(key) => format!("gates@{key}-{rest}"),
         }
+    }
+
+    /// The history's run of the gate `pid` waiting for its slot, once the
+    /// history names its log.
+    fn queued_run(&self, pid: u32) -> Option<LoggedRun> {
+        let history = self.gates.history.as_ref()?;
+        logged_run(gates::queued_run(pid, &history.runs, &history.open)?)
+    }
+
+    /// `row` opening the log tab of `run` on a click; as it is with none.
+    fn opens_log(&self, row: Stateful<Div>, run: Option<LoggedRun>) -> Stateful<Div> {
+        let Some(run) = run else {
+            return row;
+        };
+        let (open, hover) = (Rc::clone(&self.open_run), self.t.hover_bg);
+        row.cursor_pointer()
+            .hover(move |style| style.bg(gpui::rgb(hover)))
+            .on_click(move |_: &ClickEvent, window, cx| open(&run, window, cx))
     }
 }
 
@@ -431,7 +509,9 @@ impl RootView {
     }
 
     /// `host`'s `GateHistory` reply to `request_id`: its rows show it when it
-    /// answers the request pending there.
+    /// answers the request pending there. A gate log tab whose log it says was
+    /// overwritten stops its follow, and one it leaves waiting for the next
+    /// reply has it asked for at the shown cadence.
     pub(crate) fn on_gate_history(
         &mut self,
         host: &HostKey,
@@ -439,9 +519,36 @@ impl RootView {
         history: History,
         cx: &mut Context<Self>,
     ) {
-        if self.gates_ui.history_answered(host, request_id, history) {
-            cx.notify();
+        let tabs: Vec<RunKey> = self
+            .gate_log_tabs()
+            .into_iter()
+            .filter(|(_, tab_host, _)| tab_host == host)
+            .map(|(_, _, key)| key)
+            .collect();
+        if !self
+            .gates_ui
+            .history_answered(host, request_id, history, &tabs)
+        {
+            return;
         }
+        self.sync_follow_tabs();
+        self.arm_gates_repaint(cx);
+        if self.gates_history_fast() && self.gates_ui.history_timer.is_none() {
+            self.gates_ui.hidden_history_timer = None;
+            self.schedule_gate_history(cx);
+        }
+        cx.notify();
+    }
+
+    /// Drops the history rows kept for gate log tabs no longer in the
+    /// layout.
+    pub(crate) fn prune_kept_gate_runs(&mut self) {
+        let tabs: Vec<(HostKey, RunKey)> = self
+            .gate_log_tabs()
+            .into_iter()
+            .map(|(_, host, key)| (host, key))
+            .collect();
+        self.gates_ui.retain_kept(&tabs);
     }
 
     /// This PC's daemon wrote the slot count `request_id` asked for.
@@ -561,40 +668,69 @@ impl RootView {
         })
     }
 
-    /// Whether a gate log tab in the layout waits for its ended run's
-    /// result from the history.
-    fn gate_tab_awaits_result(&self) -> bool {
+    /// Whether a gate log tab in the layout waits for its host's next
+    /// history reply, as [`gates::waits_for_history`] says.
+    fn gate_tab_awaits_history(&self) -> bool {
         self.gate_log_tabs().into_iter().any(|(_, host, key)| {
-            !self.gates_ui.history_unsupported(&host)
-                && matches!(
-                    self.gate_tab_status(&host, key),
-                    GateTabStatus::Ended { result: None, .. }
-                )
+            self.gates_ui.hosts.get(&host).is_some_and(|gates| {
+                let row = gates.history_run(key);
+                let status = self.gate_tab_status(&host, key);
+                gates::waits_for_history(status, row, gates.history_ask(key, row))
+            })
         })
     }
 
     /// Whether the history is asked for at the shown cadence: while the
-    /// panel shows, or a gate log tab waits for its run's result.
+    /// panel shows, or a gate log tab waits for a reply.
     fn gates_history_fast(&self) -> bool {
-        self.gates_shown() || self.gate_tab_awaits_result()
+        self.gates_shown() || self.gate_tab_awaits_history()
+    }
+
+    /// The history's row of gate run `key` of `host`: the last reply's, else
+    /// the one kept for its gate log tab, and which of the two it is.
+    pub(crate) fn gate_history_run(&self, host: &HostKey, key: RunKey) -> Option<HistoryRow<'_>> {
+        self.gates_ui.hosts.get(host)?.history_run(key)
     }
 
     /// The client's remembered claim of gate run `key` of `host`.
     pub(crate) fn gate_claim_seen(&self, host: &HostKey, key: RunKey) -> Option<&GateClaimSeen> {
-        self.gates_ui.hosts.get(host)?.claims.get(key)
+        let gates = self.gates_ui.hosts.get(host)?;
+        gates
+            .claims
+            .get(key, gates.history_run(key).map(|row| row.run))
+    }
+
+    /// The slot gate run `key` of `host` held, as the Gates rows name it: its
+    /// remembered claim's, else the history's.
+    pub(crate) fn gate_run_slot(&self, host: &HostKey, key: RunKey) -> Option<String> {
+        self.gate_claim_seen(host, key)
+            .map(|seen| seen.slot.clone())
+            .or_else(|| gates::run_slot(self.gate_history_run(host, key)?.run))
+    }
+
+    /// The key gate run `key` of `host` is asked for with: that of the tab
+    /// already following it, which may name it by its other time (a run
+    /// opened while queued has no slot start), else its own.
+    fn gate_tab_key(&self, host: &HostKey, key: RunKey) -> RunKey {
+        let run = self.gate_history_run(host, key).map(|row| row.run);
+        let held: Vec<RunKey> = self
+            .gate_log_tabs()
+            .into_iter()
+            .filter(|(_, tab_host, held)| tab_host == host && gates::same_run(*held, key, run))
+            .map(|(_, _, held)| held)
+            .collect();
+        if held.contains(&key) {
+            return key;
+        }
+        held.first().copied().unwrap_or(key)
     }
 
     /// How gate run `key` of `host` stands for its gate log tab, from the
-    /// host's gate state, its claim memory and its last history reply.
+    /// host's gate state, its claim memory and the history's row of it.
     pub(crate) fn gate_tab_status(&self, host: &HostKey, key: RunKey) -> GateTabStatus {
-        let (runs, open) = self
-            .gates_ui
-            .history(host)
-            .map_or((&[][..], &[][..]), |history| {
-                (history.runs.as_slice(), history.open.as_slice())
-            });
         let remembered = self.gate_claim_seen(host, key).is_some();
-        gates::gate_tab_status(key, self.gates_ui.state(host), remembered, runs, open)
+        let row = self.gate_history_run(host, key);
+        gates::gate_tab_status(key, self.gates_ui.state(host), remembered, row)
     }
 
     /// Starts the repaint timer while the panel shows or a shown tab (the
@@ -667,7 +803,7 @@ impl RootView {
     }
 
     /// Asks every host with a gate state for its history when the panel
-    /// opens, or a gate log tab waits for its ended run's result, and starts
+    /// opens, or a gate log tab waits for a reply, and starts
     /// asking every 15 s; otherwise asks every 60 s, for the footer's failure
     /// tail. A running timer of the right cadence is left alone; with no
     /// host to ask (none with a gate state whose daemon knows the request)
@@ -734,7 +870,7 @@ impl RootView {
     }
 
     /// The history timer fired: ask again and go on while the panel still
-    /// shows or a gate log tab still waits for its run's result; else fall
+    /// shows or a gate log tab still waits for a reply; else fall
     /// back to the slow cadence.
     fn tick_gate_history(&mut self, cx: &mut Context<Self>) {
         if !self.gates_history_fast() {
@@ -859,16 +995,17 @@ impl RootView {
     }
 
     /// Asks This PC's daemon, which holds the layout, to open, or focus, the
-    /// tab that follows the log of gate run (`pid`, `started`) of `host`.
+    /// tab that follows the log of gate run `key` of `host`.
     /// The tab names its run and never a path: `host`'s daemon resolves the
     /// log. `command` names a remote run's tab, which This PC's daemon cannot
     /// look up.
     pub(crate) fn open_gate_log_tab(
         &mut self,
         host: &HostKey,
-        (pid, started): RunKey,
+        key: RunKey,
         command: Option<String>,
     ) {
+        let (pid, started) = self.gate_tab_key(host, key);
         let id = self.follow_opens.open_id();
         self.send_to(
             &HostKey::Local,
@@ -1025,6 +1162,7 @@ impl RootView {
             let section = Section {
                 host,
                 gates,
+                open_run: Self::run_opener(host, cx),
                 now,
                 offset,
                 shift,
@@ -1579,6 +1717,15 @@ impl RootView {
         })
     }
 
+    /// What a click on a row of `host`'s history run does: it opens the tab
+    /// following the run's log.
+    fn run_opener(host: &HostKey, cx: &mut Context<Self>) -> RunOpener {
+        let host = host.clone();
+        Rc::new(cx.listener(move |this, run: &LoggedRun, _, _| {
+            this.open_gate_log_tab(&host, run.key, Some(run.command.clone()));
+        }))
+    }
+
     /// The right-press handler that opens a busy or held row's menu.
     fn menu_opener(
         host: &HostKey,
@@ -1607,6 +1754,16 @@ impl RootView {
             cx.stop_propagation();
         })
     }
+}
+
+/// The history's `run` as its row's click asks for it; none without a log or
+/// a time to name it by, or once a later run has overwritten its log.
+fn logged_run(run: &GateHistoryRun) -> Option<LoggedRun> {
+    run.log.as_ref().filter(|_| !run.log_overwritten)?;
+    Some(LoggedRun {
+        key: gates::history_key(run)?,
+        command: run.command.clone(),
+    })
 }
 
 /// The local pools of `host`'s `state` as blocks, with a stepper on This PC
@@ -1788,7 +1945,7 @@ fn recent_block(history: &History, s: &Section<'_>) -> AnyElement {
 
 /// One recent run: its result glyph, short command and held time, then
 /// its repo, slot, failure, fallback tag and age; a bad run is washed and
-/// barred in the danger colour.
+/// barred in the danger colour. A click on a run with a log opens its tab.
 #[expect(
     clippy::too_many_lines,
     reason = "the row's two lines and its danger bar build one element in order"
@@ -1875,11 +2032,9 @@ fn recent_row(n: usize, run: &GateHistoryRun, s: &Section<'_>) -> AnyElement {
                 .child(tagged_text(format!("{selector}-ago"), ago)),
         );
     let bad = result.bad();
-    div()
-        .driver_id({
-            let selector = selector.clone();
-            move || selector
-        })
+    let row = div()
+        .id(SharedString::from(selector.clone()))
+        .driver_id(move || selector)
         .relative()
         .flex()
         .flex_col()
@@ -1897,8 +2052,8 @@ fn recent_row(n: usize, run: &GateHistoryRun, s: &Section<'_>) -> AnyElement {
             )
         })
         .child(line_one)
-        .child(line_two)
-        .into_any_element()
+        .child(line_two);
+    s.opens_log(row, logged_run(run)).into_any_element()
 }
 
 /// One Last 7 days row: its short command, run count and p90 held time.
@@ -1941,7 +2096,8 @@ fn week_row(n: usize, row: &GateCommandSummary, s: &Section<'_>) -> AnyElement {
 }
 
 /// One queue ticket: its kind, short command, folder and time waited, then
-/// its `usual` time when known, the wait in the danger colour past it.
+/// its `usual` time when known, the wait in the danger colour past it. A click
+/// opens its log's tab once the history names the log.
 fn queue_row(
     n: usize,
     ticket: &GateQueueTicket,
@@ -1961,7 +2117,8 @@ fn queue_row(
     let over = ticket
         .arrived
         .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
-    div()
+    let row = div()
+        .id(SharedString::from(selector.clone()))
         .driver_id({
             let selector = selector.clone();
             move || selector
@@ -2003,13 +2160,15 @@ fn queue_row(
             usual,
             offset,
             t,
-        ))
+        ));
+    s.opens_log(row, s.queued_run(ticket.pid))
         .into_any_element()
 }
 
 /// The `n`th gate waiting for pool `key`: its ordinal, command and time
 /// waited, then its `usual` time when known, the wait in the danger colour
-/// past it; then its folder.
+/// past it; then its folder. A click opens its log's tab once the history names
+/// the log.
 fn wait_row(
     key: &str,
     n: usize,
@@ -2085,7 +2244,7 @@ fn wait_row(
         .text_size(ui_px_at(offset, SMALL_TEXT))
         .text_color(gpui::rgb(t.subtle))
         .child(tagged_text(format!("{selector}-folder"), folder));
-    div()
+    let row = div()
         .id(SharedString::from(selector.clone()))
         .driver_id(move || selector)
         .flex()
@@ -2094,8 +2253,8 @@ fn wait_row(
         .px(px(12.0))
         .tooltip(tooltip(tip))
         .child(line_one)
-        .child(line_two)
-        .into_any_element()
+        .child(line_two);
+    s.opens_log(row, s.queued_run(gate.pid)).into_any_element()
 }
 
 /// A row's time: `text` tagged `{selector}-time` in `color`, then, with a
