@@ -122,6 +122,12 @@ fn protects(created: u64, stamp: u64) -> bool {
 /// `root` missing from `rows` gives an empty list.
 #[must_use]
 pub fn select(rows: &[Row], root: u32, protected: &[Protected]) -> Vec<u32> {
+    select_led(rows, root, &HashSet::new(), protected)
+}
+
+/// [`select`], where each row whose pid is in `led` leads the session of its
+/// own pid besides the one its row names.
+fn select_led(rows: &[Row], root: u32, led: &HashSet<u32>, protected: &[Protected]) -> Vec<u32> {
     let Some(root_row) = rows.iter().find(|row| row.pid == root) else {
         return Vec::new();
     };
@@ -129,7 +135,7 @@ pub fn select(rows: &[Row], root: u32, protected: &[Protected]) -> Vec<u32> {
         return Vec::new();
     }
     let mut tree = vec![root];
-    tree.extend(grow(rows, &[*root_row], protected));
+    tree.extend(grow_led(rows, &[*root_row], led, protected));
     tree
 }
 
@@ -140,7 +146,17 @@ pub fn select(rows: &[Row], root: u32, protected: &[Protected]) -> Vec<u32> {
 /// for any of `rows` listed under their pids.
 #[must_use]
 pub fn grow(rows: &[Row], members: &[Row], protected: &[Protected]) -> Vec<u32> {
-    let joined = expand(rows, members);
+    grow_led(rows, members, &HashSet::new(), protected)
+}
+
+/// [`grow`], with `led` as [`select_led`] takes it.
+fn grow_led(
+    rows: &[Row],
+    members: &[Row],
+    led: &HashSet<u32>,
+    protected: &[Protected],
+) -> Vec<u32> {
+    let joined = expand(rows, members, led);
     let pids: HashSet<u32> = members.iter().map(|member| member.pid).collect();
     // A member's own row can be from before it recorded its host, and one
     // that exited is on no console: the listing says where each is.
@@ -156,36 +172,40 @@ pub fn grow(rows: &[Row], members: &[Row], protected: &[Protected]) -> Vec<u32> 
 /// [`select`]).
 #[cfg(windows)]
 fn spares_undecided(rows: &[Row], members: &[Row], protected: &[Protected]) -> bool {
-    let joined = expand(rows, members);
+    let led = HashSet::new();
+    let joined = expand(rows, members, &led);
     let path = path_down(&joined, protected);
     let cut = cuts(&joined, &path, protected);
     Tainted::by(&joined, &cut, &path, protected).any_console
 }
 
 /// The pids of `members` that stay, top down: the selection (see
-/// [`select`]) runs from `root`, with `protected`, over the rows of
-/// `seen` (the snapshot's listing), each replaced by the row of `fresh`
-/// (the latest listing) under its pid and joined by `fresh`'s other rows,
+/// [`select`]) runs from `root`, with `protected`, over the rows of the
+/// first of `listings` (the snapshot's), each replaced by the row of the
+/// second (the latest) under its pid and joined by the second's other rows,
 /// and each member's own row (`root`'s and the rows every other member was
 /// selected by) in place of any listed under its pid. A member the
 /// selection leaves out (fenced, under a fenced row, on the path to one, or
-/// its console host) is released; one whose only link has exited since is still reached
-/// through `seen`.
+/// its console host) is released; one whose only link has exited since is
+/// still reached through the snapshot's listing. A member in `led` has led a
+/// session of its own since it was selected: it is still reached by the row
+/// it joined by, and reaches that session's rows.
 #[must_use]
 pub fn release(
     members: &[Row],
-    seen: &[Row],
-    fresh: &[Row],
+    led: &[u32],
+    listings: [&[Row]; 2],
     root: u32,
     protected: &[Protected],
 ) -> Vec<u32> {
     let pids: HashSet<u32> = members.iter().map(|member| member.pid).collect();
     let mut by_pid: HashMap<u32, Row> = HashMap::new();
-    for row in seen.iter().chain(fresh).chain(members) {
+    for row in listings.into_iter().flatten().chain(members) {
         by_pid.insert(row.pid, *row);
     }
     let rows: Vec<Row> = by_pid.into_values().collect();
-    select(&rows, root, protected)
+    let led = led.iter().copied().collect();
+    select_led(&rows, root, &led, protected)
         .into_iter()
         .filter(|pid| pids.contains(pid))
         .collect()
@@ -371,10 +391,12 @@ struct Joined<'a> {
 }
 
 /// The expansion's state: the members' creation stamps, those of the
-/// members that lead their own session, and the rows joined so far.
+/// members that lead their own session, the pids that lead one whatever their
+/// rows say, and the rows joined so far.
 struct Growth<'a> {
     created: HashMap<u32, u64>,
     leaders: HashMap<u32, u64>,
+    led: &'a HashSet<u32>,
     joined: Vec<Joined<'a>>,
 }
 
@@ -393,7 +415,7 @@ impl<'a> Growth<'a> {
             }
             if let Some((through, via)) = link(self, row) {
                 self.created.insert(row.pid, row.created);
-                if leads(row) {
+                if leads(row) || self.led.contains(&row.pid) {
                     self.leaders.insert(row.pid, row.created);
                 }
                 self.joined.push(Joined { row, through, via });
@@ -430,8 +452,9 @@ impl<'a> Growth<'a> {
 
 /// Each row that joins `members`, in the order they joined: parent and
 /// console-host links to a fixed point (see [`Growth::admit_kin`]), then one pass of session links,
-/// repeated until nothing joins.
-fn expand<'a>(rows: &'a [Row], members: &[Row]) -> Vec<Joined<'a>> {
+/// repeated until nothing joins. A row or member in `led` leads the session of
+/// its own pid.
+fn expand<'a>(rows: &'a [Row], members: &[Row], led: &'a HashSet<u32>) -> Vec<Joined<'a>> {
     let mut growth = Growth {
         created: members
             .iter()
@@ -439,9 +462,10 @@ fn expand<'a>(rows: &'a [Row], members: &[Row]) -> Vec<Joined<'a>> {
             .collect(),
         leaders: members
             .iter()
-            .filter(|member| leads(member))
+            .filter(|member| leads(member) || led.contains(&member.pid))
             .map(|member| (member.pid, member.created))
             .collect(),
+        led,
         joined: Vec::new(),
     };
     let mut by_pid: HashMap<u32, &Row> = HashMap::new();
@@ -947,11 +971,11 @@ mod tests {
             row(15, 14, 150),
         ];
         assert_eq!(
-            release(&members, &[], &[], 10, &[(12, Some(120))]),
+            release(&members, &[], [&[], &[]], 10, &[(12, Some(120))]),
             [10, 14, 15]
         );
         assert_eq!(
-            release(&members, &[], &[], 10, &[(12, Some(90))]),
+            release(&members, &[], [&[], &[]], 10, &[(12, Some(90))]),
             [10, 11, 12, 13, 14, 15]
         );
     }
@@ -966,7 +990,7 @@ mod tests {
         ];
         let listed = [row(12, 11, 120), row(20, 12, 200), row(30, 2, 300)];
         assert_eq!(
-            release(&members, &[], &listed, 10, &[(20, Some(200))]),
+            release(&members, &[], [&[], &listed], 10, &[(20, Some(200))]),
             [10, 13]
         );
     }
@@ -982,7 +1006,7 @@ mod tests {
             row(13, 11, 130),
         ];
         assert_eq!(
-            release(&members, &seen, &fresh, 10, &[(12, None)]),
+            release(&members, &[], [&seen, &fresh], 10, &[(12, None)]),
             [10, 13]
         );
     }
@@ -1168,10 +1192,16 @@ mod tests {
         let mut with_client = members.to_vec();
         with_client.push(hosted(30, 10, 130, 20));
         let spared = [(30, None)];
-        assert_eq!(release(&members, &with_client, &members, 10, &spared), [10]);
-        assert_eq!(release(&members, &members, &with_client, 10, &spared), [10]);
         assert_eq!(
-            release(&members, &with_client, &with_client, 10, &[]),
+            release(&members, &[], [&with_client, &members], 10, &spared),
+            [10]
+        );
+        assert_eq!(
+            release(&members, &[], [&members, &with_client], 10, &spared),
+            [10]
+        );
+        assert_eq!(
+            release(&members, &[], [&with_client, &with_client], 10, &[]),
             [10, 20, 40]
         );
     }
@@ -1291,7 +1321,7 @@ mod tests {
         let starter = row(11, 10, 110);
         let fresh = [row(10, 2, 100), starter, undecided_child()];
         for protected in [vec![], vec![(11, None)], vec![(12, Some(120))]] {
-            let before = release(&members, &[], &fresh, 10, &protected);
+            let before = release(&members, &[], [&[], &fresh], 10, &protected);
             assert_eq!(kept(&members, &fresh, &[starter], &protected), before);
         }
     }

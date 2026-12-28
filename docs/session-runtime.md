@@ -126,19 +126,23 @@ A `fork` start that replaces the record's conversation id with the copy's also s
 
 A stop ends the session's own process, which leaves each recorded copy running in the host. A stop request, a daemon-internal stop (`stop_session_if_live`), Park and the shutdown therefore run the agent's own stop verb for each copy after the process is killed, and only when a live process was ended (`gather_copies` and `spawn_background_stop` in `server/sessions.rs`). The daemon first asks the program it will run for its version with the agent's version probe, then asks the plugin (`Agent::background_stop_args`); Claude answers `stop <short id>` only on 2.1.348 or later and only when the copy's `jobs/<short id>/state.json` names the full id, since an older Claude would take the verb as a prompt and a spare has no such file. The program is the one a spawn would launch now, run in the session's folder (else the home folder) with its own env rows. A stop, Park or internal stop gathers the copies from the record right after the kill and stops them on a task of its own, so the client's next messages never wait on it. The hub holds each running stop (`CopyStops`): Discard, Resume and Restart of that session wait for it before they remove a worktree or spawn, and both shutdowns wait for every running one, all within the stop's 10 s limit. The stop's version probe always runs the program rather than reading the spawn's cached answer; `background copies stopped` (with `asked` and `confirmed`) is logged when a session's are done. The runs go side by side under one 10 s limit, a copy whose program does not answer `stopped <short id>` is logged and never fails the stop, and a shutdown waits once for every session's copies with each sidecar kept until then.
 
-Claude Code's stop ends the copy but leaves the copy's Bash task trees running. The daemon ends them too, on Windows and on macOS and Linux (`snapshot_copy`, `end_copy_tasks` and `protected_for` in `server/sessions.rs`, over `crates/proc-tree`).
+Claude Code's stop ends the copy but leaves the copy's Bash task trees running. The daemon ends them too, on Windows and on macOS and Linux (`snapshot_copy`, `stop_with_tasks`, `CopyTasks` and `protected_for` in `server/sessions.rs`, over `crates/proc-tree`).
 
-Before the agent's stop it lists the agent's processes (`Agent::agent_processes`; Claude's plugin reads every parsed `~/.claude/sessions` file in `running.rs`, a copy being a `bg` entry whose `procStart` is its creation time) and snapshots the tree under the single background entry for the copy's id whose creation time matches.
+Before the agent's stop, beside the version probe, it lists the agent's processes (`Agent::agent_processes`; Claude's plugin reads every parsed `~/.claude/sessions` file in `running.rs`, a copy being a `bg` entry whose `procStart` is its creation time) and snapshots the tree under the single background entry for the copy's id whose creation time matches. So a copy that exits while the probe runs still has its tasks ended.
 
-The snapshot pins each member by handle on Windows, by pid and start time on Unix (start times in whole seconds, a reparented process joined through a session a member leads, each pid sent SIGTERM then SIGKILL only while its start time matches, never `killpg`; the Claude plugin lists agent processes on Unix too, stamped from `startedAt` in whole seconds).
+The snapshot pins each member by handle on Windows, by pid and start time on Unix (start times in whole seconds, a reparented process joined through a session a member leads or led, each pid sent SIGTERM then SIGKILL only while its start time matches, never `killpg`; the Claude plugin lists agent processes on Unix too, stamped from `startedAt` in whole seconds).
 
-Every other listed agent process and the daemon are protected: a row is fenced only when its creation time matches (on Unix a process started no later than one second after the stamp is fenced, and the copy's own proof accepts a start up to two seconds before it), and a fenced row is pruned with its subtree. After a confirmed stop it waits for the copy to exit within the stop's limit, re-walks from the pinned members only and ends the tree top-down except the copy itself, twice.
+Every other listed agent process and the daemon are protected: a row is fenced only when its creation time matches (on Unix a process started no later than one second after the stamp is fenced, and the copy's own proof accepts a start up to two seconds before it), and a fenced row is pruned with its subtree. On Windows, after a confirmed stop it waits for the copy to exit within the stop's limit.
+
+On macOS and Linux it walks the tree again beside the stop program, at once and then every 100 ms, until the copy has exited or the limit has come, so a task started during the stop is found. A task in a session of its own is found only if a walk sees it while its parent lives; one that leaves the session and loses its parent between two walks, or forks twice into a new session, is left running.
+
+A confirmed stop then ends the tree top-down except the copy itself, in two rounds, each re-walking from the members only (on Unix also into a session a member started after it was first seen, or led before it exited) and dropping those protected by a list read after the walk.
 
 An unconfirmed stop ends nothing, a copy with no single matching entry is never touched, and a process outside the proven tree is never touched.
 
 `background copies stopped` also logs `ended` and `skipped`; the warns are "the background copy still ran at the stop's limit; its tasks were ended without it" and "could not end the background copy's tasks".
 
-A list that fails warns "the processes could not be listed to stop the background copy's tasks" (the copy is skipped) or "the processes could not be listed again while stopping the background copy's tasks", and a task left unsettled "a process started during the stop could not be matched to the background copy".
+A list that fails warns "the processes could not be listed to stop the background copy's tasks" (the copy is skipped) or "the processes could not be listed again while stopping the background copy's tasks" (once per copy), and a task left unsettled "a process started during the stop could not be matched to the background copy".
 
 A fenced row, or one cut under it, also taints its console host (Windows) and its session (Unix): a row that joined the tree through either is cut with its subtree, so an orphan sharing a console with a protected process is left running. A row whose parent is in the tree joins through its parent, on that console too, and stays.
 
@@ -383,7 +387,9 @@ The "reuse-or-create" policy is encoded in `workspace.rs`. VS Code `.code-worksp
 
 ## Stopping a headless session
 
-Stop and Park end a headless session's process and everything it started, on Windows and Unix, through `crates/proc-tree` (`TreeStop` and `kill_tree` in `crates/daemon/src/headless.rs`). Stop, Park and the shutdown with drain wait until the tree has been ended, not for the child's exit; one that arrives while another is still ending it waits for that same end (`SessionRecord::headless_stopping`). On Unix a task whose parent has already exited is not found and keeps running.
+Stop and Park end a headless session's process and everything it started, on Windows and Unix, through `crates/proc-tree` (`TreeStop` and `kill_tree` in `crates/daemon/src/headless.rs`). Stop, Park and the shutdown with drain wait until the tree has been ended, not for the child's exit; one that arrives while another is still ending it waits for that same end (`SessionRecord::headless_stopping`).
+
+On Unix a task whose parent has already exited is found only in a session led by a member of the tree, a member that exits during the kill included; any other keeps running.
 
 A shutdown without drain, a crash, the child's own exit and a dropped handle end nothing.
 

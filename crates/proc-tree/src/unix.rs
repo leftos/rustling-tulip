@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
-use crate::{Counts, Protected, Row, grow, release, select, stamp_matches};
+use crate::{Counts, Protected, Row, grow, leads, release, select, stamp_matches};
 
 /// How long the members have to exit after SIGTERM before SIGKILL, and after
 /// SIGKILL before they count as failed.
@@ -24,6 +24,10 @@ const POLL: Duration = Duration::from_millis(20);
 pub struct Snapshot {
     root: u32,
     members: Vec<Row>,
+    /// The members last listed leading a session of their own, one they may
+    /// have started after they were selected. Each member keeps the row it
+    /// was selected by, since that is what links it to the tree.
+    led: HashSet<u32>,
     /// Every process the snapshot listed.
     seen: Vec<Row>,
     /// Every process the last re-walk listed; empty before one.
@@ -77,6 +81,7 @@ pub fn snapshot(
     let mut tree = Snapshot {
         root,
         members: vec![root_row],
+        led: HashSet::new(),
         seen: rows.clone(),
         listed: Vec::new(),
     };
@@ -93,22 +98,55 @@ impl Snapshot {
     }
 
     /// Lists the processes again and adds every new one that joins a member
-    /// still running with its recorded start time (see [`grow`] and
-    /// [`still_running`]), pruned by `protected`; nothing is selected
-    /// afresh from the root. The members keep the rows they were selected
-    /// by, exited or not; none is dropped or added twice. The listing is
-    /// kept for [`Self::release`].
+    /// still running with its recorded start time, or the session an exited
+    /// member led (see [`grow`] and [`anchors`]), pruned by `protected`;
+    /// nothing is selected afresh from the root. The members keep the rows
+    /// they were selected by, exited or not; none is dropped or added twice.
+    /// The listing is kept for [`Self::release`].
     ///
     /// # Errors
     ///
     /// None here, as for [`snapshot`].
     pub fn rewalk(&mut self, protected: &[Protected]) -> io::Result<()> {
-        let rows = list();
-        let anchors = still_running(&self.members, &rows);
+        self.grow_over(list(), protected, exists);
+        Ok(())
+    }
+
+    /// [`Self::rewalk`] over the listing `rows`, with `exists` answering
+    /// whether a process has a pid. Each member `rows` still lists with its
+    /// recorded start time first counts as leading the session it leads
+    /// there: one selected between its fork and its `setsid` led none.
+    fn grow_over(&mut self, rows: Vec<Row>, protected: &[Protected], exists: impl Fn(u32) -> bool) {
+        let leading: HashSet<(u32, u64)> = rows
+            .iter()
+            .filter(|row| leads(row))
+            .map(|row| (row.pid, row.created))
+            .collect();
+        let now_leading = self
+            .members
+            .iter()
+            .filter(|member| leading.contains(&(member.pid, member.created)))
+            .map(|member| member.pid);
+        self.led.extend(now_leading);
+        let anchors = anchors(&self.in_led_sessions(), &rows, exists);
         let pids = grow(&rows, &anchors, protected);
         self.add(&rows, pids.into_iter());
         self.listed = rows;
-        Ok(())
+    }
+
+    /// The members' rows, each in the session it was last listed leading.
+    fn in_led_sessions(&self) -> Vec<Row> {
+        self.members
+            .iter()
+            .map(|member| Row {
+                session: if self.led.contains(&member.pid) {
+                    Some(member.pid)
+                } else {
+                    member.session
+                },
+                ..*member
+            })
+            .collect()
     }
 
     /// Drops every member the selection from the root over the members,
@@ -116,16 +154,18 @@ impl Snapshot {
     /// [`release`]): fenced, under a fenced row, or on the path to one; the
     /// root stays unless it is fenced itself.
     pub fn release(&mut self, protected: &[Protected]) {
+        let led: Vec<u32> = self.led.iter().copied().collect();
         let kept: HashSet<u32> = release(
             &self.members,
-            &self.seen,
-            &self.listed,
+            &led,
+            [&self.seen, &self.listed],
             self.root,
             protected,
         )
         .into_iter()
         .collect();
         self.members.retain(|member| kept.contains(&member.pid));
+        self.led.retain(|pid| kept.contains(pid));
     }
 
     /// Waits up to `timeout` for the root to exit, answering whether it has:
@@ -179,16 +219,41 @@ impl Snapshot {
     }
 }
 
-/// The members `rows` still lists under their pid with their recorded start
-/// time: one that exited, or whose pid now names a later process, anchors
-/// no link.
-fn still_running(members: &[Row], rows: &[Row]) -> Vec<Row> {
+/// The members a re-walk over `rows` grows from: each `rows` still lists
+/// under its pid with its recorded start time, and each that led its own
+/// session and has exited, since a session keeps its id, and the id stays out
+/// of reuse, while any process is left in it. It has exited when `rows` does
+/// not hold its pid and `exists` finds no process with it: `rows` leaves out
+/// a process whose start time cannot be read, such as another user's. One
+/// whose pid now names a later process anchors no link, and neither does an
+/// exited one that led no session.
+fn anchors(members: &[Row], rows: &[Row], exists: impl Fn(u32) -> bool) -> Vec<Row> {
     let listed: HashMap<u32, u64> = rows.iter().map(|row| (row.pid, row.created)).collect();
     members
         .iter()
-        .filter(|member| listed.get(&member.pid) == Some(&member.created))
+        .filter(|member| {
+            listed.get(&member.pid).map_or_else(
+                || leads(member) && !exists(member.pid),
+                |&created| created == member.created,
+            )
+        })
         .copied()
         .collect()
+}
+
+/// Whether a live process has `pid`, another user's included: only the
+/// kernel's "no such process" says none has. It asks for the session id
+/// rather than sending signal 0, which on macOS also reaches a process that
+/// has exited and is not reaped yet, though the listing no longer holds it.
+/// On Linux such a process still has a session id, and reads as live until it
+/// is reaped.
+fn exists(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: `getsid` only reads the pid; a missing process returns -1.
+    let answer = unsafe { libc::getsid(pid) };
+    answer != -1 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// The rows of `rows` still running with their start time after up to
@@ -303,8 +368,8 @@ mod tests {
     const MARKER: &str = "24753";
 
     /// The rig's root and the marker sleep it leaves behind; dropping it
-    /// sends SIGKILL to each by pid only while its start time still matches,
-    /// then reaps the root.
+    /// sends SIGKILL to each, and to whatever else is in a session either led,
+    /// by pid only while its start time still matches, then reaps the root.
     struct Rig {
         child: Child,
         root: Row,
@@ -313,11 +378,21 @@ mod tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
+            let listed = list();
+            let reused = listed
+                .iter()
+                .any(|row| row.pid == self.root.pid && row.created != self.root.created);
+            let marker = self.marker.map(|marker| marker.pid);
+            let in_session = listed.iter().filter(|row| {
+                (!reused && row.session == Some(self.root.pid))
+                    || (row.session.is_some() && row.session == marker)
+            });
             let live = live();
             let rows: Vec<Row> = self
                 .marker
                 .iter()
                 .chain([&self.root])
+                .chain(in_session)
                 .filter(|row| same(&live, row))
                 .copied()
                 .collect();
@@ -326,14 +401,14 @@ mod tests {
         }
     }
 
-    /// `sh` leading a session of its own, running a `sleep` beside the
-    /// marker sleep a subshell left behind.
-    fn start_rig() -> Rig {
+    /// `sh` leading a session of its own, running `script` with `stdin` and
+    /// `stdout`.
+    fn start_rig(script: &str, stdin: Stdio, stdout: Stdio) -> Rig {
         let mut command = Command::new("sh");
         command
-            .args(["-c", &format!("(sleep {MARKER} &); sleep 601")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .args(["-c", script])
+            .stdin(stdin)
+            .stdout(stdout)
             .stderr(Stdio::null());
         // SAFETY: the closure runs in the forked child before exec and calls
         // only `setsid`, which is async-signal-safe.
@@ -407,14 +482,245 @@ mod tests {
             row(50, 1, 300),
             row(51, 50, 310),
         ];
-        let anchors = still_running(&members, &rows);
+        let anchors = anchors(&members, &rows, |_| false);
         assert_eq!(anchors, [row(40, 2, 100)]);
         assert_eq!(grow(&rows, &anchors, &[]), [41]);
     }
 
+    /// A row of `pid` created at `created` in `session`, whose parent is
+    /// pid 1, as an orphan's is.
+    fn orphan(pid: u32, created: u64, session: u32) -> Row {
+        Row {
+            pid,
+            parent: Some(1),
+            created,
+            console_host: None,
+            session: Some(session),
+            undecided: false,
+        }
+    }
+
+    #[test]
+    fn an_exited_session_leader_still_anchors_its_session() {
+        let leader = orphan(40, 100, 40);
+        let rows = [orphan(41, 120, 40), orphan(60, 120, 60)];
+        let anchors = anchors(&[leader], &rows, |_| false);
+        assert_eq!(grow(&rows, &anchors, &[]), [41]);
+    }
+
+    #[test]
+    fn a_session_leader_whose_pid_was_reused_anchors_nothing() {
+        let leader = orphan(40, 100, 40);
+        let rows = [orphan(40, 110, 40), orphan(41, 120, 40)];
+        let anchors = anchors(&[leader], &rows, |_| false);
+        assert_eq!(grow(&rows, &anchors, &[]), [0; 0]);
+    }
+
+    #[test]
+    fn an_exited_member_that_led_no_session_anchors_nothing() {
+        let member = orphan(40, 100, 30);
+        let rows = [orphan(41, 120, 40), orphan(42, 120, 30)];
+        let anchors = anchors(&[member], &rows, |_| false);
+        assert_eq!(grow(&rows, &anchors, &[]), [0; 0]);
+    }
+
+    #[test]
+    fn a_session_row_created_before_its_exited_leader_does_not_join() {
+        let leader = orphan(40, 100, 40);
+        let rows = [orphan(41, 99, 40), orphan(42, 100, 40)];
+        let anchors = anchors(&[leader], &rows, |_| false);
+        assert_eq!(grow(&rows, &anchors, &[]), [42]);
+    }
+
+    #[test]
+    fn an_exited_leaders_session_with_a_protected_row_on_it_gives_nothing() {
+        let leader = orphan(40, 100, 40);
+        let rows = [orphan(41, 120, 40), orphan(42, 120, 40)];
+        let anchors = anchors(&[leader], &rows, |_| false);
+        assert_eq!(grow(&rows, &anchors, &[(42, Some(120))]), [0; 0]);
+    }
+
+    #[test]
+    fn an_unlisted_leader_whose_pid_a_process_still_has_anchors_nothing() {
+        let leader = orphan(40, 100, 40);
+        let rows = [orphan(41, 120, 40)];
+        assert_eq!(anchors(&[leader], &rows, |pid| pid == 40), []);
+        assert_eq!(anchors(&[leader], &rows, |_| false), [leader]);
+    }
+
+    #[test]
+    fn only_a_pid_no_process_has_does_not_exist() {
+        assert!(exists(std::process::id()));
+        assert!(exists(1), "another user's process exists");
+        let mut child = Command::new("true").spawn().expect("true starts");
+        let pid = child.id();
+        child.wait().expect("the child is reaped");
+        assert!(!exists(pid), "the reaped child {pid}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_exited_process_nobody_has_reaped_yet_does_not_exist() {
+        let mut child = Command::new("true").spawn().expect("true starts");
+        let pid = child.id();
+        // SAFETY: `info` is a valid out pointer, and WNOWAIT leaves the
+        // exited child for `child.wait` to reap.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        let unreaped = exists(pid);
+        child.wait().expect("the child is reaped");
+        assert_eq!(waited, 0, "the child was waited for");
+        assert!(!unreaped, "the exited child {pid}");
+    }
+
+    /// The root of the pure trees, leading its own session.
+    const ROOT: u32 = 10;
+
+    /// A tree of the root and member 40, an orphan that joined through the
+    /// root's session, and the root's row.
+    fn tree_with_an_orphan() -> (Snapshot, Row) {
+        let root = orphan(ROOT, 100, ROOT);
+        let members = vec![root, orphan(40, 110, ROOT)];
+        let tree = Snapshot {
+            root: ROOT,
+            seen: members.clone(),
+            members,
+            led: HashSet::new(),
+            listed: Vec::new(),
+        };
+        (tree, root)
+    }
+
+    #[test]
+    fn a_running_member_that_started_a_session_brings_it_in_and_release_keeps_both() {
+        let (mut tree, root) = tree_with_an_orphan();
+        let rows = vec![root, orphan(40, 110, 40), orphan(41, 120, 40)];
+        tree.grow_over(rows, &[], |_| false);
+        assert_eq!(tree.pids(), [ROOT, 40, 41]);
+        tree.release(&[]);
+        assert_eq!(tree.pids(), [ROOT, 40, 41]);
+    }
+
+    #[test]
+    fn a_member_that_started_a_session_and_exited_still_anchors_it() {
+        let (mut tree, root) = tree_with_an_orphan();
+        tree.grow_over(vec![root, orphan(40, 110, 40)], &[], |_| false);
+        tree.grow_over(vec![root], &[], |_| false);
+        tree.grow_over(vec![root, orphan(41, 120, 40)], &[], |_| false);
+        assert_eq!(tree.pids(), [ROOT, 40, 41]);
+        tree.release(&[]);
+        assert_eq!(tree.pids(), [ROOT, 40, 41]);
+    }
+
+    #[test]
+    fn a_later_process_under_a_members_pid_gives_the_member_no_session() {
+        let (mut tree, root) = tree_with_an_orphan();
+        let reused = vec![root, orphan(40, 115, 40), orphan(41, 120, 40)];
+        tree.grow_over(reused, &[], |_| false);
+        tree.grow_over(vec![root, orphan(41, 120, 40)], &[], |_| false);
+        assert_eq!(tree.pids(), [ROOT, 40]);
+    }
+
+    #[test]
+    fn a_protected_row_in_the_old_or_the_new_session_releases_the_member() {
+        for session in [ROOT, 40] {
+            let (mut tree, root) = tree_with_an_orphan();
+            let mut rows = vec![root, orphan(40, 110, 40), orphan(41, 120, 40)];
+            tree.grow_over(rows.clone(), &[], |_| false);
+            rows.push(orphan(50, 130, session));
+            tree.grow_over(rows, &[(50, Some(130))], |_| false);
+            tree.release(&[(50, Some(130))]);
+            assert_eq!(tree.pids(), [ROOT], "protected in session {session}");
+        }
+    }
+
+    #[test]
+    fn a_member_listed_before_its_setsid_anchors_the_session_it_then_leads() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        // The child names itself, and on each line it reads takes one step:
+        // setsid, then a sleep left behind. The root says when it is reaped.
+        let script = r#"perl -MPOSIX -e '
+$| = 1;
+print "$$\n";
+<STDIN>;
+POSIX::setsid();
+print "led\n";
+<STDIN>;
+my $task = fork();
+if (!$task) { open(STDOUT, ">", "/dev/null"); exec "sleep", "24756"; }
+print "$task\n";'
+echo reaped
+sleep 601"#;
+        let mut rig = start_rig(script, Stdio::piped(), Stdio::piped());
+        let mut stdin = rig.child.stdin.take().expect("the root's stdin");
+        let stdout = rig.child.stdout.take().expect("the root's stdout");
+        let mut lines = BufReader::new(stdout).lines();
+        let mut said = || lines.next().expect("a line").expect("the rig's output");
+
+        let child: u32 = said().parse().expect("the child's pid");
+        rig.marker = list().into_iter().find(|row| row.pid == child);
+        let mut tree = snapshot(rig.root.pid, rig.root.created, &[])
+            .expect("the process list")
+            .expect("the root is proven");
+        assert!(tree.pids().contains(&child), "the child is a member");
+        writeln!(stdin).expect("the child is told to lead a session");
+        assert_eq!(said(), "led");
+        tree.rewalk(&[]).expect("the process list");
+        writeln!(stdin).expect("the child is told to start its task");
+        let task: u32 = said().parse().expect("the task's pid");
+        assert_eq!(said(), "reaped");
+
+        tree.rewalk(&[]).expect("the process list");
+        assert!(tree.pids().contains(&task), "{task} joins");
+        tree.release(&[]);
+        assert!(tree.pids().contains(&task), "{task} is kept");
+    }
+
+    #[test]
+    fn a_task_started_after_the_snapshot_joins_once_its_session_leader_is_gone() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        let script = "read go; sleep 24755 >/dev/null 2>&1 & echo $!";
+        let mut rig = start_rig(script, Stdio::piped(), Stdio::piped());
+        let mut tree = snapshot(rig.root.pid, rig.root.created, &[])
+            .expect("the process list")
+            .expect("the root is proven");
+
+        let mut stdin = rig.child.stdin.take().expect("the root's stdin");
+        writeln!(stdin).expect("the root is told to go on");
+        let stdout = rig.child.stdout.take().expect("the root's stdout");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("the root names its task");
+        let task: u32 = line.trim().parse().expect("the task's pid");
+        rig.child.wait().expect("the root is reaped");
+        assert!(
+            !tree.pids().contains(&task),
+            "the task started after the snapshot"
+        );
+
+        tree.rewalk(&[]).expect("the process list");
+
+        assert!(
+            tree.pids().contains(&task),
+            "task {task} not in {:?}",
+            tree.pids()
+        );
+    }
+
     #[test]
     fn a_reparented_task_joins_through_the_session_and_the_tree_ends() {
-        let mut rig = start_rig();
+        let script = format!("(sleep {MARKER} &); sleep 601");
+        let mut rig = start_rig(&script, Stdio::null(), Stdio::null());
         let root = rig.root;
         let deadline = Instant::now() + HANG_GUARD;
         let marker = loop {
