@@ -11,4 +11,5 @@ hidden = [
     "pwsh -NoProfile -File rt.ps1 native-smoke*",
     "pwsh -NoProfile -File ./rt.ps1 native-smoke*",
     "pwsh -NoProfile -File tools?rt-driver-mcp?live-check.ps1*",
+    "cargo nextest run -p rustling-tulip-native * --test window_place*",
 ]

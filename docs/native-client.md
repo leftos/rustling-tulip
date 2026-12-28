@@ -1812,7 +1812,11 @@ The terminal slot a session pop-out draws is `popout:<host key>:<id>` for a remo
 
 `native-ui.json` keeps the open pop-outs in open order, each with its key and its window's place (`window_state.rs`), saved as the window moves or resizes with the layout's 500 ms debounce.
 
-Once per launch, when the tabs and sessions have both arrived (a remote session's pop-out, and a pane or tab pop-out holding a remote session, waits for that host's session list), the client reopens them in saved order behind the main window at their saved places, on the primary display when the monitor is gone and at the cascade place when the entry never moved.
+Once per launch, when the tabs and sessions have both arrived (a remote session's pop-out, and a pane or tab pop-out holding a remote session, waits for that host's session list), the client reopens them in saved order at their saved places, on the primary display when the monitor is gone and at the cascade place when the entry never moved.
+
+On Windows each reopened pop-out goes directly behind the main window without being activated, and a maximized one stays maximized (`window_order.rs`). The placement waits for gpui to show the window (`place_behind_when_shown`), since the show raises it and would undo an earlier one.
+
+A pop-out not shown in time is placed anyway, and `native.log` records at warn "a pop-out was not shown in time; putting it behind the main window anyway". macOS and a cloaked run make no placement.
 
 A restore leaves the keyboard in the main window and raises it only if it was active, and an entry whose pane, tab or session is gone is dropped (a pane that moved reopens under its new tab). A saved pane pop-out whose remote session is gone, or is being forgotten, never opens; `native.log` records at info "a saved pop-out's pane is gone or being forgotten; dropped". A reconnect reopens nothing.
 

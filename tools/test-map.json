@@ -1929,6 +1929,12 @@
     },
     {
       "paths": [
+        "apps/native/src/window_order.rs"
+      ],
+      "filter": "binary_id(rustling-tulip-native::window_place) | (binary_id(rustling-tulip-native::ui) & test(/^ui_popout::/))"
+    },
+    {
+      "paths": [
         "apps/native/tests/window_place.rs"
       ],
       "filter": "binary_id(rustling-tulip-native::window_place)"

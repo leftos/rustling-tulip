@@ -82,6 +82,8 @@ The native client has three test tiers, and the driver MCP server has a live spe
 
   `window_place.rs` opens a hidden window from a place saved without a `frame` mark and checks it comes back on the window rect it was saved from.
 
+  Its pop-out specs place a cloaked pop-out behind a cloaked main window (`place_behind`, `place_behind_when_shown`) and check that it sits under it with the foreground window unchanged, a maximized or minimized one keeping that state. A direct `cargo nextest run -p rustling-tulip-native … --test window_place` matches `.gate/desktop.toml` `hidden`, so it goes to a hidden desktop on a builder.
+
   The `driven::` specs launch it as a driven run and prove the driver's posted `click`, `drag`, `wheel` and right-click on the real exe. `driven::smoke_sidebar_title_fits_beside_the_fold_all_slot` shapes the sidebar's "Sessions" title on the real text system and checks the driven client's title box is as wide as the shaped word, so the fold-all slot beside it does not clip it. `native-smoke` takes no test filter and leaves out the live no-focus checks, which have their own verb: `.\rt.ps1 native-drive-check [-HandsOff]` runs only the `live_drive_` specs. `driven::live_drive_leaves_the_foreground_and_cursor_alone` fails unless a scripted drive (click, type_text, key, drag, wheel, screenshot) leaves the desktop's foreground window and cursor where they were, or when the desktop has no foreground window to compare.
 
   `the_crash_message_box_shows_its_text_and_closes` shows the Windows crash message box from inside the test process and proves its dialog carries the message's text before closing it. It refuses on the interactive desktop, failing at once instead of opening its box there.

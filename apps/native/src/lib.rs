@@ -256,6 +256,7 @@ mod vscode_suggestion;
 mod vscode_suggestion_view;
 mod whats_new_view;
 mod window_layouts;
+pub mod window_order;
 mod window_state;
 mod window_title;
 mod work_strip;
@@ -998,6 +999,9 @@ struct PopoutOpening {
     bounds: WindowBounds,
     /// Whether the window comes to the front as it opens.
     activate: bool,
+    /// The main window, which a window that does not come to the front opens
+    /// behind.
+    main: AnyWindowHandle,
     title: String,
     /// What takes the keyboard in the window: the popped terminal, or a
     /// popped diff tab's view.
@@ -1026,6 +1030,7 @@ fn open_popout_now(root: &gpui::WeakEntity<RootView>, opening: PopoutOpening, cx
         display_id,
         bounds,
         activate,
+        main,
         title,
         focus,
     } = opening;
@@ -1056,6 +1061,9 @@ fn open_popout_now(root: &gpui::WeakEntity<RootView>, opening: PopoutOpening, cx
             cx.new(|cx| PopoutView::new(view_root, view_key, window, cx))
         },
     );
+    let behind = (!(activate || offscreen)).then_some(main);
+    let popout = opened.as_ref().ok().map(|handle| (*handle).into());
+    window_order::place_behind_once_open(popout, behind, cx);
     let recorded = root.update(cx, |root, cx| match opened {
         Ok(handle) => {
             let popout = PopoutWindow {
@@ -2567,6 +2575,7 @@ impl RootView {
             display_id,
             bounds,
             activate,
+            main: window.window_handle(),
             title,
             focus,
         };
