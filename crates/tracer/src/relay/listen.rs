@@ -1,14 +1,14 @@
 //! The loopback listener and the connections it accepts.
 
-use super::Shared;
 use super::request::{self, Refusal};
+use super::{Shared, Want};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::timeout;
 
 /// How many connections are served at once; the rest wait in the listener's
@@ -48,16 +48,30 @@ pub(super) fn is_port_held(err: &io::Error) -> bool {
         || (cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied)
 }
 
-/// Accepts and serves connections until the relay is asked to quit, then
-/// closes the listener.
-pub(super) async fn accept_until_quit(listener: TcpListener, shared: &Arc<Shared>) {
+/// Accepts and serves connections for as long as `want` says so. No connection
+/// is accepted once this has returned, and it may be called again.
+pub(super) async fn accept_while_wanted(
+    listener: &TcpListener,
+    shared: &Arc<Shared>,
+    want: &mut watch::Receiver<Want>,
+) {
+    tokio::select! {
+        biased;
+        () = no_longer_wanted(want) => {}
+        () = accept_all(listener, shared) => {}
+    }
+}
+
+async fn no_longer_wanted(want: &mut watch::Receiver<Want>) {
+    // An error means that nobody is left to want anything.
+    let _ = want.wait_for(|want| *want != Want::Accept).await;
+}
+
+/// Accepts and serves connections until dropped. A connection is never lost by
+/// that: between its accept and its own task nothing is awaited.
+async fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
     loop {
-        let accepted = tokio::select! {
-            biased;
-            () = shared.quit.notified() => return,
-            accepted = next_connection(&listener, &shared.connections) => accepted,
-        };
-        match accepted {
+        match next_connection(listener, &shared.connections).await {
             Ok((stream, permit)) => {
                 let shared = Arc::clone(shared);
                 tokio::spawn(async move {
@@ -69,11 +83,12 @@ pub(super) async fn accept_until_quit(listener: TcpListener, shared: &Arc<Shared
                 shared.note_accept_failure(&err);
                 if is_out_of_resources(&err) {
                     tokio::time::sleep(ACCEPT_PAUSE).await;
-                } else {
-                    tokio::task::yield_now().await;
                 }
             }
         }
+        // What is wanted is looked at before the next accept, also when
+        // connections or errors keep coming.
+        tokio::task::yield_now().await;
     }
 }
 

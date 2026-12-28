@@ -49,6 +49,10 @@ pub(crate) fn share_listener(listener: &impl AsRawSocket, pid: u32) -> io::Resul
 
 /// Opens the listener another process shared with this one. The handle is not
 /// inherited by child processes, and the listener is non-blocking.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a relay only gives its listener away")
+)]
 pub(crate) fn adopt_listener(bytes: &[u8]) -> io::Result<TcpListener> {
     if bytes.len() != INFO_SIZE {
         return Err(io::Error::new(

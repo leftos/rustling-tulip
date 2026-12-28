@@ -97,6 +97,8 @@ pub(super) struct Queues {
     bytes: usize,
     in_flight: usize,
     last_stamp: u128,
+    /// Whether stamps only count up from the last one, whatever the clock says.
+    frozen: bool,
     /// When forwarding opened; `None` while it is closed.
     opened: Option<Instant>,
     budget: Duration,
@@ -114,6 +116,7 @@ impl Queues {
             bytes: 0,
             in_flight: 0,
             last_stamp: 0,
+            frozen: false,
             opened,
             budget,
         }
@@ -128,6 +131,20 @@ impl Queues {
         self.opened.get_or_insert(now);
     }
 
+    /// Stops using the clock for stamps, which it last says is `nanos`: each
+    /// later event is stamped one above the event before it. Returns the stamp
+    /// they start above.
+    pub(super) fn freeze(&mut self, nanos: u128) -> u128 {
+        self.frozen = true;
+        self.last_stamp = nanos.max(self.last_stamp);
+        self.last_stamp
+    }
+
+    /// Uses the clock for stamps again.
+    pub(super) fn thaw(&mut self) {
+        self.frozen = false;
+    }
+
     /// Whether nothing waits and nothing is in flight.
     pub(super) fn is_empty(&self) -> bool {
         self.sessions.is_empty()
@@ -136,9 +153,11 @@ impl Queues {
     /// Stamps `arrival` and queues it; returns what had to go to make room.
     ///
     /// The stamp is `nanos`, the wall clock, or one more than the last stamp
-    /// when the clock has not moved past it, so stamps always increase.
+    /// when the clock has not moved past it or the stamps are frozen, so stamps
+    /// always increase.
     pub(super) fn push(&mut self, arrival: Arrival, nanos: u128, now: Instant) -> Vec<Dropped> {
-        self.last_stamp = nanos.max(self.last_stamp + 1);
+        let next = self.last_stamp + 1;
+        self.last_stamp = if self.frozen { next } else { nanos.max(next) };
         let event = Event {
             session_id: arrival.session_id,
             source: arrival.source,
@@ -330,6 +349,23 @@ mod tests {
         }
 
         for (id, stamp) in [("a", 100), ("b", 101), ("c", 102), ("d", 103), ("e", 500)] {
+            assert_eq!(next(&mut queues, now), Some(event(id, stamp)));
+        }
+    }
+
+    #[test]
+    fn frozen_stamps_count_up_from_the_later_of_clock_and_last_stamp() {
+        let now = Instant::now();
+        let mut queues = Queues::new(Some(now), BUDGET);
+        queues.push(arrival("a", 1), 100, now);
+        assert_eq!(queues.freeze(150), 150);
+        queues.push(arrival("b", 1), 900, now);
+        queues.push(arrival("c", 1), 901, now);
+        queues.thaw();
+        queues.push(arrival("d", 1), 902, now);
+        assert_eq!(queues.freeze(500), 902, "a clock set back");
+
+        for (id, stamp) in [("a", 100), ("b", 151), ("c", 152), ("d", 902)] {
             assert_eq!(next(&mut queues, now), Some(event(id, stamp)));
         }
     }

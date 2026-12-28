@@ -9,31 +9,30 @@
 //! - `listen` accepts connections and answers them,
 //! - `request` reads a request and decides whether it is a hook's,
 //! - `queue` stamps the events and decides which goes next,
-//! - `control` answers `status` and `quit` on a private channel,
+//! - `control` answers `status`, `quit` and `take` on a private channel,
+//! - `give` hands the listener over to the newer relay that sent `take`,
+//! - `peer` watches that relay's process, and ends it when the handover fails,
 //! - `transfer` moves the listening socket to another process.
 //!
-//! One relay runs per port and config folder: it holds `relay-<port>.lock` in
-//! that folder for as long as it lives. Its log never holds a body, a header's
+//! One relay runs per port. A starter holds `relay-<port>.lock` in the config
+//! folder until it serves, and whoever finds the lock free asks the control
+//! channel for a relay that serves already. Its log never holds a body, a header's
 //! value or the daemon's token, and what a request can make it log is counted
 //! and written ever more rarely, since any local user can send one.
 
 mod control;
+mod give;
 mod listen;
+mod peer;
 mod queue;
 mod request;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "a relay that only serves never moves its listener"
-    )
-)]
 mod transfer;
 
 use crate::hook::{self, Event, Outcome};
 use anyhow::{Context as _, anyhow};
 use clap::Parser;
+use control::Holder;
+use give::Refusal;
 use queue::{Arrival, Dropped, Queues, Ready, Reason};
 use request::{Request, Session};
 use std::ffi::OsString;
@@ -41,10 +40,10 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{error, info, warn};
 
 /// The log is started afresh, the old one kept beside it, over this size.
@@ -76,7 +75,7 @@ struct Args {
 /// How the process ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exit {
-    /// It was asked to quit.
+    /// It was asked to quit, or it gave its listener to a newer relay.
     Quit,
     Failed,
     /// Another relay serves or is starting.
@@ -85,9 +84,11 @@ enum Exit {
     PortHeld,
     /// It was started elevated: an ordinary process must not feed one.
     Elevated,
-    /// Something that is not a relay holds the control channel's name: this one
-    /// had both the lock and the port.
+    /// Something that is not a relay of this user holds the control channel's
+    /// name.
     ChannelHeld,
+    /// Whatever holds the control channel does not answer.
+    Unanswered,
 }
 
 impl Exit {
@@ -99,6 +100,7 @@ impl Exit {
             Self::PortHeld => 4,
             Self::Elevated => 5,
             Self::ChannelHeld => 6,
+            Self::Unanswered => 7,
         }
     }
 }
@@ -128,6 +130,16 @@ struct Timing {
     linger: Duration,
     /// How long an event has to reach the daemon.
     budget: Duration,
+    /// How long the relay that may already serve has to take a connection and
+    /// say so.
+    find: Duration,
+    /// How long a new relay has to adopt the listener it is offered.
+    adopted: Duration,
+    /// How long a new relay has to serve once this one accepts no more.
+    serving: Duration,
+    /// How long a process the system agreed to end is waited for: after this,
+    /// it is taken to run no more code.
+    peer_end: Duration,
 }
 
 impl Timing {
@@ -135,6 +147,10 @@ impl Timing {
         request: Duration::from_secs(2),
         linger: Duration::from_secs(1),
         budget: hook::BUDGET,
+        find: Duration::from_secs(2),
+        adopted: Duration::from_secs(1),
+        serving: Duration::from_secs(1),
+        peer_end: Duration::from_millis(500),
     };
 }
 
@@ -144,17 +160,19 @@ type Deliver = Arc<dyn Fn(&Event, Instant) -> Outcome + Send + Sync>;
 /// Runs the relay for an argument list that starts with `relay`, and returns
 /// the process's exit code.
 pub(crate) fn run(argv: impl Iterator<Item = OsString>) -> i32 {
-    run_as(argv, is_elevated(), &mut io::stderr())
+    run_as(argv, is_elevated(), Timing::STANDARD, &mut io::stderr())
 }
 
-/// [`run`], for a process that is `elevated` or not and has `stderr`.
+/// [`run`], for a process that is `elevated` or not, with these waits and this
+/// `stderr`.
 fn run_as(
     argv: impl Iterator<Item = OsString>,
     elevated: anyhow::Result<bool>,
+    timing: Timing,
     stderr: &mut impl Write,
 ) -> i32 {
     match Args::try_parse_from(argv) {
-        Ok(config) => run_with(config, elevated, stderr).code(),
+        Ok(config) => run_with(config, elevated, timing, stderr).code(),
         Err(err) => {
             // Nothing is left to tell when stderr is gone too.
             let _ = err.print();
@@ -164,7 +182,12 @@ fn run_as(
     }
 }
 
-fn run_with(mut config: Args, elevated: anyhow::Result<bool>, stderr: &mut impl Write) -> Exit {
+fn run_with(
+    mut config: Args,
+    elevated: anyhow::Result<bool>,
+    timing: Timing,
+    stderr: &mut impl Write,
+) -> Exit {
     // Before the log is opened: a file an elevated process creates could keep
     // an ordinary relay out.
     match elevated {
@@ -179,9 +202,18 @@ fn run_with(mut config: Args, elevated: anyhow::Result<bool>, stderr: &mut impl 
             return fail_unlogged(stderr, &cause);
         }
     }
-    let lock = take_lock(&config);
+    #[cfg(unix)]
+    let raised = raise_open_file_limit();
+    let lock = take_lock(&config).and_then(|lock| {
+        find_nobody(config.port, timing.find)?;
+        Ok(lock)
+    });
     start_log(&config.config_dir, lock.is_ok());
-    let served = lock.and_then(|lock| serve_here(config, lock));
+    #[cfg(unix)]
+    if let Err(err) = raised {
+        warn!(?err, "relay: could not raise the limit of open files");
+    }
+    let served = lock.and_then(|lock| serve_here(config, lock, timing));
     match served {
         Ok(exit) => exit,
         Err(stop) => {
@@ -200,17 +232,17 @@ fn fail_unlogged(stderr: &mut impl Write, cause: &anyhow::Error) -> Exit {
 
 /// Serves from the config folder: a relay left in the folder it was started
 /// from would keep that folder from being removed.
-fn serve_here(config: Args, lock: File) -> Result<Exit, Stop> {
+fn serve_here(config: Args, lock: File, timing: Timing) -> Result<Exit, Stop> {
     std::env::set_current_dir(&config.config_dir).context("enter the config folder")?;
     let config_dir = config.config_dir.clone();
     let deliver: Deliver =
         Arc::new(move |event, deadline| hook::deliver(&config_dir, event, deadline));
-    serve_on_runtime(config, lock, Timing::STANDARD, deliver)
+    serve_on_runtime(config, lock, timing, deliver)
 }
 
-/// Serves on a runtime of its own and holds `lock` until that is gone: control
-/// clients keep the channel's name taken until then, and a relay that got the
-/// lock earlier would find it so.
+/// Serves on a runtime of its own. `lock` is let go once the relay has the port
+/// and the control channel: a starter that takes it from then on finds this
+/// relay there.
 fn serve_on_runtime(
     config: Args,
     lock: File,
@@ -224,11 +256,40 @@ fn serve_on_runtime(
         .context("build the tokio runtime")?;
     let served = runtime.block_on(async {
         let relay = Relay::start(config, timing, deliver)?;
+        drop(lock);
         Ok(relay.serve().await)
     });
     drop(runtime);
-    drop(lock);
     served
+}
+
+/// The most files the relay needs open: two for each of its connections, and
+/// plenty to spare.
+#[cfg(unix)]
+const OPEN_FILES: libc::rlim_t = 4096;
+
+/// Lets this process have up to [`OPEN_FILES`] files open, or as many as the
+/// system allows it: macOS starts one with a limit of 256.
+#[cfg(unix)]
+fn raise_open_file_limit() -> io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let wanted = limit.rlim_max.min(OPEN_FILES);
+    if limit.rlim_cur >= wanted {
+        return Ok(());
+    }
+    limit.rlim_cur = wanted;
+    // SAFETY: the call only reads `limit`.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -252,8 +313,9 @@ fn effective_user() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Takes the lock that keeps a second relay from starting on the same port and
-/// config folder. The system frees it when this process ends, however it does.
+/// Takes the lock that lets one process at a time start a relay on this port and
+/// config folder, or have one quit. It is held until the relay serves, and the
+/// system frees it when this process ends before that.
 fn take_lock(config: &Args) -> Result<File, Stop> {
     let path = config
         .config_dir
@@ -268,7 +330,7 @@ fn take_lock(config: &Args) -> Result<File, Stop> {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(Stop {
             exit: Exit::AlreadyRunning,
-            cause: anyhow!("another relay holds {}", path.display()),
+            cause: anyhow!("another relay is starting: it holds {}", path.display()),
         }),
         Err(TryLockError::Error(err)) => {
             let cause = anyhow::Error::from(err).context(format!("lock {}", path.display()));
@@ -277,12 +339,40 @@ fn take_lock(config: &Args) -> Result<File, Stop> {
     }
 }
 
+/// Makes sure that nobody has the control channel of the relay on `port`, within
+/// `wait`. Must not run inside a tokio runtime.
+fn find_nobody(port: u16, wait: Duration) -> Result<(), Stop> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("build a tokio runtime")?;
+    let holder = runtime
+        .block_on(control::find(port, wait))
+        .context("look for a relay that already serves")?;
+    let (exit, cause) = match holder {
+        Holder::Nobody => return Ok(()),
+        Holder::Relay(build) => (
+            Exit::AlreadyRunning,
+            anyhow!("a relay already serves: build {build:?}"),
+        ),
+        Holder::Other => (
+            Exit::ChannelHeld,
+            anyhow!("something that is no relay of this user holds the control channel"),
+        ),
+        Holder::Silent => (
+            Exit::Unanswered,
+            anyhow!("whatever holds the control channel does not answer"),
+        ),
+    };
+    Err(Stop { exit, cause })
+}
+
 /// Logs to `relay.log` in `config_dir`, or to stderr when it cannot be opened.
-/// Only the relay that holds the lock may set a full log aside: another one
-/// may be writing it.
-fn start_log(config_dir: &Path, holds_lock: bool) {
+/// Only a relay that holds the lock and found no other may set a full log
+/// aside: another one may be writing it.
+fn start_log(config_dir: &Path, is_alone: bool) {
     let path = config_dir.join("relay.log");
-    let set_aside = if holds_lock {
+    let set_aside = if is_alone {
         set_full_log_aside(&path)
     } else {
         Ok(())
@@ -315,7 +405,7 @@ fn set_full_log_aside(path: &Path) -> io::Result<()> {
 /// A relay that holds its port and its control channel. Whoever starts it holds
 /// the lock.
 struct Relay {
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     control: control::Channel,
     shared: Arc<Shared>,
 }
@@ -348,25 +438,37 @@ impl Relay {
             pid = std::process::id(),
             "relay: serving"
         );
+        let listener = Arc::new(listener);
+        let shared = Shared::new(config, timing, deliver, Arc::downgrade(&listener));
         Ok(Self {
             listener,
             control,
-            shared: Arc::new(Shared::new(config, timing, deliver)),
+            shared: Arc::new(shared),
         })
     }
 
     /// Serves until asked to quit, then answers the connections it accepted,
-    /// sends what is queued and lets go of everything it holds.
+    /// sends what is queued and lets go of everything it holds. A handover does
+    /// all that itself before it lets this end.
     async fn serve(self) -> Exit {
-        let control = tokio::spawn(control::serve(self.control, Arc::clone(&self.shared)));
-        listen::accept_until_quit(self.listener, &self.shared).await;
-        // Every permit back means every accepted connection was answered.
-        let all = self
-            .shared
-            .connections
-            .acquire_many(listen::CONNECTION_LIMIT);
-        drop(all.await);
-        self.shared.drained().await;
+        let shared = self.shared;
+        let mut want = shared.want.subscribe();
+        let control = tokio::spawn(control::serve(self.control, Arc::clone(&shared)));
+        let is_quit = loop {
+            listen::accept_while_wanted(&self.listener, &shared, &mut want).await;
+            shared.accepting.send_replace(false);
+            let decided = want.wait_for(|want| *want != Want::Pause).await;
+            match decided.map_or(Want::Quit, |want| *want) {
+                Want::Accept | Want::Pause => shared.accepting.send_replace(true),
+                Want::Quit => break true,
+                Want::Leave => break false,
+            };
+        };
+        if is_quit {
+            // Whoever connects from here on is refused at once, not left waiting.
+            drop(self.listener);
+            shared.finish_accepted().await;
+        }
         control.abort();
         // Always the cancellation: the channel is closed once it is reported.
         let _ = control.await;
@@ -395,9 +497,32 @@ struct Counts {
     too_large: Count,
     full: Count,
     expired: Count,
-    outcome_changed: Count,
+    reached: Count,
+    not_reached: Count,
     delivery_failed: Count,
     accept_failed: Count,
+    control_accept_failed: Count,
+}
+
+/// What the accept loop is to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Accept,
+    /// Accept nothing until told what is next.
+    Pause,
+    /// Accept no more, finish what was accepted and end.
+    Quit,
+    /// End: everything is finished.
+    Leave,
+}
+
+/// What the control clients have made the relay do. A quit and a handover
+/// exclude each other, and so do two handovers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Serving,
+    HandingOver,
+    Quitting,
 }
 
 /// What the relay's tasks share.
@@ -408,8 +533,12 @@ struct Shared {
     queues: Mutex<Queues>,
     /// One permit per connection being served.
     connections: Arc<Semaphore>,
-    /// Told once, when a client asks the relay to quit.
-    quit: Notify,
+    /// The listener, for as long as the relay keeps it.
+    listener: Weak<TcpListener>,
+    phase: Mutex<Phase>,
+    want: watch::Sender<Want>,
+    /// Whether the accept loop runs.
+    accepting: watch::Sender<bool>,
     /// Told whenever nothing is left to send.
     idle: Notify,
     last_outcome: Mutex<Option<Outcome>>,
@@ -417,7 +546,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(config: Args, timing: Timing, deliver: Deliver) -> Self {
+    fn new(config: Args, timing: Timing, deliver: Deliver, listener: Weak<TcpListener>) -> Self {
         let queues = Queues::new(Some(Instant::now()), timing.budget);
         Self {
             config,
@@ -425,11 +554,75 @@ impl Shared {
             deliver,
             queues: Mutex::new(queues),
             connections: Arc::new(Semaphore::new(listen::CONNECTION_LIMIT as usize)),
-            quit: Notify::new(),
+            listener,
+            phase: Mutex::new(Phase::Serving),
+            want: watch::Sender::new(Want::Accept),
+            accepting: watch::Sender::new(true),
             idle: Notify::new(),
             last_outcome: Mutex::new(None),
             counts: Counts::default(),
         }
+    }
+
+    /// Claims the relay for a handover, until [`Shared::end_handover`].
+    fn begin_handover(&self) -> Result<(), Refusal> {
+        let mut phase = lock(&self.phase);
+        match *phase {
+            Phase::Serving => {
+                *phase = Phase::HandingOver;
+                Ok(())
+            }
+            Phase::HandingOver => Err(Refusal::Busy),
+            Phase::Quitting => Err(Refusal::Quitting),
+        }
+    }
+
+    /// The handover failed and changes nothing any more.
+    fn end_handover(&self) {
+        *lock(&self.phase) = Phase::Serving;
+    }
+
+    /// Claims the relay for a quit, for good. Asking twice does no harm.
+    fn begin_quit(&self) -> Result<(), Refusal> {
+        let mut phase = lock(&self.phase);
+        if *phase == Phase::HandingOver {
+            return Err(Refusal::Busy);
+        }
+        *phase = Phase::Quitting;
+        Ok(())
+    }
+
+    /// Has the relay finish and end, after [`Shared::begin_quit`].
+    fn quit(&self) {
+        self.want.send_replace(Want::Quit);
+    }
+
+    /// Has the relay end at once: the handover has finished everything.
+    fn leave(&self) {
+        self.want.send_replace(Want::Leave);
+    }
+
+    /// Ends the accept loop; [`Shared::accept_loop_ended`] tells when it has.
+    fn stop_accepting(&self) {
+        self.want.send_replace(Want::Pause);
+    }
+
+    fn accept_again(&self) {
+        self.want.send_replace(Want::Accept);
+    }
+
+    async fn accept_loop_ended(&self) {
+        // An error is impossible: the sender is in `self`.
+        let _ = self.accepting.subscribe().wait_for(|runs| !runs).await;
+    }
+
+    /// Waits until every accepted connection is answered and every event that
+    /// came of them is sent or dropped.
+    async fn finish_accepted(&self) {
+        // Every permit back means every accepted connection was answered.
+        let all = self.connections.acquire_many(listen::CONNECTION_LIMIT);
+        drop(all.await);
+        self.drained().await;
     }
 
     /// Stamps and queues the event of a request about to be answered with 200,
@@ -499,17 +692,17 @@ impl Shared {
     }
 
     /// Logs an outcome that differs from the last one: with no daemon running,
-    /// every event ends the same way.
+    /// every event ends the same way. Each direction has a count of its own,
+    /// since the changes alternate and a shared one would only ever log one.
     fn note_outcome(&self, outcome: Outcome) {
         if lock(&self.last_outcome).replace(outcome) == Some(outcome) {
             return;
         }
-        let Some(count) = self.counts.outcome_changed.add() else {
-            return;
-        };
         if outcome == Outcome::Posted {
-            info!(count, "relay: events reach the daemon");
-        } else {
+            if let Some(count) = self.counts.reached.add() {
+                info!(count, "relay: events reach the daemon");
+            }
+        } else if let Some(count) = self.counts.not_reached.add() {
             warn!(count, ?outcome, "relay: events do not reach the daemon");
         }
     }
@@ -523,6 +716,12 @@ impl Shared {
             if let Some(count) = counter.add() {
                 warn!(count, ?reason, "relay: dropped an event");
             }
+        }
+    }
+
+    fn note_control_accept_failure(&self, err: &io::Error) {
+        if let Some(count) = self.counts.control_accept_failed.add() {
+            warn!(count, ?err, "relay: control accept failed; retrying");
         }
     }
 
@@ -570,32 +769,39 @@ mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
     use tokio::task::JoinHandle;
 
-    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    pub(super) const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const TOKEN: &str = "tok-relay";
 
     /// Hang guards, never must-beat bounds: no passing run waits one out.
-    const PATIENT: Timing = Timing {
-        request: Duration::from_secs(600),
-        linger: Duration::from_secs(600),
-        budget: Duration::from_secs(600),
+    pub(super) const PATIENT: Timing = Timing {
+        request: GUARD,
+        linger: GUARD,
+        budget: GUARD,
+        find: GUARD,
+        adopted: GUARD,
+        serving: GUARD,
+        peer_end: GUARD,
     };
+    const GUARD: Duration = Duration::from_secs(600);
 
     /// An event on its way to the daemon, held there until `release` is used or
     /// dropped.
-    struct Delivery {
+    pub(super) struct Delivery {
         session_id: String,
-        body: String,
+        pub(super) body: String,
+        pub(super) stamp: u128,
         release: Sender<()>,
     }
 
     /// A delivery that hands each event to the test and waits for its release.
-    fn held_delivery() -> (Deliver, UnboundedReceiver<Delivery>) {
+    pub(super) fn held_delivery() -> (Deliver, UnboundedReceiver<Delivery>) {
         let (deliveries, received) = unbounded_channel();
         let deliver = move |event: &Event, _: Instant| {
             let (release, released) = std::sync::mpsc::channel();
             let delivery = Delivery {
                 session_id: event.session_id.clone(),
                 body: String::from_utf8_lossy(&event.body).into_owned(),
+                stamp: event.stamp,
                 release,
             };
             if deliveries.send(delivery).is_ok() {
@@ -623,11 +829,6 @@ mod tests {
         }
     }
 
-    fn begin(config: Args, timing: Timing, deliver: Deliver) -> Result<(Relay, File), Stop> {
-        let lock = take_lock(&config)?;
-        Ok((Relay::start(config, timing, deliver)?, lock))
-    }
-
     /// A port that was free just now. Another process may take it before it is
     /// used, so a held port is only a reason to look again.
     pub(super) fn free_port() -> u16 {
@@ -641,29 +842,29 @@ mod tests {
     }
 
     /// A relay serving in the background of the test's runtime.
-    struct Running {
-        port: u16,
-        config_dir: PathBuf,
-        serving: JoinHandle<Exit>,
-        _lock: File,
+    pub(super) struct Running {
+        pub(super) port: u16,
+        pub(super) config_dir: PathBuf,
+        pub(super) serving: JoinHandle<Exit>,
+        pub(super) shared: Arc<Shared>,
     }
 
     impl Running {
         /// Serves on a free port with waits no passing run waits out.
-        fn start(config_dir: PathBuf, deliver: &Deliver) -> Self {
+        pub(super) fn start(config_dir: PathBuf, deliver: &Deliver) -> Self {
             Self::start_with(PATIENT, config_dir, deliver)
         }
 
-        fn start_with(timing: Timing, config_dir: PathBuf, deliver: &Deliver) -> Self {
+        pub(super) fn start_with(timing: Timing, config_dir: PathBuf, deliver: &Deliver) -> Self {
             loop {
                 let port = free_port();
-                match begin(config(&config_dir, port), timing, Arc::clone(deliver)) {
-                    Ok((relay, lock)) => {
+                match Relay::start(config(&config_dir, port), timing, Arc::clone(deliver)) {
+                    Ok(relay) => {
                         return Self {
                             port,
                             config_dir,
+                            shared: Arc::clone(&relay.shared),
                             serving: tokio::spawn(relay.serve()),
-                            _lock: lock,
                         };
                     }
                     Err(stop) if stop.exit == Exit::PortHeld => {}
@@ -672,7 +873,7 @@ mod tests {
             }
         }
 
-        fn request(&self, session_header: &str, body: &str) -> String {
+        pub(super) fn request(&self, session_header: &str, body: &str) -> String {
             format!(
                 "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-RT-Hook: 1\r\n{session_header}\
                  Content-Length: {}\r\n\r\n{body}",
@@ -681,7 +882,7 @@ mod tests {
             )
         }
 
-        async fn send(&self, request: &str) -> TcpStream {
+        pub(super) async fn send(&self, request: &str) -> TcpStream {
             let stream = TcpStream::connect(("127.0.0.1", self.port)).await;
             let mut stream = stream.expect("reach the relay");
             let sent = stream.write_all(request.as_bytes()).await;
@@ -691,18 +892,24 @@ mod tests {
 
         /// Posts an event of `session` on a connection of its own and expects
         /// the 200.
-        async fn post(&self, session: &str, body: &str) {
+        pub(super) async fn post(&self, session: &str, body: &str) {
             let header = format!("X-RT-Hook-Session: {session}\r\n");
             let stream = self.send(&self.request(&header, body)).await;
             assert_eq!(answer(stream).await, OK);
         }
 
-        /// Asks for a quit and waits for the relay to end.
-        async fn quit(self) {
-            let quitting = Client::connect(self.port)
-                .await
-                .ask(r#"{"type":"quit"}"#)
-                .await;
+        /// Asks for a quit and waits for the relay to end. One that is still
+        /// ending a failed handover is asked again.
+        pub(super) async fn quit(self) {
+            let mut client = Client::connect(self.port).await;
+            let busy = serde_json::json!({"type": "refused", "reason": "busy"});
+            let quitting = loop {
+                let answer = client.ask(r#"{"type":"quit"}"#).await;
+                if answer != busy {
+                    break answer;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
             assert_eq!(quitting, serde_json::json!({"type": "quitting"}));
             let exit = self.serving.await.expect("the relay task");
             assert_eq!(exit.code(), 0);
@@ -711,7 +918,7 @@ mod tests {
     }
 
     /// Everything the relay sends before it closes its side.
-    async fn answer(mut stream: TcpStream) -> String {
+    pub(super) async fn answer(mut stream: TcpStream) -> String {
         let mut answer = String::new();
         let read = stream.read_to_string(&mut answer).await;
         read.expect("read the answer");
@@ -880,7 +1087,12 @@ mod tests {
         assert_eq!(second.ask(r#"{"type":"status"}"#).await, status);
         assert_eq!(first.ask(r#"{"type":"status","later":1}"#).await, status);
         let unsupported = serde_json::json!({"type": "unsupported"});
-        for message in [r#"{"type":"take"}"#, r#"{"kind":"status"}"#, "nonsense", ""] {
+        for message in [
+            r#"{"type":"later"}"#,
+            r#"{"kind":"status"}"#,
+            "nonsense",
+            "",
+        ] {
             assert_eq!(first.ask(message).await, unsupported, "{message}");
         }
         relay.quit().await;
@@ -926,15 +1138,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_start_while_a_relay_serves_is_told_so() {
+    async fn a_start_while_a_relay_serves_is_told_so() {
         let (deliver, _deliveries) = held_delivery();
         let relay = Running::start(scratch_dir("second"), &deliver);
 
-        let second = begin(config(&relay.config_dir, relay.port), PATIENT, deliver);
-
-        let stop = second.err().expect("the second relay must not start");
-        assert_eq!(stop.exit.code(), 3);
+        assert_eq!(start_finds(relay.port, GUARD).await, Some(3));
         relay.quit().await;
+    }
+
+    /// The code a start on `port` exits with for what it finds on the control
+    /// channel; `None` when it may go on.
+    async fn start_finds(port: u16, wait: Duration) -> Option<i32> {
+        let found = tokio::task::spawn_blocking(move || find_nobody(port, wait)).await;
+        let stop = found.expect("the search does not panic").err()?;
+        Some(stop.exit.code())
+    }
+
+    /// A control channel that no relay serves, and its port.
+    pub(super) fn held_channel() -> (u16, control::Channel) {
+        loop {
+            let port = free_port();
+            match control::open(port) {
+                Ok(channel) => return (port, channel),
+                Err(err) => assert!(control::is_taken(&err), "{err:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn of_two_starts_at_once_the_second_is_told_so() {
+        let config = config(&scratch_dir("two-starts"), 1);
+        let first = take_lock(&config).expect("the lock is free");
+        let stop = take_lock(&config).expect_err("the first start holds the lock");
+        assert_eq!(stop.exit.code(), 3);
+        drop(first);
+        take_lock(&config).expect("the lock is free again");
+        let _ = std::fs::remove_dir_all(&config.config_dir);
+    }
+
+    #[tokio::test]
+    async fn what_holds_the_control_channel_decides_whether_a_relay_starts() {
+        let port = free_port();
+        assert_eq!(start_finds(port, GUARD).await, None, "nobody is there");
+
+        let (port, _silent) = held_channel();
+        // It is never answered, so this wait only ever runs out.
+        let short = Duration::from_millis(1);
+        assert_eq!(start_finds(port, short).await, Some(7));
+
+        let (port, foreign) = held_channel();
+        let foreign = control::client::answer_once(foreign, "{\"type\":\"hello\"}\n");
+        let (code, _foreign) = tokio::join!(start_finds(port, GUARD), foreign);
+        assert_eq!(code, Some(6), "it is no relay");
+
+        let (port, leaving) = held_channel();
+        let leaving = control::client::answer_once(leaving, "");
+        let (code, _leaving) = tokio::join!(start_finds(port, GUARD), leaving);
+        assert_eq!(code, None, "it left without an answer");
     }
 
     #[tokio::test]
@@ -944,7 +1204,7 @@ mod tests {
         let config_dir = scratch_dir("foreign");
         let (deliver, _deliveries) = held_delivery();
 
-        let started = begin(config(&config_dir, port), PATIENT, deliver);
+        let started = Relay::start(config(&config_dir, port), PATIENT, deliver);
 
         let stop = started.err().expect("the relay must not start");
         assert_eq!(stop.exit.code(), 4);
@@ -958,7 +1218,7 @@ mod tests {
         let stop = loop {
             let port = free_port();
             let _foreign = control::open(port).expect("hold the channel's name");
-            let started = begin(config(&config_dir, port), PATIENT, Arc::clone(&deliver));
+            let started = Relay::start(config(&config_dir, port), PATIENT, Arc::clone(&deliver));
             let stop = started.err().expect("the relay must not start");
             if stop.exit != Exit::PortHeld {
                 break stop;
@@ -979,10 +1239,75 @@ mod tests {
         );
     }
 
+    /// What `act` logs on this thread.
+    pub(super) fn logged(act: impl FnOnce()) -> String {
+        let dir = scratch_dir("logged");
+        let path = dir.join("log");
+        let file = File::create(&path).expect("create the log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Mutex::new(file))
+            .finish();
+        tracing::subscriber::with_default(subscriber, act);
+        let log = std::fs::read_to_string(&path).expect("read the log");
+        let _ = std::fs::remove_dir_all(&dir);
+        log
+    }
+
+    fn idle_shared() -> Shared {
+        let deliver: Deliver = Arc::new(|_, _| Outcome::Posted);
+        Shared::new(
+            config(Path::new("nowhere"), 1),
+            PATIENT,
+            deliver,
+            Weak::new(),
+        )
+    }
+
+    #[test]
+    fn a_daemon_that_comes_and_goes_is_logged_in_both_directions() {
+        let shared = idle_shared();
+        let log = logged(|| {
+            for _ in 0..4 {
+                shared.note_outcome(Outcome::Posted);
+                shared.note_outcome(Outcome::Skipped);
+            }
+        });
+        let reached = log.matches("events reach the daemon").count();
+        let missed = log.matches("events do not reach the daemon").count();
+        assert_eq!((reached, missed), (3, 3), "{log}");
+    }
+
+    #[test]
+    fn failed_control_accepts_are_logged_ever_more_rarely() {
+        let shared = idle_shared();
+        let log = logged(|| {
+            for _ in 0..8 {
+                shared.note_control_accept_failure(&io::ErrorKind::Other.into());
+            }
+        });
+        let lines = log.matches("control accept failed").count();
+        assert_eq!(lines, 4, "{log}");
+    }
+
     #[test]
     fn the_standard_waits_are_two_seconds_and_one() {
         assert_eq!(Timing::STANDARD.request, Duration::from_secs(2));
         assert_eq!(Timing::STANDARD.linger, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_failed_handover_holds_a_hook_up_for_less_than_its_two_seconds() {
+        let Timing {
+            find,
+            adopted,
+            serving,
+            peer_end,
+            ..
+        } = Timing::STANDARD;
+        assert_eq!(find, Duration::from_secs(2));
+        assert_eq!(adopted, Duration::from_secs(1));
+        assert_eq!(serving + peer_end, Duration::from_millis(1500));
     }
 
     #[tokio::test]
@@ -1022,29 +1347,46 @@ mod tests {
         drop(stream);
     }
 
-    /// Lets this process hold both ends of every connection the limit test
-    /// opens: a macOS process may start with a limit of 256 descriptors.
-    fn allow_many_descriptors() {
-        #[cfg(unix)]
-        {
+    #[cfg(unix)]
+    #[test]
+    fn the_limit_of_open_files_is_raised_and_never_lowered() {
+        let read = || {
             let mut limit = libc::rlimit {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            // SAFETY: `limit` is writable for the first call and only read by
-            // the second.
-            let set = unsafe {
-                libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit);
-                limit.rlim_cur = limit.rlim_max.min(2048);
-                libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit)
+            // SAFETY: `limit` is writable for the call.
+            let got = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+            assert_eq!(got, 0, "read the limit");
+            limit
+        };
+        let set = |soft| {
+            let limit = libc::rlimit {
+                rlim_cur: soft,
+                ..read()
             };
-            assert_eq!(set, 0, "raise the descriptor limit");
+            // SAFETY: the call only reads `limit`.
+            let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+            assert_eq!(set, 0, "set the limit");
+        };
+        let most = read().rlim_max.min(4096);
+
+        set(256);
+        raise_open_file_limit().expect("raise the limit");
+        assert_eq!(read().rlim_cur, most);
+
+        if read().rlim_max > most {
+            set(most + 1);
+            raise_open_file_limit().expect("leave the limit");
+            assert_eq!(read().rlim_cur, most + 1);
         }
     }
 
     #[tokio::test]
     async fn the_257th_connection_waits_for_one_to_finish() {
-        allow_many_descriptors();
+        // This process holds both ends of every connection.
+        #[cfg(unix)]
+        raise_open_file_limit().expect("raise the limit of open files");
         let (deliver, mut deliveries) = held_delivery();
         let relay = Running::start(scratch_dir("limit"), &deliver);
         let mut idle = Vec::new();
@@ -1076,56 +1418,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_lock_outlives_the_control_clients_of_a_quit() {
+    async fn the_lock_is_let_go_once_the_relay_serves() {
         let config_dir = scratch_dir("lock");
-        let (port, relay, unblock, mut ending) = loop {
+        let deliver: Deliver = Arc::new(|_, _| Outcome::Posted);
+        let (port, relay) = loop {
             let port = free_port();
-            let (unblock, blocked) = std::sync::mpsc::channel::<()>();
-            let (alive, ending) = unbounded_channel::<()>();
-            // The one event leaves a thread of the relay's runtime busy, which
-            // holds that runtime's end until the test lets go, and a task that
-            // is only dropped once that end has begun.
-            let left_behind = Mutex::new(Some((blocked, alive)));
-            let deliver: Deliver = Arc::new(move |_, _| {
-                if let Some((blocked, alive)) = lock(&left_behind).take() {
-                    tokio::task::spawn_blocking(move || blocked.recv());
-                    tokio::spawn(async move {
-                        std::future::pending::<()>().await;
-                        drop(alive);
-                    });
-                }
-                Outcome::Posted
-            });
             let config = config(&config_dir, port);
             let lock = take_lock(&config).expect("the lock is free");
+            let deliver = Arc::clone(&deliver);
             let relay =
                 std::thread::spawn(move || serve_on_runtime(config, lock, PATIENT, deliver));
             if is_serving(port, || relay.is_finished()).await {
-                break (port, relay, unblock, ending);
+                break (port, relay);
             }
         };
+
+        // The channel is there a moment before the lock is let go.
+        while take_lock(&config(&config_dir, port)).is_err() {
+            assert!(!relay.is_finished(), "it ended with the lock");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        assert_eq!(start_finds(port, GUARD).await, Some(3), "it serves on");
         let mut client = Client::connect(port).await;
-        let stream = TcpStream::connect(("127.0.0.1", port)).await;
-        let mut stream = stream.expect("reach the relay");
-        let request = format!(
-            "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RT-Hook: 1\r\n\
-             X-RT-Hook-Session: s\r\n\r\n"
-        );
-        let sent = stream.write_all(request.as_bytes()).await;
-        sent.expect("send the request");
-        assert_eq!(answer(stream).await, OK);
-
         client.ask(r#"{"type":"quit"}"#).await;
-        assert!(ending.recv().await.is_none(), "the runtime is ending");
-
-        let second = take_lock(&config(&config_dir, port));
-        let stop = second.expect_err("the relay's runtime is still there");
-        assert_eq!(stop.exit, Exit::AlreadyRunning);
-        drop(unblock);
+        client.closed().await;
         let served = relay.join().expect("the relay's thread");
         assert_eq!(served.expect("it served"), Exit::Quit);
-        take_lock(&config(&config_dir, port)).expect("the lock is free again");
-        client.closed().await;
         let _ = std::fs::remove_dir_all(&config_dir);
     }
 
@@ -1148,13 +1467,13 @@ mod tests {
         let config_dir = scratch_dir("unlogged");
         let unreadable = Err(anyhow!("no token"));
         let mut stderr = Vec::new();
-        let exit = run_with(config(&config_dir, 1), unreadable, &mut stderr);
+        let exit = run_with(config(&config_dir, 1), unreadable, PATIENT, &mut stderr);
         assert_eq!(exit.code(), 1);
         let text = String::from_utf8(stderr).expect("UTF-8");
         assert_eq!(text, "rt-tracer relay: check for elevation: no token\n");
 
         let mut stderr = Vec::new();
-        let exit = run_with(config(Path::new(""), 1), Ok(false), &mut stderr);
+        let exit = run_with(config(Path::new(""), 1), Ok(false), PATIENT, &mut stderr);
         assert_eq!(exit.code(), 1);
         let text = String::from_utf8(stderr).expect("UTF-8");
         let reason = "rt-tracer relay: resolve the config folder: ";
@@ -1168,7 +1487,7 @@ mod tests {
     #[test]
     fn an_elevated_start_leaves_the_config_folder_alone() {
         let config_dir = scratch_dir("elevated");
-        let exit = run_with(config(&config_dir, 1), Ok(true), &mut io::sink());
+        let exit = run_with(config(&config_dir, 1), Ok(true), PATIENT, &mut io::sink());
         assert_eq!(exit.code(), 5);
         let mut entries = std::fs::read_dir(&config_dir).expect("read the config folder");
         assert!(entries.next().is_none());

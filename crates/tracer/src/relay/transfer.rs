@@ -12,14 +12,18 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(test, unix))]
+pub(crate) use unix::receive_listener;
 #[cfg(unix)]
-pub(crate) use unix::{receive_listener, send_listener};
+pub(crate) use unix::send_listener;
+#[cfg(all(test, windows))]
+pub(crate) use windows::adopt_listener;
 #[cfg(windows)]
-pub(crate) use windows::{adopt_listener, claim_port_exclusively, share_listener};
+pub(crate) use windows::{claim_port_exclusively, share_listener};
 
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "tests fail loudly on setup errors")]
-mod tests {
+pub(super) mod tests {
     use super::super::listen;
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::process::{Child, Command, Stdio};
@@ -69,7 +73,9 @@ mod tests {
     /// How a listener travels between two test processes.
     #[cfg(unix)]
     mod route {
-        use super::super::{receive_listener, send_listener};
+        use super::super::receive_listener;
+        use super::super::unix::send_descriptors;
+        use std::os::fd::AsRawFd as _;
         use std::os::unix::net::{UnixListener, UnixStream};
         use tokio::net::TcpListener;
 
@@ -89,7 +95,7 @@ mod tests {
 
             pub(super) fn give(&mut self, listener: &TcpListener, address: &str) -> String {
                 let link = UnixStream::connect(address).expect("reach the inbox");
-                send_listener(&link, listener).expect("send the listener");
+                send_descriptors(&link, b"x", &[listener.as_raw_fd()]).expect("send the listener");
                 self.links.push(link);
                 "sent".to_owned()
             }
@@ -107,23 +113,21 @@ mod tests {
         }
     }
 
-    /// One of the processes, as the driver sees it. Killed when dropped.
-    struct Remote {
+    /// A test binary run as another process, as its driver sees it. Killed when
+    /// dropped.
+    pub(crate) struct Remote {
         child: Child,
         link: BufReader<std::net::TcpStream>,
     }
 
     impl Remote {
-        fn start() -> Self {
+        /// Starts the process whose side `test` is, an ignored test that calls
+        /// [`obey_driver`].
+        pub(crate) fn start(test: &str) -> Self {
             let driver = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the driver");
             let port = driver.local_addr().expect("the driver's address").port();
             let child = Command::new(std::env::current_exe().expect("the test binary"))
-                .args([
-                    "relay::transfer::tests::holder_process",
-                    "--exact",
-                    "--ignored",
-                    "--nocapture",
-                ])
+                .args([test, "--exact", "--ignored", "--nocapture"])
                 .env(DRIVER_ENV, port.to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -138,9 +142,19 @@ mod tests {
             }
         }
 
-        /// Sends one command and returns the process's answer to it.
-        fn ask(&mut self, command: &str) -> String {
+        /// Sends one command, to a process that may not live to answer it.
+        pub(crate) fn tell(&mut self, command: &str) {
             writeln!(self.link.get_mut(), "{command}").expect("send a command");
+        }
+
+        /// Waits until the process has ended by itself or was ended.
+        pub(crate) fn ended(&mut self) {
+            self.child.wait().expect("wait for the process");
+        }
+
+        /// Sends one command and returns the process's answer to it.
+        pub(crate) fn ask(&mut self, command: &str) -> String {
+            self.tell(command);
             let mut answer = String::new();
             let read = self.link.read_line(&mut answer).expect("hung: no answer");
             assert_ne!(read, 0, "the holder process ended on {command:.20?}");
@@ -215,6 +229,13 @@ mod tests {
     #[test]
     #[ignore = "a_listener_moves_twice_and_loses_no_waiting_connection runs it as its processes"]
     fn holder_process() {
+        let mut holder = Holder::default();
+        obey_driver(async |line: String| holder.obey(&line).await);
+    }
+
+    /// The process side of [`Remote`]: answers each command with what `obey`
+    /// makes of it until the driver hangs up. Does nothing without a driver.
+    pub(crate) fn obey_driver(mut obey: impl AsyncFnMut(String) -> String) {
         let Ok(port) = std::env::var(DRIVER_ENV) else {
             return;
         };
@@ -227,9 +248,8 @@ mod tests {
             let link = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
             let (read, mut write) = link.expect("reach the driver").into_split();
             let mut lines = tokio::io::BufReader::new(read).lines();
-            let mut holder = Holder::default();
             while let Ok(Some(line)) = lines.next_line().await {
-                let answer = holder.obey(&line).await + "\n";
+                let answer = obey(line).await + "\n";
                 write
                     .write_all(answer.as_bytes())
                     .await
@@ -259,9 +279,8 @@ mod tests {
 
     #[test]
     fn a_listener_moves_twice_and_loses_no_waiting_connection() {
-        let mut first = Remote::start();
-        let mut second = Remote::start();
-        let mut third = Remote::start();
+        let start = || Remote::start("relay::transfer::tests::holder_process");
+        let (mut first, mut second, mut third) = (start(), start(), start());
         let port: u16 = first.ask("bind").parse().expect("the port");
 
         let address = second.ask("address");

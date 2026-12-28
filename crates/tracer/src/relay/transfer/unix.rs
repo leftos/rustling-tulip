@@ -5,6 +5,7 @@ use std::io;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+use tokio::io::Interest;
 
 /// The size of one descriptor in a message. A descriptor is four bytes on
 /// every supported platform.
@@ -16,22 +17,37 @@ const FD_SIZE: libc::c_uint = 4;
 type ControlBuffer = [u64; CONTROL_SIZE as usize / 8];
 const CONTROL_SIZE: libc::c_uint = 2048;
 
-/// Sends a duplicate of `listener` over `link`, with one byte of data to carry
-/// it. The caller keeps its own copy.
-pub(crate) fn send_listener(link: &UnixStream, listener: &impl AsRawFd) -> io::Result<()> {
-    send_descriptors(link, &[listener.as_raw_fd()])
+/// Sends a duplicate of `listener` over `link` along with the first bytes of
+/// `data`, and returns how many those are. The caller keeps its own copy.
+pub(crate) async fn send_listener(
+    link: &tokio::net::UnixStream,
+    data: &[u8],
+    listener: &impl AsRawFd,
+) -> io::Result<usize> {
+    let descriptors = [listener.as_raw_fd()];
+    let send = || send_descriptors(link, data, &descriptors);
+    link.async_io(Interest::WRITABLE, send).await
 }
 
-fn send_descriptors(link: &UnixStream, descriptors: &[RawFd]) -> io::Result<()> {
+/// Sends the start of `data`, which must not be empty, with all of
+/// `descriptors` in one message.
+pub(super) fn send_descriptors(
+    link: &impl AsRawFd,
+    data: &[u8],
+    descriptors: &[RawFd],
+) -> io::Result<usize> {
     let size = libc::c_uint::try_from(size_of_val(descriptors)).map_err(io::Error::other)?;
     // SAFETY: a pure size computation.
     let space = unsafe { libc::CMSG_SPACE(size) };
     if space > CONTROL_SIZE {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut byte = [0u8; 1];
     let mut control: ControlBuffer = [0; CONTROL_SIZE as usize / 8];
-    let mut data = one_byte(&mut byte);
+    // `sendmsg` only reads what this points at.
+    let mut data = libc::iovec {
+        iov_base: data.as_ptr().cast_mut().cast(),
+        iov_len: data.len(),
+    };
     let mut message = message(&mut data, &mut control);
     message.msg_controllen = space as _;
     // SAFETY: `message` points at `control`, which is aligned for a header and
@@ -50,13 +66,18 @@ fn send_descriptors(link: &UnixStream, descriptors: &[RawFd]) -> io::Result<()> 
         }
     }
     // SAFETY: `message` and the buffers it points at outlive the call.
-    retry(|| unsafe { libc::sendmsg(link.as_raw_fd(), &raw const message, 0) })?;
-    Ok(())
+    let sent = retry(|| unsafe { libc::sendmsg(link.as_raw_fd(), &raw const message, 0) })?;
+    usize::try_from(sent).map_err(io::Error::other)
 }
 
 /// Receives the listener [`send_listener`] sent over `link`. The descriptor is
 /// closed in child programs, and the listener is non-blocking. A message with
-/// anything but one descriptor is refused, and what it carried is closed.
+/// anything but one descriptor is refused, and what it carried is closed. Only
+/// the first byte of data is read.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a relay only gives its listener away")
+)]
 pub(crate) fn receive_listener(link: &UnixStream) -> io::Result<TcpListener> {
     let mut byte = [0u8; 1];
     let mut control: ControlBuffer = [0; CONTROL_SIZE as usize / 8];
@@ -172,7 +193,7 @@ mod tests {
         let (sender, receiver) = UnixStream::pair().expect("a link");
         let (first, mut first_peer) = UnixStream::pair().expect("a pair");
         let (second, mut second_peer) = UnixStream::pair().expect("a pair");
-        send_descriptors(&sender, &[first.as_raw_fd(), second.as_raw_fd()])
+        send_descriptors(&sender, b"x", &[first.as_raw_fd(), second.as_raw_fd()])
             .expect("send two descriptors");
 
         let refusal = receive_listener(&receiver).expect_err("two are one too many");

@@ -46,6 +46,7 @@ windows = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
 # The UTF-16 forms of the security descriptor string the pipe is created with,

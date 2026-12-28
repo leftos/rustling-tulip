@@ -9,10 +9,11 @@
 )]
 
 use super::control::client::Client;
-use super::run_as;
-use super::tests::{free_port, is_serving, scratch_dir};
+use super::give::tests::{adopt, connected_taker, hear_yours, take_over};
+use super::tests::{PATIENT, answer, free_port, is_serving, scratch_dir};
+use super::{Timing, run_as};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 /// The relay's port, for the test binary run as one; the config folder is
@@ -37,6 +38,7 @@ fn relay_process() {
     let code = run_as(
         line.into_iter().map(OsString::from),
         Ok(false),
+        PATIENT,
         &mut std::io::stderr(),
     );
     // Relative on purpose: it lands in the folder the relay worked in.
@@ -78,26 +80,125 @@ impl Drop for Relay {
     }
 }
 
+/// A folder for relay processes, with their config folder in it.
+fn relay_dir(name: &str) -> PathBuf {
+    let dir = scratch_dir(name);
+    std::fs::create_dir(dir.join("config")).expect("create the config folder");
+    dir
+}
+
+/// Starts a relay process in `dir` that serves, and returns its port.
+async fn serving_in(dir: &Path) -> (u16, Relay) {
+    loop {
+        let port = free_port();
+        let mut relay = Relay::start(dir, port);
+        let has_ended = || relay.0.try_wait().expect("look at the relay").is_some();
+        if is_serving(port, has_ended).await {
+            return (port, relay);
+        }
+        assert_eq!(relay.exit_code(), Some(4), "only a held port is retried");
+    }
+}
+
+#[tokio::test]
+async fn of_two_relay_processes_started_at_once_one_serves() {
+    let dir = relay_dir("process-race");
+    let (port, mut relays) = loop {
+        let port = free_port();
+        let mut relays = [Relay::start(&dir, port), Relay::start(&dir, port)];
+        let mut has_ended = || {
+            let ended = |relay: &mut Relay| relay.0.try_wait().expect("look at it").is_some();
+            relays.iter_mut().all(ended)
+        };
+        if is_serving(port, &mut has_ended).await {
+            break (port, relays);
+        }
+        let codes = relays.each_mut().map(Relay::exit_code);
+        assert!(codes.contains(&Some(4)), "only a held port is retried");
+    };
+
+    // The one that does not serve ends by itself.
+    let loser = loop {
+        let ended = |relay: &mut Relay| relay.0.try_wait().expect("look at it").is_some();
+        if let Some(loser) = relays.iter_mut().position(ended) {
+            break loser;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(relays[loser].exit_code(), Some(3));
+    let mut client = Client::connect(port).await;
+    client.ask(r#"{"type":"quit"}"#).await;
+    assert_eq!(relays[1 - loser].exit_code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_start_beside_a_serving_relay_leaves_its_full_log_in_place() {
+    let dir = relay_dir("process-log");
+    let (port, mut relay) = serving_in(&dir).await;
+    let log = dir.join("config").join("relay.log");
+    let file = std::fs::OpenOptions::new().write(true).open(&log);
+    let file = file.expect("open the log");
+    file.set_len(1024 * 1024 + 1).expect("fill the log");
+
+    assert_eq!(Relay::start(&dir, port).exit_code(), Some(3));
+
+    assert!(!log.with_extension("log.1").exists(), "it was set aside");
+    let mut client = Client::connect(port).await;
+    client.ask(r#"{"type":"quit"}"#).await;
+    assert_eq!(relay.exit_code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_process_ends_well_once_a_new_relay_serves() {
+    let dir = relay_dir("process-handover");
+    let (port, mut relay) = serving_in(&dir).await;
+    let mut taker = connected_taker(port);
+    take_over(&mut taker, &dir.join("config"));
+
+    taker.ask(r#"say {"type":"serving"}"#);
+
+    assert_eq!(taker.ask("hear"), r#"{"type":"drained"}"#);
+    assert_eq!(relay.exit_code(), Some(0));
+    let hook = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+    let hook = tokio::spawn(answer(hook.expect("the port is still open")));
+    taker.ask("serve after the old one");
+    assert_eq!(hook.await.expect("the hook"), "after the old one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_relay_slower_than_the_standard_waits_still_takes_over() {
+    let dir = relay_dir("process-slow");
+    let (port, mut relay) = serving_in(&dir).await;
+    let mut taker = connected_taker(port);
+    let config_dir = dir.join("config");
+    // What a loaded machine adds, and more than the product would wait.
+    let slowly = Timing::STANDARD.adopted.max(Timing::STANDARD.serving) * 3 / 2;
+
+    adopt(&mut taker, &config_dir);
+    std::thread::sleep(slowly);
+    hear_yours(&mut taker);
+    std::thread::sleep(slowly);
+    taker.ask(r#"say {"type":"serving"}"#);
+
+    assert_eq!(taker.ask("hear"), r#"{"type":"drained"}"#);
+    assert_eq!(relay.exit_code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn a_relay_process_reports_how_it_ended() {
-    let dir = scratch_dir("process");
+    let dir = relay_dir("process");
     let config_dir = dir.join("config");
-    std::fs::create_dir(&config_dir).expect("create the config folder");
     std::fs::write(dir.join("session.log"), "kept").expect("write a session's log");
 
     let foreign = std::net::TcpListener::bind("127.0.0.1:0").expect("a foreign listener");
     let held = foreign.local_addr().expect("its address").port();
     assert_eq!(Relay::start(&dir, held).exit_code(), Some(4));
 
-    let (port, mut relay) = loop {
-        let port = free_port();
-        let mut relay = Relay::start(&dir, port);
-        let has_ended = || relay.0.try_wait().expect("look at the relay").is_some();
-        if is_serving(port, has_ended).await {
-            break (port, relay);
-        }
-        assert_eq!(relay.exit_code(), Some(4), "only a held port is retried");
-    };
+    let (port, mut relay) = serving_in(&dir).await;
     assert_eq!(Relay::start(&dir, port).exit_code(), Some(3));
     let mut client = Client::connect(port).await;
     let status = client.ask(r#"{"type":"status"}"#).await;
@@ -116,7 +217,7 @@ async fn a_relay_process_reports_how_it_ended() {
     let log = std::fs::read_to_string(config_dir.join("relay.log")).expect("the log");
     for line in [
         "relay: serving",
-        "another relay holds",
+        "a relay already serves",
         "listen on 127.0.0.1",
         "relay: quit",
     ] {
