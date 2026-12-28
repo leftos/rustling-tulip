@@ -206,9 +206,10 @@ fn write_marker(marker: &Path) -> Result<(), String> {
 
 /// End the run's process tree, root included: the tree of `root` found
 /// while it runs as the process `root_stamp` names, sparing what
-/// [`protected`] names, ended; then the agents' processes read afresh, the
-/// tree grown by what joined its members since, those now spared dropped
-/// with all under them, and ended again, for any a dying parent started.
+/// [`protected`] names, ended; then the agents' processes read afresh and the
+/// tree grown by what joined its members since, read once more and those now
+/// spared dropped with all under them, and ended again, for any a dying
+/// parent started.
 /// `None` when `root` is no longer that process or the processes could not be
 /// listed; a second reading that failed counts as one unsettled process.
 fn kill_tree(run_id: &str, root: u32, root_stamp: u64) -> Option<proc_tree::Counts> {
@@ -217,11 +218,12 @@ fn kill_tree(run_id: &str, root: u32, root_stamp: u64) -> Option<proc_tree::Coun
         None
     })?;
     let first = tree.kill(true);
-    let spared = protected(root);
-    if let Err(err) = tree.rewalk(&spared) {
+    if let Err(err) = tree.rewalk(&protected(root)) {
         warn!(%run_id, root, %err, "dispatch_runs: the processes could not be listed again while stopping the run");
     }
-    tree.release(&spared);
+    // Read again: the re-walk can wait, and an agent started meanwhile is
+    // to be spared.
+    tree.release(&protected(root));
     let second = tree.kill(true);
     Some(proc_tree::Counts {
         ended: first.ended + second.ended,

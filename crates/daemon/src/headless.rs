@@ -334,9 +334,9 @@ impl TreeStop {
 
 /// End the process tree of `root`, itself included, found while it runs as
 /// the process `root_stamp` names, sparing what `protected` gives; then
-/// `protected` is read afresh, the tree grown by what joined its members
-/// since, those now spared dropped with all under them, and ended again, for
-/// any a dying parent started. `None` when `root` is no longer that process or
+/// `protected` is read afresh and the tree grown by what joined its members
+/// since, read once more and those now spared dropped with all under them,
+/// and ended again, for any a dying parent started. `None` when `root` is no longer that process or
 /// the processes could not be listed; a second reading that failed counts as
 /// one unsettled process.
 fn kill_tree(
@@ -350,8 +350,7 @@ fn kill_tree(
         None
     })?;
     let first = tree.kill(true);
-    let protected = protected();
-    if let Err(err) = tree.rewalk(&protected) {
+    if let Err(err) = tree.rewalk(&protected()) {
         warn!(
             %session_id,
             root,
@@ -359,7 +358,9 @@ fn kill_tree(
             "the processes could not be listed again while stopping the headless child"
         );
     }
-    tree.release(&protected);
+    // Read again: the re-walk can wait, and an agent started meanwhile is
+    // to be spared.
+    tree.release(&protected());
     let second = tree.kill(true);
     Some(proc_tree::Counts {
         ended: first.ended + second.ended,
@@ -1015,6 +1016,36 @@ mod tests {
         rig.0.push(task);
 
         kill_and_wait_gone(&handle, &[root, task]).await;
+    }
+
+    /// The kill reads the protected processes for its snapshot, for its
+    /// re-walk and then for its release: the task, spared by the first
+    /// reading and missing from the second, is in the third again, as an
+    /// agent is that the kill learns of while it re-walks.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_process_protected_again_after_the_re_walk_is_spared() {
+        let dirs = scratch_dirs();
+        let registry = SessionRegistry::new(dirs.clone());
+        let child = child_with_task(&registry, &dirs, "headless-rewalk").await;
+        let (root, task) = (child.root, child.task);
+        let readings = std::cell::Cell::new(0);
+
+        let counts = kill_tree("headless-rewalk", root.0, root.1, || {
+            readings.set(readings.get() + 1);
+            if readings.get() == 2 {
+                Vec::new()
+            } else {
+                vec![(task.0, Some(task.1))]
+            }
+        })
+        .expect("the root is proven");
+
+        // The root alone. It may still be terminating at the second kill, which
+        // then counts it as failed.
+        assert_eq!(counts.ended, 1, "{counts:?}");
+        // Ends the task, and fails when the kill had ended it already.
+        child.end_task();
     }
 
     /// A second caller during the kill waits for the same end, and one after

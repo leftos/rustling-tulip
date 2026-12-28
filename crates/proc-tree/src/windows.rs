@@ -22,7 +22,8 @@ use windows::Win32::System::Threading::{
 use windows::core::{s, w};
 
 use crate::{
-    Counts, Known, Protected, Row, candidates, grow, release_from, remember, select, stamp_matches,
+    Counts, Known, Protected, Row, candidates, grow, release_from, remember, select,
+    spares_undecided, stamp_matches,
 };
 
 /// The rights a member is pinned with: its times, its end, and a wait on it.
@@ -365,10 +366,12 @@ impl Snapshot {
     /// selected by, exited or not; none is dropped or pinned twice. The
     /// listing is remembered for [`Self::release`].
     ///
-    /// While a listing holds candidates (see [`candidates`]) it lists again,
+    /// While a listing holds candidates (see [`candidates`]), or a row spared
+    /// with every console for being undecided (see [`select`]), it lists again,
     /// up to [`MAX_LISTINGS`] times, [`LISTING_GAP`] apart, and no more once
     /// [`REWALK_BACKSTOP`] has passed. A candidate is never pinned for being
-    /// one; those left are counted by [`Self::kill`].
+    /// one; those left are counted by [`Self::kill`]. A spared row still
+    /// undecided then is not: it is left alone, not lost.
     ///
     /// # Errors
     ///
@@ -388,11 +391,16 @@ impl Snapshot {
         let started = Instant::now();
         let mut listings = 0;
         loop {
-            let left = self.list_again(protected);
+            let mut awaited = false;
+            let left = list().map(|rows| {
+                let members: Vec<Row> = self.members.iter().map(|member| member.row).collect();
+                awaited = spares_undecided(&rows, &members, protected);
+                self.take_listing(&rows, protected)
+            });
             self.unsettled = unsettled_after(&left);
             left?;
             listings += 1;
-            if self.unsettled == 0
+            if (self.unsettled == 0 && !awaited)
                 || listings >= MAX_LISTINGS
                 || started.elapsed() >= REWALK_BACKSTOP
             {
@@ -402,13 +410,8 @@ impl Snapshot {
         }
     }
 
-    /// One listing of a re-walk: pins what joins the pinned members and
+    /// One listing of a re-walk, `rows`: pins what joins the pinned members and
     /// answers how many candidates are left.
-    fn list_again(&mut self, protected: &[Protected]) -> io::Result<usize> {
-        Ok(self.take_listing(&list()?, protected))
-    }
-
-    /// [`Self::list_again`] with `rows` as the listing.
     fn take_listing(&mut self, rows: &[Row], protected: &[Protected]) -> usize {
         let members: Vec<Row> = self.members.iter().map(|member| member.row).collect();
         let pids = grow(rows, &members, protected);
@@ -939,6 +942,148 @@ mod tests {
                 member.row.pid
             );
         }
+    }
+
+    /// The helper root's test, by its full name.
+    const ROOT_HELPER_TEST: &str = "windows::tests::helper_root_that_holds_a_suspended_child";
+
+    /// The value of HELPER that gives the suspended child a console of its own.
+    const OWN_CONSOLE: &str = "own-console";
+
+    #[test]
+    #[ignore = "a helper process of holding_rig, which starts it with HELPER set"]
+    fn helper_root_that_holds_a_suspended_child() {
+        let Some(console) = std::env::var_os(HELPER) else {
+            return;
+        };
+        let flags = if console == OWN_CONSOLE {
+            CREATE_SUSPENDED | CREATE_NO_WINDOW
+        } else {
+            CREATE_SUSPENDED
+        };
+        Command::new("cmd.exe")
+            .raw_arg("/d /c start /b ping -n 600 -w 24741 127.0.0.1 >nul")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("the marker is started");
+        let mut leaf = Command::new("ping.exe")
+            .args(["-n", "601", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags.0)
+            .spawn()
+            .expect("the leaf is created");
+        writeln!(std::io::stdout(), "\n{LEAF}{}", leaf.id()).expect("the leaf is named");
+        // Stays the leaf's live parent until the test ends the leaf.
+        leaf.wait().expect("the leaf is waited on");
+    }
+
+    /// A root with an orphan marker ping on its console and a child created
+    /// suspended, on the console `console` names: the rig with that child and
+    /// the marker pinned, in that order, the root's creation time, the child's
+    /// pid and the marker's.
+    fn holding_rig(console: &str) -> (Rig, u64, u32, u32) {
+        let child = Command::new(std::env::current_exe().expect("the test binary's path"))
+            .args(["--exact", ROOT_HELPER_TEST, "--ignored", "--nocapture"])
+            .env(HELPER, console)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .expect("the helper root starts");
+        let mut rig = Rig {
+            child,
+            pings: Vec::new(),
+        };
+        let leaf: u32 = BufReader::new(rig.child.stdout.take().expect("the root's output"))
+            .lines()
+            .map(|line| line.expect("a line of text"))
+            .find_map(|line| line.strip_prefix(LEAF)?.trim().parse().ok())
+            .expect("the helper names the leaf");
+        rig.pings
+            .push(Handle::open(leaf, PIN_ACCESS).expect("the leaf opens"));
+        let root = rig.child.id();
+        let created = Handle::open(root, PIN_ACCESS)
+            .and_then(|handle| handle.created())
+            .expect("the root's creation time");
+        let marker = wait_for("no marker ping joined the root's console", || {
+            marker_ping(root, created)
+        });
+        rig.pings
+            .push(Handle::open(marker, PIN_ACCESS).expect("the marker ping opens"));
+        (rig, created, leaf, marker)
+    }
+
+    /// The row the latest listing gives `pid`.
+    fn listed(pid: u32) -> Row {
+        list()
+            .expect("the process list")
+            .into_iter()
+            .find(|row| row.pid == pid)
+            .expect("the process is listed")
+    }
+
+    #[test]
+    fn a_protected_child_with_no_console_decision_yet_spares_the_roots_console() {
+        let (rig, created, leaf, marker) = holding_rig("shared");
+        let root = rig.child.id();
+        let host = listed(root).console_host.expect("the root's console host");
+        let host_handle = Handle::open(host, PIN_ACCESS).expect("the console host opens");
+        assert!(listed(leaf).undecided, "the suspended leaf is undecided");
+        let spared = [(leaf, rig.pings[0].created())];
+
+        let mut tree = proven(root, created, &spared);
+        tree.rewalk(&spared).expect("the process list");
+        tree.release(&spared);
+
+        let pids = tree.pids();
+        assert!(!pids.contains(&leaf), "protected {leaf} in {pids:?}");
+        assert!(!pids.contains(&marker), "marker {marker} in {pids:?}");
+        assert!(!pids.contains(&host), "console host {host} in {pids:?}");
+        let counts = tree.kill(true);
+        assert_eq!(counts.failed, 0, "{counts:?}");
+        assert!(!host_handle.exited(), "the console host was ended");
+        for ping in &rig.pings {
+            assert!(!ping.exited(), "a ping left out of the tree was ended");
+        }
+    }
+
+    #[test]
+    fn a_protected_child_that_records_another_console_between_two_listings_spares_no_more() {
+        let (rig, created, leaf, marker) = holding_rig(OWN_CONSOLE);
+        let root = rig.child.id();
+        let host = listed(root).console_host.expect("the root's console host");
+        assert!(listed(leaf).undecided, "the suspended leaf is undecided");
+        let spared = [(leaf, rig.pings[0].created())];
+        let mut tree = proven(root, created, &spared);
+        let mut resumed = false;
+
+        tree.rewalk_with(&spared, || {
+            if !std::mem::replace(&mut resumed, true) {
+                resume(leaf);
+                wait_for("the leaf recorded no console host", || {
+                    let console = rig.pings[0].console(nt_query()?)?;
+                    console.host().filter(|&pid| pid != host)
+                });
+            }
+        })
+        .expect("the process list");
+        tree.release(&spared);
+
+        let pids = tree.pids();
+        assert!(pids.contains(&marker), "marker {marker} not in {pids:?}");
+        assert!(!pids.contains(&leaf), "protected {leaf} in {pids:?}");
+        let counts = tree.kill(true);
+        assert_eq!(counts.failed, 0, "{counts:?}");
+        // SAFETY: the handle is open with SYNCHRONIZE for the rig's life; the
+        // wait is only a hang guard.
+        let waited = unsafe { WaitForSingleObject(rig.pings[1].0, HANG_GUARD_MS) };
+        assert_eq!(waited, WAIT_OBJECT_0, "hung: the marker still runs");
+        assert!(!rig.pings[0].exited(), "the protected leaf was ended");
     }
 
     #[test]

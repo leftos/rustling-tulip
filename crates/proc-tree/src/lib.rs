@@ -114,6 +114,10 @@ fn protects(created: u64, stamp: u64) -> bool {
 /// ending it would end every program on its console; it leaves alone, sparing
 /// neither its parent nor the rows under it. The rows on a path taint
 /// nothing, but the console host each is on leaves alone in the same way.
+/// A row that leaves for a protected one, fenced, cut or on the path, while
+/// it is undecided (see [`Row`]) may be on any console: every console host a
+/// joined row or a member is on then leaves alone in the same way, and every
+/// row joined through a console host leaves with its subtree.
 /// `root` itself stays unless it is fenced, which leaves nothing. A
 /// `root` missing from `rows` gives an empty list.
 #[must_use]
@@ -137,7 +141,25 @@ pub fn select(rows: &[Row], root: u32, protected: &[Protected]) -> Vec<u32> {
 #[must_use]
 pub fn grow(rows: &[Row], members: &[Row], protected: &[Protected]) -> Vec<u32> {
     let joined = expand(rows, members);
-    prune(&joined, protected)
+    let pids: HashSet<u32> = members.iter().map(|member| member.pid).collect();
+    // A member's own row can be from before it recorded its host, and one
+    // that exited is on no console: the listing says where each is.
+    let member_hosts = rows
+        .iter()
+        .filter(|row| pids.contains(&row.pid))
+        .filter_map(|row| row.console_host);
+    prune(&joined, member_hosts, protected)
+}
+
+/// Whether a row of `rows` that leaves the tree of `members` for a
+/// `protected` one is undecided, so that every console is spared for it (see
+/// [`select`]).
+#[cfg(windows)]
+fn spares_undecided(rows: &[Row], members: &[Row], protected: &[Protected]) -> bool {
+    let joined = expand(rows, members);
+    let path = path_down(&joined, protected);
+    let cut = cuts(&joined, &path, protected);
+    Tainted::by(&joined, &cut, &path, protected).any_console
 }
 
 /// The pids of `members` that stay, top down: the selection (see
@@ -180,8 +202,12 @@ fn identity(row: &Row) -> Identity {
 }
 
 /// Adds the listing `rows` to `known`. A process already there takes its new
-/// row, and keeps its console host when the new row names none.
+/// row, and keeps its console host when the new row names none. One that
+/// `rows` lacks has exited, so it is on no console and no longer undecided.
 pub fn remember(known: &mut Known, rows: &[Row]) {
+    for row in known.values_mut() {
+        row.undecided = false;
+    }
     for row in rows {
         let earlier = known.get(&identity(row)).and_then(|row| row.console_host);
         let merged = Row {
@@ -209,7 +235,11 @@ pub fn release_from(
     let pids: HashSet<u32> = members.iter().map(|member| member.pid).collect();
     let mut processes = known.clone();
     for member in members {
-        processes.entry(identity(member)).or_insert(*member);
+        // A member no listing held is in no newest one either.
+        processes.entry(identity(member)).or_insert(Row {
+            undecided: false,
+            ..*member
+        });
     }
     let (rows, protected) = told_apart(&processes, members, protected);
     select(&rows, root, &protected)
@@ -479,11 +509,22 @@ fn fenced(row: &Row, protected: &[Protected]) -> bool {
 }
 
 /// The pids of `joined` without the rows [`cuts`] gives, the rows on the
-/// path down to a fenced row, and the console hosts any of those rows are on.
-fn prune(joined: &[Joined<'_>], protected: &[Protected]) -> Vec<u32> {
-    let cut = cuts(joined, protected);
+/// path down to a fenced row, and the console hosts any of those rows are on;
+/// all the hosts of `joined`, and `member_hosts`, when one of those rows is
+/// undecided.
+fn prune(
+    joined: &[Joined<'_>],
+    member_hosts: impl Iterator<Item = u32>,
+    protected: &[Protected],
+) -> Vec<u32> {
     let path = path_down(joined, protected);
-    let mut hosts = Tainted::by(joined, &cut, protected).consoles;
+    let cut = cuts(joined, &path, protected);
+    let tainted = Tainted::by(joined, &cut, &path, protected);
+    let mut hosts = tainted.consoles;
+    if tainted.any_console {
+        hosts.extend(member_hosts);
+        hosts.extend(joined.iter().filter_map(|joined| joined.row.console_host));
+    }
     hosts.extend(
         joined
             .iter()
@@ -520,12 +561,13 @@ fn path_down(joined: &[Joined<'_>], protected: &[Protected]) -> HashSet<u32> {
 /// order: each fenced row, each row joined through one left out, and each
 /// row joined through its session or its console host when a fenced row or
 /// one left out, however that one joined, is in that session or on that
-/// host. The tainted hosts themselves are not among them: [`prune`] leaves
+/// host, or through any console host when such a row, or one of `path`, is
+/// undecided. The tainted hosts themselves are not among them: [`prune`] leaves
 /// them out alone, so nothing under them is cut for it.
-fn cuts(joined: &[Joined<'_>], protected: &[Protected]) -> HashSet<u32> {
+fn cuts(joined: &[Joined<'_>], path: &HashSet<u32>, protected: &[Protected]) -> HashSet<u32> {
     let mut cut: HashSet<u32> = HashSet::new();
     loop {
-        let tainted = Tainted::by(joined, &cut, protected);
+        let tainted = Tainted::by(joined, &cut, path, protected);
         let before = cut.len();
         for joined in joined {
             if left_out(joined, &cut, &tainted, protected) {
@@ -544,11 +586,19 @@ fn cuts(joined: &[Joined<'_>], protected: &[Protected]) -> HashSet<u32> {
 struct Tainted {
     sessions: HashSet<u32>,
     consoles: HashSet<u32>,
+    /// A row that leaves is undecided, so it may be on any console.
+    any_console: bool,
 }
 
 impl Tainted {
-    /// What the rows of `joined` that are fenced or in `cut` taint.
-    fn by(joined: &[Joined<'_>], cut: &HashSet<u32>, protected: &[Protected]) -> Self {
+    /// What the rows of `joined` that are fenced or in `cut` taint; every
+    /// console too when one of them, or of `path`, is undecided.
+    fn by(
+        joined: &[Joined<'_>],
+        cut: &HashSet<u32>,
+        path: &HashSet<u32>,
+        protected: &[Protected],
+    ) -> Self {
         let out: Vec<&Row> = joined
             .iter()
             .map(|joined| joined.row)
@@ -557,6 +607,10 @@ impl Tainted {
         Self {
             sessions: out.iter().filter_map(|row| row.session).collect(),
             consoles: out.iter().filter_map(|row| row.console_host).collect(),
+            any_console: out.iter().any(|row| row.undecided)
+                || joined
+                    .iter()
+                    .any(|joined| joined.row.undecided && path.contains(&joined.row.pid)),
         }
     }
 
@@ -565,7 +619,7 @@ impl Tainted {
     fn holds(&self, joined: &Joined<'_>) -> bool {
         match joined.via {
             Via::Parent => false,
-            Via::Console => self.consoles.contains(&joined.through),
+            Via::Console => self.any_console || self.consoles.contains(&joined.through),
             Via::Session => self.sessions.contains(&joined.through),
         }
     }
@@ -1347,6 +1401,93 @@ mod tests {
             kept(&members, &fresh, &[], &[(30, Some(130))]),
             [10, 41, 32]
         );
+    }
+
+    /// `row` before it recorded its console host.
+    fn unrecorded(pid: u32, parent: u32, created: u64) -> Row {
+        Row {
+            undecided: true,
+            ..row(pid, parent, created)
+        }
+    }
+
+    /// Root 10 and its console host 20, with orphan 30 on that console.
+    fn an_orphan_on_the_roots_console() -> Vec<Row> {
+        vec![
+            hosted(10, 2, 100, 20),
+            row(20, 10, 101),
+            hosted(30, 98, 130, 20),
+        ]
+    }
+
+    /// [`an_orphan_on_the_roots_console`] and `more`.
+    fn beside_the_orphan(more: &[Row]) -> Vec<Row> {
+        [an_orphan_on_the_roots_console().as_slice(), more].concat()
+    }
+
+    #[test]
+    fn an_undecided_fenced_child_leaves_the_roots_console_host_and_its_orphan_out() {
+        let rows = beside_the_orphan(&[unrecorded(40, 10, 140)]);
+        assert_eq!(select(&rows, 10, &[(40, None)]), [10]);
+        // The host leaves too when only the root, a member, is on it.
+        let only_the_root_on_it = [
+            hosted(10, 2, 100, 20),
+            row(20, 10, 101),
+            unrecorded(40, 10, 140),
+        ];
+        assert_eq!(select(&only_the_root_on_it, 10, &[(40, None)]), [10]);
+    }
+
+    #[test]
+    fn an_undecided_row_under_a_fenced_row_spares_every_console() {
+        let rows = beside_the_orphan(&[row(40, 10, 140), unrecorded(41, 40, 150)]);
+        assert_eq!(select(&rows, 10, &[(40, None)]), [10]);
+    }
+
+    #[test]
+    fn an_undecided_row_on_the_path_spares_every_console() {
+        let rows = beside_the_orphan(&[unrecorded(40, 10, 140), row(41, 40, 150)]);
+        assert_eq!(select(&rows, 10, &[(41, None)]), [10]);
+    }
+
+    #[test]
+    fn an_undecided_row_no_protected_entry_takes_changes_nothing() {
+        let rows = beside_the_orphan(&[unrecorded(50, 10, 160), hosted(60, 10, 170, 70)]);
+        assert_eq!(select(&rows, 10, &[(60, None)]), [10, 20, 30, 50]);
+    }
+
+    #[test]
+    fn a_row_that_joined_through_its_parent_stays_beside_an_undecided_fenced_row() {
+        let rows = beside_the_orphan(&[unrecorded(40, 10, 140), hosted(50, 10, 160, 20)]);
+        assert_eq!(select(&rows, 10, &[(40, None)]), [10, 50]);
+    }
+
+    #[test]
+    fn a_decided_fenced_row_on_another_console_keeps_the_host_and_the_orphan() {
+        let rows = beside_the_orphan(&[hosted(40, 10, 140, 70)]);
+        assert_eq!(select(&rows, 10, &[(40, None)]), [10, 20, 30]);
+    }
+
+    /// The members of [`an_orphan_on_the_roots_console`] kept when one listing
+    /// held protected process 40 with an undecided child and the newest one
+    /// holds 40 and `still`.
+    fn kept_beside_an_unrecorded_child(still: &[Row]) -> Vec<u32> {
+        let members = an_orphan_on_the_roots_console();
+        let owner = hosted(40, 10, 140, 70);
+        let before = beside_the_orphan(&[owner, unrecorded(41, 40, 150)]);
+        let newest = [beside_the_orphan(&[owner]).as_slice(), still].concat();
+        kept(&members, &newest, &before, &[(40, None)])
+    }
+
+    #[test]
+    fn an_undecided_row_that_exited_spares_no_console() {
+        assert_eq!(kept_beside_an_unrecorded_child(&[]), [10, 20, 30]);
+    }
+
+    #[test]
+    fn an_undecided_row_still_listed_spares_every_console() {
+        let child = unrecorded(41, 40, 150);
+        assert_eq!(kept_beside_an_unrecorded_child(&[child]), [10]);
     }
 
     #[cfg(not(windows))]

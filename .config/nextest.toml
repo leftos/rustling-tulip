@@ -31,5 +31,5 @@ slow-timeout = { period = "120s", terminate-after = 6 }
 # While it exists, a Stop test running beside them could count it as one it
 # failed to match to its own tree, so nothing else of the run is beside them.
 [[profile.default.overrides]]
-filter = "package(proc-tree) & (test(=windows::tests::an_orphan_with_no_console_decision_yet_is_never_a_whole_stop) | test(=windows::tests::an_orphan_that_records_its_host_between_two_listings_is_ended))"
+filter = "package(proc-tree) & (test(=windows::tests::an_orphan_with_no_console_decision_yet_is_never_a_whole_stop) | test(=windows::tests::an_orphan_that_records_its_host_between_two_listings_is_ended) | test(=windows::tests::a_protected_child_with_no_console_decision_yet_spares_the_roots_console) | test(=windows::tests::a_protected_child_that_records_another_console_between_two_listings_spares_no_more))"
 threads-required = "num-test-threads"

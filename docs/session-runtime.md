@@ -142,6 +142,8 @@ A list that fails warns "the processes could not be listed to stop the backgroun
 
 A fenced row, or one cut under it, also taints its console host (Windows) and its session (Unix): a row that joined the tree through either is cut with its subtree, so an orphan sharing a console with a protected process is left running. A row whose parent is in the tree joins through its parent, on that console too, and stays.
 
+A console program records its console host a moment after it starts. While a row that leaves for a protected process has not (`undecided`), it may be on any console, so every console host in the tree and every row that joined through one are spared; a re-walk lists again, within its bounds, until it has.
+
 The console host itself leaves the tree alone, its parent and the rows under it unaffected, since ending it would end every program on the console; the root stays unless it is fenced.
 
 On Windows a process already in the tree leaves it only because a protected process claims it, never because the process that linked it has gone: links are made by identity (pid and creation time) over every listing of the Stop, so a reused pid links nothing wrongly.

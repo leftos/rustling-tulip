@@ -97,6 +97,10 @@ impl World {
             undecided: true,
         };
         self.running.push(Process { row, console });
+        // Half of them have recorded their console by the first listing.
+        if self.dice.one_in(2) {
+            self.record_at(self.running.len() - 1);
+        }
         Some(pid)
     }
 
@@ -117,6 +121,8 @@ impl World {
             for process in &mut self.running {
                 if process.row.pid == child {
                     process.console = Some(host);
+                    process.row.console_host = None;
+                    process.row.undecided = true;
                 }
             }
         }
@@ -128,10 +134,14 @@ impl World {
             .filter(|&at| self.running[at].row.undecided)
             .collect();
         if let Some(at) = self.dice.pick(&undecided) {
-            let process = &mut self.running[at];
-            process.row.console_host = process.console;
-            process.row.undecided = false;
+            self.record_at(at);
         }
+    }
+
+    fn record_at(&mut self, at: usize) {
+        let process = &mut self.running[at];
+        process.row.console_host = process.console;
+        process.row.undecided = false;
     }
 
     /// A process exits. A console host does not while a program is on its
@@ -216,9 +226,17 @@ impl Reference {
     fn learn(&mut self, rows: &[Row]) {
         for row in rows {
             match self.known.iter_mut().find(|known| id(known) == id(row)) {
-                Some(known) => known.console_host = row.console_host.or(known.console_host),
+                Some(known) => {
+                    known.console_host = row.console_host.or(known.console_host);
+                    known.undecided = row.undecided;
+                }
                 None => self.known.push(*row),
             }
+        }
+        // Only a process this listing shows can still be on any console.
+        let listed: HashSet<Id> = rows.iter().map(id).collect();
+        for known in &mut self.known {
+            known.undecided &= listed.contains(&id(known));
         }
     }
 
@@ -232,7 +250,7 @@ impl Reference {
                 listed.push(*known);
             }
         }
-        let joined = Tree::grown(&listed, &self.pinned).kept(protected);
+        let joined = Tree::grown(&listed, &self.pinned).kept(protected, rows);
         self.pinned
             .extend(joined.into_iter().filter(|joined| running.contains(joined)));
         self.learn(rows);
@@ -242,7 +260,7 @@ impl Reference {
     /// all known ones. The root itself is never protected in a world.
     fn release(&mut self, protected: &[Protected]) {
         let root = id(&self.root);
-        let kept = Tree::grown(&self.known, &[root]).kept(protected);
+        let kept = Tree::grown(&self.known, &[root]).kept(protected, &self.known);
         self.pinned
             .retain(|pinned| *pinned == root || kept.contains(pinned));
     }
@@ -258,6 +276,7 @@ struct Below<'a> {
 /// What hangs below a set of anchors among `processes`.
 struct Tree<'a> {
     processes: &'a [Row],
+    anchors: Vec<&'a Row>,
     below: Vec<Below<'a>>,
 }
 
@@ -322,38 +341,24 @@ impl<'a> Tree<'a> {
                 })
             })
             .collect();
-        Self { processes, below }
+        let anchors = processes
+            .iter()
+            .filter(|row| anchors.contains(&id(row)))
+            .collect();
+        Self {
+            processes,
+            anchors,
+            below,
+        }
     }
 
-    /// What of it no protected process claims.
-    fn kept(&self, protected: &[Protected]) -> Vec<Id> {
-        let host = |below: &Below<'_>| Self::host(self.processes, below.row).map(id);
-        // Claimed: protected, below a claimed one, or in the tree only by a
-        // console a claimed one is on.
-        let mut claimed: HashSet<Id> = HashSet::new();
-        loop {
-            let consoles: HashSet<Id> = self
-                .below
-                .iter()
-                .filter(|below| claimed.contains(&id(below.row)))
-                .filter_map(host)
-                .collect();
-            let before = claimed.len();
-            for below in &self.below {
-                if fenced(below.row, protected)
-                    || claimed.contains(&below.through)
-                    || (below.by_console && consoles.contains(&below.through))
-                {
-                    claimed.insert(id(below.row));
-                }
-            }
-            if claimed.len() == before {
-                break;
-            }
-        }
-        // Spared alone: every process above a protected one, and the console
-        // host of each claimed process and of each of those.
-        let mut spared: HashSet<Id> = HashSet::new();
+    fn host_id(&self, row: &Row) -> Option<Id> {
+        Self::host(self.processes, row).map(id)
+    }
+
+    /// Every process above a protected one.
+    fn above(&self, protected: &[Protected]) -> HashSet<Id> {
+        let mut above: HashSet<Id> = HashSet::new();
         for below in &self.below {
             let mut at = Some(below).filter(|below| fenced(below.row, protected));
             while let Some(under) = at {
@@ -361,14 +366,67 @@ impl<'a> Tree<'a> {
                     .below
                     .iter()
                     .find(|below| id(below.row) == under.through);
-                spared.extend(at.map(|above| id(above.row)));
+                above.extend(at.map(|higher| id(higher.row)));
             }
         }
+        above
+    }
+
+    /// Whether one of `out` has not recorded its console host.
+    fn unrecorded(&self, out: &HashSet<Id>) -> bool {
+        self.below
+            .iter()
+            .any(|below| below.row.undecided && out.contains(&id(below.row)))
+    }
+
+    /// Protected, below a claimed one, or in the tree only by a console a
+    /// claimed one is on; by any console once one that leaves may be on any.
+    fn claimed(&self, protected: &[Protected], above: &HashSet<Id>) -> HashSet<Id> {
+        let mut claimed: HashSet<Id> = HashSet::new();
+        loop {
+            let any = self.unrecorded(&claimed) || self.unrecorded(above);
+            let consoles: HashSet<Id> = self
+                .below
+                .iter()
+                .filter(|below| claimed.contains(&id(below.row)))
+                .filter_map(|below| self.host_id(below.row))
+                .collect();
+            let before = claimed.len();
+            for below in &self.below {
+                let by_console = below.by_console && (any || consoles.contains(&below.through));
+                if by_console || fenced(below.row, protected) || claimed.contains(&below.through) {
+                    claimed.insert(id(below.row));
+                }
+            }
+            if claimed.len() == before {
+                return claimed;
+            }
+        }
+    }
+
+    /// What of it no protected process claims; an anchor is on a console
+    /// only while `listed` holds it.
+    fn kept(&self, protected: &[Protected], listed: &[Row]) -> Vec<Id> {
+        let present: HashSet<Id> = listed.iter().map(id).collect();
+        // Spared alone: every process above a protected one, and the console
+        // host of each claimed process and of each of those; every console
+        // host when one of them all may be on any.
+        let spared = self.above(protected);
+        let claimed = self.claimed(protected, &spared);
+        let any = self.unrecorded(&claimed) || self.unrecorded(&spared);
+        let left = |row: &&Row| claimed.contains(&id(row)) || spared.contains(&id(row));
         let consoles: HashSet<Id> = self
             .below
             .iter()
-            .filter(|below| claimed.contains(&id(below.row)) || spared.contains(&id(below.row)))
-            .filter_map(host)
+            .map(|below| below.row)
+            .filter(|row| any || left(row))
+            .chain(
+                self.anchors
+                    .iter()
+                    .copied()
+                    .filter(|row| any && present.contains(&id(row))),
+            )
+            .filter_map(|row| self.host_id(row))
             .collect();
         self.below
             .iter()
