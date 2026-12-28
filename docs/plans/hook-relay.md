@@ -50,16 +50,54 @@ Not built, apart from the socket transfer, the control channel's `status` and `q
 - **Order holds across it:** the new relay answers and queues its events at once, and forwards none until the old one reports its queue empty, or is dead. Its stamps start above the old one's last.
 - **Every answer carries `Connection: close`**, since an idle kept-alive connection cannot be handed over.
 - **The cache copy is named `rt-relay-{hash}`**, since a daemon's startup reap kills a cached `rt-tracer-{hash}` that no sidecar names, and released daemons do that too.
-- **Two ways to start:** `ensure` exits when any relay serves; `replace` takes over from another build and is for the daemon only.
+- **Two ways to start:** without a flag it exits when any relay serves; `--replace` takes over from another build and is for the daemon only.
 - **No relay is known by the pid the TCP table gives:** after a handover that is the process which first bound the port.
 - **Ruled out:** address reuse (Windows leaves which socket gets a connection undefined), quit-then-bind (it refuses connections), a handle inherited at spawn (the old version's spawn code would run in every update), and a small front process that is never replaced (it needs this handover too the day it changes, and leaves hooks hanging when its worker is dead).
 
-The actors, the numbered invariants, the step table and the probes are in the comment on the relay's own issue, RT-2542.
+The actors, the numbered invariants and the probes are in a comment on the relay's own issue, RT-2542; the exact protocol is below.
+
+## Handover protocol
+
+"Old" is the serving relay, "new" the one that takes over. Part A is old's side, part B new's (`--replace`). Old's side is frozen once a release ships it: every later version must work with it.
+
+**Start lock.** A starter takes `relay-{port}.lock` before anything else (busy: exit 3) and lets it go once it serves and owns the control channel. A full `relay.log` is renamed only after the starter found nobody on the channel, or has taken over. Whoever asks a relay to quit holds this lock from before asking until that relay's process has ended.
+
+**Finding a relay.** A starter that holds the lock asks the channel for `status`, 2 s for connecting and the answer together:
+
+| Channel | no flag | `--replace` |
+|---|---|---|
+| nobody there, or the link closes without an answer | bind afresh; a port in use is exit 4 | the same |
+| a relay of the same build | exit 3 | exit 3 |
+| a relay of another build | exit 3 | take over |
+| no answer in 2 s | exit 7, nothing is killed | exit 7 |
+| another user's | exit 6 | exit 6 |
+
+**Steps.** One JSON object a line. Unknown fields and unknown `refused` reasons are tolerated; an unexpected type ends the handover.
+
+1. New opens old's process (to wait for it and to end it; if it cannot, it exits) and sends `{"type":"take","protocol":1,"build":…,"config_dir":…}`.
+2. Old compares the config folders by canonical path and opens new's process, the one the system names for this connection, with the right to wait for it and to end it. It answers `{"type":"refused","reason":"config_dir"|"protocol"|"busy"|"quitting"|"process"}` and serves on, or duplicates the socket and answers `{"type":"offer"}`: on Windows with `"socket"`, the shared description in hex; on Unix the descriptor rides on that line's own `sendmsg`, and new reads with `recvmsg` only.
+3. New opens the copy, checks its address and that it listens, registers it with its runtime and sends `{"type":"adopted"}`. Old waits at most 1 s for it, its own write included.
+4. Old ends its accept loop, waits until it has really ended, sets `last = max(now, last)` and from then on stamps `last + 1` without looking at the clock. It sends `{"type":"yours","last_stamp":<last + 256>}`: it can still stamp one event for each of its 256 connections at most.
+5. New stamps from there up, sends `{"type":"serving"}`, accepts, answers and queues, and forwards nothing. Old waits for it at most 1 s from the moment its accept loop ended, its own writes included.
+6. Old answers every connection it accepted, empties its queues as a quit does, sends `{"type":"drained"}` and exits 0.
+7. New starts forwarding, closes its link, waits for old's process to end, and takes the channel's name, trying for as long as it takes while it serves: it never exits over the name. Then it lets the start lock go.
+
+**When it goes wrong.**
+- **Before `offer`:** old serves on; it never stopped.
+- **From `offer` until old has exited,** when new is late, sends something wrong, closes the link or dies: old ends new's process at once. Before `yours` it is still accepting. From `yours` on it accepts again, with the clock, once new's process has ended or 500 ms after a kill the system took. So the two never accept at once, and a hook waits about 1.5 s at worst.
+- **Old dies before `yours`:** new exits; a crash refuses connections, as any crash does.
+- **Old dies from `yours` on:** new serves from its copy and forwards once old's process has ended.
+- **Old's process has not ended 10 s after `serving`:** new ends it, then forwards.
+- **`quit` or a second `take` during a handover:** `refused`, `busy`.
+- **"Ended" includes a zombie:** on macOS the daemon that started a relay may not have reaped it.
+
+**Child processes.** A relay starts none while a socket is being adopted: the copy is inheritable for a moment.
 
 ## Parts
 
 - [x] The relay: serving, forwarding and its control channel.
-- [ ] Its hand-over between versions.
+- [ ] Giving its socket to a newer version that asks (RT-2555).
+- [ ] Taking the socket over with `--replace` (RT-2556).
 - [ ] The daemon keeps it running; `rt.ps1 stop` and the installer know it.
 - [ ] Injected entries go over HTTP.
 - [ ] User entries, migration, the `SessionStart` shim, the login start, and the uninstall clean-up, all together.
