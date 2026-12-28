@@ -736,6 +736,34 @@ fn waiting_phone<'a>(
     h
 }
 
+/// The shown card's age, as Home draws it now.
+fn tray_age(h: &mut Harness<'_>) -> Option<String> {
+    h.cx.run_until_parked_with_frame();
+    h.cx.update(|window, cx| {
+        window
+            .root::<PhoneRoot>()
+            .flatten()
+            .and_then(|phone| phone.read(cx).tray_age(cx))
+    })
+}
+
+#[gpui::test]
+fn the_tray_age_moves_with_the_clock(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = open_phone(cx, &dir);
+    let since = h.root(|root, _| root.wall_now()) - TimeDelta::milliseconds(12_500);
+    let mut wait = waiting("b", 0, permission());
+    wait.status_since = Some(since);
+    send_waits(&mut h, vec![wait]);
+    assert_eq!(tray_age(&mut h).as_deref(), Some("12s"));
+    assert!(h.root(|root, _| root.live_timer_armed()));
+
+    h.advance(Duration::from_secs(1));
+
+    assert_eq!(h.root(|root, _| root.live_repaints()), 1);
+    assert_eq!(tray_age(&mut h).as_deref(), Some("13s"));
+}
+
 /// The tray header's text, as Home draws it now.
 fn header(h: &mut Harness<'_>) -> Option<String> {
     h.cx.run_until_parked_with_frame();

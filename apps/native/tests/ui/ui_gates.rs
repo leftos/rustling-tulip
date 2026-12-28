@@ -1447,6 +1447,42 @@ fn a_run_failed_lately_tails_the_footer_for_10_minutes(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_failure_tails_age_moves_and_the_tail_goes_with_no_other_event(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    // Ended 12 s ago by the clock the footer reads.
+    let started = h.root(|root, _| root.wall_now()) - chrono::TimeDelta::milliseconds(120_500);
+    let mut failed = gate_history_run(
+        5103,
+        "dotnet test",
+        "yaat",
+        1,
+        protocol::GateRunState::Failed,
+        0,
+    );
+    failed.started = Some(started);
+    let before = tail_after(&mut h, failed).expect("a failure tail");
+    h.click_on("activity-gates");
+    assert!(drawn(&mut h, &format!("footer-gates-tail={before}")));
+
+    h.advance(Duration::from_secs(1));
+
+    let after = h
+        .root(|root, _| root.gates_failure_tail())
+        .expect("still a tail");
+    assert_ne!(after, before);
+    assert!(
+        drawn(&mut h, &format!("footer-gates-tail={after}")),
+        "drawn anew"
+    );
+    for _ in 0..21 {
+        h.advance(Duration::from_secs(30));
+    }
+    assert!(!h.in_model("footer-gates-tail"));
+    assert!(!h.root(|root, _| root.live_timer_armed()));
+}
+
+#[gpui::test]
 fn a_run_failed_with_status_124_tails_the_footer_as_timed_out(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &Fixture::default());

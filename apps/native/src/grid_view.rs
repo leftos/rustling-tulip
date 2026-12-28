@@ -5446,14 +5446,19 @@ fn bounds_probe(cx: &mut Context<RootView>) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             let window_id = window.window_handle().window_id();
-            root.update(cx, |this, cx| {
-                if this.layouts.grid(window_id) != Some(bounds) {
+            let moved = root.update(cx, |this, _| {
+                let moved = this.layouts.grid(window_id) != Some(bounds);
+                if moved {
                     this.layouts.set_grid(window_id, bounds);
-                    // The pane headers decide whether they collapse from
-                    // these bounds: the next frame draws them by the new ones.
-                    cx.notify();
                 }
+                moved
             });
+            // The pane headers decide whether they collapse from these
+            // bounds, and gpui drops a notify made while it draws: ask after
+            // the frame, so the next one draws them by the new ones.
+            if moved {
+                cx.defer(move |cx| root.update(cx, |_, cx| cx.notify()));
+            }
         },
         |_, (), _, _| {},
     )

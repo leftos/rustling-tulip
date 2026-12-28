@@ -1,6 +1,9 @@
 //! Paint specs: the stopped-pane overlays sit their message and buttons on a
-//! card, and the main area is opaque, so nothing behind the window shows
-//! through it.
+//! card, the main area is opaque, so nothing behind the window shows through
+//! it, and no status indicator asks for a new frame of the whole window.
+
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use crate::support;
 
@@ -26,6 +29,128 @@ fn inside(outer: &Bounds<Pixels>, inner: &Bounds<Pixels>) -> bool {
 /// The fill the main area paints.
 fn main_fill(h: &mut Harness<'_>) -> u32 {
     h.root(rustling_tulip_native::RootView::main_area_fill)
+}
+
+/// Next-frame callbacks each of three delivered frames ran, once settled.
+fn asked(h: &mut Harness<'_>) -> Vec<usize> {
+    h.cx.run_until_parked_with_frame();
+    (0..3)
+        .map(|_| {
+            let ran = h.cx.update(gpui::Window::run_next_frame_callbacks);
+            h.cx.run_until_parked_with_frame();
+            ran
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_working_session_asks_for_no_frames(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let fixture = Fixture::single(session("s1").status("working").build());
+    let mut h = Harness::with(cx, &dir, &fixture);
+
+    assert!(h.in_model("footer-glyph-working-working"));
+    assert!(
+        painted(&mut h, "footer-glyph-working-working"),
+        "the arc is drawn"
+    );
+    assert_eq!(asked(&mut h), [0, 0, 0]);
+}
+
+#[gpui::test]
+fn a_session_with_background_work_asks_for_no_frames(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut background = session("s1").build();
+    background.background = true;
+    let mut h = Harness::with(cx, &dir, &Fixture::single(background));
+
+    assert!(
+        painted(&mut h, "leaf-glyph-s1-background"),
+        "the arc is drawn"
+    );
+    assert_eq!(asked(&mut h), [0, 0, 0]);
+}
+
+#[gpui::test]
+fn a_pending_connection_asks_for_no_frames(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    h.lose_connection();
+
+    assert!(painted(&mut h, "connecting-overlay"), "the dot is shown");
+    assert_eq!(asked(&mut h), [0, 0, 0]);
+}
+
+#[gpui::test]
+fn an_idle_window_waits_on_no_clock(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));
+
+    assert_eq!(asked(&mut h), [0, 0, 0]);
+    assert!(!h.root(|root, _| root.live_timer_armed()));
+}
+
+#[gpui::test]
+fn a_header_collapses_after_a_resize_alone(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let label = "Petal footer polish across every pane header";
+    let fixture = Fixture::single(session("s1").label(label).build());
+    let mut h = Harness::with(cx, &dir, &fixture);
+    h.answer_scrollback("s1", b"");
+    // A chat view has no terminal, whose resize would redraw the window.
+    h.click_on("pane-view-chat-p1");
+    assert!(
+        !painted(&mut h, "pane-overflow-p1"),
+        "a wide header has its buttons"
+    );
+
+    h.cx.simulate_resize(gpui::size(gpui::px(660.0), gpui::px(600.0)));
+    // The frame that lays the grid out anew; the one it asks for follows.
+    h.cx.run_until_parked_with_frame();
+
+    assert!(
+        painted(&mut h, "pane-overflow-p1"),
+        "the buttons moved into the menu"
+    );
+    assert_eq!(asked(&mut h), [0, 0, 0], "and it settles");
+}
+
+/// The `.rs` files under `dir`, at any depth.
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .expect("the source folder is readable")
+        .map(|entry| entry.expect("its entries are readable").path())
+        .flat_map(|path| {
+            if path.is_dir() {
+                rust_files(&path)
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                vec![path]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+/// The frame counts above miss an animation a timer drives, so the source is
+/// checked too.
+#[test]
+fn no_animation_in_the_client_repeats() {
+    let files = rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    assert!(!files.is_empty(), "no source file found");
+    let repeating: Vec<_> = files
+        .into_iter()
+        .filter(|path| {
+            fs::read_to_string(path)
+                .expect("a source file is readable")
+                .contains(".repeat()")
+        })
+        .collect();
+    assert!(
+        repeating.is_empty(),
+        "a repeating element animation redraws the whole window every screen refresh; \
+         use a timed transformation on an svg instead: {repeating:?}"
+    );
 }
 
 #[gpui::test]

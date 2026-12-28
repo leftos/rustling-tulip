@@ -118,6 +118,7 @@ mod linear_settings;
 mod link_menu;
 mod link_menu_view;
 mod links;
+mod live_times;
 pub mod logging;
 mod md_blocks;
 mod mouse;
@@ -274,12 +275,12 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::LocalBoxFuture;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AnyView, AnyWindowHandle, App, AsyncWindowContext,
-    Bounds, ClickEvent, Context, CursorStyle, DisplayId, Div, ElementId, ElementInputHandler,
-    FocusHandle, FontWeight, InputHandler, KeyDownEvent, Keystroke, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    Stateful, StyledText, Task, WeakEntity, Window, WindowBounds, WindowHandle, WindowId,
-    WindowOptions, div, point, prelude::*, pulsating_between, px, size,
+    AnyElement, AnyView, AnyWindowHandle, App, AsyncWindowContext, Bounds, ClickEvent, Context,
+    CursorStyle, DisplayId, Div, ElementId, ElementInputHandler, FocusHandle, FontWeight,
+    InputHandler, KeyDownEvent, Keystroke, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, StyledText, Task,
+    WeakEntity, Window, WindowBounds, WindowHandle, WindowId, WindowOptions, div, point,
+    prelude::*, px, size,
 };
 use protocol::{
     AppearanceOverrides, ClientMessage, DaemonMessage, GridNode, PaneDropEdge, PaneFollow,
@@ -1801,6 +1802,8 @@ pub struct RootView {
     recover_batches: Vec<(HostKey, Vec<String>)>,
     /// Repaints the Needs You panel while it shows, so its waits count up.
     needs_you_timer: Option<Task<()>>,
+    /// The redraw for times on screen that move by themselves.
+    live_times: live_times::LiveTimer,
     /// How many times that timer has repainted the panel.
     needs_you_repaints: usize,
     /// Each host's gate state, gate history and stepper writes, and the
@@ -2072,7 +2075,7 @@ impl RootView {
         fonts::set_ui_weight(ui.ui_font_weight, cx);
         let theme = theme_store::resolve_selection(themes_dir.as_deref(), ui.theme.as_deref());
         ui_theme::set_theme(theme, cx);
-        let chat = chat_view::ChatPanes::new(chat_view::WallClock::starting_at(now()));
+        let chat = chat_view::ChatPanes::new();
         let mut view = Self {
             hosts,
             open_host,
@@ -2332,6 +2335,7 @@ impl RootView {
             recover_requests: HashMap::new(),
             recover_batches: Vec::new(),
             needs_you_timer: None,
+            live_times: live_times::LiveTimer::default(),
             needs_you_repaints: 0,
             gates_ui: gates_view::GatesUi::default(),
             costs_ui: costs_view::CostsUi::default(),
@@ -8066,6 +8070,7 @@ impl Render for RootView {
         // Before any pane header is built: they read which tip shows. No
         // pane hidden since the last frame keeps a hover or the card.
         self.settle_panes_for_frame(cx);
+        self.arm_live_times(cx);
         let footer = self.conn().footer(self.sidebar.local_sessions().len());
         let flyout = self.flyout_layers(window, cx);
         let overlay = self.connecting_overlay_layer(footer.dot, cx);
@@ -8246,7 +8251,7 @@ impl RootView {
             .cursor_pointer()
             .hover(move |style| style.bg(gpui::rgb(t.hover_bg)))
             .when(self.flyout_open, move |pill| pill.bg(gpui::rgb(t.hover_bg)))
-            .child(status_dot(footer.dot, "footer-dot", &t))
+            .child(status_dot(footer.dot, &t))
             .child(tagged_text("daemon-pill", text))
             .tooltip(tooltip(footer.tooltip.clone()))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -8553,7 +8558,7 @@ fn connecting_overlay(
         .child(restart)
         .child(connections);
     let pieces = [
-        status_dot(dot, "overlay-dot", &t),
+        status_dot(dot, &t),
         tagged_text("connecting-overlay", text)
             .text_color(gpui::rgb(t.text))
             .into_any_element(),
@@ -8647,25 +8652,41 @@ fn footer_count(span: CountSpan, t: &UiTheme) -> Div {
 }
 
 /// The status dot: pulsing while pending, dimmed when stopped.
-fn status_dot(dot: DotKind, id: impl Into<ElementId>, t: &UiTheme) -> AnyElement {
-    let base = div()
-        .flex_none()
-        .size(px(8.0))
-        .rounded_full()
-        .bg(gpui::rgb(dot_color(dot, t)));
+fn status_dot(dot: DotKind, t: &UiTheme) -> AnyElement {
+    let color = gpui::rgb(dot_color(dot, t));
+    let base = div().flex_none().size(px(STATUS_DOT_SIZE));
+    let filled = |base: Div| base.rounded_full().bg(color);
     match dot {
         DotKind::Pending => base
-            .with_animation(
-                id,
-                Animation::new(Duration::from_millis(1400))
-                    .repeat()
-                    .with_easing(pulsating_between(0.35, 1.0)),
-                Styled::opacity,
-            )
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(pulsing_dot(color))
             .into_any_element(),
-        DotKind::Stopped => base.opacity(0.55).into_any_element(),
-        DotKind::Ok | DotKind::Idle | DotKind::Err => base.into_any_element(),
+        DotKind::Stopped => filled(base).opacity(0.55).into_any_element(),
+        DotKind::Ok | DotKind::Idle | DotKind::Err => filled(base).into_any_element(),
     }
+}
+
+/// The status dot's diameter.
+const STATUS_DOT_SIZE: f32 = 8.0;
+
+/// The pending dot: an svg whose alpha goes dim, bright and dim again once
+/// each period.
+fn pulsing_dot(color: gpui::Rgba) -> gpui::Svg {
+    let dim = gpui::Transformation::alpha(0.35);
+    let pulse = gpui::TimedTransformation::new(Duration::from_millis(1400))
+        .from(dim)
+        .to(gpui::Transformation::alpha(1.0))
+        .with_easing(gpui::Easing::EaseInOut)
+        .alternate()
+        .with_max_fps(status_glyph::REPEATING_MAX_FPS);
+    gpui::svg()
+        .path(assets::STATUS_DISC_ICON)
+        .flex_none()
+        .size(px(STATUS_DOT_SIZE))
+        .text_color(color)
+        .with_timed_transformation(pulse)
 }
 
 /// The footer dot's colour, from the Tauri app's status tokens.

@@ -1793,6 +1793,18 @@ impl SendTracker {
             .is_some_and(|owner| now < owner.at + SEND_BACKSTOP)
     }
 
+    /// When the backstop next ends a send, or its hold on the draft.
+    #[must_use]
+    pub fn backstop_at(&self, now: Instant) -> Option<Instant> {
+        let sent = self.in_flight.as_ref().map(|send| send.at);
+        let owned = self.owner.as_ref().map(|owner| owner.at);
+        sent.into_iter()
+            .chain(owned)
+            .map(|at| at + SEND_BACKSTOP)
+            .filter(|at| now < *at)
+            .min()
+    }
+
     /// Whether a send is in flight.
     #[must_use]
     pub fn in_flight(&self, now: Instant) -> bool {

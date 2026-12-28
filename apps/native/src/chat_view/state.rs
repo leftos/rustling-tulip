@@ -1,13 +1,11 @@
 //! What a loaded chat and the chat panes do with their state: folding the
-//! daemon's chat messages, refusals, drafts and reloads, and the wall clock the
-//! running-work strips read.
+//! daemon's chat messages, refusals, drafts and reloads.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta, Utc};
 use gpui::{App, Context, Focusable, Window};
 use protocol::{ChatEntry, ChatPrompt, ChatScreen, ComposerState, DaemonMessage};
 
@@ -340,35 +338,6 @@ impl SessionChat {
     }
 }
 
-/// The wall time and the view's clock reading taken together, so the wall
-/// time moves only as the view's clock does: a spec's clock moves both.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct WallClock {
-    wall: DateTime<Utc>,
-    instant: Instant,
-}
-
-impl WallClock {
-    /// The wall time now, paired with `instant`, the view's clock now.
-    pub(crate) fn starting_at(instant: Instant) -> Self {
-        Self {
-            wall: Utc::now(),
-            instant,
-        }
-    }
-
-    /// The wall time when the view's clock reads `instant`.
-    pub(super) fn at(self, instant: Instant) -> DateTime<Utc> {
-        let elapsed = instant.saturating_duration_since(self.instant);
-        // Only a clock moved past chrono's range (about 292 million years)
-        // fails here; the base is the answer then.
-        TimeDelta::from_std(elapsed)
-            .ok()
-            .and_then(|elapsed| self.wall.checked_add_signed(elapsed))
-            .unwrap_or(self.wall)
-    }
-}
-
 impl RootView {
     /// The id of the waiting card for the wait session `session_id` is in;
     /// none while it waits on no prompt its hooks reported.
@@ -415,6 +384,18 @@ impl RootView {
         self.arm_waiting_timer(cx);
     }
 
+    /// How long until the backstop next ends a chat's send.
+    pub(crate) fn send_backstop_in(&self) -> Option<Duration> {
+        let now = (self.now)();
+        let at = self
+            .chat
+            .sessions
+            .values()
+            .filter_map(|chat| chat.sends.backstop_at(now))
+            .min()?;
+        Some(at.saturating_duration_since(now))
+    }
+
     /// Wakes the view when the soonest waiting card's grace ends, and again
     /// for the next; no timer while none runs.
     fn arm_waiting_timer(&mut self, cx: &mut Context<Self>) {
@@ -441,8 +422,8 @@ impl RootView {
 }
 
 impl ChatPanes {
-    /// No pane on its chat and nothing loaded, the strips reading `wall`.
-    pub(crate) fn new(wall: WallClock) -> Self {
+    /// No pane on its chat and nothing loaded.
+    pub(crate) fn new() -> Self {
         Self {
             views: PaneViews::default(),
             loads: ChatLoads::default(),
@@ -457,7 +438,6 @@ impl ChatPanes {
             tails: ChatTails::default(),
             full_results: FullResults::default(),
             tail_scrolls: HashMap::new(),
-            wall,
             work_strip_timer: None,
             waiting_timer: None,
             work_strip_repaints: 0,

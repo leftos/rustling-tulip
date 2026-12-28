@@ -4937,7 +4937,7 @@ fn the_work_strip_counts_a_running_compaction(cx: &mut TestAppContext) {
         subagents: Vec::new(),
         shells: Vec::new(),
         wakeup_at: None,
-        compacting_since: Some(now - chrono::TimeDelta::seconds(12)),
+        compacting_since: Some(now - chrono::TimeDelta::milliseconds(12_500)),
     });
     assert!(drawn(&mut h, "work-item-0"), "the strip shows it");
     let text = h.root(|root, _| root.chat_strip("a").map(|strip| strip.text));

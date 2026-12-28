@@ -94,7 +94,7 @@ impl RootView {
     pub(crate) fn fleet_card(&self) -> Option<FleetCard> {
         let host = self.accounts_chip_host()?;
         let verdict = self.accounts.auto(&host)?.fleet_verdict.as_ref();
-        accounts::fleet_card(verdict, Utc::now(), &Local)
+        accounts::fleet_card(verdict, self.wall_now(), &Local)
     }
 
     /// Whether every account of that host is blocked now.
@@ -217,7 +217,7 @@ impl RootView {
     }
 
     /// Whether the Needs You panel is the one showing.
-    fn needs_you_shown(&self) -> bool {
+    pub(crate) fn needs_you_shown(&self) -> bool {
         self.sidebar.activity() == Activity::NeedsYou && !self.sidebar.is_collapsed()
     }
 

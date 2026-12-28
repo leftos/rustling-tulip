@@ -227,6 +227,14 @@ impl Render for PopoutView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "driver")]
         crate::driver::registry::begin_frame(window, cx);
+        // A minimized main window draws no frame: this draw waits for the
+        // times it shows.
+        let timed = self.root.clone();
+        cx.defer(move |cx| {
+            if let Err(err) = timed.update(cx, RootView::arm_live_times) {
+                tracing::debug!("a pop-out drawn after the root view went: {err:#}");
+            }
+        });
         let t = theme(cx);
         let here = window.window_handle().window_id();
         let body: AnyElement = self.pane(here, cx).unwrap_or_else(|| {

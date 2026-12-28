@@ -1382,7 +1382,7 @@ fn send_full_work(h: &mut Harness<'_>) {
         id: "b1".to_owned(),
         description: "Run the footer specs".to_owned(),
         command: Some("cargo nextest run footer".to_owned()),
-        since: Some(now - TimeDelta::minutes(3)),
+        since: Some(now - TimeDelta::milliseconds(180_500)),
         from_screen: false,
     };
     h.send(work(
@@ -1425,7 +1425,7 @@ fn the_strip_counts_a_running_compaction(cx: &mut TestAppContext) {
     let (mut h, id) = opened(cx, &dir);
     h.send(reply(Some(&id), vec![user("u1")]));
     let now = h.root(|root, _| root.wall_now());
-    h.send(compacting("s1", now - TimeDelta::seconds(12)));
+    h.send(compacting("s1", now - TimeDelta::milliseconds(12_500)));
     assert_eq!(
         strip_text(&mut h).as_deref(),
         Some("Compacting\u{2026} 12s")
@@ -1450,7 +1450,7 @@ fn a_new_connection_drops_the_strips_compaction(cx: &mut TestAppContext) {
     h.click_on("pane-view-chat-p2");
     let id = remote_load_request(&mut h).expect("the pane asks its host for the chat");
     h.host(&support::saved_remote()).send(remote_reply(&id));
-    let since = h.root(|root, _| root.wall_now()) - TimeDelta::seconds(12);
+    let since = h.root(|root, _| root.wall_now()) - TimeDelta::milliseconds(12_500);
     let strip =
         |h: &mut Harness<'_>| h.root(|root, _| root.chat_strip("b1").map(|strip| strip.text));
     h.host(&support::saved_remote())
@@ -1472,7 +1472,7 @@ fn a_lost_connection_drops_the_strips_compaction(cx: &mut TestAppContext) {
     let (mut h, id) = opened(cx, &dir);
     h.send(reply(Some(&id), vec![user("u1")]));
     let now = h.root(|root, _| root.wall_now());
-    h.send(compacting("s1", now - TimeDelta::seconds(12)));
+    h.send(compacting("s1", now - TimeDelta::milliseconds(12_500)));
     assert!(painted(&mut h, "work-strip"), "the compaction shows");
     h.lose_connection();
     assert_eq!(strip_text(&mut h), None, "nothing counts on");
@@ -1487,7 +1487,7 @@ fn a_lost_host_drops_only_its_own_strips_compaction(cx: &mut TestAppContext) {
     h.click_on("pane-view-chat-p2");
     let id = remote_load_request(&mut h).expect("the pane asks its host for the chat");
     h.host(&support::saved_remote()).send(remote_reply(&id));
-    let since = h.root(|root, _| root.wall_now()) - TimeDelta::seconds(12);
+    let since = h.root(|root, _| root.wall_now()) - TimeDelta::milliseconds(12_500);
     h.host(&support::saved_remote())
         .send(compacting("b1", since));
     let strip = |h: &mut Harness<'_>| h.root(|root, _| root.chat_strip("b1"));
@@ -1948,6 +1948,88 @@ fn no_key_answers_or_sends_over_the_waiting_card(cx: &mut TestAppContext) {
     );
     h.click_on("chat-send");
     assert!(sends(&mut h).is_empty(), "and its press sends nothing");
+}
+
+#[gpui::test]
+fn send_returns_after_its_backstop_with_nothing_else_happening(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_with(cx, &dir, Vec::new());
+    h.click_on("chat-composer");
+    h.keys("h");
+    h.keys("ctrl-enter");
+    assert_eq!(sends(&mut h).len(), 1);
+    assert!(!h.root(|root, _| root.chat_send_enabled("s1", "next")));
+    assert!(h.root(|root, _| root.live_timer_armed()));
+
+    h.advance(Duration::from_secs(10));
+
+    assert_eq!(h.root(|root, _| root.live_repaints()), 1);
+    assert!(!h.root(|root, _| root.live_timer_armed()));
+    assert!(h.root(|root, _| root.chat_send_enabled("s1", "next")));
+}
+
+#[gpui::test]
+fn send_returns_in_a_popout_while_the_main_window_draws_nothing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = attached(cx, &dir);
+    h.reconnect_with_features(&[protocol::FEATURE_ACCOUNTS]);
+    h.load(&Fixture::single(session("s1").build()));
+    h.sent();
+    h.click_on(TO_CHAT);
+    let id = load_request(&h.sent()).expect("the toggle asks for the chat");
+    h.send(reply(Some(&id), Vec::new()));
+    h.root_update(|root, window, cx| {
+        let key = rustling_tulip_native::PopoutKey::Pane {
+            tab_id: "t1".to_owned(),
+            pane_id: "p1".to_owned(),
+        };
+        root.open_popout(key, window, cx)
+    });
+    h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    let mut popout = h.popout_window();
+    let composer = popout
+        .debug_bounds("chat-composer")
+        .expect("the pop-out draws the chat");
+    popout.simulate_click(composer.center(), gpui::Modifiers::none());
+    popout.simulate_keystrokes("h ctrl-enter");
+    popout.run_until_parked_with_frame();
+    assert_eq!(sends(&mut h).len(), 1);
+    assert!(!h.root(|root, _| root.chat_send_enabled("s1", "next")));
+
+    // A moment due before the backstop: after it fires, only the pop-out's
+    // draw is there to wait for the backstop again.
+    let at = h.root(|root, _| root.wall_now()) + TimeDelta::seconds(4);
+    let mut auto = crate::support::auto_switch(None);
+    auto.fleet_verdict = Some(protocol::FleetVerdict {
+        window: protocol::FleetWindow::FiveHour,
+        members: 3,
+        accounts: 3,
+        remaining: 10.0,
+        rate: 1.0,
+        rate_window: protocol::FleetWindow::FiveHour,
+        runs_dry: true,
+        blocked_at: Some(at),
+        resumes_at: None,
+        first_reset: None,
+    });
+    h.send(DaemonMessage::AccountsUpdated {
+        accounts: vec![crate::support::account(1, "main").active().build()],
+        auto: Some(auto),
+    });
+    // From here only the pop-out draws.
+    let root = h.root.clone();
+    h.cx.update(|window, _| window.remove_window());
+    h.advance(Duration::from_secs(5));
+    h.advance(Duration::from_secs(6));
+
+    let (repaints, armed, enabled) = popout.update(|_, cx| {
+        let root = root.read(cx);
+        let enabled = root.chat_send_enabled("s1", "next");
+        (root.live_repaints(), root.live_timer_armed(), enabled)
+    });
+    assert_eq!(repaints, 2);
+    assert!(!armed);
+    assert!(enabled);
 }
 
 #[gpui::test]

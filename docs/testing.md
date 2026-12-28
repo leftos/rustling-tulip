@@ -110,6 +110,12 @@ To compare a session's status with what is on screen, `rustling-tulipd sessions 
 
 Measuring an elevated daemon against an ordinary one on a builder needs the real ordinary profile: under a `RUSTLING_TULIP_CONFIG_DIR` override both profiles resolve to one folder. With no daemon running, rename the real ordinary config folder aside, set `RUSTLING_TULIP_BINARIES_DIR` and `RUSTLING_TULIP_WORKTREES_DIR` to scratch folders and `RUSTLING_TULIP_CLAUDE` to a path that does not exist, and rename the folder back afterwards. An SSH logon of an administrator is High; a Medium process comes from a scheduled task with `-LogonType Interactive -RunLevel Limited` while the console session is logged on, and a daemon such a task starts comes through the WMI launch, since the task's job refuses breakaway.
 
+## Measuring CPU use
+
+Build the client for a measurement routed, never `--local`, as a release build that keeps its line tables and symbols: add `--env CARGO_PROFILE_RELEASE_DEBUG=line-tables-only --env CARGO_PROFILE_RELEASE_STRIP=none` to the build's gate call.
+
+Only the measuring run itself is local and alone (`--slot critical --alone --local --reason "…"`), against an isolated daemon, never the owner's sessions. A driven client needs `WM_ACTIVATE` sent to its window, or its frames are capped ([native-client.md](./native-client.md) "Driver endpoint").
+
 ## Reproducing a terminal fault
 
 The CLI verbs send no `Resize`, so reproducing a fault at a given width needs a small client that sends `hello`, then `resize` with `claim: true`.

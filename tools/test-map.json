@@ -878,6 +878,12 @@
     },
     {
       "paths": [
+        "apps/native/src/live_times.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^live_times::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_accounts|ui_chat|ui_paint|ui_phone_home)::/))"
+    },
+    {
+      "paths": [
         "apps/native/src/needs_you_view.rs"
       ],
       "filter": "(binary_id(rustling-tulip-native) & test(/^needs_you_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_needs_you)::/))"
@@ -1216,7 +1222,7 @@
       "paths": [
         "apps/native/src/status_glyph.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^status_glyph::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_shell_integration)::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^status_glyph::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_paint|ui_shell_integration)::/))"
     },
     {
       "paths": [

@@ -9,13 +9,16 @@
     reason = "a spec fails with the message of the precondition it lost"
 )]
 
+use std::time::Duration;
+
 use crate::support;
 
+use chrono::TimeDelta;
 use gpui::{TestAppContext, px};
 use protocol::{
     AccountSnapshot, AccountUsageStatus, AutoSwitchState, ClientMessage, DaemonMessage,
 };
-use support::{Harness, TestDir, account, accounts_reply, accounts_updated, auto_switch};
+use support::{Fixture, Harness, TestDir, account, accounts_reply, accounts_updated, auto_switch};
 
 /// Whether the element tagged `selector` was drawn at some point.
 fn drawn(h: &mut Harness<'_>, selector: &str) -> bool {
@@ -104,6 +107,24 @@ fn auto_sent(h: &mut Harness<'_>) -> (Option<bool>, Option<f64>, String) {
 
 fn chip_text(h: &mut Harness<'_>) -> Option<String> {
     h.root(|root, _| root.accounts_chip_text())
+}
+
+#[gpui::test]
+fn the_popover_ages_move_with_the_clock_and_its_timer_goes_with_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let fetched = h.root(|root, _| root.wall_now()) - TimeDelta::milliseconds(12_500);
+    let mut main = account(1, "main").active().build();
+    main.fetched_at = Some(fetched);
+    popover(&mut h, vec![main]);
+    assert!(drawn(&mut h, "accounts-checked=checked 12s ago"));
+
+    h.advance(Duration::from_secs(1));
+
+    assert!(drawn(&mut h, "accounts-checked=checked 13s ago"));
+    assert_eq!(h.root(|root, _| root.live_repaints()), 1);
+    h.click_on("footer-accounts");
+    assert!(!h.root(|root, _| root.live_timer_armed()));
 }
 
 #[gpui::test]
@@ -587,13 +608,10 @@ fn a_relogin_row_shows_its_reason_and_no_switch(cx: &mut TestAppContext) {
 fn a_stale_row_shows_its_age(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::open(cx, &dir);
-    popover(
-        &mut h,
-        vec![
-            account(1, "main").active().build(),
-            account(2, "ops").fetched_minutes_ago(30).build(),
-        ],
-    );
+    // Aged by the clock the popover reads.
+    let mut ops = account(2, "ops").build();
+    ops.fetched_at = Some(h.root(|root, _| root.wall_now()) - TimeDelta::milliseconds(1_800_500));
+    popover(&mut h, vec![account(1, "main").active().build(), ops]);
     assert!(drawn(&mut h, "accounts-detail-2=ops@example.com · 30m ago"));
     assert!(
         drawn(&mut h, "accounts-detail-1=main@example.com"),

@@ -572,3 +572,74 @@ fn needs_you_view_row_detail_wraps_whole(cx: &mut TestAppContext) {
         "a long question wraps over several lines: label {label:?}, detail {detail:?}"
     );
 }
+
+/// The window reconnected to a daemon listing the accounts feature, whose
+/// engine's verdict is that every account is blocked from `in_secs` from
+/// now until 42 and a half minutes later.
+fn blocked_in(h: &mut Harness<'_>, in_secs: i64) {
+    h.reconnect_with_features(&[protocol::FEATURE_ACCOUNTS]);
+    h.load(&Fixture::default());
+    let at = h.root(|root, _| root.wall_now()) + Duration::seconds(in_secs);
+    let mut auto = support::auto_switch(None);
+    auto.fleet_verdict = Some(protocol::FleetVerdict {
+        window: protocol::FleetWindow::FiveHour,
+        members: 3,
+        accounts: 3,
+        remaining: 10.0,
+        rate: 1.0,
+        rate_window: protocol::FleetWindow::FiveHour,
+        runs_dry: true,
+        blocked_at: Some(at),
+        resumes_at: Some(at + Duration::seconds(42 * 60 + 30)),
+        first_reset: None,
+    });
+    h.send(protocol::DaemonMessage::AccountsUpdated {
+        accounts: vec![support::account(1, "main").active().build()],
+        auto: Some(auto),
+    });
+}
+
+#[gpui::test]
+fn the_count_takes_in_the_fleet_when_its_blocked_moment_passes(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    blocked_in(&mut h, 300);
+    assert!(
+        !drawn(&mut h, "needs-you-badge"),
+        "nothing needs the owner yet"
+    );
+
+    for _ in 0..11 {
+        h.advance(std::time::Duration::from_secs(30));
+    }
+
+    assert!(drawn(&mut h, "needs-you-badge"));
+    assert_eq!(badge(&mut h).as_deref(), Some("1"));
+}
+
+#[gpui::test]
+fn the_panels_blocked_card_counts_down_after_it_appears(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    blocked_in(&mut h, 10);
+    h.click_on("activity-needs-you");
+    assert!(!drawn(&mut h, "needs-you-accounts"));
+
+    h.advance(std::time::Duration::from_secs(11));
+    assert!(drawn(&mut h, "needs-you-accounts"));
+    let countdown = |h: &mut Harness<'_>| {
+        h.root(|root, _| root.dashboard_accounts_card())
+            .expect("a card")
+            .lines[1]
+            .clone()
+    };
+    let before = countdown(&mut h);
+    let repaints = h.root(|root, _| root.live_repaints());
+
+    for _ in 0..2 {
+        h.advance(std::time::Duration::from_secs(30));
+    }
+
+    assert_ne!(countdown(&mut h), before);
+    assert_eq!(h.root(|root, _| root.live_repaints()), repaints + 2);
+}

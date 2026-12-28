@@ -4,10 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{
-    Animation, AnimationExt, AnyElement, SharedString, Transformation, div, prelude::*, px, svg,
-    turns,
-};
+use gpui::{AnyElement, TimedTransformation, Transformation, div, prelude::*, px, svg};
 use protocol::{SessionMode, SessionStatus};
 
 use crate::assets::{
@@ -25,6 +22,10 @@ const STOPPED_OPACITY: f32 = 0.55;
 const IDLE_DOT_SCALE: f32 = 0.5;
 /// One turn of the working arc.
 const SPIN_PERIOD: Duration = Duration::from_millis(1000);
+/// The most frames a second a status indicator that never stops moving asks
+/// for. Such an indicator is a timed transformation, which only presents the
+/// scene again; a repeating element animation redraws the whole window.
+pub(crate) const REPEATING_MAX_FPS: f32 = 30.0;
 
 /// Which glyph a status draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,8 +206,7 @@ impl Glyph {
     }
 }
 
-/// Draws `glyph` at `size` in `t`, tagged `<id>-<shape>` for the specs;
-/// `id` also keys the arc's spin, so it is unique per drawn glyph.
+/// Draws `glyph` at `size` in `t`, tagged `<id>-<shape>` for the specs.
 pub fn glyph_view(glyph: Glyph, size: GlyphSize, id: &str, t: &UiTheme) -> AnyElement {
     let size = size.px();
     let selector = format!("{id}-{}", glyph.shape.name());
@@ -220,28 +220,25 @@ pub fn glyph_view(glyph: Glyph, size: GlyphSize, id: &str, t: &UiTheme) -> AnyEl
             glyph
                 .layers(t)
                 .into_iter()
-                .enumerate()
-                .map(|(i, layer)| layer_view(layer, size, format!("{id}-layer-{i}"))),
+                .map(|layer| layer_view(layer, size)),
         )
         .into_any_element()
 }
 
 /// One layer, centred in the glyph's box; a spinning layer turns once a
 /// `SPIN_PERIOD`, forever.
-fn layer_view(layer: Layer, size: f32, id: String) -> AnyElement {
+fn layer_view(layer: Layer, size: f32) -> AnyElement {
     let icon = svg()
         .path(layer.icon)
         .size(px(size * layer.scale))
         .text_color(gpui::rgb(layer.color));
     let icon = if layer.spins {
-        icon.with_animation(
-            SharedString::from(id),
-            Animation::new(SPIN_PERIOD).repeat(),
-            |icon, delta| icon.with_transformation(Transformation::rotate(turns(delta))),
+        icon.with_timed_transformation(
+            TimedTransformation::rotation(SPIN_PERIOD, Transformation::default())
+                .with_max_fps(REPEATING_MAX_FPS),
         )
-        .into_any_element()
     } else {
-        icon.into_any_element()
+        icon
     };
     div()
         .absolute()

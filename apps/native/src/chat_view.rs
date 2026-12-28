@@ -58,7 +58,6 @@ pub(crate) use rows::{
     COMPACT_TIP, ChatRows, RowLook, RowOwner, RowOwnerKey, chat_note, chat_row, chat_row_elements,
     compact_toggle, follow_bottom, view_segment,
 };
-pub(crate) use state::WallClock;
 pub(crate) use tool_rows::{file_name, muted_line};
 
 /// What a pane whose chat the daemon refused says above its terminal.
@@ -366,7 +365,6 @@ pub(crate) struct ChatPanes {
     /// session and tool id.
     pub(crate) full_results: FullResults,
     tail_scrolls: HashMap<(String, String), ScrollHandle>,
-    wall: WallClock,
     /// Repaints the running-work strips while one shows, so their ages and
     /// countdowns keep counting.
     work_strip_timer: Option<Task<()>>,

@@ -5805,3 +5805,49 @@ fn popping_out_an_inactive_running_gate_tab_arms_its_repaint(cx: &mut TestAppCon
         "the popped running gate's tab repaints every second"
     );
 }
+
+#[gpui::test]
+fn a_popout_keeps_the_shared_timer_going_while_the_main_window_draws_nothing(
+    cx: &mut TestAppContext,
+) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::single(session("s1").build()));
+    pop_out(&mut h, "t1", "p1");
+    h.cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    h.reconnect_with_features(&[protocol::FEATURE_ACCOUNTS]);
+    h.load(&Fixture::single(session("s1").build()));
+    let at = h.root(|root, _| root.wall_now()) + chrono::TimeDelta::seconds(70);
+    let mut auto = crate::support::auto_switch(None);
+    auto.fleet_verdict = Some(protocol::FleetVerdict {
+        window: protocol::FleetWindow::FiveHour,
+        members: 3,
+        accounts: 3,
+        remaining: 10.0,
+        rate: 1.0,
+        rate_window: protocol::FleetWindow::FiveHour,
+        runs_dry: true,
+        blocked_at: Some(at),
+        resumes_at: None,
+        first_reset: None,
+    });
+    h.send(protocol::DaemonMessage::AccountsUpdated {
+        accounts: vec![crate::support::account(1, "main").active().build()],
+        auto: Some(auto),
+    });
+    assert!(h.root(|root, _| root.live_timer_armed()));
+    // From here only the pop-out draws.
+    let mut popout = h.popout_window();
+    let root = h.root.clone();
+    h.cx.update(|window, _| window.remove_window());
+
+    for secs in [30, 30, 11] {
+        h.advance(std::time::Duration::from_secs(secs));
+    }
+
+    let (repaints, armed) = popout.update(|_, cx| {
+        let root = root.read(cx);
+        (root.live_repaints(), root.live_timer_armed())
+    });
+    assert_eq!(repaints, 3);
+    assert!(!armed);
+}

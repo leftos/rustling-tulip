@@ -2,6 +2,7 @@
 //! unloading of the chats and summaries the panes show.
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use gpui::{App, Context, Window, WindowId, px};
@@ -150,11 +151,11 @@ impl RootView {
         self.chat.work_strip_repaints
     }
 
-    /// The wall time the running-work strips read: the time the view
-    /// started, moved on as far as its clock has since.
+    /// The wall time every age on screen is read against: the system's, which
+    /// a spec's clock moves as it moves the view's.
     #[must_use]
     pub fn wall_now(&self) -> DateTime<Utc> {
-        self.chat.wall.at((self.now)())
+        crate::live_times::wall_at((self.now)(), Instant::now(), Utc::now())
     }
 
     /// Starts the strips' repaint timer while some chat pane shows a strip,

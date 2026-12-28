@@ -585,6 +585,21 @@ impl RootView {
         going
     }
 
+    /// How long until the first request not yet approved lapses, while
+    /// Settings is open to show the badge that counts it.
+    pub(crate) fn pairing_lapses_in(&self) -> Option<Duration> {
+        if !self.settings_open() {
+            return None;
+        }
+        self.pairing
+            .model
+            .rows(Utc::now())
+            .iter()
+            .filter(|row| !row.approved)
+            .map(|row| Duration::from_secs(row.remaining_secs))
+            .min()
+    }
+
     /// Whether a countdown is on screen: the dialog, or Settings showing
     /// the Remote access page with a request not yet approved.
     fn pairing_counting_down(&self) -> bool {

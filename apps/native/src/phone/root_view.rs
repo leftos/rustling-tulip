@@ -1,12 +1,13 @@
 //! [`PhoneRoot`], the phone's root view, and its push effect plumbing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::TimeDelta;
 use futures::StreamExt as _;
 use gpui::{
     App, ClickEvent, Context, Div, Edges, Entity, FontWeight, IntoElement, Pixels, Render,
@@ -186,6 +187,8 @@ pub struct PhoneRoot {
     pub(super) terminal_quick: bool,
     /// Home's Needs you tray: the card it shows and the swipe in progress.
     pub(super) tray: super::tray::Tray,
+    /// The youngest age among the tray cards the draw in progress drew.
+    pub(super) tray_youngest: Cell<Option<TimeDelta>>,
     /// Home's list scroll, read for the host header pinned over its top.
     pub(super) home_scroll: gpui::ScrollHandle,
     /// The sheet a long press on a Home row opened, while it is open.
@@ -361,6 +364,7 @@ impl PhoneRoot {
             key_bar: Rc::new(RefCell::new(KeyBar::new())),
             terminal_quick: false,
             tray: super::tray::Tray::default(),
+            tray_youngest: Cell::default(),
             home_scroll: gpui::ScrollHandle::new(),
             sheet: None,
             spawn: None,
@@ -2968,7 +2972,7 @@ impl PhoneRoot {
     /// itself, with no viewer, browser, session page, Settings or hosts
     /// screen under it; never under the top page (the spawn page or the
     /// Update host page). A terminal filling the screen counts as one pane.
-    fn home_sheet_over(&self, host_open: bool, cx: &App) -> bool {
+    pub(super) fn home_sheet_over(&self, host_open: bool, cx: &App) -> bool {
         if self.top_page_open(cx) {
             return false;
         }
@@ -3109,6 +3113,7 @@ impl Render for PhoneRoot {
             .update(cx, |root, cx| root.device_pairing_phone_layers(cx));
         let split = self.split(host_open, cx);
         let (layers, covers_session) = self.sheet_layers(host_open, padding, window, cx);
+        self.arm_live_times(host_open, cx);
         let pairing_covers = pairing.is_some() && layer_covers_session(split, SheetLayer::Pairing);
         // The Linear card sheet and the shell sheet cover the session page
         // from inside it.

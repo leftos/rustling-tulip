@@ -3,7 +3,6 @@
 //! models. The view only renders and forwards clicks; the fold, the
 //! stale-reply rule and every text live in the model.
 
-use chrono::Utc;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, Pixels, StyledText, Window, div,
     prelude::*, px, relative,
@@ -70,6 +69,8 @@ impl RootView {
         }
         if folded.changed {
             self.settle_remove_confirm(host);
+            // A verdict here can add the Needs you panel's blocked card.
+            self.arm_needs_you_repaint(cx);
             cx.notify();
         }
     }
@@ -139,7 +140,7 @@ impl RootView {
 
     /// The host the chip and popover show now: while the popover is open,
     /// the host it opened on, else [`Self::accounts_chip_host`].
-    fn accounts_shown_host(&self) -> Option<HostKey> {
+    pub(crate) fn accounts_shown_host(&self) -> Option<HostKey> {
         if self.accounts_open
             && let Some(host) = self.accounts.popover_host()
         {
@@ -378,7 +379,7 @@ impl RootView {
     pub(crate) fn accounts_popover(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let host = self.accounts_shown_host().unwrap_or(HostKey::Local);
-        let now = Utc::now();
+        let now = self.wall_now();
         let list = self.accounts.accounts(&host);
         let auto = self.accounts.auto(&host);
         let switching = self.accounts.switching(&host);

@@ -855,10 +855,20 @@ impl RootView {
     /// failed in the last 10 minutes.
     #[must_use]
     pub fn gates_failure_tail(&self) -> Option<String> {
+        let now = self.wall_now();
+        self.gates_local_failure(now).map(|tail| tail.text(now))
+    }
+
+    /// When the run the footer's failure tail names at `now` ended; `None`
+    /// with no tail.
+    pub(crate) fn gates_failure_tail_end(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.gates_local_failure(now).map(|tail| tail.end)
+    }
+
+    fn gates_local_failure(&self, now: DateTime<Utc>) -> Option<gates::FailureTail> {
         self.gates_ui.state(&HostKey::Local)?;
         let history = self.gates_ui.history(&HostKey::Local)?;
-        let now = self.wall_now();
-        gates::failure_tail(&history.runs, now).map(|tail| tail.text(now))
+        gates::failure_tail(&history.runs, now)
     }
 
     fn schedule_gate_history(&mut self, cx: &mut Context<Self>) {

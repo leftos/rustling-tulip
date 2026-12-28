@@ -32,6 +32,8 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Opening a chat around a /clear no longer jumps back to the old conversation or drops its waiting messages.
 - Pop-out windows that reopen when the app starts stay behind the main window instead of covering it.
 - A window that was minimized stays minimized when an update restarts the app.
+- The app uses a small part of one processor core while sessions work, instead of a whole one.
+- After a Mac wakes from sleep, the ages and countdowns in the app are right again.
 
 ## v0.23.8-alpha
 

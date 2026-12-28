@@ -39,6 +39,8 @@ pub(crate) const STATUS_CORE_ICON: &str = "icons/status-core.svg";
 pub(crate) const STATUS_CROSS_ICON: &str = "icons/status-cross.svg";
 /// The asking glyph's diamond.
 pub(crate) const STATUS_DIAMOND_ICON: &str = "icons/status-diamond.svg";
+/// A circle that fills its box, so it draws at exactly the size asked for.
+pub(crate) const STATUS_DISC_ICON: &str = "icons/status-disc.svg";
 /// The filled dot of the idle, stopped and error glyphs.
 pub(crate) const STATUS_DOT_ICON: &str = "icons/status-dot.svg";
 /// The `?` inside the asking diamond.
@@ -148,7 +150,7 @@ fn agent_icon_bytes(path: &str) -> Option<Cow<'static, [u8]>> {
 }
 
 /// Every bundled asset, by the path the views ask for it under.
-const ASSETS: [(&str, &[u8]); 46] = [
+const ASSETS: [(&str, &[u8]); 47] = [
     (
         SESSIONS_ICON,
         include_bytes!("../assets/icons/sessions.svg"),
@@ -193,6 +195,10 @@ const ASSETS: [(&str, &[u8]); 46] = [
     (
         STATUS_DIAMOND_ICON,
         include_bytes!("../assets/icons/status-diamond.svg"),
+    ),
+    (
+        STATUS_DISC_ICON,
+        include_bytes!("../assets/icons/status-disc.svg"),
     ),
     (
         STATUS_DOT_ICON,

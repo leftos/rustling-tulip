@@ -29,6 +29,7 @@ use crate::ellipsis::truncating;
 use crate::fonts::{ui_px, ui_text_size, ui_weight_shift};
 use crate::linear_card::TitleChip;
 use crate::linear_card_view::issue_dot;
+use crate::live_times::Shown;
 use crate::needs_you;
 use crate::sidebar::{DETACHED_BANNER, PhoneOrder};
 use crate::sidebar_view::{HostHeaderState, leaf_key};
@@ -744,6 +745,9 @@ impl PhoneRoot {
     /// while no session needs the owner.
     fn needs_you_tray(&self, home: &Home, cx: &mut Context<Self>) -> Option<Div> {
         let (arranged, facts) = self.tray_now(cx)?;
+        let ages = arranged.cards.iter().filter_map(|card| card.since);
+        self.tray_youngest
+            .set(ages.map(|since| facts.now - since).min());
         let chip = home.host_chip(&facts.card.key.host);
         let t = theme(cx);
         let card = div()
@@ -779,6 +783,31 @@ impl PhoneRoot {
     #[must_use]
     pub fn tray_header(&self, cx: &App) -> Option<String> {
         self.tray_now(cx)?.0.header()
+    }
+
+    /// Arms the root's live-time timer for what this draw of the phone shows,
+    /// once the draw's update is over; called after the page is built, which
+    /// notes the tray's youngest age.
+    pub(super) fn arm_live_times(&self, host_open: bool, cx: &mut Context<Self>) {
+        let tray = self
+            .tray_youngest
+            .take()
+            .filter(|_| self.home_sheet_over(host_open, cx))
+            .map(Shown::Age);
+        let spawn = self.spawn.is_some().then_some(Shown::Surface);
+        let shown: Vec<Shown> = tray.into_iter().chain(spawn).collect();
+        let root = self.root.clone();
+        cx.defer(move |cx| root.update(cx, |root, cx| root.set_phone_shown(shown, cx)));
+    }
+
+    /// The shown card's age as the tray draws it.
+    #[must_use]
+    pub fn tray_age(&self, cx: &App) -> Option<String> {
+        let facts = self.tray_now(cx)?.1;
+        facts
+            .card
+            .since
+            .map(|since| needs_you::waited(facts.now, since))
     }
 
     /// Why the daemon refused the last answer to the card the tray shows,
