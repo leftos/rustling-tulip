@@ -8,13 +8,26 @@ Status: designed and measured, nothing built. Owner: it ships in the next releas
 - **Port:** a fixed 8793 on loopback for the default, non-elevated profile only, with an environment override for tests. Other profiles, elevated daemons and isolated runs keep command entries.
 - **One shared URL** in the user entries and the injected ones: Claude Code posts an event once when both name the same URL, and the `--settings` copy wins.
 - **What it does:** answers an empty 200 once the body is read, stamps the arrival time, and forwards each session's events in order to the daemon `daemon.json` names, after `/proof`. With no daemon it drops the event, as the shim does. No spool.
-- **It is never down while entries name it.** A refused connection is loud whatever `onFailure` says, so an update hands the listening socket over without a refusal (how is the first thing to settle: an inherited handle, or the way `~/.claude/hooks/hookserver` does it), and the relay is kept up by the daemon, by the `SessionStart` shim and by a login start.
+- **It is never down while entries name it.** A refused connection is loud whatever `onFailure` says, so an update hands the listening socket over without a refusal (see "Handover"), and the relay is kept up by the daemon, by the `SessionStart` shim and by a login start.
 - **Uninstall and turning hooks off remove the entries before the relay stops**, and ship in the same release as the user entries.
 - **Entries that move:** all but `SessionStart`, which takes only command hooks. `MessageDisplay` moves only once the daemon drops lines that arrive after their turn's `Stop`: over HTTP that happened in 27 of 40 one-batch replies, against 4 of 40 today.
 - **Version floor:** Claude Code 2.1.295. An older or unknown version keeps command entries; so does a user whose `allowedHttpHookUrls` or `httpHookAllowedEnvVars` leaves the relay out.
 - **Migration:** command entries exist since v0.10.0-alpha. They are rewritten in place, and back when the relay is unusable. A test loads a settings file in that release's shape.
 - **Known weakness, open to the owner:** an HTTP hook cannot check `/proof`. While the relay is down, another local process could take the port and receive event bodies, prompts included. The release notes say it.
 - **Before the release that changes the entries,** claude-config gets an inbox request with the entries and the port.
+
+## Handover
+
+- **The new relay asks the old one for its listening socket** over a private control channel, `rt-relay-{port}` (a named pipe, or a Unix socket on macOS), open to the same user only. Windows duplicates the socket with `WSADuplicateSocketW`, macOS sends it with `SCM_RIGHTS`.
+- **The old relay keeps its copy until it exits**, and accepts again if the new one dies before it serves. The two never accept at the same time; connections made meanwhile wait in the listen queue.
+- **Order holds across it:** the new relay answers and queues its events at once, and forwards none until the old one reports its queue empty, or is dead. Its stamps start above the old one's last.
+- **Every answer carries `Connection: close`**, since an idle kept-alive connection cannot be handed over.
+- **The cache copy is named `rt-relay-{hash}`**, since a daemon's startup reap kills a cached `rt-tracer-{hash}` that no sidecar names, and released daemons do that too.
+- **Two ways to start:** `ensure` exits when any relay serves; `replace` takes over from another build and is for the daemon only.
+- **No relay is known by the pid the TCP table gives:** after a handover that is the process which first bound the port.
+- **Ruled out:** address reuse (Windows leaves which socket gets a connection undefined), quit-then-bind (it refuses connections), a handle inherited at spawn (the old version's spawn code would run in every update), and a small front process that is never replaced (it needs this handover too the day it changes, and leaves hooks hanging when its worker is dead).
+
+The actors, the numbered invariants, the step table and the probes are in the comment on the relay's own issue, RT-2542.
 
 ## Parts
 
