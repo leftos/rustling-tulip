@@ -20,7 +20,7 @@
 - [ ] RT-2320 Split hook_status apply_report under the complexity limit · release vNext+1
 - [ ] RT-2458 Stop inferring a shell's folder from prompt-like agent output
 - [ ] RT-2540 Report hook events through one resident process instead of an rt-hook.exe per event · release vNext
-  - [ ] RT-2542 Run a hook relay process that hands its socket to the next version · release vNext
+  - [/] RT-2542 Run a hook relay process that hands its socket to the next version · release vNext
   - [ ] RT-2543 Keep the hook relay running from the daemon · release vNext
   - [ ] RT-2544 Send injected hook entries through the relay over HTTP · release vNext
   - [ ] RT-2545 Move the user-settings hook entries to the relay, with migration and uninstall · release vNext
@@ -54,6 +54,7 @@
 - [ ] RT-1431 Clear a host update in flight when apply-update cannot stop the daemon
 - [ ] RT-1456 Stop apply-update logging a failed .staging removal on every update
 - [ ] RT-1599 Show one toast when a manual update check meets the end of a remote-update countdown
+- [/] RT-2549 Keep a minimized client minimized when an update relaunches it · release vNext
 
 ## Session lifecycle and daemon CLI
 
@@ -156,6 +157,8 @@
 - [ ] RT-2482 Stop the gate from killing a TestFlight upload that waits on Apple
 - [ ] RT-2496 Make the settings-dashboard and summary screenshots reliable
 - [ ] RT-2518 Route or shorten the gated commands no builder pattern covers
+- [ ] RT-2552 Make cargo deny pass again: zbus advisory in the Linux-only dependencies
+- [ ] RT-2553 Stop tests pinning the exact wording of sentences people read
 
 ## Elevated daemon and security
 
@@ -277,7 +280,6 @@
 - [ ] RT-1762 Follow Markdown links and stretches in a popped-out pane window
 - [ ] RT-1929 Keep the daemon troubleshooting flyout on screen in a short window
 - [ ] RT-2322 Point architecture.md's native-shot view list at one source
-- [/] RT-2498 Keep the main window above a restored pop-out at launch · release vNext
 
 ## Terminal, panes and links
 
@@ -306,9 +308,10 @@
 - [ ] RT-1370 Claim a session's size when it is popped out or its tab is restored by undo
 - [ ] RT-1371 Drop a bound pane's pending size claim once another client claims first
 - [ ] RT-1426 Drop shell-integration dots on a remote pane's cls
-- [ ] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds · release vNext
+- [/] RT-1592 Profile why the app uses up to 6.5% CPU with about 10 panes open, and fix what it finds · release vNext
 - [ ] RT-1646 Sweep pending request binds a layout update did not take
 - [ ] RT-2019 Keep colon prompts and relative listings from joining a full-width path row
+- [ ] RT-2550 Redraw only the pane that got output, not every visible pane
 
 ## Spawn, launch and shells
 
@@ -541,9 +544,10 @@
 - [ ] RT-2364 Show $0/mo, not $-0/mo, in the Costs header with no accounts · release vNext+1
 - [ ] RT-2366 Show the Dashboard's Today figure as soon as This PC reports costs, before the day's figures arrive · release vNext+1
 - [ ] RT-2367 Close the collapsed Costs header's extra gap and ellipsize its API-equiv suffix · release vNext+1
-- [/] RT-2453 Open a queued or recent gate run's log in the log tab · release vNext
 - [ ] RT-2501 Read the Gates state without a full process snapshot every 2 seconds
 - [ ] RT-2525 Bring the Dashboard's model prices up to date
+- [ ] RT-2551 Draw the Dashboard's no-record hatch as a pattern, not one path per stroke
+- [ ] RT-2554 Know a gate log tab's run by its process start, not by one of its slot starts
 
 ## Repos, workspaces and worktrees
 
@@ -820,7 +824,6 @@
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
 - [elevated-daemon.md](elevated-daemon.md) — RT-785, RT-787, RT-867, RT-868, RT-869, RT-1841
 - [finished-toast.md](finished-toast.md) — RT-755, RT-757
-- [gate-log-tail.md](gate-log-tail.md) — RT-2453
 - [hook-relay.md](hook-relay.md) — RT-2540, RT-2542, RT-2543, RT-2544, RT-2545, RT-2546
 - [hook-status.md](hook-status.md) — RT-277, RT-2540
 - [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-1735, RT-2147, RT-2274, Phone app
