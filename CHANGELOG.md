@@ -34,6 +34,11 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A window that was minimized stays minimized when an update restarts the app.
 - The app uses a small part of one processor core while sessions work, instead of a whole one.
 - After a Mac wakes from sleep, the ages and countdowns in the app are right again.
+
+## v0.23.10-alpha
+
+### Fixed
+
 - You can go back from the review of your answers to the questions and change one, on the desktop and the phone.
 
 ## v0.23.9-alpha
