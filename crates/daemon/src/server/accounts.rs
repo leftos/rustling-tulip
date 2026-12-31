@@ -724,6 +724,7 @@ pub(crate) mod fake {
             active,
             disabled: false,
             may_spend_credits: false,
+            sign_in_ends_at: None,
             usage: UsageRow {
                 status: UsageStatus::Ok,
                 five_hour: None,
@@ -1030,6 +1031,7 @@ mod tests {
             active: number == 1,
             disabled: false,
             may_spend_credits: false,
+            sign_in_ends_at: None,
             usage: UsageRow {
                 status: UsageStatus::Ok,
                 five_hour: Some(UsageWindowRow {

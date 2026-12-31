@@ -25,6 +25,10 @@ use protocol::{
 
 use crate::target::HostKey;
 
+pub(crate) mod sign_in;
+
+use sign_in::SignIn;
+
 /// How old a row's usage may be before the row shows its age, in minutes.
 const STALE_AFTER_MINUTES: i64 = 10;
 
@@ -143,6 +147,8 @@ struct HostAccounts {
     error: Option<String>,
     /// The daemon-driven login this connection last heard of.
     login: Option<Login>,
+    /// The account whose row's press started it, until the next press.
+    login_row: Option<u32>,
 }
 
 /// What a fold did: whether it changed what is shown, and whether the
@@ -265,18 +271,24 @@ impl AccountsState {
         let Some(host_state) = self.hosts.get_mut(host) else {
             return Folded::default();
         };
-        let mut changed = false;
-        if request_id.is_some_and(|id| {
+        let ours = request_id.is_some_and(|id| {
             host_state
                 .write
                 .as_ref()
                 .is_some_and(|write| write.ask.request_id == id)
-        }) {
+        });
+        let mut changed = false;
+        if ours {
             host_state.write = None;
             changed = true;
         }
         match state {
             AccountLoginState::Started => {
+                // A run starting after one ended is someone else's: a press
+                // of ours cleared the last run before it was sent.
+                if !ours && matches!(host_state.login, Some(Login::Ended { .. })) {
+                    host_state.login_row = None;
+                }
                 if !matches!(host_state.login, Some(Login::Running { .. })) {
                     host_state.login = Some(Login::Running {
                         session_id: session_id.map(str::to_owned),
@@ -359,11 +371,14 @@ impl AccountsState {
         let Some(state) = self.hosts.get_mut(host) else {
             return false;
         };
-        if state
+        if let Some(write) = state
             .write
             .as_ref()
-            .is_some_and(|write| write.ask.request_id == request_id)
+            .filter(|write| write.ask.request_id == request_id)
         {
+            if write.action == WriteAction::LogIn {
+                state.login_row = None;
+            }
             state.write = None;
         } else if state
             .list
@@ -488,11 +503,21 @@ impl AccountsState {
         matches!(self.login(host), Some(Login::Running { .. }))
     }
 
-    /// Forgets the login `host` last ran, so the page's last result goes.
-    pub(crate) fn clear_login(&mut self, host: &HostKey) {
+    /// A login was asked of `host`, by the press on the row of account `row`
+    /// or by the page's own button (`None`): the last run's lines go.
+    pub(crate) fn start_login(&mut self, host: &HostKey, row: Option<u32>) {
         if let Some(state) = self.hosts.get_mut(host) {
             state.login = None;
+            state.login_row = row;
         }
+    }
+
+    /// The listed account whose row's press started the login on `host`.
+    pub(crate) fn login_row(&self, host: &HostKey) -> Option<u32> {
+        let state = self.hosts.get(host)?;
+        state
+            .login_row
+            .filter(|row| state.accounts.iter().any(|account| account.number == *row))
     }
 }
 
@@ -595,7 +620,7 @@ pub(crate) fn bar(window: &AccountUsageWindow, dim: bool) -> Bar {
 }
 
 /// The name an account goes by: its alias, else its email.
-fn display_name(account: &AccountSnapshot) -> &str {
+pub(crate) fn display_name(account: &AccountSnapshot) -> &str {
     alias(account).unwrap_or(&account.email)
 }
 
@@ -769,6 +794,9 @@ pub(crate) struct Row {
     /// `None` on a row whose sign-in was refused, which offers no toggle.
     pub(crate) spend_credits: Option<bool>,
     pub(crate) switch: Option<SwitchButton>,
+    /// What the sign-in's end makes the row say and offer, in place of the
+    /// usual.
+    pub(crate) sign_in: Option<SignIn>,
 }
 
 impl Row {
@@ -780,12 +808,32 @@ impl Row {
 
     /// The row's line on the Settings page: a refused sign-in says what to
     /// press there; any other reason reads as in the popover.
-    pub(crate) fn settings_reason(&self) -> Option<&'static str> {
-        if self.relogin() {
-            Some(RELOGIN_SETTINGS_LINE)
-        } else {
-            self.reason
+    pub(crate) fn settings_reason(&self) -> Option<&str> {
+        match &self.sign_in {
+            Some(sign_in) => Some(&sign_in.settings),
+            None if self.relogin() => Some(RELOGIN_SETTINGS_LINE),
+            None => self.reason,
         }
+    }
+
+    /// The row's line in the popover.
+    pub(crate) fn popover_reason(&self) -> Option<&str> {
+        self.sign_in
+            .as_ref()
+            .map(|sign_in| sign_in.popover.as_str())
+            .or(self.reason)
+    }
+
+    /// Whether the Settings row offers Log in again.
+    pub(crate) fn offers_log_in(&self) -> bool {
+        self.sign_in
+            .as_ref()
+            .map_or_else(|| self.relogin(), |sign_in| sign_in.button)
+    }
+
+    /// Whether the row's line takes the asking colour.
+    pub(crate) fn reason_asking(&self) -> bool {
+        self.sign_in.as_ref().is_some_and(|sign_in| sign_in.asking)
     }
 }
 
@@ -811,12 +859,33 @@ const PREPAID_LABEL: &str = "Prepaid";
 /// The Extra line while extra usage is off.
 const EXTRA_OFF: &str = "off";
 
+/// The rows of `list` at `now` in time zone `tz`, as [`row`] words each, with
+/// what its sign-in's end says and offers.
+pub(crate) fn rows<Tz: TimeZone>(
+    list: &[AccountSnapshot],
+    switching: Option<u32>,
+    writing: bool,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> Vec<Row>
+where
+    Tz::Offset: Display,
+{
+    let others = list.len() > 1;
+    list.iter()
+        .map(|account| Row {
+            sign_in: sign_in::sign_in(account, others, now, tz),
+            ..row(account, switching, writing, now, tz)
+        })
+        .collect()
+}
+
 /// `account`'s row at `now` in time zone `tz`, while the switch to
 /// `switching` is pending (none pending: `None`) and `writing` says an
 /// account write is pending. The active row and a row whose sign-in was
 /// refused offer no Switch; while any write is pending, no row's Switch
 /// takes a click.
-pub(crate) fn row<Tz: TimeZone>(
+fn row<Tz: TimeZone>(
     account: &AccountSnapshot,
     switching: Option<u32>,
     writing: bool,
@@ -894,6 +963,7 @@ where
         prepaid,
         spend_credits: (!relogin).then_some(account.may_spend_credits),
         switch,
+        sign_in: None,
     }
 }
 
@@ -1628,6 +1698,7 @@ mod tests {
             extra_usage: None,
             prepaid: None,
             may_spend_credits: false,
+            sign_in_ends_at: None,
             fetched_at: Some(now()),
             error: None,
         }

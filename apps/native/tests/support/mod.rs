@@ -1010,6 +1010,7 @@ pub fn account(number: u32, alias: &str) -> AccountBuilder {
         extra_usage: None,
         prepaid: None,
         may_spend_credits: false,
+        sign_in_ends_at: None,
         fetched_at: Some(now),
         error: None,
     })

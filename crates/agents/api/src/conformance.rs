@@ -758,6 +758,7 @@ mod tests {
             active: true,
             disabled: false,
             may_spend_credits: false,
+            sign_in_ends_at: None,
             usage: crate::UsageRow {
                 status: crate::UsageStatus::Unavailable,
                 five_hour: None,

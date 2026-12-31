@@ -1800,7 +1800,12 @@ fn read_store(store: &Store, live: Option<&Identity>) -> Result<StoreRead, Accou
         .into_iter()
         .map(|record| {
             let entry = usage.remove(&record.number).unwrap_or_default();
-            account_row(record, active, &entry)
+            // The usage poll brings the stored copy of the account in use up
+            // to date and skips one out of rotation, so its date can be that
+            // of a sign-in since renewed.
+            let stale = record.disabled && active == Some(record.number);
+            let sign_in_ends_at = (!stale).then(|| sign_in_ends_at(store, &record)).flatten();
+            account_row(record, active, &entry, sign_in_ends_at)
         })
         .collect();
     Ok(StoreRead {
@@ -1825,6 +1830,24 @@ fn next_poll_wait(
         None => interval_s.max(POLL_FLOOR_S),
     };
     Duration::try_from_secs_f64(secs).unwrap_or(Duration::from_secs_f64(POLL_FLOOR_S))
+}
+
+/// When the saved sign-in of `record`'s account lapses; `None` for an API
+/// key, a credential that names no time, or one that cannot be read, which
+/// leaves the account's row as it is.
+fn sign_in_ends_at(store: &Store, record: &AccountRecord) -> Option<DateTime<Utc>> {
+    if record.kind == AccountKind::ApiKey {
+        return None;
+    }
+    let credential = match store.read_credentials(record.number) {
+        Ok(credential) => credential?,
+        Err(error) => {
+            tracing::debug!(%error, number = record.number, "no sign-in end: unreadable credential");
+            return None;
+        }
+    };
+    let ends = credential.oauth()?.refresh_token_expires_at()?;
+    chrono_time(ends.as_nanosecond())
 }
 
 /// A store error as the seam's error.
@@ -1864,7 +1887,12 @@ fn oauth_status(entry: &UsageEntry) -> UsageStatus {
 
 /// `record` as a row, with the usage `entry` saved for it. An API-key account
 /// reads as [`UsageStatus::ApiKey`]; an OAuth account as [`oauth_status`].
-fn account_row(record: AccountRecord, active: Option<u32>, entry: &UsageEntry) -> AccountRow {
+fn account_row(
+    record: AccountRecord,
+    active: Option<u32>,
+    entry: &UsageEntry,
+    sign_in_ends_at: Option<DateTime<Utc>>,
+) -> AccountRow {
     let kind = if record.kind == AccountKind::ApiKey {
         AccountKindRow::ApiKey
     } else {
@@ -1884,6 +1912,7 @@ fn account_row(record: AccountRecord, active: Option<u32>, entry: &UsageEntry) -
         active: active == Some(record.number),
         disabled: record.disabled,
         may_spend_credits: record.may_spend_credits,
+        sign_in_ends_at,
         usage: UsageRow {
             status,
             five_hour: entry.five_hour.as_ref().map(window_row),

@@ -605,6 +605,14 @@ fn shot_reply(view: View, msg: &ClientMessage) -> Result<Vec<DaemonMessage>> {
         };
         return Ok(vec![reply]);
     }
+    if let ClientMessage::StartAccountLogin { request_id, .. } = msg {
+        return Ok(vec![DaemonMessage::AccountLogin {
+            state: protocol::AccountLoginState::Started,
+            session_id: None,
+            message: None,
+            request_id: request_id.clone(),
+        }]);
+    }
     Ok(follow_reply(msg).into_iter().collect())
 }
 

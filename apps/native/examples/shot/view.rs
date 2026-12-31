@@ -556,6 +556,8 @@ impl View {
             | Self::SettingsClaude
             | Self::SettingsLinear
             | Self::SettingsAccounts
+            // The accounts page opens, then ops' Log in again is pressed.
+            | Self::SettingsAccountsRows
             // The Dashboard opens, then the asking row's drawer.
             | Self::Dashboard
             // The chat opens over the terminal's draft, then its Clear arms.

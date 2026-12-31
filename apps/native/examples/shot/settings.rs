@@ -426,8 +426,8 @@ pub(super) fn open_menu(window: &mut Window, cx: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Step `step` of the `settings-accounts` shot, and the whole of the
-/// `settings-accounts-rows` one (step 0 alone): Settings on its Accounts
+/// Step `step` of the `settings-accounts` shot, and the first of the
+/// `settings-accounts-rows` one: Settings on its Accounts
 /// tab, then the wheel down the page to the auto-switch block. The tab list's
 /// position depends on the host's feature list and the agents it offers, so
 /// the tab is chosen by name rather than walked to with Down.
@@ -449,6 +449,33 @@ pub(super) fn drive_settings_accounts(
         root.show_settings_tab("Accounts", window, cx);
     });
     Ok(())
+}
+
+/// The most Tab presses the rows shot takes to reach ops' Log in again.
+const ACCOUNT_ROWS_TABS: usize = 60;
+
+/// Step 0 opens the `settings-accounts-rows` shot's page; step 1 Tabs to
+/// ops' Log in again and presses it, so its login runs.
+pub(super) fn drive_settings_accounts_rows(
+    step: usize,
+    address: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<()> {
+    if step == 0 {
+        return drive_settings_accounts(0, address, window, cx);
+    }
+    let root = window
+        .root::<RootView>()
+        .flatten()
+        .context("the window has no root view")?;
+    for _ in 0..ACCOUNT_ROWS_TABS {
+        press("tab", window, cx)?;
+        if root.read(cx).settings_focus(window, cx) == Some("settings-accounts-relogin-2") {
+            return press("enter", window, cx);
+        }
+    }
+    bail!("Tab never reached ops' Log in again")
 }
 
 pub(super) fn drive_settings_sounds(window: &mut Window, cx: &mut App) -> Result<()> {
