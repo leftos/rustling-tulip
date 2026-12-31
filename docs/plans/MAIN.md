@@ -224,6 +224,7 @@
 - [ ] RT-2522 Drop an ended background shell from the chat's running-work line at once
 - [ ] RT-2527 Clear or refresh a stale context figure after a compaction or a lost connection
 - [ ] RT-2538 Warn of high context before Claude's auto-compact, not only near the model's whole window
+- [ ] RT-2582 Hide the review step's Back button on a host too old to answer it
 
 ## Settings and themes
 
