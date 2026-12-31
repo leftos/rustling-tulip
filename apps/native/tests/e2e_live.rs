@@ -420,12 +420,12 @@ fn a_failed_account_login_says_why(cx: &mut TestAppContext) {
     let (state, message) = wait_login_end(&mut h, &client);
 
     assert_eq!(state, AccountLoginState::Failed, "{message:?}");
-    let message = message.expect("a failed login says why");
-    assert!(
-        message.starts_with("the login exited with code 1"),
-        "{message:?}"
+    // The CLI's screen can hold the sign-in address, so none of it is sent.
+    assert_eq!(
+        message.as_deref(),
+        Some("the login exited with code 1"),
+        "only how the login ended"
     );
-    assert!(message.contains("Login failed. (fake)"), "{message:?}");
     let accounts = list_accounts(&mut h, &client, "a1");
     assert!(accounts.is_empty(), "{accounts:?}");
     let scratch = login_root(&daemon).join(&session);
