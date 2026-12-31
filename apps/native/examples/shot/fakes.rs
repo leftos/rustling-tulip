@@ -124,6 +124,10 @@ impl Opener for NoOpener {
     fn is_file(&self, _path: &Path) -> bool {
         true
     }
+
+    fn repo_files(&self, _dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+        None
+    }
 }
 
 /// A notifier that shows nothing and reports notifications on.

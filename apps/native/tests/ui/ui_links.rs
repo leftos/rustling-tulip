@@ -880,6 +880,18 @@ fn ctrl_click_on_a_path_with_a_line_fragment_opens_vscode_at_the_line(cx: &mut T
 }
 
 #[gpui::test]
+fn ctrl_click_on_a_markdown_label_opens_the_target_found_by_its_ending(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let file = write_file(dir.path(), "docs/design/balance-checks.md");
+    let mut h = attached(cx, &dir, shell_in(dir.path()));
+    h.set_repo(dir.path(), &["docs/design/balance-checks.md"]);
+    h.pty("s1", b"- [the checks](design/balance-checks.md): the list");
+    let on_label = h.cell_center("p1", 6, 0);
+    h.click(on_label, ctrl());
+    assert_eq!(h.opened(), [Opened::DefaultApp(file)]);
+}
+
+#[gpui::test]
 fn ctrl_click_on_a_text_path_opens_the_default_app(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let file = write_file(dir.path(), "docs/notes.md");

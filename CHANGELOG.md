@@ -15,6 +15,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Fixed
 
+- Ctrl+click a Markdown link in a terminal, such as `[plan](docs/plan.md)`, to open its file, even when the path starts from another folder.
 - Source control follows the folder of a standalone shell after you start Claude in it, as it does before.
 - Sessions in the folders of a repo registered at a drive root, such as D:\, show under that repo.
 - On the phone, the Desktop tabs order tells unnamed tabs on the same repo apart, as the desktop does.

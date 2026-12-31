@@ -795,6 +795,14 @@ After Launch command, an agent whose descriptor has `user_hooks` gets a "Hooks" 
 
   A `file://` URI written as plain text is a path link to the file it names (`links::file_uri_links`, `file_uri_path`), so it opens, offers the link menu, asks before running a file and checks a network host as that path would. Its percent escapes are decoded after a `:line[:col]`, `?query` or `#fragment` is split off, `localhost` is this machine, and any other host is a UNC share. A URI never starts inside a longer scheme (`vscode-file://`) or another address (`a.com/x?u=file://…`), and one naming nothing under its root is no link. A row that opens with one is a fresh path, never the tail of the row above.
 
+  A **Markdown link written out as text**, `[label](target)` (`links/markdown.rs`), is one link over all of its cells, and its target is what opens. A web address opens in the browser; a bare name such as `README.md` counts as a path here. The target may be `<…>` around spaces or carry a quoted title. A fragment alone, another scheme, or a word with no separator or extension makes no link. A path target is read as written, then cut at its first `?` or `#`, then each of those percent-decoded.
+
+  A label wrapped over rows is part of one link when the rows join, even across a break that is only a candidate, with no disk check. When the rows do not join, the lower row's `](target)` is the link.
+
+  On This PC, a Markdown link none of whose readings exists is looked up by the ending of its path (leading `./` and `../` dropped), since the pane does not know the Markdown file's folder (`open/tracked.rs`). It searches the repos of the session's folders, tracked and untracked files but not ignored ones, and the first folder with a match decides. One match opens; several show the pick menu below, shortest path first, at most 20, and a click that shows no pick menu opens the shortest.
+
+  A target that exists but cannot be read shows its error instead. The link menu's Follow in tab row and remote panes do not use the lookup.
+
   Rows stitch into one link only when the upper row reaches the right border (within the tolerance). A pair that reaches only a bordered box's text edge is a stitched reading too, a candidate: ui-themes caps reply text at 100 columns inside a full-width box, so a path broken there still joins. Two short path rows in a box never join.
 
   A break that reads as a shell's own line end is a candidate, never a join, even at the right border: the lower row starts a fresh path (`/`, `\`, `~`, `./`, `../` or a drive like `X:/`), or its first word has no `.`, `/`, `\` or `:` and the row stops short of its end, like a shell prompt. Each row is then its own link, and the joined text rides on both as a reading checked on disk. A URL or web address broken at the border still joins.

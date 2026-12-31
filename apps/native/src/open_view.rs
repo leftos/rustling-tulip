@@ -93,6 +93,9 @@ pub(crate) struct PathLink {
     pub(crate) base_dirs: Vec<String>,
     pub(crate) opening: Opening,
     pub(crate) menu: Option<LinkMenu>,
+    /// The link is a Markdown `[label](target)`, whose file may be looked up
+    /// by its path's ending.
+    pub(crate) markdown: bool,
 }
 
 /// What is left of a path link once its readings were checked: the path it
@@ -259,6 +262,7 @@ impl RootView {
                     base_dirs,
                     opening,
                     menu,
+                    markdown: link.markdown,
                 };
                 self.resolve_path(path, window, cx);
             }
@@ -412,6 +416,7 @@ impl RootView {
             base_dirs,
             opening,
             menu,
+            markdown,
         } = path;
         let first = candidates
             .first()
@@ -419,17 +424,15 @@ impl RootView {
         let choices = opening.at.is_some();
         let ui_dir = self.ui_dir.clone();
         let opener = Arc::clone(&self.opener);
+        let ask = open::ResolveAs { choices, markdown };
         let resolve = cx.background_executor().spawn(async move {
-            if choices {
-                open::resolve_link_choices(
-                    &candidates,
-                    &base_dirs,
-                    ui_dir.as_deref(),
-                    opener.as_ref(),
-                )
-            } else {
-                open::resolve_link(&candidates, &base_dirs, ui_dir.as_deref(), opener.as_ref())
-            }
+            open::resolve_path_link(
+                &candidates,
+                &base_dirs,
+                ui_dir.as_deref(),
+                opener.as_ref(),
+                ask,
+            )
         });
         cx.spawn_in(window, async move |this, cx| {
             let resolution = resolve.await;

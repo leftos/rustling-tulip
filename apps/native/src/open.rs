@@ -22,6 +22,7 @@ use crate::viewer_tab;
 
 #[cfg(any(unix, test))]
 mod page_unix;
+mod tracked;
 
 /// The extensions whose default action runs code, besides the types Windows
 /// itself counts a risk: a link to one asks before it opens.
@@ -166,6 +167,12 @@ pub trait Opener: Send + Sync {
     /// Whether `path` is a file right now, not a folder: a link opens as a
     /// page only when it is.
     fn is_file(&self, path: &Path) -> bool;
+
+    /// The top folder of the git repo `dir` sits in and that repo's files,
+    /// tracked and untracked but not ignored, each relative to the top with
+    /// `/` between its parts; `None` when `dir` is in no repo or git could
+    /// not be run.
+    fn repo_files(&self, dir: &Path) -> Option<(PathBuf, Vec<String>)>;
 }
 
 /// Why an open did not happen.
@@ -240,6 +247,10 @@ impl Opener for SystemOpener {
 
     fn is_file(&self, path: &Path) -> bool {
         path.is_file()
+    }
+
+    fn repo_files(&self, dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+        tracked::repo_files(dir)
     }
 }
 
@@ -330,6 +341,10 @@ impl Opener for LoggingOpener {
 
     fn is_file(&self, path: &Path) -> bool {
         self.0.is_file(path)
+    }
+
+    fn repo_files(&self, dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+        self.0.repo_files(dir)
     }
 }
 
@@ -728,6 +743,52 @@ pub fn resolve_link_choices(
         |reading| opener.existing(reading),
     );
     page_only_for_a_file(resolution, |path| opener.is_file(path))
+}
+
+/// What a click asks of [`resolve_path_link`].
+#[derive(Debug, Clone, Copy)]
+pub struct ResolveAs {
+    /// Several files found are offered to pick among, as
+    /// [`resolve_link_choices`] does, rather than the first opened.
+    pub choices: bool,
+    /// The link is a Markdown `[label](target)`, whose target may be
+    /// relative to the Markdown file's own folder.
+    pub markdown: bool,
+}
+
+/// [`resolve_link`] or [`resolve_link_choices`] as `ask` says, then, for a
+/// Markdown link none of whose readings exists, the files of the session's
+/// repos whose paths end as its target does. Touches the file system, the
+/// network and git, so it runs off the UI thread.
+#[must_use]
+pub fn resolve_path_link(
+    candidates: &[TerminalLinkCandidate],
+    base_dirs: &[String],
+    ui_dir: Option<&Path>,
+    opener: &dyn Opener,
+    ask: ResolveAs,
+) -> Resolution {
+    let resolution = if ask.choices {
+        resolve_link_choices(candidates, base_dirs, ui_dir, opener)
+    } else {
+        resolve_link(candidates, base_dirs, ui_dir, opener)
+    };
+    if !ask.markdown || !matches!(resolution, Resolution::NotFound(_)) {
+        return resolution;
+    }
+    // A reading that is there, readable or not, is the file the link means.
+    // The hosts were checked above: an unknown one ends in `Refused`.
+    let present = candidates
+        .iter()
+        .flat_map(|candidate| readings(&candidate.path, base_dirs))
+        .find_map(|reading| opener.existing(&reading));
+    match present {
+        Some(Err(err)) => Resolution::NotFound(err),
+        Some(Ok(_)) => resolution,
+        None => {
+            tracked::by_ending(candidates, base_dirs, opener, ask.choices).unwrap_or(resolution)
+        }
+    }
 }
 
 /// `resolution`, but a page that `is_file` says is no file — a folder named
@@ -1733,6 +1794,10 @@ mod tests {
 
         fn path_exists(&self, _: &Path) -> bool {
             true
+        }
+
+        fn repo_files(&self, _: &Path) -> Option<(PathBuf, Vec<String>)> {
+            None
         }
 
         fn is_file(&self, _: &Path) -> bool {
@@ -2935,6 +3000,10 @@ mod tests {
 
         fn is_file(&self, path: &Path) -> bool {
             self.path_exists(path)
+        }
+
+        fn repo_files(&self, _: &Path) -> Option<(PathBuf, Vec<String>)> {
+            None
         }
     }
 
