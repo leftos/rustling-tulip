@@ -59,7 +59,7 @@ mod usage;
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod win32;
 
-pub use capture::{CaptureError, CaptureKind, CaptureOutcome, capture_live_login};
+pub use capture::{CaptureError, CaptureKind, CaptureOutcome, CaptureSource, capture_live_login};
 pub use claude_files::{
     ClaudeFileError, clear_primary_api_key, delete_live_keychain_item, update_global_config,
     write_live_credentials,

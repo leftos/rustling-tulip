@@ -225,6 +225,7 @@ fn login_answer(h: &mut Harness<'_>, client: &LiveClient, id: &str) -> DaemonMes
 /// the daemon says it started.
 fn start_login(h: &mut Harness<'_>, client: &LiveClient) -> String {
     client.send(ClientMessage::StartAccountLogin {
+        account: None,
         request_id: Some("l1".to_owned()),
     });
     let answer = login_answer(h, client, "l1");

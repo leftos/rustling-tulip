@@ -20,6 +20,8 @@
 pub(crate) mod driver;
 pub(crate) mod engine;
 pub(crate) mod login;
+pub(crate) mod sign_in_browser;
+pub(crate) mod sign_in_profiles;
 pub(crate) mod snapshot;
 pub(crate) mod usage_scan;
 

@@ -670,6 +670,7 @@ mod tests {
         let (hub, _scratch, service) = accounts_hub("tailnet-account-login");
         let login = [
             ClientMessage::StartAccountLogin {
+                account: None,
                 request_id: Some("l1".to_owned()),
             },
             ClientMessage::CancelAccountLogin {

@@ -176,14 +176,39 @@ pub struct LoginCommand {
     /// a shared name would be removed, and the daemon refuses such a command
     /// before it spawns anything.
     pub env_remove: Vec<String>,
+    /// How the login opens its sign-in page in a browser the daemon picks;
+    /// `None` when the agent's CLI has no way to name one.
+    pub browser: Option<LoginBrowser>,
 }
 
-/// What a login capture found: the account's number, and whether it is new
-/// to the store.
+/// How an agent's login names the browser it opens its sign-in page in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginBrowser {
+    /// The variable the CLI reads its browser program from. It runs that
+    /// program with one argument, the sign-in address.
+    pub var: String,
+    /// The hosts a sign-in address may have, each with its subdomains.
+    pub hosts: Vec<String>,
+}
+
+/// What became of a captured login in the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginCaptureOutcome {
+    /// The store holds the login.
+    Stored,
+    /// The account is the one in use, so the store kept the copy it had.
+    InUse,
+    /// The store's copy is newer than the login, so it was kept.
+    OlderThanStored,
+}
+
+/// What a login capture found: the account's number, whether it is new to
+/// the store, and what became of the login there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoginCapture {
     pub number: u32,
     pub added: bool,
+    pub outcome: LoginCaptureOutcome,
 }
 
 /// What one usage scan read: the complete lines it read past the last scan,
@@ -366,28 +391,40 @@ pub trait AccountsService: Send + Sync {
     }
 
     /// The command that runs the agent's own login with its config in
-    /// `scratch`, an absolute folder the daemon made for it. Sends nothing
-    /// and runs nothing.
+    /// `scratch`, an absolute folder the daemon made for it; for stored
+    /// account `account` when given, else for a login of any account. Sends
+    /// nothing and runs nothing.
     ///
     /// # Errors
     ///
     /// `scratch` is refused (not absolute, or the agent's live config home),
-    /// or the agent has no such login.
-    fn login_command(&self, scratch: &Path) -> Result<LoginCommand, AccountsFailure> {
-        let _ = scratch;
+    /// `account` is unknown or cannot sign in, or the agent has no such login.
+    fn login_command(
+        &self,
+        scratch: &Path,
+        account: Option<u32>,
+    ) -> Result<LoginCommand, AccountsFailure> {
+        let _ = (scratch, account);
         Err(AccountsFailure::unsupported())
     }
 
     /// Adds the login that [`AccountsService::login_command`] left in
     /// `scratch` to the store, or finds the stored account it already is,
     /// without changing the store's active account, since the live login did
-    /// not change. Leaves `scratch` itself to the caller. Blocks.
+    /// not change. With `expected`, a login that is not that stored account's
+    /// is refused with code `other_account` before anything is written. Leaves
+    /// `scratch` itself to the caller. Blocks.
     ///
     /// # Errors
     ///
-    /// `scratch` is refused, holds no login to keep, or the capture failed.
-    fn capture_login_from(&self, scratch: &Path) -> Result<LoginCapture, AccountsFailure> {
-        let _ = scratch;
+    /// `scratch` is refused, holds no login to keep or another account's than
+    /// `expected`, or the capture failed.
+    fn capture_login_from(
+        &self,
+        scratch: &Path,
+        expected: Option<u32>,
+    ) -> Result<LoginCapture, AccountsFailure> {
+        let _ = (scratch, expected);
         Err(AccountsFailure::unsupported())
     }
 

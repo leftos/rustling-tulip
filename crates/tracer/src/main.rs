@@ -21,6 +21,7 @@ mod pipe_security;
 #[cfg(unix)]
 mod proc_tree;
 mod ring;
+mod sign_in;
 mod supervisor;
 
 #[derive(Debug, Parser)]
@@ -74,6 +75,14 @@ fn main() -> anyhow::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "hook") {
         hook::run_from_env(hook::unix_nanos());
         return Ok(());
+    }
+    // An agent CLI's login runs this executable as its browser, with one
+    // argument, the sign-in address (see `sign_in`).
+    if let Some(code) = sign_in::handle(
+        std::env::args_os().skip(1),
+        std::env::var_os(sign_in::SIGN_IN_FILE_VAR),
+    ) {
+        std::process::exit(code);
     }
 
     // The multi-threaded, all-enabled runtime `#[tokio::main]` used to build

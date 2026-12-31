@@ -183,7 +183,7 @@ fn check_login_capture_from_a_missing_dir(service: &dyn AccountsService) {
         "agent-api-conformance-login-{}-missing",
         std::process::id()
     ));
-    let captured = service.capture_login_from(&scratch);
+    let captured = service.capture_login_from(&scratch, None);
     assert!(
         matches!(
             &captured,
@@ -715,11 +715,11 @@ mod tests {
         let scratch = std::env::temp_dir().join("agent-api-login-default");
 
         assert_eq!(
-            service.login_command(&scratch),
+            service.login_command(&scratch, None),
             Err(crate::AccountsFailure::unsupported())
         );
         assert_eq!(
-            service.capture_login_from(&scratch),
+            service.capture_login_from(&scratch, None),
             Err(crate::AccountsFailure::unsupported())
         );
     }
@@ -729,7 +729,7 @@ mod tests {
         let service = FakeAccounts(Vec::new());
         assert_eq!(
             service
-                .capture_login_from(&std::env::temp_dir())
+                .capture_login_from(&std::env::temp_dir(), None)
                 .map_err(|failure| failure.kind),
             Err(crate::AccountsFailureKind::Unsupported),
             "the fake keeps the default login capture"

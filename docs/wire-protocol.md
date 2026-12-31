@@ -79,13 +79,17 @@ The rules of the daemon/client protocol that the types in `crates/protocol/src/`
 
   A tailnet connection that sends one of the admin messages (`SetAccountMaySpendCredits` included), or one of the login messages below, gets `Error { code: "local_only" }` with no `request_id`. Remove refuses the active account and the live login.
 
-  The daemon-driven login is `StartAccountLogin { request_id? }` and `CancelAccountLogin { request_id? }`, both local origin only, and it answers with `AccountLogin { state, session_id?, message?, request_id? }` (`account_login`). `state` is `started`, `succeeded`, `failed` or `cancelled`, and a value the client does not know decodes as `Unknown`.
+  The daemon-driven login is `StartAccountLogin { account?, request_id? }` and `CancelAccountLogin { request_id? }`, both local origin only, and it answers with `AccountLogin { state, session_id?, message?, request_id? }` (`account_login`). `state` is `started`, `succeeded`, `failed` or `cancelled`, and a value the client does not know decodes as `Unknown`.
+
+  `account` is a saved account's number, to sign that account in again; left out, the login is of any account. A number that names no account with a subscription login is answered `account_refused`. An older daemon ignores the field.
 
   A start is answered at once to the requester with `AccountLogin` `started` (its `session_id` is the login's terminal session, which the user finishes the login in) echoing `request_id`, never with `Accounts`, since a login runs for minutes.
 
   At most one login runs at a time: a second start gets `Error { code: "account_busy" }`, and a start while the daemon shuts down gets `account_draining`. A host with no accounts service answers both messages `account_unsupported`.
 
-  Every connection then hears the run end as one broadcast `AccountLogin` (`succeeded`, `failed` or `cancelled`, `request_id` absent, `message` saying why when there is more to say: the daemon puts the reason on the first line and the CLI's screen lines after it, which a client relies on to show the reason last), and the requester of a start or a cancel also gets its terminal state directly echoing its `request_id`.
+  Every connection then hears the run end as one broadcast `AccountLogin` (`succeeded`, `failed` or `cancelled`, `request_id` absent, `message` saying why when there is more to say: the daemon puts the reason on the first line and any of the CLI's screen lines after it, which a client relies on to show the reason last; there are none when the agent's CLI can name its browser, since its screen holds the sign-in address), and the requester of a start or a cancel also gets its terminal state directly echoing its `request_id`.
+
+  A run is `failed`, not `succeeded`, when the login was not saved: the sign-in was another account's than `account`, the account is in use, the saved sign-in is newer, or the browser could not be opened.
 
   A cancel with no login running is answered `account_refused`, and one while the login is starting or finishing `account_busy`. A login that succeeds changes the store, so the other connections also get `AccountsUpdated` as for any write.
 

@@ -35,6 +35,7 @@ use super::StateEvent;
 use super::connection::ConnCtx;
 use crate::accounts::engine::account_event;
 use crate::accounts::login;
+use crate::accounts::sign_in_browser::{SignIn, SystemBrowsers};
 use crate::accounts::snapshot::{Wire, wire};
 use crate::accounts::{Accounts, SharedAccounts};
 use agent_api::accounts::AccountEventRow;
@@ -102,10 +103,27 @@ pub(crate) fn start_service(
                     Arc::clone(login_hub),
                 )),
                 agent,
+                sign_in: sign_in_browsers(login_hub),
             },
         ),
         _ => Accounts::new(service),
     })
+}
+
+/// The browser profiles the account sign-ins open in, or `None`, with a
+/// warning, when their folder cannot be resolved: a login then opens its page
+/// itself.
+fn sign_in_browsers(login_hub: &Arc<std::sync::OnceLock<super::Hub>>) -> Option<Arc<SignIn>> {
+    match crate::paths::resolve_sign_in_browsers_dir() {
+        Ok(root) => Some(Arc::new(SignIn::new(
+            root,
+            Box::new(SystemBrowsers::new(Arc::clone(login_hub))),
+        ))),
+        Err(err) => {
+            warn!(%err, "could not resolve the sign-in profiles' folder; a login opens its page itself");
+            None
+        }
+    }
 }
 
 /// The service `ask` builds for the store at `dir`; `ask` is not called
@@ -260,9 +278,7 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
             });
         }
         ClientMessage::RemoveAccount { number, request_id } => {
-            write(hub, ctx, request_id, "remove", move |service| {
-                service.remove_account(number).map(|_| None)
-            });
+            remove_account(hub, ctx, number, request_id);
         }
         ClientMessage::SetAccountAlias {
             number,
@@ -282,7 +298,10 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
         m @ (ClientMessage::SetAutoSwitch { .. } | ClientMessage::SetAutoSwitchRules { .. }) => {
             auto_switch(hub, ctx, m);
         }
-        ClientMessage::StartAccountLogin { request_id } => {
+        ClientMessage::StartAccountLogin {
+            account,
+            request_id,
+        } => {
             let reply = login::Reply::new(ctx.out_tx.clone(), request_id);
             match &hub.accounts {
                 Some(handle) => login::start(
@@ -290,6 +309,7 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
                     hub.state_events.clone(),
                     hub.shutdown_tx.subscribe(),
                     reply,
+                    account,
                 ),
                 None => reply.send(error(
                     error_codes::ACCOUNT_UNSUPPORTED,
@@ -311,6 +331,24 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
         }
         other => warn!(?other, "accounts::handle: routed a message it does not own"),
     }
+}
+
+/// The `RemoveAccount` arm of [`handle`]: the account goes from the store, then
+/// its sign-in browser profile from the map, also when the removal failed after
+/// it dropped the account.
+fn remove_account(hub: &Hub, ctx: &ConnCtx<'_>, number: u32, request_id: Option<String>) {
+    let sign_in = hub
+        .accounts
+        .as_ref()
+        .and_then(|accounts| accounts.login_setup())
+        .and_then(|setup| setup.sign_in.clone());
+    write(hub, ctx, request_id, "remove", move |service| {
+        let removed = service.remove_account(number);
+        if let Some(sign_in) = sign_in {
+            sign_in.forget_removed(number, service);
+        }
+        removed.map(|_| None)
+    });
 }
 
 /// The `SetAccountMaySpendCredits` arm of [`handle`]: the write goes to the

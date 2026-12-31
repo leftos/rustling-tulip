@@ -41,6 +41,25 @@ fn rig(test: &str) -> Rig {
     )
 }
 
+/// A capture tells a new login from a renewed one by when the login ends, so a renewal never moves that.
+#[test]
+fn a_refresh_keeps_when_the_login_ends() {
+    let rig = rig("keeps_login_end");
+    let ends = ms_after(1_000_000);
+    let mut spent: Value = serde_json::from_str(&expired()).expect("a credential is JSON");
+    spent["claudeAiOauth"]["refreshTokenExpiresAt"] = json!(ends);
+    crate::support::put_credentials(&rig.scratch.root(), &spent.to_string());
+
+    let outcome = rig.consume(&spent.to_string());
+
+    assert_eq!(outcome.error, None);
+    let stored: Value = serde_json::from_str(&rig.stored().expect("the slot holds a credential"))
+        .expect("a credential is JSON");
+    let oauth = &stored["claudeAiOauth"];
+    assert_eq!(oauth["accessToken"], json!("fake-access-new"));
+    assert_eq!(oauth["refreshTokenExpiresAt"], json!(ends));
+}
+
 #[test]
 fn securestorage_dir_set_refuses_with_store_unmirrored_before_any_lock() {
     let mut rig = rig("store_unmirrored");

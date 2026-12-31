@@ -22,11 +22,17 @@
 //! left for the sweep. The slot is Idle again before the terminal state is
 //! sent, so a client that starts again on it is not refused busy.
 //!
-//! The slot's lock is never held across an `.await`, a spawn of the login,
-//! the capture, or a send.
+//! Where the agent's CLI can name its browser, the run also looks for the
+//! sign-in address the CLI hands over and starts the browser on it once, in the
+//! account's own profile ([`super::sign_in_browser`]), while its end is
+//! unclaimed.
+//!
+//! The slot's lock is never held across an `.await`, a spawn of the login or
+//! the browser, a file access, the capture, or a send.
 use super::Accounts;
+use super::sign_in_browser::{Look, OTHER_ACCOUNT, SignIn, SignInRun};
 use crate::server::{CommandSession, CommandSpec, Hub, StateEvent};
-use agent_api::{AccountsFailure, LoginCapture, LoginCommand};
+use agent_api::{AccountsFailure, LoginCapture, LoginCaptureOutcome, LoginCommand};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use protocol::{AccountLoginState, DaemonMessage, SessionRole};
@@ -43,6 +49,9 @@ pub(crate) const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long a run waits for the login's exit after stopping its session;
 /// past it the scratch folder is left for the start-up sweep.
 pub(crate) const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// How often a run looks for its sign-in address until it has come.
+const ADDRESS_LOOK: Duration = Duration::from_millis(200);
 
 /// A run's id: the session id its login session gets, which names its
 /// scratch folder too.
@@ -410,11 +419,14 @@ async fn sweep_session(hub: &Hub, session_id: &str) -> bool {
 }
 
 /// What a handle that runs logins holds: the login root (`<data
-/// dir>/account-login`), the agent whose login runs, and the runner.
+/// dir>/account-login`), the agent whose login runs, the runner, and the
+/// browser profiles the sign-ins open in; without those a login opens its page
+/// itself.
 pub(crate) struct LoginSetup {
     pub(crate) root: PathBuf,
     pub(crate) agent: protocol::AgentId,
     pub(crate) runner: Arc<dyn LoginRunner>,
+    pub(crate) sign_in: Option<Arc<SignIn>>,
 }
 
 /// Where a reply to one request goes: the requester's connection and the
@@ -465,6 +477,8 @@ pub(crate) enum EndReason {
     Shutdown,
     Exit(ExitFacts),
     Captured(Result<LoginCapture, AccountsFailure>),
+    /// The sign-in address was refused, or the browser did not start.
+    BrowserFailed,
     /// The capture panicked; what it left is unknown.
     CaptureStopped,
 }
@@ -527,6 +541,12 @@ const TIMED_OUT: &str = "the login timed out";
 const SESSION_STOPPED: &str = "the login session was stopped";
 /// A lost terminal.
 const LOST_TERMINAL: &str = "lost the login terminal";
+/// A sign-in page that did not open.
+const BROWSER_FAILED: &str = "The browser could not be opened to sign in.";
+/// A login whose account kept the copy it had.
+const NOT_STORED: &str = "This account is in use, so its new sign-in was not saved. Switch to another account, then log in again.";
+/// A capture that found the store's copy of the account newer.
+const OLDER_THAN_STORED: &str = "The saved sign-in is newer than this one, so it was kept.";
 /// How many of the screen's last non-blank lines a failure carries.
 const TAIL_LINES: usize = 5;
 
@@ -543,12 +563,14 @@ fn refuse(reply: &Reply, code: &str, message: &str) {
 }
 
 /// Handle a `StartAccountLogin` from a local connection: refuse it, or claim
-/// the slot and start the run task, which answers the requester.
+/// the slot and start the run task, which answers the requester. `account` is
+/// the saved account to sign in again, `None` for a login of any account.
 pub(crate) fn start(
     accounts: &Arc<Accounts>,
     events: broadcast::Sender<StateEvent>,
     shutdown: watch::Receiver<bool>,
     reply: Reply,
+    account: Option<u32>,
 ) {
     use protocol::error_codes::{ACCOUNT_BUSY, ACCOUNT_DRAINING, ACCOUNT_UNSUPPORTED};
     let Some(setup) = accounts.login_setup() else {
@@ -582,6 +604,7 @@ pub(crate) fn start(
         events,
         shutdown,
         reply,
+        account,
     }));
     *crate::sync::lock(&accounts.login_task) = Some(task);
     drop(slot);
@@ -635,13 +658,17 @@ struct RunCtx {
     events: broadcast::Sender<StateEvent>,
     shutdown: watch::Receiver<bool>,
     reply: Reply,
+    account: Option<u32>,
 }
 
 /// What every phase of a run reads.
 struct Phase<'a> {
-    accounts: &'a Accounts,
+    accounts: &'a Arc<Accounts>,
     runner: &'a Arc<dyn LoginRunner>,
     run: &'a RunId,
+    /// The saved account to sign in again, if one was named.
+    account: Option<u32>,
+    root: &'a Path,
     scratch: &'a Path,
     events: &'a broadcast::Sender<StateEvent>,
 }
@@ -740,6 +767,7 @@ async fn run_login(ctx: RunCtx) {
         events,
         mut shutdown,
         reply,
+        account,
     } = ctx;
     let mut guard = RunGuard {
         accounts: Arc::clone(&accounts),
@@ -754,11 +782,13 @@ async fn run_login(ctx: RunCtx) {
         accounts: &accounts,
         runner: &runner,
         run: &run,
+        account,
+        root: &root,
         scratch: &scratch,
         events: &events,
     };
     let wake = Arc::new(Notify::new());
-    let Some(session) = begin(&phase, &root, &shutdown, &wake, &mut guard).await else {
+    let Some((session, browser)) = begin(&phase, &shutdown, &wake, &mut guard).await else {
         return;
     };
     let LoginSession {
@@ -776,8 +806,9 @@ async fn run_login(ctx: RunCtx) {
         Some(session_id.clone()),
         None,
     );
-    let ended = watch_run(&accounts, &run, &wake, &mut shutdown, &mut exit).await;
-    capture_if_due(&accounts, &run, &scratch).await;
+    let ended = watch_run(&phase, browser.as_ref(), &wake, &mut shutdown, &mut exit).await;
+    capture_if_due(&phase).await;
+    settle_profiles(&phase, browser).await;
     finish(&phase, &mut guard, &session_id, &mut exit, ended).await;
 }
 
@@ -898,24 +929,18 @@ async fn refresh_after_capture(phase: &Phase<'_>) {
 }
 
 /// The Starting phase: make the folder, ask for the command and spawn it.
+/// The session, and the run's sign-in browser when the daemon starts one.
 /// `None` when the run ended before a session existed: the folder is
 /// removed, the slot is Idle and the requester has its `Error`.
 async fn begin(
     phase: &Phase<'_>,
-    root: &Path,
     shutdown: &watch::Receiver<bool>,
     wake: &Arc<Notify>,
     guard: &mut RunGuard,
-) -> Option<LoginSession> {
+) -> Option<(LoginSession, Option<Arc<SignInRun>>)> {
     use protocol::error_codes::{ACCOUNT_DRAINING, ACCOUNT_FAILED};
-    let prepared = prepare(
-        Arc::clone(phase.accounts.service()),
-        root.to_owned(),
-        phase.scratch.to_owned(),
-    )
-    .await;
-    let cmd = match prepared {
-        Ok(cmd) => cmd,
+    let (cmd, browser) = match prepare(phase).await {
+        Ok(prepared) => prepared,
         Err((code, message)) => {
             fail_start(phase, guard, code, &message).await;
             return None;
@@ -925,6 +950,7 @@ async fn begin(
         fail_start(phase, guard, ACCOUNT_DRAINING, DRAINING).await;
         return None;
     }
+    let shows_address = cmd.browser.is_some();
     let spawned = phase
         .runner
         .spawn(phase.run.as_str(), phase.scratch, cmd)
@@ -940,7 +966,27 @@ async fn begin(
     };
     guard.session_id = Some(session.session_id.clone());
     mark_spawned(phase, &session.session_id, shutdown, wake);
-    Some(session)
+    let session = if shows_address {
+        without_screen(session)
+    } else {
+        session
+    };
+    Some((session, browser.map(Arc::new)))
+}
+
+/// `session`, whose exit tells nothing of its screen: a CLI that can name its
+/// browser prints the sign-in address there, which no message may carry.
+fn without_screen(session: LoginSession) -> LoginSession {
+    LoginSession {
+        session_id: session.session_id,
+        exit: session
+            .exit
+            .map(|done| LoginExit {
+                facts: done.facts,
+                tail: Vec::new(),
+            })
+            .boxed(),
+    }
 }
 
 /// Starting{run} → Running, or → Ending{Shutdown} when the watch flipped
@@ -989,25 +1035,30 @@ async fn fail_start(phase: &Phase<'_>, guard: &mut RunGuard, code: &str, message
     }
 }
 
-/// Make the run's folder (owner-only) and ask for the login command, off
-/// the async threads; an `Error`'s code and message when either fails or the
-/// command's two env lists share a name.
-async fn prepare(
-    service: super::SharedAccounts,
-    root: PathBuf,
-    scratch: PathBuf,
-) -> Result<LoginCommand, (&'static str, String)> {
+/// A login ready to spawn, with its sign-in browser when the daemon starts one.
+type Prepared = (LoginCommand, Option<SignInRun>);
+
+/// Make the run's folder (owner-only), ask for the login command and point it
+/// at the daemon's browser start, off the async threads; an `Error`'s code and
+/// message when the folder or the command fails or the command's two env lists
+/// share a name.
+async fn prepare(phase: &Phase<'_>) -> Result<Prepared, (&'static str, String)> {
     use protocol::error_codes::ACCOUNT_FAILED;
-    let done =
-        tokio::task::spawn_blocking(move || -> Result<LoginCommand, (&'static str, String)> {
-            make_scratch(&root, &scratch).map_err(|err| {
-                warn!(%err, scratch = %scratch.display(), "could not make the login's folder");
-                (
-                    ACCOUNT_FAILED,
-                    format!("could not make the login's folder: {err}"),
-                )
-            })?;
-            let cmd = service.login_command(&scratch).map_err(|failure| {
+    let service = Arc::clone(phase.accounts.service());
+    let (root, scratch) = (phase.root.to_owned(), phase.scratch.to_owned());
+    let (run, account) = (phase.run.clone(), phase.account);
+    let sign_in = sign_in_of(phase.accounts);
+    let done = tokio::task::spawn_blocking(move || -> Result<Prepared, (&'static str, String)> {
+        make_scratch(&root, &scratch).map_err(|err| {
+            warn!(%err, scratch = %scratch.display(), "could not make the login's folder");
+            (
+                ACCOUNT_FAILED,
+                format!("could not make the login's folder: {err}"),
+            )
+        })?;
+        let mut cmd = service
+            .login_command(&scratch, account)
+            .map_err(|failure| {
                 warn!(
                     kind = ?failure.kind,
                     code = %failure.code,
@@ -1019,21 +1070,29 @@ async fn prepare(
                     failure.message,
                 )
             })?;
-            if let Some(name) = shared_env_name(&cmd) {
-                return Err((
-                    ACCOUNT_FAILED,
-                    format!("the login command both sets and removes {name}"),
-                ));
-            }
-            Ok(cmd)
-        })
-        .await;
+        let browser = sign_in.and_then(|sign_in| {
+            SignInRun::prepare(&sign_in, &mut cmd, &scratch, run.as_str(), account)
+        });
+        if let Some(name) = shared_env_name(&cmd) {
+            return Err((
+                ACCOUNT_FAILED,
+                format!("the login command both sets and removes {name}"),
+            ));
+        }
+        Ok((cmd, browser))
+    })
+    .await;
     done.unwrap_or_else(|err| {
         Err((
             ACCOUNT_FAILED,
             format!("the login's preparation stopped: {err}"),
         ))
     })
+}
+
+/// The browser profiles the handle's sign-ins open in, if it keeps any.
+fn sign_in_of(accounts: &Accounts) -> Option<Arc<SignIn>> {
+    accounts.login_setup()?.sign_in.clone()
 }
 
 /// Make `scratch` under `root`, owner-only off Windows (on Windows it
@@ -1079,16 +1138,21 @@ fn is_running(accounts: &Accounts, run: &RunId) -> bool {
 }
 
 /// The Running phase: wait, exit first, for the exit, a cancel's wake, the
-/// shutdown watch or the deadline, until the run's end is claimed. The exit,
-/// when it is what ended the wait.
+/// shutdown watch or the deadline, until the run's end is claimed, looking for
+/// `browser`'s sign-in address meanwhile until it has come. The exit, when it
+/// is what ended the wait.
 async fn watch_run(
-    accounts: &Accounts,
-    run: &RunId,
+    phase: &Phase<'_>,
+    browser: Option<&Arc<SignInRun>>,
     wake: &Notify,
     shutdown: &mut watch::Receiver<bool>,
     exit: &mut BoxFuture<'static, LoginExit>,
 ) -> Option<LoginExit> {
+    let (accounts, run) = (phase.accounts, phase.run);
     let deadline = tokio::time::Instant::now() + LOGIN_TIMEOUT;
+    let mut looks = tokio::time::interval(ADDRESS_LOOK);
+    looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut unopened = browser;
     // A wake is a hint: the slot is read again after each.
     while is_running(accounts, run) {
         tokio::select! {
@@ -1100,9 +1164,54 @@ async fn watch_run(
             () = wake.notified() => {}
             () = flipped(shutdown) => claim(accounts, run, EndReason::Shutdown),
             () = tokio::time::sleep_until(deadline) => claim(accounts, run, EndReason::Timeout),
+            _ = looks.tick(), if unopened.is_some() => {
+                if let Some(browser) = unopened
+                    && address_handled(phase, browser).await
+                {
+                    unopened = None;
+                }
+            }
         }
     }
     None
+}
+
+/// Look once for `browser`'s sign-in address, off the async threads, and start
+/// the browser on it unless the run's end is claimed by then; one that is
+/// refused or does not start claims the run's end. Whether the address has
+/// come, so no further look is due.
+async fn address_handled(phase: &Phase<'_>, browser: &Arc<SignInRun>) -> bool {
+    let (accounts, run) = (Arc::clone(phase.accounts), phase.run.clone());
+    let browser = Arc::clone(browser);
+    let look = tokio::task::spawn_blocking(move || browser.look(|| is_running(&accounts, &run)))
+        .await
+        .unwrap_or_else(|err| {
+            warn!(%err, run = phase.run.as_str(), "the sign-in browser's start stopped");
+            Look::Failed
+        });
+    if look == Look::Failed {
+        claim(phase.accounts, phase.run, EndReason::BrowserFailed);
+    }
+    look != Look::Waiting
+}
+
+/// After a capture, before the run's terminal state goes out: bring the map
+/// of kept browser profiles up to date with it, off the async threads.
+async fn settle_profiles(phase: &Phase<'_>, browser: Option<Arc<SignInRun>>) {
+    let Some(sign_in) = sign_in_of(phase.accounts) else {
+        return;
+    };
+    let Some(EndReason::Captured(captured)) = end_reason(phase.accounts, phase.run) else {
+        return;
+    };
+    let (service, asked) = (Arc::clone(phase.accounts.service()), phase.account);
+    let settled = tokio::task::spawn_blocking(move || {
+        sign_in.settle(browser.as_deref(), asked, &captured, service.as_ref());
+    })
+    .await;
+    if let Err(err) = settled {
+        warn!(%err, run = phase.run.as_str(), "the sign-in profile's update stopped");
+    }
 }
 
 /// Running{run} → Ending{reason}; nothing when the slot no longer runs `run`.
@@ -1158,7 +1267,8 @@ fn claim_exit(accounts: &Accounts, run: &RunId, facts: Option<ExitFacts>) {
 
 /// The Capturing phase, when the slot is in it: run the capture off the
 /// async threads, never aborted, then claim Ending with what it came to.
-async fn capture_if_due(accounts: &Accounts, run: &RunId, scratch: &Path) {
+async fn capture_if_due(phase: &Phase<'_>) {
+    let (accounts, run) = (phase.accounts, phase.run);
     let capturing = matches!(
         &*crate::sync::lock(&accounts.login),
         LoginSlot::Capturing { run: held, .. } if held == run
@@ -1167,8 +1277,10 @@ async fn capture_if_due(accounts: &Accounts, run: &RunId, scratch: &Path) {
         return;
     }
     let service = Arc::clone(accounts.service());
-    let dir = scratch.to_owned();
-    let reason = match tokio::task::spawn_blocking(move || service.capture_login_from(&dir)).await {
+    let (dir, expected) = (phase.scratch.to_owned(), phase.account);
+    let captured =
+        tokio::task::spawn_blocking(move || service.capture_login_from(&dir, expected)).await;
+    let reason = match captured {
         Ok(result) => {
             if let Err(failure) = &result {
                 warn!(
@@ -1232,11 +1344,25 @@ fn discards_record(reason: &EndReason) -> bool {
 }
 
 /// The terminal state and its message for `reason`, with the screen's last
-/// lines after a failure's own message.
+/// lines after a failure's own message where they can say more.
 fn terminal(reason: &EndReason, tail: &[String]) -> (AccountLoginState, Option<String>) {
     let failed = |message: &str| (AccountLoginState::Failed, Some(with_tail(message, tail)));
     match reason {
-        EndReason::Captured(Ok(_)) => (AccountLoginState::Succeeded, None),
+        EndReason::Captured(Ok(capture)) if capture.outcome == LoginCaptureOutcome::Stored => {
+            (AccountLoginState::Succeeded, None)
+        }
+        // These say all there is to say.
+        EndReason::Captured(Ok(capture)) => {
+            let message = match capture.outcome {
+                LoginCaptureOutcome::OlderThanStored => OLDER_THAN_STORED,
+                LoginCaptureOutcome::Stored | LoginCaptureOutcome::InUse => NOT_STORED,
+            };
+            (AccountLoginState::Failed, Some(message.to_owned()))
+        }
+        EndReason::Captured(Err(failure)) if failure.code == OTHER_ACCOUNT => {
+            (AccountLoginState::Failed, Some(failure.message.clone()))
+        }
+        EndReason::BrowserFailed => (AccountLoginState::Failed, Some(BROWSER_FAILED.to_owned())),
         EndReason::Captured(Err(failure)) => failed(&failure.message),
         EndReason::CaptureStopped => failed(CAPTURE_STOPPED),
         EndReason::Cancel { .. } => (AccountLoginState::Cancelled, None),
@@ -1361,6 +1487,8 @@ async fn remove_scratch(scratch: PathBuf) {
     reason = "a test fails with the message of the precondition it lost"
 )]
 mod tests {
+    mod sign_in;
+
     use super::*;
     use crate::accounts::SharedAccounts;
     use crate::history::test_support::{
@@ -1391,12 +1519,23 @@ mod tests {
         accounts: Mutex<Vec<AccountRow>>,
         refuse: Mutex<Option<AccountsFailure>>,
         command: Mutex<Option<LoginCommand>>,
+        /// The account each login command was asked for.
+        asked: Mutex<Vec<Option<u32>>>,
         captures: Mutex<Vec<PathBuf>>,
+        /// The account each capture was told to expect.
+        expected: Mutex<Vec<Option<u32>>>,
+        /// What a capture that succeeds found; a new account when unset.
+        captured: Mutex<Option<LoginCapture>>,
         discards: Mutex<Vec<PathBuf>>,
         capture_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         capture_started: Mutex<Option<mpsc::UnboundedSender<()>>>,
         capture_fails: Mutex<Option<AccountsFailure>>,
         capture_panics: std::sync::atomic::AtomicBool,
+        /// Whether the store cannot be read.
+        unreadable: std::sync::atomic::AtomicBool,
+        /// Set, a removal fails: after it dropped the account's record when
+        /// true, before when false.
+        remove_fails: Mutex<Option<bool>>,
     }
 
     impl FakeService {
@@ -1421,6 +1560,9 @@ mod tests {
 
     impl AccountsService for FakeService {
         fn snapshot(&self) -> Result<AccountsSnapshot, AccountsError> {
+            if self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(AccountsError::new("the fake store cannot be read"));
+            }
             Ok(AccountsSnapshot {
                 accounts: locked(&self.accounts).clone(),
                 auto: None,
@@ -1438,7 +1580,12 @@ mod tests {
             true
         }
 
-        fn login_command(&self, scratch: &Path) -> Result<LoginCommand, AccountsFailure> {
+        fn login_command(
+            &self,
+            scratch: &Path,
+            account: Option<u32>,
+        ) -> Result<LoginCommand, AccountsFailure> {
+            locked(&self.asked).push(account);
             if let Some(failure) = locked(&self.refuse).clone() {
                 return Err(failure);
             }
@@ -1448,11 +1595,17 @@ mod tests {
                     args: vec!["login".to_owned()],
                     env: vec![("FAKE_CONFIG_DIR".to_owned(), scratch.display().to_string())],
                     env_remove: vec!["FAKE_LIVE_TOKEN".to_owned()],
+                    browser: None,
                 }))
         }
 
-        fn capture_login_from(&self, scratch: &Path) -> Result<LoginCapture, AccountsFailure> {
+        fn capture_login_from(
+            &self,
+            scratch: &Path,
+            expected: Option<u32>,
+        ) -> Result<LoginCapture, AccountsFailure> {
             locked(&self.captures).push(scratch.to_owned());
+            locked(&self.expected).push(expected);
             if let Some(started) = locked(&self.capture_started).take() {
                 let _ = started.send(());
             }
@@ -1471,10 +1624,26 @@ mod tests {
             if let Some(failure) = locked(&self.capture_fails).clone() {
                 return Err(failure);
             }
-            Ok(LoginCapture {
+            Ok(locked(&self.captured).unwrap_or(LoginCapture {
                 number: ADDED,
                 added: true,
-            })
+                outcome: LoginCaptureOutcome::Stored,
+            }))
+        }
+
+        fn remove_account(&self, number: u32) -> Result<bool, AccountsFailure> {
+            let fails = *locked(&self.remove_fails);
+            if fails != Some(false) {
+                locked(&self.accounts).retain(|row| row.number != number);
+            }
+            if fails.is_some() {
+                return Err(AccountsFailure {
+                    kind: AccountsFailureKind::Failed,
+                    code: "store".to_owned(),
+                    message: "the removal failed".to_owned(),
+                });
+            }
+            Ok(true)
         }
 
         fn discard_login(&self, scratch: &Path) -> Result<(), AccountsFailure> {
@@ -1507,6 +1676,8 @@ mod tests {
         plans: Mutex<VecDeque<Plan>>,
         exits: Mutex<HashMap<String, oneshot::Sender<LoginExit>>>,
         calls: Mutex<Vec<String>>,
+        /// The command of each spawn.
+        commands: Mutex<Vec<LoginCommand>>,
         stop_gate: Mutex<Option<oneshot::Receiver<()>>>,
         notes: Mutex<Option<mpsc::UnboundedSender<String>>>,
     }
@@ -1577,8 +1748,9 @@ mod tests {
             &self,
             run: &str,
             scratch: &Path,
-            _cmd: LoginCommand,
+            cmd: LoginCommand,
         ) -> BoxFuture<'static, anyhow::Result<LoginSession>> {
+            locked(&self.commands).push(cmd);
             self.note(format!("spawn {run} dir={}", scratch.is_dir()));
             let plan = locked(&self.plans).pop_front().unwrap_or(Plan::Run);
             let session_id = run.to_owned();
@@ -1677,6 +1849,16 @@ mod tests {
     /// [`rig`], whose logins run through the daemon's [`SessionRunner`] with
     /// `sessions` playing the spawned terminals, when given.
     fn rig_with(tag: &str, sessions: Option<&Arc<FakeSessions>>) -> Rig {
+        rig_signing_in(tag, sessions, None)
+    }
+
+    /// [`rig_with`], whose sign-ins open in the browser profiles of `sign_in`,
+    /// when given.
+    fn rig_signing_in(
+        tag: &str,
+        sessions: Option<&Arc<FakeSessions>>,
+        sign_in: Option<Arc<SignIn>>,
+    ) -> Rig {
         let (mut hub, scratch) = test_hub(tag);
         let root = scratch.path().join("account-login");
         let service = Arc::new(FakeService::default());
@@ -1697,6 +1879,7 @@ mod tests {
                 root: root.clone(),
                 agent: agent_registry::default_agent(),
                 runner: used,
+                sign_in,
             },
         );
         hub.accounts = Some(Arc::clone(&accounts));
@@ -1724,7 +1907,17 @@ mod tests {
         }
 
         async fn start(&self, id: &str) -> mpsc::UnboundedReceiver<DaemonMessage> {
+            self.start_for(id, None).await
+        }
+
+        /// Start a login of saved account `account`, when given.
+        async fn start_for(
+            &self,
+            id: &str,
+            account: Option<u32>,
+        ) -> mpsc::UnboundedReceiver<DaemonMessage> {
             self.send(ClientMessage::StartAccountLogin {
+                account,
                 request_id: Some(id.to_owned()),
             })
             .await
@@ -2514,6 +2707,7 @@ mod tests {
             args: Vec::new(),
             env: vec![("FAKE_HOME".to_owned(), "x".to_owned())],
             env_remove: vec!["FAKE_HOME".to_owned()],
+            browser: None,
         });
 
         let mut rx = rig.start("l1").await;
@@ -2536,6 +2730,7 @@ mod tests {
         let messages = |n: usize| {
             [
                 ClientMessage::StartAccountLogin {
+                    account: None,
                     request_id: Some(format!("s{n}")),
                 },
                 ClientMessage::CancelAccountLogin {
@@ -2545,7 +2740,7 @@ mod tests {
         };
         for msg in messages(0) {
             let id = match &msg {
-                ClientMessage::StartAccountLogin { request_id }
+                ClientMessage::StartAccountLogin { request_id, .. }
                 | ClientMessage::CancelAccountLogin { request_id } => request_id.clone(),
                 _ => None,
             }
@@ -2565,7 +2760,7 @@ mod tests {
         ));
         for msg in messages(1) {
             let id = match &msg {
-                ClientMessage::StartAccountLogin { request_id }
+                ClientMessage::StartAccountLogin { request_id, .. }
                 | ClientMessage::CancelAccountLogin { request_id } => request_id.clone(),
                 _ => None,
             }
@@ -2604,6 +2799,7 @@ mod tests {
                         events,
                         shutdown,
                         Reply::new(out_tx, Some("l1".to_owned())),
+                        None,
                     );
                 })
             };
@@ -2930,6 +3126,7 @@ mod tests {
             args: login.to_vec(),
             env: Vec::new(),
             env_remove: Vec::new(),
+            browser: None,
         };
 
         let spawned = runner.spawn("own-cli", scratch.path(), cmd).await;
