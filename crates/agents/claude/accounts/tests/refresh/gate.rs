@@ -41,7 +41,7 @@ fn rig(test: &str) -> Rig {
     )
 }
 
-/// A capture tells a new login from a renewed one by when the login ends, so a renewal never moves that.
+/// A renewal is not a new login, so it never moves when the login ends, which the account's row shows.
 #[test]
 fn a_refresh_keeps_when_the_login_ends() {
     let rig = rig("keeps_login_end");

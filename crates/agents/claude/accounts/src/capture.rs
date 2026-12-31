@@ -8,11 +8,11 @@
 //! files again: a login that changed meanwhile is refused, and only the locked read is written.
 //!
 //! A login no account has is added as the next account number, carrying the uuid the oracle resolved when the login has
-//! none, and made the active account when the capture activates. A login an account has is written into it only when the
-//! live copy is later than the stored one, so a stored copy is never rolled back, and, when the capture does not
-//! activate, only when the account is not in use; a stored credential that does not open is left as it is, and the
-//! account's uuid is filled from the login's whatever the verdict. No outcome, error or log line carries a token or a
-//! path.
+//! none, and made the active account when the capture activates. The live login is written into an account that has it
+//! only when it is later than the stored copy, so a stored copy is never rolled back. A login made in a scratch dir was
+//! made just now, so it replaces the stored copy whatever either one's dates say, unless it is the stored login's own
+//! lineage or the account is in use. A stored credential that does not open is left as it is, and the account's uuid is
+//! filled from the login's whatever the verdict. No outcome, error or log line carries a token or a path.
 
 use std::fmt;
 
@@ -41,18 +41,18 @@ use crate::usage::Identity;
 pub enum CaptureKind {
     /// The login was added as a new account, made the active account when the capture activates.
     Added,
-    /// The live copy was later than the stored one and was written into the account, made active when the capture
-    /// activates.
+    /// The login was written into the account: the live copy was later than the stored one, or a scratch dir's login was
+    /// not the stored one. The account is made active when the capture activates.
     Refreshed,
-    /// The stored copy is newer than the live one, or another credential whose age cannot be told against it, and was
-    /// kept; nothing was written but the active account, set to this one when the capture activates, and the uuid when
-    /// the record has none.
+    /// Only the live login: the stored copy is newer than the live one, or another credential whose age cannot be told
+    /// against it, and was kept; nothing was written but the active account, set to this one when the capture activates,
+    /// and the uuid when the record has none.
     Kept,
     /// The login would be written, but the capture does not activate and the account is in use: the store's active one,
     /// or the one Claude Code itself is logged in as. Nothing was written but the uuid when the record has none.
     InUse,
-    /// The stored copy is the live one, or its lineage at the same expiry; nothing was written but the active account,
-    /// set to this one when the capture activates, and the uuid when the record has none.
+    /// The stored copy is the login, or its lineage (from the live login, at the same expiry); nothing was written but
+    /// the active account, set to this one when the capture activates, and the uuid when the record has none.
     Unchanged,
 }
 
@@ -181,10 +181,11 @@ pub enum CaptureError {
 /// before it returns.
 ///
 /// From [`CaptureSource::Live`], the account the login is (added or matched) becomes the store's active account, as "Add
-/// this login" wants, since the login is the live one. From [`CaptureSource::Scratch`] the active account is left as it
-/// was, since the live login did not change. Nor is such a login written into an account in use, the active one or the
-/// one Claude Code is logged in as, whose source is the live login: a match on it is [`CaptureKind::InUse`] where it
-/// would be refreshed.
+/// this login" wants, since the login is the live one, and it is written into a matched account only when it is later
+/// than the stored copy. From [`CaptureSource::Scratch`] the active account is left as it was, since the live login did
+/// not change, and the login, made just now, replaces a matched account's stored copy whatever either one's dates say.
+/// Nor is such a login written into an account in use, the active one or the one Claude Code is logged in as, whose
+/// source is the live login: a match on it is [`CaptureKind::InUse`] where it would be refreshed.
 ///
 /// With `expected`, only a login of that stored account is captured: any other, a new one included, is refused before a
 /// lock is taken.
@@ -506,10 +507,10 @@ fn add_new(
     })
 }
 
-/// Writes `login` into account `number` when the live copy is later than the stored one, and only then; a stored
-/// credential that does not open is left as it is. A stored copy kept or unchanged writes nothing but the active
+/// Writes `login` into account `number` when [`stored_verdict`] says to, and only then; a stored credential that does
+/// not open is left as it is. A stored copy kept or unchanged writes nothing but the active
 /// account, which from the live login is set to `number` when it is not already. A login from a scratch dir that is an
-/// account in use ([`in_use`]) is never written into it, however late: the live login, not this one, is that account's
+/// account in use ([`in_use`]) is never written into it, however new: the live login, not this one, is that account's
 /// source, so a verdict to write is [`CaptureKind::InUse`]. The account's uuid is filled from the login's when the
 /// record has none, whatever the verdict.
 fn refresh_matched(
@@ -590,14 +591,18 @@ fn active_account(context: &RefreshContext<'_>) -> Result<Option<u32>, CaptureEr
         .and_then(|sequence| sequence.active()))
 }
 
-/// What a capture does with `live` for an account whose stored copy is `stored`, never rolling the stored copy back:
-/// - no stored copy, or a live `expiresAt` strictly later than the stored one, is written ([`CaptureKind::Refreshed`]);
-/// - the same bytes, or the same lineage at the same `expiresAt`, are [`CaptureKind::Unchanged`];
+/// What a capture does with `live`, a login from `source`, for an account whose stored copy is `stored`.
+///
+/// With no stored copy it is written ([`CaptureKind::Refreshed`]), and the same bytes are [`CaptureKind::Unchanged`].
+///
+/// A login from a scratch dir was made just now, and the server does not give every login the same length, so no date in
+/// it says which is newer: it is written, unless it is the stored login's own lineage ([`CaptureKind::Unchanged`]).
+///
+/// The live login never rolls the stored copy back:
+/// - a live `expiresAt` strictly later than the stored one is written ([`CaptureKind::Refreshed`]);
+/// - the same lineage at the same `expiresAt` is [`CaptureKind::Unchanged`];
 /// - a stored `expiresAt` strictly later, another credential at the same `expiresAt`, or another credential holding a
 ///   refresh token whose `expiresAt` is zero or missing (its age cannot be told) is [`CaptureKind::Kept`].
-///
-/// A login from a scratch dir is judged by when the logins end first ([`ends_later`]): a refresh of the stored one,
-/// which gives it a later `expiresAt`, never beats a login made anew.
 fn stored_verdict(
     stored: Option<&CredentialBlob>,
     live: &CredentialBlob,
@@ -609,32 +614,23 @@ fn stored_verdict(
     if stored.expose() == live.expose() {
         return CaptureKind::Unchanged;
     }
-    if !source.activates()
-        && let Some(newer) = ends_later(live, stored)
-    {
-        return if newer {
-            CaptureKind::Refreshed
+    let lineage = credential_fingerprint(stored);
+    let same_lineage = lineage == credential_fingerprint(live);
+    if !source.activates() {
+        return if same_lineage && lineage.is_some() {
+            CaptureKind::Unchanged
         } else {
-            CaptureKind::Kept
+            CaptureKind::Refreshed
         };
     }
     if newer_generation(live, stored) {
         return CaptureKind::Refreshed;
     }
-    let same_lineage = credential_fingerprint(stored) == credential_fingerprint(live);
     if !same_lineage || expiry(stored) > expiry(live) {
         CaptureKind::Kept
     } else {
         CaptureKind::Unchanged
     }
-}
-
-/// Whether `live`'s login ends later than `stored`'s, by their `refreshTokenExpiresAt`, which a refresh leaves as it was;
-/// `None` when either has none or they are equal.
-fn ends_later(live: &CredentialBlob, stored: &CredentialBlob) -> Option<bool> {
-    let live = live.oauth()?.refresh_token_expires_at()?;
-    let stored = stored.oauth()?.refresh_token_expires_at()?;
-    (live != stored).then_some(live > stored)
 }
 
 /// A credential's `expiresAt`, 0 when it has none or it is not a number.

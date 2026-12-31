@@ -8,11 +8,11 @@ The seal format's identifiers are rustling-tulip's own: the `RTSEAL` magic, the 
 
 ## Capturing a login
 
-`capture_live_login(context, source, expected)` stores a login: one no account has is added, and one an account has is written into it only when it is later than the stored copy. `CaptureSource::Live` makes that account the active one. `CaptureSource::Scratch`, a login made in a scratch config dir, leaves the active account as it was; with `expected`, any other account's login, a new one included, is refused (`CaptureError::OtherAccount`) before a lock is taken.
+`capture_live_login(context, source, expected)` stores a login: one no account has is added, and one an account has is written into it as below. `CaptureSource::Live` makes that account the active one. `CaptureSource::Scratch`, a login made in a scratch config dir, leaves the active account as it was; with `expected`, any other account's login, a new one included, is refused (`CaptureError::OtherAccount`) before a lock is taken.
 
-From a scratch dir the copy whose login ends later (`refreshTokenExpiresAt`, which a refresh leaves as it was) wins; when either has none or they are equal, and for the live login, `expiresAt` decides. A scratch login is never written into an account in use, the store's active one or the one Claude Code is logged in as, whose source is the live login.
+The live login is written only when its `expiresAt` is later than the stored copy's. A scratch login was made just now, so it always replaces the stored copy, unless that is the same login: the server does not give every login the same length, so an end date (`refreshTokenExpiresAt`) does not say which is newer. It is never written into an account in use, the store's active one or the one Claude Code is logged in as, whose source is the live login.
 
-The outcome is `added`, `refreshed`, `kept` (the stored copy was not older), `in_use` or `unchanged` (`CaptureKind`).
+The outcome is `added`, `refreshed`, `kept` (the live login only: the stored copy was not older), `in_use` or `unchanged` (`CaptureKind`).
 
 ## Removing an account
 

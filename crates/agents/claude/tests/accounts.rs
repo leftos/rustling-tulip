@@ -1860,24 +1860,51 @@ fn capture_login_from_the_live_logins_account_is_not_stored() {
 
 #[cfg(accounts_locks)]
 #[test]
-fn capture_login_from_an_older_login_says_so() {
-    let dir = scratch("capture_login_from_an_older_login_says_so");
+fn capture_login_from_a_login_that_ends_earlier_is_stored() {
+    let dir = scratch("capture_login_from_a_login_that_ends_earlier_is_stored");
+    let root = dir.join("accounts");
     let home = dir.join("claude");
     log_in(&home, 1, true);
+    end_login(&home, 4_102_444_800_000);
     let (origin, _requests) = profile_of(1);
-    let service = service_at(dir.join("accounts"), home, Some(&origin));
+    let service = service_at(root.clone(), home.clone(), Some(&origin));
     let number = service
         .add_current_login()
         .expect("the live login is added");
+    log_in(&home, 2, true);
+    let (second_origin, _second_requests) = profile_of(2);
+    service_at(root, home.clone(), Some(&second_origin))
+        .add_current_login()
+        .expect("login 2 is added and active");
     let login = dir.join("login");
     log_in(&login, 1, true);
     write_credential(&login, 4_102_444_800_000 - 3_600_000);
+    end_login(&login, 4_102_444_800_000 - 3_600_000);
 
     let captured = service
         .capture_login_from(&login, Some(number))
         .expect("the stored login is found");
 
-    assert_eq!(captured.outcome, LoginCaptureOutcome::OlderThanStored);
+    assert_eq!(
+        captured,
+        LoginCapture {
+            number,
+            added: false,
+            outcome: LoginCaptureOutcome::Stored,
+        }
+    );
+}
+
+/// Gives the credential in `home` a login that ends at `ends_at`.
+#[cfg(accounts_locks)]
+fn end_login(home: &Path, ends_at: u64) {
+    let paths = ClaudePaths::new(home.to_path_buf(), home.join(".claude.json"));
+    let text = std::fs::read(paths.credentials_file()).expect("the credential reads");
+    let mut credential: serde_json::Value =
+        serde_json::from_slice(&text).expect("a credential is JSON");
+    credential["claudeAiOauth"]["refreshTokenExpiresAt"] = json!(ends_at);
+    std::fs::write(paths.credentials_file(), credential.to_string())
+        .expect("the credential can be written");
 }
 
 /// A later login of the active account leaves its stored copy to the live login, and says so.

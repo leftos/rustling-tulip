@@ -556,23 +556,6 @@ async fn login_whose_browsers_all_fail_leaves_no_new_profile() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn login_older_than_the_saved_one_says_so() {
-    let mut rig = signing_in("sign-in-older", FakeBrowsers::default());
-    *locked(&rig.rig.service.accounts) = vec![account(3, false)];
-    *locked(&rig.rig.service.captured) = Some(LoginCapture {
-        number: 3,
-        added: false,
-        outcome: LoginCaptureOutcome::OlderThanStored,
-    });
-
-    let session = rig.run(Some(3)).await;
-    rig.open(&session).await;
-
-    assert_eq!(rig.capture(&session).await, failed(OLDER_THAN_STORED));
-    assert_eq!(rig.kept(3), Some(session));
-}
-
 /// The CLI prints the sign-in address on its screen, so where it can name a
 /// browser no end carries a screen line, whether or not this machine has one.
 #[tokio::test(start_paused = true)]
