@@ -150,7 +150,7 @@ fn request_id(msg: &ClientMessage) -> String {
         | ClientMessage::SetAutoSwitch { request_id, .. }
         | ClientMessage::SetAutoSwitchRules { request_id, .. }
         | ClientMessage::SetAccountMaySpendCredits { request_id, .. }
-        | ClientMessage::StartAccountLogin { request_id }
+        | ClientMessage::StartAccountLogin { request_id, .. }
         | ClientMessage::CancelAccountLogin { request_id } => request_id.clone(),
         _ => None,
     }
@@ -1455,7 +1455,7 @@ fn log_in_sends_a_start_and_shows_the_running_line(cx: &mut TestAppContext) {
     press(&mut h, "settings-accounts-login");
     let sent = one_write(&mut h);
     assert!(
-        matches!(sent, ClientMessage::StartAccountLogin { .. }),
+        matches!(sent, ClientMessage::StartAccountLogin { account: None, .. }),
         "{sent:?}"
     );
     h.send(login_msg(
@@ -1719,7 +1719,13 @@ fn a_refused_row_offers_log_in_again(cx: &mut TestAppContext) {
     press(&mut h, "settings-accounts-relogin-4");
     let sent = one_write(&mut h);
     assert!(
-        matches!(sent, ClientMessage::StartAccountLogin { .. }),
+        matches!(
+            sent,
+            ClientMessage::StartAccountLogin {
+                account: Some(4),
+                ..
+            }
+        ),
         "{sent:?}"
     );
     h.send(login_msg(

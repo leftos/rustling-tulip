@@ -12,6 +12,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Ctrl+click a log file on another computer to follow it live in a tab, instead of opening a copy that never grows.
 - Focus follows the pointer, a new setting under General: moving onto a pane focuses it, so you can type without a click. Off by default.
 - Click a queued or recent run in the Gates view to open its log, as you can a busy one.
+- Log in again opens the sign-in page in a browser profile kept for that account, so your next renewal finds it already signed in.
 
 ### Fixed
 
@@ -35,6 +36,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A window that was minimized stays minimized when an update restarts the app.
 - The app uses a small part of one processor core while sessions work, instead of a whole one.
 - After a Mac wakes from sleep, the ages and countdowns in the app are right again.
+- Logging in again to the account in use says the new sign-in was not saved and what to do, instead of reporting success.
 
 ## v0.23.8-alpha
 

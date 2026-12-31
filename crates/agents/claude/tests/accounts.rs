@@ -14,13 +14,13 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 #[cfg(accounts_locks)]
-use agent_api::accounts::EngineTick;
+use agent_api::accounts::{EngineTick, LoginBrowser};
 use agent_api::{
     AccountKindRow, AccountsConfig, AccountsFailure, AccountsFailureKind, AccountsService, Agent,
     AutoSwitchRules, FleetWindowRow, PollScope, UsageStatus,
 };
 #[cfg(accounts_locks)]
-use agent_api::{LoginCapture, LoginCommand};
+use agent_api::{LoginCapture, LoginCaptureOutcome, LoginCommand};
 use agent_claude::accounts::{BODY_CAP, ClaudeAccounts, ProfileClient, RefreshClient, UsageClient};
 use claude_accounts::{
     AccessToken, AccountLock, AccountsRoot, ClaudePaths, CredentialBlob, ProfileTransport,
@@ -1606,7 +1606,7 @@ fn login_command_runs_auth_login_in_the_scratch_dir() {
     let login = dir.join("login");
 
     let command = service
-        .login_command(&login)
+        .login_command(&login, None)
         .expect("a scratch folder gets a login command");
 
     assert_eq!(
@@ -1625,8 +1625,58 @@ fn login_command_runs_auth_login_in_the_scratch_dir() {
                 "CLAUDE_SECURESTORAGE_CONFIG_DIR".to_owned(),
                 "CLAUDE_CODE_CUSTOM_OAUTH_URL".to_owned()
             ],
+            browser: Some(LoginBrowser {
+                var: "BROWSER".to_owned(),
+                hosts: ["claude.ai", "claude.com", "anthropic.com"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            }),
         }
     );
+}
+
+#[cfg(accounts_locks)]
+#[test]
+fn login_command_for_an_account_names_its_email() {
+    let dir = scratch("login_command_for_an_account_names_its_email");
+    let service = two_accounts(&dir);
+
+    let command = service
+        .login_command(&dir.join("login"), Some(2))
+        .expect("a stored account gets a login command");
+
+    assert_eq!(
+        command.args,
+        ["auth", "login", "--claudeai", "--email=user2@example.com"]
+    );
+}
+
+#[cfg(accounts_locks)]
+#[test]
+fn login_command_refuses_an_account_that_cannot_sign_in() {
+    let dir = scratch("login_command_refuses_an_account_that_cannot_sign_in");
+    let root = write_roster_of_two(&dir);
+    let path = root.join("accounts.json");
+    let text = std::fs::read_to_string(&path).expect("accounts.json reads");
+    let mut accounts: serde_json::Value =
+        serde_json::from_str(&text).expect("accounts.json is JSON");
+    accounts["accounts"]["2"]["kind"] = json!("api_key");
+    std::fs::write(&path, accounts.to_string()).expect("accounts.json can be written");
+    restrict(&root);
+    let service = service_at(root, dir.join("claude"), None);
+
+    for number in [2, 9] {
+        let refused = service.login_command(&dir.join("login"), Some(number));
+        assert!(
+            matches!(
+                &refused,
+                Err(failure) if failure.kind == AccountsFailureKind::Refused
+                    && failure.code == "unknown_account"
+                    && failure.message == "this account cannot be signed in again"
+            ),
+            "account {number}: {refused:?}"
+        );
+    }
 }
 
 #[cfg(accounts_locks)]
@@ -1637,13 +1687,13 @@ fn login_command_refuses_a_relative_or_live_dir() {
     let service = service_at(dir.join("accounts"), home.clone(), None);
 
     for refused in [Path::new("login"), home.as_path()] {
-        let command = service.login_command(refused);
+        let command = service.login_command(refused, None);
         assert!(
             matches!(&command, Err(failure) if failure.kind == AccountsFailureKind::Refused),
             "{}: {command:?}",
             refused.display()
         );
-        let captured = service.capture_login_from(refused);
+        let captured = service.capture_login_from(refused, None);
         assert!(
             matches!(&captured, Err(failure) if failure.kind == AccountsFailureKind::Refused),
             "{}: {captured:?}",
@@ -1674,7 +1724,7 @@ fn login_command_refuses_the_folder_holding_the_live_global_config() {
             PathBuf::from,
         );
 
-    let command = service.login_command(&holder);
+    let command = service.login_command(&holder, None);
 
     assert!(
         matches!(
@@ -1705,10 +1755,11 @@ fn capture_login_from_adds_the_scratch_login_without_activating_it() {
     let service = service_at(root, home.clone(), Some(&origin));
 
     let captured = service
-        .capture_login_from(&login)
+        .capture_login_from(&login, None)
         .expect("the scratch login is added");
 
     assert!(captured.added, "{captured:?}");
+    assert_eq!(captured.outcome, LoginCaptureOutcome::Stored);
     assert_ne!(captured.number, first);
     assert_eq!(
         roster(service.as_ref()),
@@ -1741,15 +1792,150 @@ fn capture_login_from_a_stored_login_names_the_existing_account() {
     log_in(&login, 1, true);
 
     let captured = service
-        .capture_login_from(&login)
+        .capture_login_from(&login, None)
         .expect("a stored login is found");
 
     assert_eq!(
         captured,
         LoginCapture {
             number,
-            added: false
+            added: false,
+            outcome: LoginCaptureOutcome::Stored,
         }
+    );
+}
+
+/// Replaces the credential [`log_in`] left in `home` with another one of account 1's that expires at `expires_at`.
+#[cfg(accounts_locks)]
+fn write_credential(home: &Path, expires_at: u64) {
+    let credential = json!({"claudeAiOauth": {
+        "accessToken": "fake-access-1-other",
+        "refreshToken": "fake-refresh-1-other",
+        "expiresAt": expires_at,
+        "scopes": ["user:inference", "user:profile"],
+        "subscriptionType": "max"
+    }});
+    let paths = ClaudePaths::new(home.to_path_buf(), home.join(".claude.json"));
+    std::fs::write(paths.credentials_file(), credential.to_string())
+        .expect("the credential can be written");
+}
+
+/// The account the user logged in to in Claude Code itself is in use, though the store's active one is another; with no
+/// live login, or one that cannot be read, the active account alone decides.
+#[cfg(accounts_locks)]
+#[test]
+fn capture_login_from_the_live_logins_account_is_not_stored() {
+    for (tag, global, outcome) in [
+        ("live", None, LoginCaptureOutcome::InUse),
+        ("none", Some("{}"), LoginCaptureOutcome::Stored),
+        ("unreadable", Some("not json"), LoginCaptureOutcome::Stored),
+    ] {
+        let dir = scratch(&format!("capture_login_from_the_live_logins_account_{tag}"));
+        let root = dir.join("accounts");
+        let home = dir.join("claude");
+        log_in(&home, 1, true);
+        let (origin, _requests) = profile_of(1);
+        let service = service_at(root.clone(), home.clone(), Some(&origin));
+        let first = service.add_current_login().expect("login 1 is added");
+        log_in(&home, 2, true);
+        let (second_origin, _second_requests) = profile_of(2);
+        service_at(root, home.clone(), Some(&second_origin))
+            .add_current_login()
+            .expect("login 2 is added and active");
+        log_in(&home, 1, true);
+        if let Some(text) = global {
+            std::fs::write(home.join(".claude.json"), text).expect("the global config is written");
+        }
+        let login = dir.join("login");
+        log_in(&login, 1, true);
+        write_credential(&login, 4_102_444_800_000 + 3_600_000);
+
+        let captured = service
+            .capture_login_from(&login, Some(first))
+            .expect("the stored login is found");
+
+        assert_eq!(captured.outcome, outcome, "{tag}");
+    }
+}
+
+#[cfg(accounts_locks)]
+#[test]
+fn capture_login_from_an_older_login_says_so() {
+    let dir = scratch("capture_login_from_an_older_login_says_so");
+    let home = dir.join("claude");
+    log_in(&home, 1, true);
+    let (origin, _requests) = profile_of(1);
+    let service = service_at(dir.join("accounts"), home, Some(&origin));
+    let number = service
+        .add_current_login()
+        .expect("the live login is added");
+    let login = dir.join("login");
+    log_in(&login, 1, true);
+    write_credential(&login, 4_102_444_800_000 - 3_600_000);
+
+    let captured = service
+        .capture_login_from(&login, Some(number))
+        .expect("the stored login is found");
+
+    assert_eq!(captured.outcome, LoginCaptureOutcome::OlderThanStored);
+}
+
+/// A later login of the active account leaves its stored copy to the live login, and says so.
+#[cfg(accounts_locks)]
+#[test]
+fn capture_login_from_the_active_account_is_not_stored() {
+    let dir = scratch("capture_login_from_the_active_account_is_not_stored");
+    let home = dir.join("claude");
+    log_in(&home, 1, true);
+    let (origin, _requests) = profile_of(1);
+    let service = service_at(dir.join("accounts"), home, Some(&origin));
+    let number = service
+        .add_current_login()
+        .expect("the live login is added");
+    let login = dir.join("login");
+    log_in(&login, 1, true);
+    write_credential(&login, 4_102_444_800_000 + 3_600_000);
+
+    let captured = service
+        .capture_login_from(&login, Some(number))
+        .expect("the stored login is found");
+
+    assert_eq!(
+        captured,
+        LoginCapture {
+            number,
+            added: false,
+            outcome: LoginCaptureOutcome::InUse,
+        }
+    );
+}
+
+#[cfg(accounts_locks)]
+#[test]
+fn capture_login_from_another_account_is_refused() {
+    let dir = scratch("capture_login_from_another_account_is_refused");
+    let root = write_roster_of_two(&dir);
+    restrict(&root);
+    let login = dir.join("login");
+    log_in(&login, 2, true);
+    let (origin, _requests) = profile_of(2);
+    let service = service_at(root.clone(), dir.join("claude"), Some(&origin));
+    let before = std::fs::read(root.join("accounts.json")).expect("accounts.json reads");
+
+    let captured = service.capture_login_from(&login, Some(1));
+
+    assert!(
+        matches!(
+            &captured,
+            Err(failure) if failure.kind == AccountsFailureKind::Refused
+                && failure.code == "other_account"
+        ),
+        "{captured:?}"
+    );
+    assert_eq!(
+        std::fs::read(root.join("accounts.json")).expect("accounts.json reads"),
+        before,
+        "nothing is written"
     );
 }
 
@@ -1761,7 +1947,7 @@ fn capture_login_from_an_empty_scratch_dir_is_refused() {
     let login = dir.join("login");
     std::fs::create_dir_all(&login).expect("the scratch folder can be made");
 
-    let captured = service.capture_login_from(&login);
+    let captured = service.capture_login_from(&login, None);
 
     assert!(
         matches!(

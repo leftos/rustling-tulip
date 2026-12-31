@@ -802,13 +802,20 @@ impl RootView {
                     cx,
                 );
             }
-            // A refused row's Log in again starts the same login: the
-            // daemon writes the fresh sign-in into the account with its email.
+            // A refused row's Log in again names its account, so the daemon
+            // opens that account's sign-in and saves no other.
             AccountsControl::LogIn | AccountsControl::Relogin(_) => {
+                let account = match control {
+                    AccountsControl::Relogin(number) => Some(number),
+                    _ => None,
+                };
                 let sent = self.send_account_write(
                     &host,
                     WriteAction::LogIn,
-                    |request_id| ClientMessage::StartAccountLogin { request_id },
+                    |request_id| ClientMessage::StartAccountLogin {
+                        account,
+                        request_id,
+                    },
                     cx,
                 );
                 if sent {

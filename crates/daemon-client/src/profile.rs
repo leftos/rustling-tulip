@@ -200,6 +200,8 @@ pub struct ProfileRoots {
     pub accounts: PathBuf,
     /// The root of the daemon-driven account logins' scratch folders.
     pub account_login: PathBuf,
+    /// The root of the browser profiles kept for the accounts' sign-ins.
+    pub sign_in_browsers: PathBuf,
 }
 
 /// The folder overrides the environment sets; each beats the profile for the
@@ -333,6 +335,12 @@ pub fn roots_for(
     } else {
         base.join("account-login")
     };
+    // The sign-in browser profiles hold signed-in cookies: the same rule.
+    let sign_in_browsers = if overrides.config.is_some() {
+        config.join("sign-in-browsers")
+    } else {
+        base.join("sign-in-browsers")
+    };
     // The push folder holds a private key, so it follows the account store's
     // rule: a daemon isolated by its config dir alone never reaches the real
     // one.
@@ -360,6 +368,7 @@ pub fn roots_for(
         summarizer: base.join("summarizer"),
         accounts,
         account_login,
+        sign_in_browsers,
         daemon_id,
         config,
         root,
@@ -559,7 +568,7 @@ mod tests {
     }
 
     /// Every path field of `roots`, named.
-    fn fields(roots: &ProfileRoots) -> [(&'static str, &PathBuf); 9] {
+    fn fields(roots: &ProfileRoots) -> [(&'static str, &PathBuf); 10] {
         [
             ("config", &roots.config),
             ("binaries", &roots.binaries),
@@ -570,6 +579,7 @@ mod tests {
             ("summarizer", &roots.summarizer),
             ("accounts", &roots.accounts),
             ("account_login", &roots.account_login),
+            ("sign_in_browsers", &roots.sign_in_browsers),
         ]
     }
 
@@ -599,6 +609,7 @@ mod tests {
                 summarizer: data_local.join("summarizer"),
                 accounts: data_local.join("accounts"),
                 account_login: data_local.join("account-login"),
+                sign_in_browsers: data_local.join("sign-in-browsers"),
             },
             "an ordinary daemon's saved data stays where it is"
         );
@@ -752,6 +763,7 @@ mod tests {
                 summarizer: config.join("summarizer"),
                 accounts: config.join("accounts"),
                 account_login: config.join("account-login"),
+                sign_in_browsers: config.join("sign-in-browsers"),
             },
             "an isolated elevated run keeps everything under its config override"
         );
@@ -939,6 +951,24 @@ mod tests {
             "{}",
             account_login.display()
         );
+    }
+
+    #[test]
+    fn sign_in_browsers_root_sits_in_an_overridden_config_dir() {
+        let config = std::env::temp_dir()
+            .join("rt-sign-in-browsers-config")
+            .join("config");
+        let overrides = Overrides {
+            config: Some(config.clone()),
+            ..Overrides::default()
+        };
+        for profile in [Profile::Ordinary, Profile::Elevated] {
+            assert_eq!(
+                roots_of(profile, &overrides).sign_in_browsers,
+                config.join("sign-in-browsers"),
+                "{profile:?}: an isolated daemon keeps its profiles in its own tree"
+            );
+        }
     }
 
     #[test]

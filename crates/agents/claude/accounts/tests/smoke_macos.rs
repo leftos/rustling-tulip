@@ -17,8 +17,8 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 
 use claude_accounts::{
-    AccountsRoot, CaptureKind, ClaudePaths, Drain, LockTiming, OutgoingProbe, ProbeVerdicts,
-    RefreshContext, Store, capture_live_login, switch,
+    AccountsRoot, CaptureKind, CaptureSource, ClaudePaths, Drain, LockTiming, OutgoingProbe,
+    ProbeVerdicts, RefreshContext, Store, capture_live_login, switch,
 };
 use serde_json::{Value, json};
 
@@ -280,10 +280,12 @@ fn keychain_switch_smoke() {
 
     keychain.put(&login_a);
     write_global(&claude, A, A_ORG, A_UUID);
-    let captured_a = capture_live_login(&context, true).expect("login A is captured");
+    let captured_a =
+        capture_live_login(&context, CaptureSource::Live, None).expect("login A is captured");
     keychain.put(&login_b);
     write_global(&claude, B, B_ORG, B_UUID);
-    let captured_b = capture_live_login(&context, true).expect("login B is captured");
+    let captured_b =
+        capture_live_login(&context, CaptureSource::Live, None).expect("login B is captured");
 
     assert_eq!(
         (captured_a.kind, captured_a.number),

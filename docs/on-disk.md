@@ -243,11 +243,19 @@ An entry this build cannot decode, such as one a newer build wrote with an unkno
 
 The daemon-driven account login keeps its scratch folder, one `<session id>` folder per login, under `account-login` (`ProfileRoots::account_login`): `<data dir>/account-login/` normally, `<config dir>/account-login/<session id>` while `RUSTLING_TULIP_CONFIG_DIR` overrides the config dir, so an elevated daemon uses its own root.
 
-The folder is owner-only off Windows (on Windows it inherits the data dir's access list) and holds the login's `CLAUDE_CONFIG_DIR` (on macOS the login's Keychain item is deleted with it). It is never under the user's Claude home.
+The folder is owner-only off Windows (on Windows it inherits the data dir's access list) and holds the login's `CLAUDE_CONFIG_DIR` (on macOS the login's Keychain item is deleted with it). It is never under the user's Claude home. Where the daemon opens the sign-in page itself, the tracer writes its address, which is secret-bearing, to `sign-in-address` in this folder, through a `sign-in-address.<pid>.tmp` renamed into place (`crates/tracer/src/sign_in.rs`).
 
 The login removes its folder on success, failure, cancel, timeout and the daemon's shutdown, retrying for up to 5 s while a process the login session left still holds it as its working directory (the cancel's reply waits for this); past that the folder is left for the start-up sweep, with a warning.
 
 At every daemon start, before any client connects, the sweep stops, discards and removes each entry a crashed run left under `account-login`.
+
+The browser profiles kept for the accounts' sign-ins are under `sign-in-browsers` (`ProfileRoots::sign_in_browsers`): `<data dir>/sign-in-browsers/`, or `<config dir>/sign-in-browsers/` while `RUSTLING_TULIP_CONFIG_DIR` overrides the config dir. They hold signed-in cookies. The root and each profile folder are owner-only off Windows, and nothing is created before the first sign-in that opens a browser (`crates/daemon/src/accounts/sign_in_profiles.rs`).
+
+Each profile is a folder named by the id of the login run that made it (a new Firefox one gets a `user.js` that turns off its first-run pages). `profiles.json` beside them, written atomically, maps an account number to its profile and browser: `{"schemaVersion": 1, "profiles": {"<number>": {"id", "browser"}}}`. An account is mapped once its login's capture succeeds, and the profile is used again only with the same browser.
+
+A new profile whose browser did not start is removed at once. An account's entry is dropped when the account is removed (also when the removal failed after dropping it) or when a sign-in for it came back as another account; its folder stays until the next start.
+
+At every daemon start, before any client connects, the sweep drops the entries of accounts no longer saved (none while the store cannot be read), then removes each folder no entry names, renaming it to `.trash-<id>` first. A folder a browser still runs in is left for a later start: Windows refuses the rename, and elsewhere the sweep looks for Chromium's `SingletonLock` or a held lock on Firefox's `.parentlock`. While `profiles.json` exists and cannot be read as this map, the sweep removes nothing; the next change replaces a file that is not such a map and leaves one that cannot be read.
 
 A fetch writes a hidden `.fetch-<launch stamp>-<n>.part` beside the target and renames it over the target when the file is done; a failed or cancelled fetch deletes its part. Nothing under it is ever pruned (`apps/native/src/file_fetch.rs`).
 

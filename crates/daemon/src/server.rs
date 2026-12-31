@@ -1446,14 +1446,19 @@ async fn start_logins(
     resume_ids: Vec<String>,
 ) -> Vec<String> {
     let _ = login_hub.set(hub.clone());
-    let login_root = hub
-        .accounts
-        .as_ref()
-        .and_then(|accounts| accounts.login_setup())
-        .map(|setup| setup.root.clone());
-    let Some(root) = login_root else {
+    let setup = hub.accounts.as_ref().and_then(|accounts| {
+        let setup = accounts.login_setup()?;
+        let service = Arc::clone(accounts.service());
+        Some((setup.root.clone(), setup.sign_in.clone(), service))
+    });
+    let Some((root, sign_in, service)) = setup else {
         return resume_ids;
     };
+    if let Some(sign_in) = sign_in
+        && let Err(err) = tokio::task::spawn_blocking(move || sign_in.sweep(service.as_ref())).await
+    {
+        warn!(%err, "the sign-in profiles' sweep stopped");
+    }
     let swept = crate::accounts::login::sweep(hub, &root).await;
     resume_ids
         .into_iter()

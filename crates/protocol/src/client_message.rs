@@ -1915,9 +1915,11 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
-    /// Start a daemon-driven login of a new account: the daemon runs the
-    /// agent's own login in a terminal session of its own, and adds the
-    /// account it ends with to the store. At most one runs at a time.
+    /// Start a daemon-driven login: the daemon runs the agent's own login in
+    /// a terminal session of its own, and adds the account it ends with to
+    /// the store. With `account`, it signs that saved account in again and
+    /// refuses a sign-in that ends as another; without, it is a login of any
+    /// account. At most one runs at a time.
     /// Answered at once, to the requester only: `AccountLogin` `started`
     /// echoing `request_id`, or `Error` with an `account_*` code
     /// (`account_busy` while a login runs, `account_draining` while the
@@ -1925,6 +1927,8 @@ pub enum ClientMessage {
     /// [`crate::DaemonMessage::AccountLogin`]. Local-only: a tailnet connection is
     /// answered `Error { code: local_only }`.
     StartAccountLogin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },

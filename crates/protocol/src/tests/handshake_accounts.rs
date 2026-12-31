@@ -712,12 +712,23 @@ fn account_login_requests_round_trip() {
     let cases = [
         (
             ClientMessage::StartAccountLogin {
+                account: None,
                 request_id: Some("l1".to_owned()),
             },
             r#"{"type":"start_account_login","request_id":"l1"}"#,
         ),
         (
-            ClientMessage::StartAccountLogin { request_id: None },
+            ClientMessage::StartAccountLogin {
+                account: Some(4),
+                request_id: Some("l1".to_owned()),
+            },
+            r#"{"type":"start_account_login","account":4,"request_id":"l1"}"#,
+        ),
+        (
+            ClientMessage::StartAccountLogin {
+                account: None,
+                request_id: None,
+            },
             r#"{"type":"start_account_login"}"#,
         ),
         (

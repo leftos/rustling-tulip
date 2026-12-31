@@ -6,6 +6,14 @@ The Claude plugin's account store: the managed Claude Code logins, their sealed 
 
 The seal format's identifiers are rustling-tulip's own: the `RTSEAL` magic, the canary text and the `rustling-tulip/accounts/...` DPAPI entropy constants in `src/seal.rs`. They are part of the sealed bytes, so changing them makes every existing credential file unopenable.
 
+## Capturing a login
+
+`capture_live_login(context, source, expected)` stores a login: one no account has is added, and one an account has is written into it only when it is later than the stored copy. `CaptureSource::Live` makes that account the active one. `CaptureSource::Scratch`, a login made in a scratch config dir, leaves the active account as it was; with `expected`, any other account's login, a new one included, is refused (`CaptureError::OtherAccount`) before a lock is taken.
+
+From a scratch dir the copy whose login ends later (`refreshTokenExpiresAt`, which a refresh leaves as it was) wins; when either has none or they are equal, and for the live login, `expiresAt` decides. A scratch login is never written into an account in use, the store's active one or the one Claude Code is logged in as, whose source is the live login.
+
+The outcome is `added`, `refreshed`, `kept` (the stored copy was not older), `in_use` or `unchanged` (`CaptureKind`).
+
 ## Removing an account
 
 `Store::remove_account(claude, number)` takes the account's consume lock, then the account lock, the order a switch takes them. Under both it first drops the account's refresh stash entries and their manifest rows, under the stash's manifest lock, so none can be adopted for the number. Then it drops the record and its `order` entry from `accounts.json`, keeping `nextNumber` so the number is never given again, and deletes `credentials/<n>.cred`, `credentials/<n>.cred.prev` and `configs/<n>.json` (a file already absent counts as deleted).

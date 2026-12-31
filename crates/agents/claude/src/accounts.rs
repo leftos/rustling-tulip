@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use self::history::UsageHistory;
 use self::share::ShareReading;
+use agent_api::accounts::LoginBrowser;
 use agent_api::accounts::{
     AccountEventRow, AccountPrice, DispatchSpend, EngineTick, PrepaidRow, ShareLedger, UsageScan,
     UsageWeights,
@@ -27,8 +28,8 @@ use agent_api::accounts::{
 use agent_api::{
     AccountKindRow, AccountRef, AccountRow, AccountsConfig, AccountsError, AccountsFailure,
     AccountsFailureKind, AccountsService, AccountsSnapshot, AutoState, AutoSwitchRules,
-    ExtraUsageRow, FleetRow, FleetWindowRow, LoginCapture, LoginCommand, ModelLimitRow, PollReport,
-    PollScope, SwitchReport, UsageRow, UsageStatus, UsageWindowRow,
+    ExtraUsageRow, FleetRow, FleetWindowRow, LoginCapture, LoginCaptureOutcome, LoginCommand,
+    ModelLimitRow, PollReport, PollScope, SwitchReport, UsageRow, UsageStatus, UsageWindowRow,
 };
 use chrono::{DateTime, Utc};
 use claude_accounts::engine::{
@@ -40,8 +41,8 @@ use claude_accounts::pace::{
 };
 use claude_accounts::{
     AccessToken, AccountKind, AccountLock, AccountRecord, AccountsRoot, AutoSwitchSection,
-    AutoswitchState, CaptureError, CaptureKind, ClaudePaths, CredentialBlob, Drain, FetchScope,
-    Identity, LockError, LockTiming, PROFILE_TIMEOUT, PROFILE_URL, PROFILE_USER_AGENT,
+    AutoswitchState, CaptureError, CaptureKind, CaptureSource, ClaudePaths, CredentialBlob, Drain,
+    FetchScope, Identity, LockError, LockTiming, PROFILE_TIMEOUT, PROFILE_URL, PROFILE_USER_AGENT,
     PrepaidEntry, ProbeVerdicts, ProfileTransport, RateWindow, RawProfile, RawToken, RawUsage,
     RefreshContext, RefreshRequest, RefreshTransport, Secret, Settings, SettingsError, Store,
     StoreError, StoreErrorKind, StrategyName, SwitchAccount, SwitchError, SwitchErrorKind,
@@ -71,6 +72,12 @@ const SECURESTORAGE_DIR_VAR: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
 /// The variable that points Claude Code at another OAuth deployment, whose
 /// Keychain item and token refresh the account store does not mirror.
 const CUSTOM_OAUTH_VAR: &str = "CLAUDE_CODE_CUSTOM_OAUTH_URL";
+
+/// The variable Claude Code reads the program it opens a page with from.
+const BROWSER_VAR: &str = "BROWSER";
+
+/// The hosts Claude Code's sign-in page is on, each with its subdomains.
+const SIGN_IN_HOSTS: [&str; 3] = ["claude.ai", "claude.com", "anthropic.com"];
 
 /// Whether Claude Code, in the environment `lookup` reads, keeps its login
 /// where the account store does not mirror it, so the service refuses as for
@@ -377,26 +384,86 @@ impl ClaudeAccounts {
     /// Keychain item, where it keeps one, whatever the capture came to: a
     /// failure of that deletion is logged and never replaces the capture's
     /// result. The dir itself is left to the caller.
-    fn capture_scratch_login(&self, claude: &ClaudePaths) -> Result<LoginCapture, AccountsFailure> {
-        let captured = self.capture_without_activating(claude);
+    fn capture_scratch_login(
+        &self,
+        claude: &ClaudePaths,
+        expected: Option<u32>,
+    ) -> Result<LoginCapture, AccountsFailure> {
+        let captured = self.capture_without_activating(claude, expected);
         if let Err(failure) = delete_scratch_keychain_item(claude) {
             tracing::warn!(error = %failure.message, "the login's scratch Keychain item could not be deleted");
         }
         captured
     }
 
+    /// The email of stored account `number`, which its sign-in is for.
+    ///
+    /// # Errors
+    ///
+    /// The store cannot be read, or holds no such account that signs in with
+    /// a subscription login (an API-key account has none).
+    fn sign_in_email(&self, number: u32) -> Result<String, AccountsFailure> {
+        let store = self.store().map_err(|error| store_failure(&error))?;
+        let sequence = store
+            .read_sequence()
+            .map_err(|error| store_failure(&error))?;
+        sequence
+            .as_ref()
+            .and_then(|sequence| {
+                sequence
+                    .every_record()
+                    .find(|record| record.number == number && record.kind == AccountKind::Oauth)
+            })
+            .map(|record| record.email.as_str().to_owned())
+            .ok_or_else(|| {
+                failure(
+                    AccountsFailureKind::Refused,
+                    "unknown_account",
+                    "this account cannot be signed in again".to_owned(),
+                )
+            })
+    }
+
+    /// The login Claude Code itself is logged in as; `None` when there is none
+    /// or, with a warning, when it cannot be read.
+    fn live_login(&self) -> Option<Identity> {
+        let read = self
+            .claude_paths()
+            .map_err(|error| error.to_string())
+            .and_then(|claude| read_live_identity(&claude).map_err(|error| error.to_string()));
+        read.unwrap_or_else(|error| {
+            tracing::warn!(
+                %error,
+                "the live login could not be read; the store's active account alone counts as in use"
+            );
+            None
+        })
+    }
+
     fn capture_without_activating(
         &self,
         claude: &ClaudePaths,
+        expected: Option<u32>,
     ) -> Result<LoginCapture, AccountsFailure> {
         let store = self.store().map_err(|error| store_failure(&error))?;
+        let live = self.live_login();
+        let source = CaptureSource::Scratch {
+            live: live.as_ref(),
+        };
         self.with_context(&store, claude, |context, _| {
-            capture_live_login(context, false)
+            capture_live_login(context, source, expected)
         })
         .map_err(|error| service_failure(&error))?
         .map(|outcome| LoginCapture {
             number: outcome.number,
             added: outcome.kind == CaptureKind::Added,
+            outcome: match outcome.kind {
+                CaptureKind::Added | CaptureKind::Refreshed | CaptureKind::Unchanged => {
+                    LoginCaptureOutcome::Stored
+                }
+                CaptureKind::InUse => LoginCaptureOutcome::InUse,
+                CaptureKind::Kept => LoginCaptureOutcome::OlderThanStored,
+            },
         })
         .map_err(|error| capture_failure(&error, false))
     }
@@ -580,7 +647,7 @@ impl AccountsService for ClaudeAccounts {
             .claude_paths()
             .map_err(|error| service_failure(&error))?;
         self.with_context(&store, &claude, |context, _| {
-            capture_live_login(context, true)
+            capture_live_login(context, CaptureSource::Live, None)
         })
         .map_err(|error| service_failure(&error))?
         .map(|outcome| outcome.number)
@@ -588,8 +655,13 @@ impl AccountsService for ClaudeAccounts {
     }
 
     /// `claude auth login --claudeai` with `CLAUDE_CONFIG_DIR` at `scratch`,
-    /// so the login lands there and never in the live home.
-    fn login_command(&self, scratch: &Path) -> Result<LoginCommand, AccountsFailure> {
+    /// so the login lands there and never in the live home. For a stored
+    /// `account` its email goes along, so the sign-in page opens filled in.
+    fn login_command(
+        &self,
+        scratch: &Path,
+        account: Option<u32>,
+    ) -> Result<LoginCommand, AccountsFailure> {
         if let Some(refusal) = self.scratch_refusal(scratch) {
             return Err(refusal);
         }
@@ -600,8 +672,12 @@ impl AccountsService for ClaudeAccounts {
                 "the login's scratch folder's path is not text".to_owned(),
             ));
         };
+        let mut args = ["auth", "login", "--claudeai"].map(str::to_owned).to_vec();
+        if let Some(number) = account {
+            args.push(format!("--email={}", self.sign_in_email(number)?));
+        }
         Ok(LoginCommand {
-            args: ["auth", "login", "--claudeai"].map(str::to_owned).to_vec(),
+            args,
             env: vec![(CONFIG_DIR_VAR.to_owned(), dir.to_owned())],
             // Set, the first would pick the Keychain item over
             // `CLAUDE_CONFIG_DIR`, possibly the user's live one, and the second
@@ -610,6 +686,10 @@ impl AccountsService for ClaudeAccounts {
                 SECURESTORAGE_DIR_VAR.to_owned(),
                 CUSTOM_OAUTH_VAR.to_owned(),
             ],
+            browser: Some(LoginBrowser {
+                var: BROWSER_VAR.to_owned(),
+                hosts: SIGN_IN_HOSTS.map(str::to_owned).to_vec(),
+            }),
         })
     }
 
@@ -617,14 +697,18 @@ impl AccountsService for ClaudeAccounts {
     /// same codes as [`AccountsService::add_current_login`], leaving the
     /// store's active account as it was; on macOS the scratch dir's Keychain
     /// item is deleted afterwards whatever the capture came to.
-    fn capture_login_from(&self, scratch: &Path) -> Result<LoginCapture, AccountsFailure> {
+    fn capture_login_from(
+        &self,
+        scratch: &Path,
+        expected: Option<u32>,
+    ) -> Result<LoginCapture, AccountsFailure> {
         if let Some(refusal) = self.scratch_refusal(scratch) {
             return Err(refusal);
         }
         let claude = self
             .claude_paths_in(Some(scratch))
             .map_err(|error| service_failure(&error))?;
-        self.capture_scratch_login(&claude)
+        self.capture_scratch_login(&claude, expected)
     }
 
     /// Deletes the Keychain item a login run in `scratch` left on macOS, as
@@ -1280,8 +1364,23 @@ fn roster_answer(
 /// The login `claude`'s global config names (its `oauthAccount` email and
 /// organization); `None` when the file is missing, unreadable or names none.
 fn live_identity(claude: &ClaudePaths) -> Option<Identity> {
-    let bytes = std::fs::read(claude.global_config()).ok()?;
-    let config: Value = serde_json::from_slice(&bytes).ok()?;
+    read_live_identity(claude).ok().flatten()
+}
+
+/// [`live_identity`], telling a file that cannot be read from one that is
+/// missing or names no login.
+fn read_live_identity(claude: &ClaudePaths) -> std::io::Result<Option<Identity>> {
+    let bytes = match std::fs::read(claude.global_config()) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let config: Value = serde_json::from_slice(&bytes)?;
+    Ok(identity_in(&config))
+}
+
+/// The login the global config `config` names.
+fn identity_in(config: &Value) -> Option<Identity> {
     let account = config.get("oauthAccount")?;
     let email = account
         .get("emailAddress")
@@ -1529,6 +1628,7 @@ fn capture_failure(error: &CaptureError, live: bool) -> AccountsFailure {
         CaptureError::AnotherAccountId { .. } => {
             (AccountsFailureKind::Refused, "another_account_id")
         }
+        CaptureError::OtherAccount => (AccountsFailureKind::Refused, "other_account"),
         CaptureError::AccountExists => (AccountsFailureKind::Refused, "account_exists"),
         CaptureError::NumbersExhausted => (AccountsFailureKind::Refused, "numbers_exhausted"),
         CaptureError::Draining => (AccountsFailureKind::Draining, "draining"),
@@ -2330,7 +2430,7 @@ mod tests {
         let paths = ClaudePaths::new(scratch.clone(), scratch.join(".claude.json"))
             .with_keychain(service, "tester", &security);
 
-        let captured = accounts.capture_scratch_login(&paths);
+        let captured = accounts.capture_scratch_login(&paths, None);
 
         assert!(captured.is_err(), "{captured:?}");
         assert!(!item.exists(), "the scratch Keychain item is deleted");

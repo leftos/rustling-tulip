@@ -9,9 +9,10 @@
 //!
 //! A login no account has is added as the next account number, carrying the uuid the oracle resolved when the login has
 //! none, and made the active account when the capture activates. A login an account has is written into it only when the
-//! live copy is later than the stored one, so a stored copy is never rolled back; a stored credential that does not open is left as it is, and
-//! the account's uuid is filled from the login's whatever the verdict. No outcome, error or log line carries a token or
-//! a path.
+//! live copy is later than the stored one, so a stored copy is never rolled back, and, when the capture does not
+//! activate, only when the account is not in use; a stored credential that does not open is left as it is, and the
+//! account's uuid is filled from the login's whatever the verdict. No outcome, error or log line carries a token or a
+//! path.
 
 use std::fmt;
 
@@ -43,25 +44,45 @@ pub enum CaptureKind {
     /// The live copy was later than the stored one and was written into the account, made active when the capture
     /// activates.
     Refreshed,
-    /// The stored copy is newer than the live one, or another credential whose age cannot be told against it, or it is
-    /// the active account's and the capture does not activate, and was kept; nothing was written but the active account, set to this one when the capture activates, and the uuid when
+    /// The stored copy is newer than the live one, or another credential whose age cannot be told against it, and was
+    /// kept; nothing was written but the active account, set to this one when the capture activates, and the uuid when
     /// the record has none.
     Kept,
+    /// The login would be written, but the capture does not activate and the account is in use: the store's active one,
+    /// or the one Claude Code itself is logged in as. Nothing was written but the uuid when the record has none.
+    InUse,
     /// The stored copy is the live one, or its lineage at the same expiry; nothing was written but the active account,
     /// set to this one when the capture activates, and the uuid when the record has none.
     Unchanged,
 }
 
 impl CaptureKind {
-    /// The kind's name, as the server's reply carries it: `added`, `refreshed`, `kept` or `unchanged`.
+    /// The kind's name, as the server's reply carries it: `added`, `refreshed`, `kept`, `in_use` or `unchanged`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Added => "added",
             Self::Refreshed => "refreshed",
             Self::Kept => "kept",
+            Self::InUse => "in_use",
             Self::Unchanged => "unchanged",
         }
+    }
+}
+
+/// Which login a capture takes, and so what it may change.
+#[derive(Clone, Copy, Debug)]
+pub enum CaptureSource<'a> {
+    /// The live login: the account it is becomes the store's active one.
+    Live,
+    /// A login made in a scratch config dir, which changes neither the live login nor the active account. `live` is the
+    /// login Claude Code itself is logged in as, `None` when there is none or it cannot be read.
+    Scratch { live: Option<&'a Identity> },
+}
+
+impl CaptureSource<'_> {
+    fn activates(self) -> bool {
+        matches!(self, Self::Live)
     }
 }
 
@@ -123,6 +144,12 @@ pub enum CaptureError {
     /// rolled back): it was left as it is, and nothing was written.
     #[error("account {number}'s stored credential cannot be opened, so it was left as it is")]
     StoredUnopenable { number: u32 },
+    /// The capture was asked for one stored account and the login is another's, or a new one. Nothing was locked or
+    /// written.
+    #[error(
+        "You signed in to a different account than the one you chose, so nothing was saved. Press Log in again to start with a fresh browser window."
+    )]
+    OtherAccount,
     /// The account store has no account number left to give. Nothing was written.
     #[error("the account store has no account number left to give")]
     NumbersExhausted,
@@ -153,10 +180,14 @@ pub enum CaptureError {
 /// context's store, Claude Code files, profile endpoint, drain and clock, and nothing else. Every lock is released
 /// before it returns.
 ///
-/// With `activate`, the account the login is (added or matched) becomes the store's active account, as "Add this login"
-/// wants, since the login is the live one. Without it the active account is left as it was: a login captured from a
-/// scratch config dir is not the live login, which did not change. Nor is such a login written into the active account
-/// itself, which the live login keeps: a match on it is [`CaptureKind::Kept`] where it would be refreshed.
+/// From [`CaptureSource::Live`], the account the login is (added or matched) becomes the store's active account, as "Add
+/// this login" wants, since the login is the live one. From [`CaptureSource::Scratch`] the active account is left as it
+/// was, since the live login did not change. Nor is such a login written into an account in use, the active one or the
+/// one Claude Code is logged in as, whose source is the live login: a match on it is [`CaptureKind::InUse`] where it
+/// would be refreshed.
+///
+/// With `expected`, only a login of that stored account is captured: any other, a new one included, is refused before a
+/// lock is taken.
 ///
 /// # Errors
 ///
@@ -165,7 +196,8 @@ pub enum CaptureError {
 /// [`CaptureError::LiveUnreadable`]), [`CaptureError::Unverified`] when the oracle does not confirm the login,
 /// [`CaptureError::StoredAsApiKey`] or [`CaptureError::AnotherAccountId`] for a stored account with its email
 /// and organization that is not it, the uuid compared being the login's own or the one the profile endpoint resolved
-/// when it has none, [`CaptureError::AccountExists`] when another writer added it meanwhile, the
+/// when it has none, [`CaptureError::OtherAccount`] for a login that is not `expected`'s,
+/// [`CaptureError::AccountExists`] when another writer added it meanwhile, the
 /// lock errors and [`CaptureError::Draining`], [`CaptureError::LoginChanged`] when the locked read differs,
 /// [`CaptureError::StoredUnopenable`] when a matched account's stored credential does not open,
 /// and [`CaptureError::NumbersExhausted`] or [`CaptureError::Store`] when the store refuses.
@@ -174,7 +206,8 @@ pub enum CaptureError {
 /// it adds or on the matched one that has none.
 pub fn capture_live_login(
     context: &RefreshContext<'_>,
-    activate: bool,
+    source: CaptureSource<'_>,
+    expected: Option<u32>,
 ) -> Result<CaptureOutcome, CaptureError> {
     let first =
         Login::of(read_live_login(context.claude).map_err(|error| live_read_error(&error))?)?;
@@ -184,6 +217,12 @@ pub fn capture_live_login(
         .read_sequence()
         .map_err(|error| store_error(&error))?;
     let candidate = matching_account(sequence.as_ref(), &first, resolved_uuid.as_deref())?;
+    if expected.is_some() && expected != candidate {
+        tracing::info!(
+            "a login is another account's than the one it was asked for; it is not saved"
+        );
+        return Err(CaptureError::OtherAccount);
+    }
     let locks = CaptureLocks::acquire(context, candidate)?;
     // Taken only now, past every lock wait, so the server's bounded drain never waits one out.
     let Ok(_work) = context.drain.begin() else {
@@ -193,8 +232,8 @@ pub fn capture_live_login(
     // After the locked read's comparison with `first`, which includes the uuid: `first` is the login as read.
     login.record_uuid(resolved_uuid);
     match candidate {
-        None => add_new(context, &locks.lock, &login, activate),
-        Some(number) => refresh_matched(context, &locks.lock, &login, number, activate),
+        None => add_new(context, &locks.lock, &login, source.activates()),
+        Some(number) => refresh_matched(context, &locks.lock, &login, number, source),
     }
 }
 
@@ -469,28 +508,29 @@ fn add_new(
 
 /// Writes `login` into account `number` when the live copy is later than the stored one, and only then; a stored
 /// credential that does not open is left as it is. A stored copy kept or unchanged writes nothing but the active
-/// account, which with `activate` is set to `number` when it is not already, since `number` is the live login. Without
-/// `activate`, a login that is the store's active account's is never written into it, however late: the live login,
-/// not this one, is that account's source, so a verdict to write is [`CaptureKind::Kept`]. The account's uuid is
-/// filled from the login's when the record has none, whatever the verdict.
+/// account, which from the live login is set to `number` when it is not already. A login from a scratch dir that is an
+/// account in use ([`in_use`]) is never written into it, however late: the live login, not this one, is that account's
+/// source, so a verdict to write is [`CaptureKind::InUse`]. The account's uuid is filled from the login's when the
+/// record has none, whatever the verdict.
 fn refresh_matched(
     context: &RefreshContext<'_>,
     lock: &AccountLockGuard,
     login: &Login,
     number: u32,
-    activate: bool,
+    source: CaptureSource<'_>,
 ) -> Result<CaptureOutcome, CaptureError> {
+    let activate = source.activates();
     let stored = context.store.read_credentials(number).map_err(|error| {
         tracing::warn!(account = number, %error, "the account's stored credential does not open; the live login is not written over it");
         CaptureError::StoredUnopenable { number }
     })?;
-    let mut kind = stored_verdict(stored.as_ref(), &login.credential);
-    if !activate && kind == CaptureKind::Refreshed && active_account(context)? == Some(number) {
+    let mut kind = stored_verdict(stored.as_ref(), &login.credential, source);
+    if kind == CaptureKind::Refreshed && in_use(context, login, number, source)? {
         tracing::info!(
             account = number,
-            "a login is the active account's; its stored copy is left to the live login"
+            "a login is the account's in use; its stored copy is left to the live login"
         );
-        kind = CaptureKind::Kept;
+        kind = CaptureKind::InUse;
     }
     context
         .store
@@ -526,6 +566,21 @@ fn refresh_matched(
     })
 }
 
+/// Whether `login`, captured from `source` and stored as account `number`, is of an account in use that it may not be
+/// written into: the store's active one, or the one Claude Code itself is logged in as, as a refresh and a removal judge
+/// it. Never for the live login, which is that account's own source.
+fn in_use(
+    context: &RefreshContext<'_>,
+    login: &Login,
+    number: u32,
+    source: CaptureSource<'_>,
+) -> Result<bool, CaptureError> {
+    let CaptureSource::Scratch { live } = source else {
+        return Ok(false);
+    };
+    Ok(live == Some(&login.identity()) || active_account(context)? == Some(number))
+}
+
 /// The store's active account, as `accounts.json` says it now, read under the account lock the caller holds.
 fn active_account(context: &RefreshContext<'_>) -> Result<Option<u32>, CaptureError> {
     Ok(context
@@ -540,12 +595,28 @@ fn active_account(context: &RefreshContext<'_>) -> Result<Option<u32>, CaptureEr
 /// - the same bytes, or the same lineage at the same `expiresAt`, are [`CaptureKind::Unchanged`];
 /// - a stored `expiresAt` strictly later, another credential at the same `expiresAt`, or another credential holding a
 ///   refresh token whose `expiresAt` is zero or missing (its age cannot be told) is [`CaptureKind::Kept`].
-fn stored_verdict(stored: Option<&CredentialBlob>, live: &CredentialBlob) -> CaptureKind {
+///
+/// A login from a scratch dir is judged by when the logins end first ([`ends_later`]): a refresh of the stored one,
+/// which gives it a later `expiresAt`, never beats a login made anew.
+fn stored_verdict(
+    stored: Option<&CredentialBlob>,
+    live: &CredentialBlob,
+    source: CaptureSource<'_>,
+) -> CaptureKind {
     let Some(stored) = stored else {
         return CaptureKind::Refreshed;
     };
     if stored.expose() == live.expose() {
         return CaptureKind::Unchanged;
+    }
+    if !source.activates()
+        && let Some(newer) = ends_later(live, stored)
+    {
+        return if newer {
+            CaptureKind::Refreshed
+        } else {
+            CaptureKind::Kept
+        };
     }
     if newer_generation(live, stored) {
         return CaptureKind::Refreshed;
@@ -556,6 +627,14 @@ fn stored_verdict(stored: Option<&CredentialBlob>, live: &CredentialBlob) -> Cap
     } else {
         CaptureKind::Unchanged
     }
+}
+
+/// Whether `live`'s login ends later than `stored`'s, by their `refreshTokenExpiresAt`, which a refresh leaves as it was;
+/// `None` when either has none or they are equal.
+fn ends_later(live: &CredentialBlob, stored: &CredentialBlob) -> Option<bool> {
+    let live = live.oauth()?.refresh_token_expires_at()?;
+    let stored = stored.oauth()?.refresh_token_expires_at()?;
+    (live != stored).then_some(live > stored)
 }
 
 /// A credential's `expiresAt`, 0 when it has none or it is not a number.

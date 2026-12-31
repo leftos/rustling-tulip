@@ -367,6 +367,15 @@ pub(crate) fn resolve_account_login_dir() -> anyhow::Result<PathBuf> {
     Ok(profile::roots()?.1.account_login)
 }
 
+/// The root of the browser profiles kept for the accounts' sign-ins by the
+/// profile ([`profile::ProfileRoots::sign_in_browsers`]), beside the account
+/// logins' root and by the same rule: `<config dir>/sign-in-browsers` under a
+/// `RUSTLING_TULIP_CONFIG_DIR` override. Nothing is created here; the first
+/// sign-in that opens a browser creates it.
+pub(crate) fn resolve_sign_in_browsers_dir() -> anyhow::Result<PathBuf> {
+    Ok(profile::roots()?.1.sign_in_browsers)
+}
+
 /// The account store's root by the profile ([`profile::ProfileRoots::accounts`]),
 /// honoring `RUSTLING_TULIP_ACCOUNTS_DIR` when set: an ordinary daemon's is
 /// `<data_local>/accounts`, or `<config>/accounts` while
