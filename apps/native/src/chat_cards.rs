@@ -429,7 +429,7 @@ pub fn card_buttons(prompt: &ChatPrompt, agent: &str) -> Vec<CardButton> {
     match prompt.kind {
         ChatPromptKind::Permission => permission_buttons(prompt),
         ChatPromptKind::Question => question_buttons(prompt),
-        ChatPromptKind::Review => positional(prompt, &["Submit", "Cancel"], None),
+        ChatPromptKind::Review => review_buttons(prompt),
         ChatPromptKind::Plan => positional(
             prompt,
             &[
@@ -629,6 +629,13 @@ fn question_buttons(prompt: &ChatPrompt) -> Vec<CardButton> {
         let label = if last { "Submit" } else { "Next" };
         buttons.push(CardButton::named("submit", label, ChatAnswerKind::Submit));
     }
+    buttons
+}
+
+/// The review step's Submit and Cancel, then Back to the last question.
+fn review_buttons(prompt: &ChatPrompt) -> Vec<CardButton> {
+    let mut buttons = positional(prompt, &["Submit", "Cancel"], None);
+    buttons.push(CardButton::named("back", "Back", ChatAnswerKind::Back));
     buttons
 }
 
@@ -1991,7 +1998,11 @@ mod tests {
         );
         assert_eq!(
             fixed(&card_buttons(&review, "Claude")),
-            [row("1", "Submit", opt(1)), row("2", "Cancel", opt(2))]
+            [
+                row("1", "Submit", opt(1)),
+                row("2", "Cancel", opt(2)),
+                row("back", "Back", Some(ChatAnswerKind::Back)),
+            ]
         );
         let plan = prompt_with(
             ChatPromptKind::Plan,

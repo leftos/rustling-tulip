@@ -3,7 +3,7 @@
 //! permission footer naming `ctrl+x r to report unwanted prompt`, and the
 //! new-MCP-server footer's `esc to reject`.
 
-use agent_api::{Key, LineMatcher, ScreenExpect};
+use agent_api::{AnswerRefusal, Key, LineMatcher, ScreenExpect};
 use protocol::{
     ChatAnswerKind, ChatPrompt, ChatPromptKind, ChatQuestionTab, ChatScreen, ComposerState,
 };
@@ -251,6 +251,25 @@ fn the_review_reads_each_header_and_its_answer() {
     assert_eq!(review.kind, ChatPromptKind::Review);
     assert_eq!(review.body, "Color -> Red\nSize -> Small");
     assert_eq!(labels(&review), ["Submit answers", "Cancel"]);
+}
+
+#[test]
+fn the_review_goes_back_to_the_last_question_by_the_left_arrow() {
+    let review = prompt_in(REVIEW);
+    assert_eq!(
+        steps(&review, &ChatAnswerKind::Back),
+        [(vec![Key::Left], ScreenExpect::Any)]
+    );
+    for answer in [
+        ChatAnswerKind::Skip,
+        ChatAnswerKind::Submit,
+        ChatAnswerKind::Toggle { number: 1 },
+    ] {
+        assert!(
+            matches!(recipe(&review, &answer), Err(AnswerRefusal::NotThisDialog)),
+            "{answer:?}"
+        );
+    }
 }
 
 #[test]

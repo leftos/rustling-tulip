@@ -632,8 +632,19 @@ fn recipes_per_answer() {
             option(3),
             Err(AnswerRefusal::UnknownOption(3)),
         ),
-        ("v42-ask-review", v42, ChatAnswerKind::Back, refused.clone()),
+        (
+            "v42-ask-review",
+            v42,
+            ChatAnswerKind::Back,
+            Ok(vec![(vec![Key::Left], Any)]),
+        ),
         ("v42-ask-review", v42, type_x(), refused.clone()),
+        (
+            "v42-ask-review-w40-bar-scrolled",
+            v42_scrolled,
+            ChatAnswerKind::Back,
+            Ok(vec![(vec![Key::Left], Any)]),
+        ),
         (
             "v42-ask-review-w40-bar-scrolled",
             v42_scrolled,
