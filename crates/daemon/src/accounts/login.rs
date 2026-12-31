@@ -545,8 +545,6 @@ const LOST_TERMINAL: &str = "lost the login terminal";
 const BROWSER_FAILED: &str = "The browser could not be opened to sign in.";
 /// A login whose account kept the copy it had.
 const NOT_STORED: &str = "This account is in use, so its new sign-in was not saved. Switch to another account, then log in again.";
-/// A capture that found the store's copy of the account newer.
-const OLDER_THAN_STORED: &str = "The saved sign-in is newer than this one, so it was kept.";
 /// How many of the screen's last non-blank lines a failure carries.
 const TAIL_LINES: usize = 5;
 
@@ -1351,14 +1349,8 @@ fn terminal(reason: &EndReason, tail: &[String]) -> (AccountLoginState, Option<S
         EndReason::Captured(Ok(capture)) if capture.outcome == LoginCaptureOutcome::Stored => {
             (AccountLoginState::Succeeded, None)
         }
-        // These say all there is to say.
-        EndReason::Captured(Ok(capture)) => {
-            let message = match capture.outcome {
-                LoginCaptureOutcome::OlderThanStored => OLDER_THAN_STORED,
-                LoginCaptureOutcome::Stored | LoginCaptureOutcome::InUse => NOT_STORED,
-            };
-            (AccountLoginState::Failed, Some(message.to_owned()))
-        }
+        // This says all there is to say.
+        EndReason::Captured(Ok(_)) => (AccountLoginState::Failed, Some(NOT_STORED.to_owned())),
         EndReason::Captured(Err(failure)) if failure.code == OTHER_ACCOUNT => {
             (AccountLoginState::Failed, Some(failure.message.clone()))
         }

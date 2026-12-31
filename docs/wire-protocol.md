@@ -91,7 +91,7 @@ The rules of the daemon/client protocol that the types in `crates/protocol/src/`
 
   Every connection then hears the run end as one broadcast `AccountLogin` (`succeeded`, `failed` or `cancelled`, `request_id` absent, `message` saying why when there is more to say: the daemon puts the reason on the first line and any of the CLI's screen lines after it, which a client relies on to show the reason last; there are none when the agent's CLI can name its browser, since its screen holds the sign-in address), and the requester of a start or a cancel also gets its terminal state directly echoing its `request_id`.
 
-  A run is `failed`, not `succeeded`, when the login was not saved: the sign-in was another account's than `account`, the account is in use, the saved sign-in is newer, or the browser could not be opened.
+  A run is `failed`, not `succeeded`, when the login was not saved: the sign-in was another account's than `account`, the account is in use, or the browser could not be opened.
 
   A cancel with no login running is answered `account_refused`, and one while the login is starting or finishing `account_busy`. A login that succeeds changes the store, so the other connections also get `AccountsUpdated` as for any write.
 

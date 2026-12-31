@@ -198,8 +198,6 @@ pub enum LoginCaptureOutcome {
     Stored,
     /// The account is the one in use, so the store kept the copy it had.
     InUse,
-    /// The store's copy is newer than the login, so it was kept.
-    OlderThanStored,
 }
 
 /// What a login capture found: the account's number, whether it is new to

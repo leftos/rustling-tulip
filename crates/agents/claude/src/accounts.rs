@@ -450,22 +450,33 @@ impl ClaudeAccounts {
         let source = CaptureSource::Scratch {
             live: live.as_ref(),
         };
-        self.with_context(&store, claude, |context, _| {
-            capture_live_login(context, source, expected)
+        let captured = self
+            .with_context(&store, claude, |context, _| {
+                capture_live_login(context, source, expected)
+            })
+            .map_err(|error| service_failure(&error))?
+            .map_err(|error| capture_failure(&error, false))?;
+        let outcome = match captured.kind {
+            CaptureKind::Added | CaptureKind::Refreshed | CaptureKind::Unchanged => {
+                LoginCaptureOutcome::Stored
+            }
+            CaptureKind::InUse => LoginCaptureOutcome::InUse,
+            // Only a live login's capture keeps the stored copy, so this one was left unsaved by a fault.
+            CaptureKind::Kept => {
+                tracing::error!(account = captured.number, "a new sign-in was not saved");
+                let message = "the login could not be saved".to_owned();
+                return Err(failure(
+                    AccountsFailureKind::Failed,
+                    "capture_failed",
+                    message,
+                ));
+            }
+        };
+        Ok(LoginCapture {
+            number: captured.number,
+            added: captured.kind == CaptureKind::Added,
+            outcome,
         })
-        .map_err(|error| service_failure(&error))?
-        .map(|outcome| LoginCapture {
-            number: outcome.number,
-            added: outcome.kind == CaptureKind::Added,
-            outcome: match outcome.kind {
-                CaptureKind::Added | CaptureKind::Refreshed | CaptureKind::Unchanged => {
-                    LoginCaptureOutcome::Stored
-                }
-                CaptureKind::InUse => LoginCaptureOutcome::InUse,
-                CaptureKind::Kept => LoginCaptureOutcome::OlderThanStored,
-            },
-        })
-        .map_err(|error| capture_failure(&error, false))
     }
 }
 
