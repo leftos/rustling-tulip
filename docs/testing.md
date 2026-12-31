@@ -275,7 +275,7 @@ The views:
 - `panes-accent-chosen`: the same grid with the Periwinkle pane focused.
 - `settings-hosts`: Settings on the Claude page with the host selector showing This PC and a remote host on 0.9.0 wearing the Behind tag.
 - `settings-accounts`: Settings on the Accounts tab, scrolled to the auto-switch block and its forecast. The fake daemon lists `account_spend_credits`: main has extra usage capped and a prepaid balance with auto-reload and the credits opt-in on, ops has extra usage uncapped, lab is at its limit with a zero balance, spare has extra usage off.
-- `settings-accounts-rows`: Settings on the Accounts tab at its top, unscrolled: the account rows with their extra-usage and prepaid lines and the May spend credits checkbox, from the same fake accounts as `settings-accounts`.
+- `settings-accounts-rows`: Settings on the Accounts tab at its top, unscrolled: the account rows with their extra-usage and prepaid lines and the May spend credits checkbox, from the same fake accounts as `settings-accounts`, some with a sign-in near its end; ops' Log in again is pressed, so its row shows the running login.
 - `settings-sounds`: Settings on the Notifications tab with the Needs you sound list open.
 - `settings-toast-position`: Settings on the Notifications tab scrolled to the Toast position row, found by a search for "toast position".
 - `accounts`: the footer's accounts popover open over scripted accounts, with the same extra-usage and prepaid spread as `settings-accounts`. The shots' fake daemon lists `accounts`, so every view shows the accounts chip.

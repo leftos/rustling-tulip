@@ -1733,10 +1733,79 @@ fn a_refused_row_offers_log_in_again(cx: &mut TestAppContext) {
         None,
         Some(&request_id(&sent)),
     ));
-    press(&mut h, "settings-accounts-relogin-4");
     assert!(
-        writes(&mut h).is_empty(),
-        "Log in again waits for the running login"
+        drawn(&mut h, "settings-accounts-relogin-cancel-4=Cancel login"),
+        "Cancel login takes the pressed row's Log in again place"
+    );
+}
+
+/// Whether resting the mouse on `selector` draws the tooltip `text`.
+fn tip_on(h: &mut Harness<'_>, selector: &str, text: &str) -> bool {
+    h.scroll_into_view("settings-content", selector);
+    let at = h.center(selector);
+    h.hover(at, gpui::Modifiers::none());
+    h.advance(Duration::from_millis(600));
+    drawn(h, &format!("tooltip={text}"))
+}
+
+#[gpui::test]
+fn the_pressed_row_holds_its_login(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir);
+    let mut list = trio();
+    for (number, alias) in [(4, "client"), (5, "extra")] {
+        list.push(
+            account(number, alias)
+                .status(protocol::AccountUsageStatus::ReloginRequired)
+                .build(),
+        );
+    }
+    page(&mut h, list, None);
+    press(&mut h, "settings-accounts-relogin-4");
+    let sent = one_write(&mut h);
+    h.send(login_msg(
+        AccountLoginState::Started,
+        None,
+        Some(&request_id(&sent)),
+    ));
+    assert!(drawn(
+        &mut h,
+        "settings-accounts-row-4-login=Finish signing in in the browser window that opened."
+    ));
+    assert!(
+        tip_on(
+            &mut h,
+            "settings-accounts-relogin-5",
+            "Another login is running"
+        ),
+        "row 5's button says why it waits"
+    );
+    press(&mut h, "settings-accounts-relogin-cancel-4");
+    let cancel = one_write(&mut h);
+    assert!(
+        matches!(cancel, ClientMessage::CancelAccountLogin { .. }),
+        "{cancel:?}"
+    );
+    h.send(login_msg(
+        AccountLoginState::Failed,
+        Some("the login ended"),
+        Some(&request_id(&cancel)),
+    ));
+    assert!(drawn(
+        &mut h,
+        "settings-accounts-row-4-login=The login failed: the login ended"
+    ));
+    press(&mut h, "settings-accounts-relogin-4");
+    let again = one_write(&mut h);
+    assert!(
+        matches!(
+            again,
+            ClientMessage::StartAccountLogin {
+                account: Some(4),
+                ..
+            }
+        ),
+        "{again:?}"
     );
 }
 

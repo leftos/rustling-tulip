@@ -126,6 +126,10 @@ pub struct AccountSnapshot {
     /// prepaid credits when it falls back to paid usage.
     #[serde(default)]
     pub may_spend_credits: bool,
+    /// When the saved sign-in lapses and only a new login renews it; `None`
+    /// for an API-key account or when the host does not know.
+    #[serde(default)]
+    pub sign_in_ends_at: Option<DateTime<Utc>>,
     /// When the usage shown was fetched.
     #[serde(default)]
     pub fetched_at: Option<DateTime<Utc>>,

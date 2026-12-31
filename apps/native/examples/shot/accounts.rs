@@ -8,6 +8,8 @@ use protocol::DaemonMessage;
 /// rotation and fetched long ago, client signed out. Extra usage: main's
 /// capped, ops' uncapped, lab's at its limit, spare's off; main and lab
 /// hold prepaid credits, main reloading them and allowed to spend them.
+/// Sign-ins near their end: main's (in use) in two days, ops' in five, whose
+/// row the rows shot presses, and lab's tomorrow.
 pub(super) fn shot_accounts(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
     let window = |pct: f64, resets_in_minutes: Option<i64>| protocol::AccountUsageWindow {
         pct,
@@ -44,6 +46,7 @@ pub(super) fn shot_accounts(now: DateTime<Utc>, request_id: Option<String>) -> D
         extra_usage: None,
         prepaid: None,
         may_spend_credits: false,
+        sign_in_ends_at: None,
         fetched_at: Some(now - chrono::Duration::seconds(12)),
         error: None,
     };
@@ -57,10 +60,12 @@ pub(super) fn shot_accounts(now: DateTime<Utc>, request_id: Option<String>) -> D
         extra_usage: Some(extra(12.4, Some(50.0))),
         prepaid: Some(prepaid(102_003, true)),
         may_spend_credits: true,
+        sign_in_ends_at: Some(now + chrono::Duration::days(2)),
         ..account(1, "main", 34.0, 41.0)
     };
     let ops = protocol::AccountSnapshot {
         extra_usage: Some(extra(1_284.5, None)),
+        sign_in_ends_at: Some(now + chrono::Duration::days(5)),
         ..account(2, "ops", 12.0, 28.0)
     };
     let lab = protocol::AccountSnapshot {
@@ -70,6 +75,7 @@ pub(super) fn shot_accounts(now: DateTime<Utc>, request_id: Option<String>) -> D
             ..extra(20.0, Some(20.0))
         }),
         prepaid: Some(prepaid(0, false)),
+        sign_in_ends_at: Some(now + chrono::Duration::days(1)),
         ..account(3, "lab", 86.0, 63.0)
     };
     let spare = protocol::AccountSnapshot {

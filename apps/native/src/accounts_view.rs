@@ -421,9 +421,8 @@ impl RootView {
             accounts::forecast(auto, now, &chrono::Local)
                 .map(|line| note("accounts-forecast", line, t.text_2)),
         ];
-        let rows = list
-            .iter()
-            .map(|account| accounts::row(account, switching, writing, now, &chrono::Local))
+        let rows = accounts::rows(list, switching, writing, now, &chrono::Local)
+            .into_iter()
             .map(|row| Self::account_row(row, &t, cx))
             .collect::<Vec<_>>();
         let checked = accounts::checked_line(list, now).map(|line| {
@@ -591,6 +590,7 @@ impl RootView {
         let n = row.number;
         let mut wash: Hsla = gpui::rgb(t.accent).into();
         wash.a = ACTIVE_WASH;
+        let reason = reason_view(&row, t);
         let name_line = div()
             .flex()
             .items_center()
@@ -611,11 +611,6 @@ impl RootView {
                     .child(tagged_text(format!("accounts-detail-{n}"), detail))
             }))
             .children(row.tag.map(|tag| tag_view(tag, n, t, cx)));
-        let reason = row.reason.map(|reason| {
-            div()
-                .text_color(gpui::rgb(t.text_2))
-                .child(tagged_text(format!("accounts-reason-{n}"), reason))
-        });
         let windows = row
             .windows
             .into_iter()
@@ -726,6 +721,23 @@ fn bar_view(bar: &Bar, (width, height): (f32, f32), t: &UiTheme) -> Div {
                 .rounded(px(height / 2.0))
                 .bg(gpui::rgb(bar_color(bar.level, t))),
         )
+}
+
+/// The popover row's line saying why it needs attention, in the asking
+/// colour while its sign-in is ending.
+fn reason_view(row: &Row, t: &UiTheme) -> Option<Div> {
+    let n = row.number;
+    let color = if row.reason_asking() {
+        t.asking
+    } else {
+        t.text_2
+    };
+    row.popover_reason().map(|reason| {
+        div().text_color(gpui::rgb(color)).child(tagged_text(
+            format!("accounts-reason-{n}"),
+            reason.to_owned(),
+        ))
+    })
 }
 
 /// A row's tag after its name.

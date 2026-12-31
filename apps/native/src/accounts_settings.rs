@@ -23,6 +23,9 @@ use protocol::{
     FEATURE_ACCOUNT_SPEND_CREDITS, FEATURE_ACCOUNTS,
 };
 
+use crate::accounts::sign_in::{
+    RowButton, RowLogin, busy_tip, login_live, page_status, row_button, row_login,
+};
 use crate::accounts::{
     self, AliasChange, Level, Removal, Row, RowActions, SWITCH_FIRST, Tag, WriteAction,
 };
@@ -83,8 +86,11 @@ const DIM_ROW: f32 = 0.6;
 /// A control of the Accounts page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AccountsControl {
-    /// A refused sign-in's Log in again button.
+    /// A row's Log in again button.
     Relogin(u32),
+    /// The Cancel login button in a row's Log in again place while the login
+    /// its press started runs.
+    ReloginCancel(u32),
     Switch(u32),
     Alias(u32),
     Up(u32),
@@ -113,6 +119,7 @@ impl AccountsControl {
     pub(crate) fn selector_text(self) -> String {
         let part = match self {
             Self::Relogin(n) => format!("relogin-{n}"),
+            Self::ReloginCancel(n) => format!("relogin-cancel-{n}"),
             Self::Switch(n) => format!("switch-{n}"),
             Self::Alias(n) => format!("alias-{n}"),
             Self::Up(n) => format!("up-{n}"),
@@ -150,6 +157,7 @@ impl AccountsControl {
         matches!(
             self,
             Self::Relogin(_)
+                | Self::ReloginCancel(_)
                 | Self::Alias(_)
                 | Self::Up(_)
                 | Self::Down(_)
@@ -718,10 +726,11 @@ impl RootView {
             focused: None,
         };
         let mut controls: Vec<(AccountsControl, bool)> = Vec::new();
-        for (index, account) in list.iter().enumerate() {
-            let row = accounts::row(account, switching, writing, now, &Utc);
-            let actions = accounts::row_actions(&row, index, list.len());
-            controls.extend(row_control_list(&row, actions, page, running));
+        let rows = accounts::rows(&list, switching, writing, now, &Utc);
+        for (index, row) in rows.iter().enumerate() {
+            let actions = accounts::row_actions(row, index, list.len());
+            let login = self.row_login_of(row.number);
+            controls.extend(row_control_list(row, actions, page, running, &login));
         }
         controls.push((AccountsControl::AddLogin, admin));
         controls.push((AccountsControl::LogIn, admin && !running));
@@ -819,10 +828,10 @@ impl RootView {
                     cx,
                 );
                 if sent {
-                    self.accounts.clear_login(&host);
+                    self.accounts.start_login(&host, account);
                 }
             }
-            AccountsControl::CancelLogin => {
+            AccountsControl::CancelLogin | AccountsControl::ReloginCancel(_) => {
                 self.send_account_write(
                     &host,
                     WriteAction::CancelLogin,
@@ -1002,9 +1011,12 @@ impl RootView {
                     .position(|account| account.number == confirm.number())
                     .map(|index| (index, &list[index]))
             })
-            .is_some_and(|(index, account)| {
-                let row = accounts::row(account, None, false, Utc::now(), &Utc);
-                accounts::row_actions(&row, index, list.len()).removal == Removal::Remove
+            .is_some_and(|(index, _)| {
+                accounts::rows(list, None, false, Utc::now(), &Utc)
+                    .get(index)
+                    .is_some_and(|row| {
+                        accounts::row_actions(row, index, list.len()).removal == Removal::Remove
+                    })
             });
         if !removable {
             self.settings_pending.remove_confirm = None;
@@ -1109,13 +1121,12 @@ impl RootView {
                     .into_any_element(),
             );
         }
-        let rows = list
+        let rows = accounts::rows(&list, switching, writing, now, &chrono::Local)
             .iter()
             .enumerate()
-            .map(|(index, account)| {
-                let row = accounts::row(account, switching, writing, now, &chrono::Local);
-                let actions = accounts::row_actions(&row, index, list.len());
-                self.page_row(&row, actions, page, cx)
+            .map(|(index, row)| {
+                let actions = accounts::row_actions(row, index, list.len());
+                self.page_row(row, actions, page, cx)
             })
             .collect::<Vec<_>>();
         let live = !page.writing && !page.locked;
@@ -1130,16 +1141,7 @@ impl RootView {
             ),
             page.locked,
         );
-        let log_in = locked_tip(
-            settings_button(
-                AccountsControl::LogIn.control(),
-                LOG_IN_LABEL,
-                live && !running,
-                focused,
-                cx,
-            ),
-            page.locked,
-        );
+        let log_in = login_button(AccountsControl::LogIn, LOG_IN_LABEL, page, running, cx);
         let cancel = running.then(|| {
             locked_tip(
                 settings_button(
@@ -1158,14 +1160,8 @@ impl RootView {
             .child(add)
             .child(log_in)
             .children(cancel);
-        let status = accounts::login_status(self.accounts.login(&host)).map(|text| {
-            let lines = text.lines().map(|line| {
-                let line = line.to_owned();
-                hint(ui_text_size(cx), line.clone(), &t)
-                    .driver_id(move || format!("settings-accounts-login-status={line}"))
-            });
-            div().flex().flex_col().gap(px(2.0)).children(lines)
-        });
+        let status = page_status(self.accounts.login_row(&host), self.accounts.login(&host))
+            .map(|text| status_lines(&text, "settings-accounts-login-status", cx));
         let label = self
             .sidebar
             .agents(&host)
@@ -1189,7 +1185,7 @@ impl RootView {
     fn page_row(&self, row: &Row, actions: RowActions, page: Page, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         let n = row.number;
-        let info = row_info(row, cx);
+        let info = row_info(row, &self.row_login_of(n), cx);
         let controls = self.row_controls(row, actions, page, cx);
         div()
             .driver_id(move || format!("settings-accounts-row-{n}"))
@@ -1228,9 +1224,21 @@ impl RootView {
             .children(Self::spend_toggle(row, page, cx))
     }
 
-    /// A row's Log in again (a refused sign-in only), alias field, Switch,
-    /// Up, Down and Remove, or the text that stands in Remove's place on
-    /// the account in use; Log in again waits while a login runs.
+    /// What the row of account `number` shows of the login on the host
+    /// Settings shows.
+    fn row_login_of(&self, number: u32) -> RowLogin {
+        let host = &self.settings_host;
+        row_login(
+            self.accounts.login_row(host),
+            number,
+            self.accounts.login(host),
+        )
+    }
+
+    /// A row's Log in again (or, while the login its press started runs,
+    /// Cancel login), alias field, Switch, Up, Down and Remove, or the text
+    /// that stands in Remove's place on the account in use; Log in again
+    /// waits while a login runs.
     fn row_buttons(
         &self,
         row: &Row,
@@ -1240,7 +1248,11 @@ impl RootView {
     ) -> Div {
         let n = row.number;
         let running = self.accounts.login_running(&self.settings_host);
-        let relogin = row.relogin().then(|| relogin_button(n, page, !running, cx));
+        let relogin = match row_button(row.offers_log_in(), &self.row_login_of(n)) {
+            RowButton::None => None,
+            RowButton::LogIn => Some(relogin_button(n, page, running, cx)),
+            RowButton::Cancel => Some(cancel_relogin_button(n, page, cx)),
+        };
         let alias = self.alias_view(n, page, cx);
         let switch = row
             .switch
@@ -1559,6 +1571,7 @@ fn auto_hold(
                 .map(|at| HostPending::AutoRule(AutoRule::Window(at))),
         )),
         AccountsControl::Relogin(_)
+        | AccountsControl::ReloginCancel(_)
         | AccountsControl::Switch(_)
         | AccountsControl::Alias(_)
         | AccountsControl::Up(_)
@@ -1591,7 +1604,7 @@ fn in_held_order(list: &[AccountSnapshot], order: &[u32]) -> Vec<AccountSnapshot
 /// The name the Remove confirm shows for `account`: its alias, else its
 /// email, as its row shows it.
 fn remove_label(account: &AccountSnapshot) -> String {
-    accounts::row(account, None, false, Utc::now(), &Utc).name
+    accounts::display_name(account).to_owned()
 }
 
 /// `button` with the tooltip naming why it is locked (any host but this
@@ -1667,20 +1680,26 @@ const fn pct_color(level: Level, t: &UiTheme) -> u32 {
 }
 
 /// One row's controls in drawing order, each with whether it takes input
-/// now; `running` says a login runs, which holds Log in again.
+/// now; `running` says a login runs, which holds Log in again, and `login`
+/// that it is this row's, which puts Cancel login in its place.
 fn row_control_list(
     row: &Row,
     actions: RowActions,
     page: Page,
     running: bool,
+    login: &RowLogin,
 ) -> Vec<(AccountsControl, bool)> {
     let n = row.number;
     let admin = !page.writing && !page.locked;
-    let relogin = (
-        row.relogin(),
-        AccountsControl::Relogin(n),
-        admin && !running,
-    );
+    let relogin = match row_button(row.offers_log_in(), login) {
+        RowButton::None => (false, AccountsControl::Relogin(n), false),
+        RowButton::LogIn => (
+            true,
+            AccountsControl::Relogin(n),
+            login_live(page.writing, page.locked, running),
+        ),
+        RowButton::Cancel => (true, AccountsControl::ReloginCancel(n), admin),
+    };
     let switch = row
         .switch
         .as_ref()
@@ -1709,17 +1728,38 @@ fn row_control_list(
         .collect()
 }
 
+/// The lines of `text` about a login, each tagged `{tag}={line}`.
+fn status_lines(text: &str, tag: &str, cx: &mut Context<RootView>) -> Div {
+    let t = theme(cx);
+    let lines = text.lines().map(|line| {
+        let line = line.to_owned();
+        let tag = format!("{tag}={line}");
+        hint(ui_text_size(cx), line, &t).driver_id(move || tag)
+    });
+    div().flex().flex_col().gap(px(2.0)).children(lines)
+}
+
 /// A row's usage column: its name line, the line saying why it needs
-/// attention (a refused sign-in's says to press Log in again), its window
-/// lines and its spend lines, never narrower than [`INFO_MIN_WIDTH`].
-fn row_info(row: &Row, cx: &mut Context<RootView>) -> Div {
+/// attention, the lines of the login its press started, its window lines and
+/// its spend lines, never narrower than [`INFO_MIN_WIDTH`].
+fn row_info(row: &Row, login: &RowLogin, cx: &mut Context<RootView>) -> Div {
     let t = theme(cx);
     let n = row.number;
+    let reason_color = if row.reason_asking() {
+        t.asking
+    } else {
+        t.text_2
+    };
     let reason = row.settings_reason().map(|reason| {
-        div()
-            .text_color(gpui::rgb(t.text_2))
-            .child(tagged_text(format!("settings-accounts-reason-{n}"), reason))
+        div().text_color(gpui::rgb(reason_color)).child(tagged_text(
+            format!("settings-accounts-reason-{n}"),
+            reason.to_owned(),
+        ))
     });
+    let login = login
+        .status
+        .as_deref()
+        .map(|text| status_lines(text, &format!("settings-accounts-row-{n}-login"), cx));
     let windows = row
         .windows
         .iter()
@@ -1741,6 +1781,7 @@ fn row_info(row: &Row, cx: &mut Context<RootView>) -> Div {
         .gap(px(2.0))
         .child(name_line(row, &t, cx))
         .children(reason)
+        .children(login)
         .children(windows)
         .children(spend)
 }
@@ -1788,17 +1829,48 @@ fn admin_button(
     )
 }
 
-/// A refused row's Log in again button: an admin button that also waits
-/// while a login runs (`idle` false), its label tagged for the specs.
-fn relogin_button(n: u32, page: Page, idle: bool, cx: &mut Context<RootView>) -> Div {
-    let live = idle && !page.writing && !page.locked;
-    let control = AccountsControl::Relogin(n).control();
-    let button = locked_tip(
-        settings_button(control, RELOGIN_LABEL, live, page.focused, cx),
-        page.locked,
+/// A button that starts a login: an admin button that also waits while a
+/// login runs, its tooltip saying why.
+fn login_button(
+    control: AccountsControl,
+    label: &'static str,
+    page: Page,
+    running: bool,
+    cx: &mut Context<RootView>,
+) -> Stateful<Div> {
+    let live = login_live(page.writing, page.locked, running);
+    let button = settings_button(control.control(), label, live, page.focused, cx);
+    locked_tip(button, page.locked).when_some(
+        busy_tip(page.writing, page.locked, running),
+        |button, tip| button.tooltip(tooltip(tip)),
+    )
+}
+
+/// A row's Log in again button, its label tagged for the specs.
+fn relogin_button(n: u32, page: Page, running: bool, cx: &mut Context<RootView>) -> Div {
+    let button = login_button(
+        AccountsControl::Relogin(n),
+        RELOGIN_LABEL,
+        page,
+        running,
+        cx,
     );
     div()
         .driver_id(move || format!("settings-accounts-relogin-{n}={RELOGIN_LABEL}"))
+        .child(button)
+}
+
+/// The Cancel login button in a row's Log in again place, its label tagged
+/// for the specs.
+fn cancel_relogin_button(n: u32, page: Page, cx: &mut Context<RootView>) -> Div {
+    let button = admin_button(
+        AccountsControl::ReloginCancel(n),
+        CANCEL_LOGIN_LABEL,
+        page,
+        cx,
+    );
+    div()
+        .driver_id(move || format!("settings-accounts-relogin-cancel-{n}={CANCEL_LOGIN_LABEL}"))
         .child(button)
 }
 
@@ -1934,6 +2006,7 @@ mod tests {
             extra_usage: None,
             prepaid: None,
             may_spend_credits: false,
+            sign_in_ends_at: None,
             fetched_at: None,
             error: None,
         }

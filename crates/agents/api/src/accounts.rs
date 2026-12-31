@@ -608,6 +608,10 @@ pub struct AccountRow {
     /// The owner allows the auto-switch engine to spend this account's
     /// prepaid credits when it falls back to paid usage.
     pub may_spend_credits: bool,
+    /// When the saved sign-in lapses and only a new login renews it; `None`
+    /// for an API-key account, or when the credential does not say or does
+    /// not open.
+    pub sign_in_ends_at: Option<DateTime<Utc>>,
     pub usage: UsageRow,
 }
 

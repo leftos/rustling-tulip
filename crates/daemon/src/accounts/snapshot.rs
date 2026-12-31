@@ -59,6 +59,7 @@ pub(crate) fn account_snapshot(row: &AccountRow) -> AccountSnapshot {
         extra_usage: usage.extra_usage.as_ref().map(extra_usage),
         prepaid: usage.prepaid.as_ref().map(prepaid),
         may_spend_credits: row.may_spend_credits,
+        sign_in_ends_at: row.sign_in_ends_at,
         fetched_at: usage.fetched_at,
         error: usage.error.clone(),
     }
@@ -196,6 +197,7 @@ pub(crate) mod test_support {
             active: number == 1,
             disabled: false,
             may_spend_credits: false,
+            sign_in_ends_at: None,
             usage: UsageRow {
                 status: UsageStatus::Ok,
                 five_hour: Some(UsageWindowRow {
@@ -240,6 +242,15 @@ mod tests {
     use protocol::FleetWindow;
 
     const NON_FINITE: [f64; 3] = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+    #[test]
+    fn when_the_sign_in_ends_reaches_the_wire() {
+        let mut ending = row(1, 10.0);
+        ending.sign_in_ends_at = Some(at());
+
+        assert_eq!(account_snapshot(&ending).sign_in_ends_at, Some(at()));
+        assert_eq!(account_snapshot(&row(2, 10.0)).sign_in_ends_at, None);
+    }
 
     #[test]
     fn a_non_finite_window_is_left_out() {

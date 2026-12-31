@@ -370,6 +370,7 @@ fn full_account_snapshot() -> AccountSnapshot {
             fetched_at: Some(at),
         }),
         may_spend_credits: true,
+        sign_in_ends_at: None,
         fetched_at: Some(at),
         error: Some("http-429".to_owned()),
     }
@@ -383,6 +384,22 @@ fn account_snapshot_carries_spend_prepaid_and_the_credits_opt_in() {
     assert!(json.contains(r#""amount_minor":102003"#), "{json}");
     let back: AccountSnapshot = serde_json::from_str(&json).expect("round-trips");
     assert_eq!(back, sent);
+}
+
+#[test]
+fn an_account_snapshot_carries_when_the_sign_in_ends() {
+    let mut sent = full_account_snapshot();
+    let ends = DateTime::from_timestamp_millis(1_798_000_000_000).expect("a time in range");
+    sent.sign_in_ends_at = Some(ends);
+
+    let json = serde_json::to_string(&sent).expect("serializes");
+    let back: AccountSnapshot = serde_json::from_str(&json).expect("round-trips");
+    assert_eq!(back.sign_in_ends_at, Some(ends));
+
+    let old: AccountSnapshot =
+        serde_json::from_str(r#"{"number":1,"email":"a@b.c","kind":"oauth","status":"ok"}"#)
+            .expect("a snapshot from before the date decodes");
+    assert_eq!(old.sign_in_ends_at, None);
 }
 
 #[test]

@@ -18,10 +18,10 @@ use crate::plan::{
     open_plan_detail_of,
 };
 use crate::settings::{
-    drive_claude_page, drive_connections_ssh, drive_settings_accounts, drive_settings_dashboard,
-    drive_settings_linear, drive_settings_sounds, drive_settings_toast_position, drive_themes,
-    drive_themes_edit, drive_update, drive_update_notes, open_menu, open_picker, open_picker_over,
-    open_update_host,
+    drive_claude_page, drive_connections_ssh, drive_settings_accounts,
+    drive_settings_accounts_rows, drive_settings_dashboard, drive_settings_linear,
+    drive_settings_sounds, drive_settings_toast_position, drive_themes, drive_themes_edit,
+    drive_update, drive_update_notes, open_menu, open_picker, open_picker_over, open_update_host,
 };
 use crate::texts::FOOTER_LOG;
 use crate::view::View;
@@ -181,7 +181,7 @@ pub(super) fn drive(
         View::SettingsSounds => drive_settings_sounds(window, cx),
         View::SettingsToastPosition => drive_settings_toast_position(window, cx),
         View::SettingsAccounts => drive_settings_accounts(step, address, window, cx),
-        View::SettingsAccountsRows => drive_settings_accounts(0, address, window, cx),
+        View::SettingsAccountsRows => drive_settings_accounts_rows(step, address, window, cx),
         View::Spawn => {
             press("ctrl-shift-n", window, cx)?;
             let root = window

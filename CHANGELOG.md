@@ -13,6 +13,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Focus follows the pointer, a new setting under General: moving onto a pane focuses it, so you can type without a click. Off by default.
 - Click a queued or recent run in the Gates view to open its log, as you can a busy one.
 - Log in again opens the sign-in page in a browser profile kept for that account, so your next renewal finds it already signed in.
+- Settings › Accounts and the accounts popover say when a sign-in is about to end, and offer Log in again from a week before.
 
 ### Fixed
 
@@ -37,6 +38,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The app uses a small part of one processor core while sessions work, instead of a whole one.
 - After a Mac wakes from sleep, the ages and countdowns in the app are right again.
 - Logging in again to the account in use says the new sign-in was not saved and what to do, instead of reporting success.
+- While a login you started with Log in again runs, that account's row shows Cancel login instead of a greyed button.
 
 ## v0.23.8-alpha
 
