@@ -2182,6 +2182,9 @@ pub struct OpenRecorder {
     linear_missing: Mutex<bool>,
     /// The paths a spec marked gone; every other path exists.
     missing: Mutex<Vec<PathBuf>>,
+    /// The repo every folder sits in, its top and its files; none until a
+    /// spec sets one.
+    repo: Mutex<Option<(PathBuf, Vec<String>)>>,
 }
 
 impl OpenRecorder {
@@ -2321,6 +2324,13 @@ impl Opener for OpenRecorder {
     /// Every path a spec has not marked gone is a file.
     fn is_file(&self, path: &Path) -> bool {
         self.path_exists(path)
+    }
+
+    fn repo_files(&self, _: &Path) -> Option<(PathBuf, Vec<String>)> {
+        self.repo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -3729,6 +3739,16 @@ impl<'a> Harness<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(PathBuf::from(path));
+    }
+
+    /// Puts every folder in the git repo at `top` holding `files`.
+    pub fn set_repo(&self, top: &Path, files: &[&str]) {
+        let files = files.iter().map(|&file| file.to_owned()).collect();
+        *self
+            .opener
+            .repo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((top.to_path_buf(), files));
     }
 
     /// Everything the opener was asked to open, oldest first, once the view

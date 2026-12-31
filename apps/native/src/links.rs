@@ -21,6 +21,8 @@ use regex::Regex;
 
 use crate::open::is_web_page;
 
+mod markdown;
+
 /// What a link points at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
@@ -95,6 +97,10 @@ pub struct TerminalLink {
     pub spaced: Vec<TerminalLink>,
     /// The link is an OSC 8 hyperlink rather than text the detector matched.
     pub hyperlink: bool,
+    /// The link is a Markdown `[label](target)` written out as text: its
+    /// readings are its target's, and a path none of them finds may be looked
+    /// up by its ending.
+    pub markdown: bool,
 }
 
 /// The cells of one row a link's characters take: columns `start_column`
@@ -359,14 +365,21 @@ fn detect_grouped_links(
             .any(|segment| segment.row == row_index(row))
     };
     let (joined, _) = group_rows_with(rows, cols, edge_of, true);
-    let mut stitched: Vec<(usize, TerminalLink)> = Vec::new();
-    for mut reading in joined.iter().flat_map(|group| detect_segment_links(group)) {
-        let crosses = candidates
+    let crosses = |reading: &TerminalLink| {
+        candidates
             .iter()
-            .any(|upper| touches(&reading, *upper) && touches(&reading, upper + 1));
-        if !crosses {
-            continue;
-        }
+            .any(|upper| touches(reading, *upper) && touches(reading, upper + 1))
+    };
+    // A Markdown link is unambiguous text, so one across a break is a link
+    // with no disk check, in place of the links its halves made.
+    let (markdown, others): (Vec<TerminalLink>, Vec<TerminalLink>) = joined
+        .iter()
+        .flat_map(|group| detect_segment_links(group))
+        .filter(crosses)
+        .partition(|reading| reading.markdown);
+    links.retain(|link| !markdown.iter().any(|whole| shares_a_cell(whole, link)));
+    let mut stitched: Vec<(usize, TerminalLink)> = Vec::new();
+    for mut reading in others {
         reading.spaced = Vec::new();
         for (carrier, link) in links.iter().enumerate() {
             if shares_a_cell(link, &reading) {
@@ -379,6 +392,8 @@ fn detect_grouped_links(
             link.spaced.insert(0, reading);
         }
     }
+    links.extend(markdown);
+    links.sort_by_key(|link| (link.start_row, link.start_column));
     links
 }
 
@@ -930,6 +945,7 @@ fn build_hyperlink_link(
         }],
         spaced: Vec::new(),
         hyperlink: true,
+        markdown: false,
     }
 }
 
@@ -1306,7 +1322,8 @@ fn detect_segment_links(segments: &[Segment]) -> Vec<TerminalLink> {
         .collect();
     let indices = CharIndices::of(&text);
     let chars: Vec<char> = text.chars().collect();
-    let mut links: Vec<TerminalLink> = Vec::new();
+    // Markdown links go first, so no other pattern links a part of one.
+    let mut links = markdown::links(&chars, segments);
 
     for captures in URL_PATTERN.captures_iter(&text) {
         let Some(found) = captures.get(0) else {
@@ -1314,7 +1331,8 @@ fn detect_segment_links(segments: &[Segment]) -> Vec<TerminalLink> {
         };
         let start_index = indices.at(found.start());
         let trimmed = trim_link_candidate(found.as_str());
-        if trimmed.is_empty() {
+        let end_index = start_index + chars_len(&trimmed);
+        if trimmed.is_empty() || overlaps_existing_link(start_index, end_index, &links) {
             continue;
         }
         links.push(build_link(LinkKind::Url, start_index, &trimmed, segments));
@@ -1616,6 +1634,7 @@ pub fn selection_link(text: &str, start: (i32, usize), end: (i32, usize)) -> Opt
         segments: selection_segments(start, end),
         spaced: Vec::new(),
         hyperlink: false,
+        markdown: false,
     })
 }
 
@@ -1789,6 +1808,7 @@ fn build_link(
         segments: link_segments(segments, start_index, end_index),
         spaced: Vec::new(),
         hyperlink: false,
+        markdown: false,
     }
 }
 
@@ -2272,6 +2292,7 @@ pub(crate) fn path_link(path: &str, line: Option<u32>, column: Option<u32>) -> T
         segments: Vec::new(),
         spaced: Vec::new(),
         hyperlink: false,
+        markdown: false,
     }
 }
 
@@ -4138,6 +4159,7 @@ mod tests {
                 segments: Vec::new(),
                 spaced: Vec::new(),
                 hyperlink: false,
+                markdown: false,
             }
         );
     }

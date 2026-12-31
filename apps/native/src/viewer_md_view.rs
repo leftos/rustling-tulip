@@ -1464,6 +1464,7 @@ impl RootView {
                     base_dirs,
                     opening,
                     menu: None,
+                    markdown: false,
                 };
                 self.resolve_path(path, window, cx);
             }

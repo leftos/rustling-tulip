@@ -118,6 +118,10 @@ impl Opener for IosOpener {
     fn is_file(&self, path: &Path) -> bool {
         Self::logging().is_file(path)
     }
+
+    fn repo_files(&self, _dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+        None
+    }
 }
 
 /// `url` as an `NSURL` when it is a web link: [`super::is_web_link`] passes
