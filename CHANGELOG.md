@@ -12,12 +12,9 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Ctrl+click a log file on another computer to follow it live in a tab, instead of opening a copy that never grows.
 - Focus follows the pointer, a new setting under General: moving onto a pane focuses it, so you can type without a click. Off by default.
 - Click a queued or recent run in the Gates view to open its log, as you can a busy one.
-- Log in again opens the sign-in page in a browser profile kept for that account, so your next renewal finds it already signed in.
-- Settings › Accounts and the accounts popover say when a sign-in is about to end, and offer Log in again from a week before.
 
 ### Fixed
 
-- Ctrl+click a Markdown link in a terminal, such as `[plan](docs/plan.md)`, to open its file, even when the path starts from another folder.
 - Source control follows the folder of a standalone shell after you start Claude in it, as it does before.
 - Sessions in the folders of a repo registered at a drive root, such as D:\, show under that repo.
 - On the phone, the Desktop tabs order tells unnamed tabs on the same repo apart, as the desktop does.
@@ -37,6 +34,22 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A window that was minimized stays minimized when an update restarts the app.
 - The app uses a small part of one processor core while sessions work, instead of a whole one.
 - After a Mac wakes from sleep, the ages and countdowns in the app are right again.
+
+## v0.23.9-alpha
+
+### Highlights
+
+- Each Claude account signs in through a browser profile of its own, so renewing one no longer needs the right browser open.
+- The app says a week ahead when a sign-in is about to end.
+
+### Added
+
+- Log in again opens the sign-in page in a browser profile kept for that account, so your next renewal finds it already signed in.
+- Settings › Accounts and the accounts popover say when a sign-in is about to end, and offer Log in again from a week before.
+
+### Fixed
+
+- Ctrl+click a Markdown link in a terminal, such as `[plan](docs/plan.md)`, to open its file, even when the path starts from another folder.
 - Logging in again to the account in use says the new sign-in was not saved and what to do, instead of reporting success.
 - While a login you started with Log in again runs, that account's row shows Cancel login instead of a greyed button.
 
