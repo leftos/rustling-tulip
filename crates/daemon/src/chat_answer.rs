@@ -232,6 +232,7 @@ async fn run(
             identity: prompt_identity(&shown),
             kind: shown.kind,
             pending: pending_input(target),
+            moves_within_card: kind == ChatAnswerKind::Back,
         },
         cleared: false,
         progress: &mut *progress,
@@ -553,6 +554,9 @@ struct Answered {
     kind: ChatPromptKind,
     /// The record's pending input just before the first key.
     pending: Option<PendingInput>,
+    /// Whether the answer only moves within the card (Back), so that it
+    /// answers nothing and clears no pending prompt.
+    moves_within_card: bool,
 }
 
 /// An answer typing its recipe under its turn of the lane.
@@ -671,9 +675,14 @@ impl Answerer<'_> {
     /// prompt, when it is of the answered prompt's kind and is still the one
     /// pending before the first key, or came while none was. A question's
     /// card moving to its next question or its review is that same question
-    /// still pending, so it clears nothing ([`keeps_pending`]).
+    /// still pending, so it clears nothing ([`keeps_pending`]). An answer
+    /// that only moves within the card ([`Answered::moves_within_card`])
+    /// clears nothing, whatever the screen shows after its key.
     fn clear_once(&mut self, now: &ChatScreen) {
-        if self.cleared || keeps_pending(&self.answered.kind, now) {
+        if self.cleared
+            || self.answered.moves_within_card
+            || keeps_pending(&self.answered.kind, now)
+        {
             return;
         }
         self.cleared = true;

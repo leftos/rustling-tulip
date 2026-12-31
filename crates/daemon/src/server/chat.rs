@@ -6329,6 +6329,7 @@ mod tests {
                 include_str!("../screen/fixtures/v192-agent-view-ask-with-chat-about-this.txt");
 
             const TAB: &[u8] = b"\t";
+            const LEFT: &[u8] = b"\x1b[D";
 
             /// Load `s1`'s chat on connection 1: the id the mirror gave the
             /// prompt on screen, and the loader's inbox.
@@ -6850,6 +6851,74 @@ mod tests {
                 );
             }
 
+            /// Answer the review of a hook-driven `s1` whose record holds
+            /// `pending` with `kind`, up to the `keys` it types.
+            async fn answer_review(
+                tag: &str,
+                pending: &PendingInput,
+                kind: ChatAnswerKind,
+                keys: &[u8],
+            ) -> Answering {
+                let (fx, term) = Fixture::with_terminal(tag, None, V42);
+                fx.hub.sessions.update("s1", |record| {
+                    record.hook_driven = true;
+                    record.status = SessionStatus::AwaitingInput;
+                    record.pending_input = Some(pending.clone());
+                });
+                let (prompt_id, loader) = loaded(&fx).await;
+                let (s_tx, s_rx) = mpsc::unbounded_channel();
+                answer(&fx, &s_tx, &prompt_id, kind).await;
+                let mut a = Answering {
+                    fx,
+                    term,
+                    prompt_id,
+                    loader,
+                    s_tx,
+                    s_rx,
+                };
+                a.typed(keys, "the answer's key").await;
+                a.waits("the answer's key");
+                a
+            }
+
+            /// Go back from the review of a card of three questions, show
+            /// `then`, and check the record still waits on the card.
+            async fn back_from_the_review_keeps_it(tag: &str, then: &str) {
+                let pending = questions_prompt(&["Next fn", "Tests", "Style"]);
+                let mut a = answer_review(tag, &pending, ChatAnswerKind::Back, LEFT).await;
+                a.term.show(then).await;
+                a.answered().await;
+                assert!(a.term.typed_now().is_empty(), "the left arrow alone");
+                assert_eq!(
+                    waiting(&a.fx),
+                    (SessionStatus::AwaitingInput, Some(pending)),
+                    "going back answers nothing"
+                );
+            }
+
+            #[tokio::test]
+            async fn back_from_the_review_to_its_last_question_keeps_it_pending() {
+                back_from_the_review_keeps_it("review-back-question", V38).await;
+            }
+
+            #[tokio::test]
+            async fn back_from_the_review_with_no_dialog_shown_keeps_it_pending() {
+                back_from_the_review_keeps_it("review-back-gone", C32).await;
+            }
+
+            #[tokio::test]
+            async fn submitting_the_review_clears_it() {
+                let pending = questions_prompt(&["Next fn", "Tests", "Style"]);
+                let mut a = answer_review("review-submit", &pending, option(1), b"1").await;
+                a.term.show(C32).await;
+                a.answered().await;
+                assert_eq!(
+                    waiting(&a.fx),
+                    (SessionStatus::Idle, None),
+                    "the submitted review is the card answered"
+                );
+            }
+
             #[tokio::test]
             async fn a_question_answer_with_the_dialog_gone_clears_it() {
                 let mut a =
@@ -7062,7 +7131,7 @@ mod tests {
             fn no_recipe_sends_esc() {
                 let agent = agent_registry::default_agent();
                 let captures = [
-                    PERMISSION, V21, V23, QUESTION, V32, V33, V51, V52, V01, V152, V174, V192,
+                    PERMISSION, V21, V23, QUESTION, V32, V33, V42, V51, V52, V01, V152, V174, V192,
                 ];
                 let text = || "x".to_owned();
                 let mut kinds = vec![

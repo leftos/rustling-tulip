@@ -2759,6 +2759,22 @@ fn question_review_plan_trust_and_heads_up_cards_send_their_answers(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_review_card_goes_back_to_the_questions(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = loaded(cx, &dir);
+    show(
+        &mut h,
+        prompt(
+            "r1",
+            ChatPromptKind::Review,
+            &[(1, "Submit answers"), (2, "Cancel")],
+        ),
+    );
+    h.click_on("chat-card-back");
+    assert_eq!(answer_kinds(&mut h), [ChatAnswerKind::Back]);
+}
+
+#[gpui::test]
 fn a_card_answer_carries_the_prompt_id_and_a_request_id(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = loaded(cx, &dir);

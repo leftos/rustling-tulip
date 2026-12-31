@@ -518,7 +518,8 @@ pub(super) fn field_rows(field: &ChatOption) -> usize {
     1 + rest.chars().count().div_ceil(shortest_row)
 }
 
-/// The review step's options: its digit submits or cancels the answers.
+/// The review step: an option's digit submits or cancels the answers, and
+/// the left arrow returns to the last question.
 fn review_recipe(
     prompt: &ChatPrompt,
     answer: &ChatAnswerKind,
@@ -528,6 +529,7 @@ fn review_recipe(
             vec![digit_for(prompt, *number)?],
             ScreenExpect::DialogGone,
         )),
+        ChatAnswerKind::Back => Ok(one_step(vec![Key::Left], ScreenExpect::Any)),
         _ => Err(AnswerRefusal::NotThisDialog),
     }
 }

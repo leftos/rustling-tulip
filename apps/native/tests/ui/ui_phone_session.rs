@@ -1258,6 +1258,27 @@ fn an_option_button_sends_a_chat_answer_with_its_number(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_review_prompt_offers_back_in_the_sheet(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let review = sheet_prompt(
+        "r1",
+        ChatPromptKind::Review,
+        &[(1, "Submit answers"), (2, "Cancel")],
+    );
+    let mut h = prompted(cx, &dir, review);
+
+    for selector in ["chat-card-1", "chat-card-2", "chat-card-back"] {
+        assert!(in_sheet(&mut h, selector), "{selector} is in the sheet");
+    }
+    h.click_on("chat-card-back");
+
+    let answers = sheet_answers(&mut h);
+    assert_eq!(answers.len(), 1, "one answer: {answers:?}");
+    assert_eq!(answers[0].0, "r1");
+    assert_eq!(answers[0].1, ChatAnswerKind::Back);
+}
+
+#[gpui::test]
 fn a_permission_prompt_offers_its_card_buttons(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = prompted(cx, &dir, permission_prompt("p1"));
