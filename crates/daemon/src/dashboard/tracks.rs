@@ -230,6 +230,8 @@ pub(crate) fn test_run(
         critical_pid: None,
         log: None,
         log_overwritten: false,
+        not_routed: None,
+        fell_back: Vec::new(),
     }
 }
 

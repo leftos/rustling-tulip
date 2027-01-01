@@ -288,6 +288,7 @@ mod tests {
             expected: None,
             command_key: None,
             repo: None,
+            also_pools: Vec::new(),
         }
     }
 
@@ -552,6 +553,9 @@ mod tests {
                 None,
             )],
             name: None,
+            hold: None,
+            held_back: Vec::new(),
+            own_slots: None,
         });
 
         let placed = nodes(&state, &[owner("s1", &["C:/work/s1"])], at(5));

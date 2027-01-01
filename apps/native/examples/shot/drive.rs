@@ -156,7 +156,7 @@ pub(super) fn drive(
         View::DispatchLog => show_run_log(window, cx),
         View::PanesAccentChosen => drive_panes_accent_chosen(step, window, cx),
         View::Accounts => open_accounts(window, cx),
-        View::Gates | View::GatesHosts => show_gates(window, cx),
+        View::Gates | View::GatesHosts | View::GatesReserved => show_gates(window, cx),
         View::Costs => open_costs(window, cx),
         View::Plan | View::PlanEmpty | View::PlanError => open_plan(window, cx),
         View::PlanBacklog => open_plan_backlog(window, cx),

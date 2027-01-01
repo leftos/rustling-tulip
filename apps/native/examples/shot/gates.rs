@@ -3,7 +3,22 @@
 use chrono::{DateTime, Utc};
 use protocol::DaemonMessage;
 
-/// The fake daemon's `GateHistory` reply to `request_id` at `now`: four
+use crate::view::View;
+
+/// The fake daemon's `GateHistory` reply to `request_id` at `now` in `view`.
+pub(super) fn shot_gate_reply(
+    view: View,
+    now: DateTime<Utc>,
+    request_id: Option<String>,
+) -> DaemonMessage {
+    if view == View::GatesReserved {
+        shot_reserved_gate_history(now, request_id)
+    } else {
+        shot_gate_history(now, request_id)
+    }
+}
+
+/// The `gates` shot's `GateHistory` reply to `request_id` at `now`: four
 /// finished runs (an ok `cargo nextest run --workspace` in rustling-tulip,
 /// a failed `dotnet test` in yaat, a timed-out run in claude-config and an
 /// ok run that fell back from the remote pool), one running run, and five
@@ -16,7 +31,7 @@ use protocol::DaemonMessage;
     clippy::cast_possible_truncation,
     reason = "a fixture's held seconds are far inside i64"
 )]
-pub(super) fn shot_gate_history(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
+fn shot_gate_history(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
     use protocol::{GateCommandSummary, GateHistoryRun, GateRunState};
     let run = |pid: u32,
                command: &str,
@@ -58,6 +73,8 @@ pub(super) fn shot_gate_history(now: DateTime<Utc>, request_id: Option<String>) 
             critical_pid: None,
             log: None,
             log_overwritten: false,
+            not_routed: None,
+            fell_back: Vec::new(),
         }
     };
     let mut running = run(
@@ -300,6 +317,7 @@ pub(super) fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
             expected: None,
             command_key: Some("cargo nextest run --workspace".to_owned()),
             repo: Some("ops-tower".to_owned()),
+            also_pools: Vec::new(),
         }],
         pools: vec![heavy, light],
         remote: Some(GateRemotePool {
@@ -318,10 +336,139 @@ pub(super) fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
                 ),
                 slot(1, GateSlotState::Free),
             ],
+            hold: None,
+            held_back: Vec::new(),
+            own_slots: None,
         }),
         builders: Vec::new(),
         covered: Vec::new(),
     }
+}
+
+/// The fake daemon's gate state in the `gates-reserved` shot at `now`: the
+/// `gates` shot's with fewer heavy rows, its remote pool at 4 slots with one busy, reserved by a
+/// measuring run that waits for that one, with three runs held back from it
+/// and 3 of its own 4 slots taken; a second builder whose measuring run has
+/// it to itself; and a queue ticket waiting for either.
+pub(super) fn shot_reserved_gate_state(now: DateTime<Utc>) -> protocol::GateState {
+    use protocol::{GateBehind, GateBuilderHold, GateBuilderPool, GateHeldBackRun, GateSlot};
+    let ago = |minutes: i64| Some(now - chrono::Duration::minutes(minutes));
+    let mut state = shot_gate_state(now);
+    // Two heavy rows fewer and no waiting one, so the recent runs show too.
+    let heavy = &mut state.pools[0];
+    heavy.count = 2;
+    heavy.slots.truncate(2);
+    heavy.waiting.clear();
+    let mut builder_slots: Vec<GateSlot> = Vec::new();
+    if let Some(remote) = state.remote.as_mut() {
+        let free: Vec<GateSlot> = remote.slots.split_off(1);
+        builder_slots = [&remote.slots[..], &free[..]].concat();
+        if let Some(claim) = builder_slots[0].claim.as_mut() {
+            claim.pid = Some(6010);
+            claim.command = Some("python tools/measure.py --all-airports".to_owned());
+            claim.cwd = Some(r"X:\dev\towercab-3d".to_owned());
+            claim.command_key = None;
+        }
+        builder_slots[0].last_line = Some("KSFO: 3 of 12 done".to_owned());
+        remote.count = 4;
+        let free = (1..4).map(|index| GateSlot {
+            index,
+            ..free[0].clone()
+        });
+        remote.slots.extend(free);
+        remote.hold = Some(GateBuilderHold {
+            pid: 6001,
+            since: ago(7),
+            repo: Some("ops-tower".to_owned()),
+            command: Some("cargo bench --bench replay".to_owned()),
+            measuring: false,
+            still_going: Some(1),
+        });
+        let held = |pid, minutes, behind, cwd: &str, command: &str| GateHeldBackRun {
+            pid,
+            behind,
+            since: ago(minutes),
+            cwd: Some(cwd.to_owned()),
+            command_line: Some(command.to_owned()),
+        };
+        remote.held_back = vec![
+            held(
+                6002,
+                6,
+                GateBehind::Drain,
+                r"X:\dev\yaat",
+                "dotnet test yaat.slnx",
+            ),
+            held(
+                6003,
+                4,
+                GateBehind::Hold,
+                r"X:\dev\rustling-tulip.wt\rt-2586-a-worktree-with-a-long-name",
+                "cargo nextest run -p rustling-tulip-native --cargo-profile test-release -E test(gates)",
+            ),
+            held(
+                6004,
+                1,
+                GateBehind::Hold,
+                r"X:\dev\gate",
+                "cargo clippy --workspace",
+            ),
+        ];
+        remote.own_slots = Some(protocol::GateBuilderSlots {
+            at: ago(2),
+            taken: 3,
+            count: Some(4),
+        });
+    }
+    state.builders = vec![GateBuilderPool {
+        id: "0a1b2c3d".to_owned(),
+        name: Some("builder@mac-mini".to_owned()),
+        host: Some("builder@mac-mini".to_owned()),
+        os: Some("macos".to_owned()),
+        count: 2,
+        problem: None,
+        routed: true,
+        slots: builder_slots,
+        hold: Some(GateBuilderHold {
+            pid: 6010,
+            since: ago(3),
+            repo: Some("towercab-3d".to_owned()),
+            command: Some("python tools/measure.py --all-airports".to_owned()),
+            measuring: true,
+            still_going: None,
+        }),
+        held_back: Vec::new(),
+        own_slots: None,
+    }];
+    let mut both = state.queue[0].clone();
+    both.pid = 6020;
+    both.remote = true;
+    both.arrived = ago(1);
+    both.also_pools = vec!["0a1b2c3d".to_owned()];
+    both.command_line = Some("dotnet test yaat.slnx".to_owned());
+    both.cwd = Some(r"X:\dev\yaat".to_owned());
+    state.queue.push(both);
+    state
+}
+
+/// The `gates-reserved` shot's `GateHistory` reply: two runs of the `gates`
+/// shot's, one kept here and the one that fell back, naming its two attempts.
+fn shot_reserved_gate_history(now: DateTime<Utc>, request_id: Option<String>) -> DaemonMessage {
+    let mut reply = shot_gate_history(now, request_id);
+    if let DaemonMessage::GateHistory { runs, open, .. } = &mut reply {
+        open.clear();
+        runs.drain(1..3);
+        runs[0].not_routed = Some("no pattern".to_owned());
+        let attempt = |reason: &str, host: &str| protocol::GateFellBack {
+            reason: reason.to_owned(),
+            host: Some(host.to_owned()),
+        };
+        runs[1].fell_back = vec![
+            attempt("unreachable", "builder@mac-mini"),
+            attempt("full", "builder@leftos-buildbox"),
+        ];
+    }
+    reply
 }
 
 /// A host's gate state in the `gates-hosts` shot at `now`: the `gates`

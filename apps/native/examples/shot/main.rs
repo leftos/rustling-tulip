@@ -66,6 +66,9 @@
 //! `gates` shows the Gates panel over This PC's gates alone, and
 //! `gates-hosts` the same panel in a taller window with the tailnet host
 //! "box"'s gates in a section under This PC's, each under its host's name.
+//! `gates-reserved` shows one host's panel with two builders reserved by
+//! measuring runs, the runs held back from one and a queue row waiting for
+//! either.
 //! `update` shows Settings scrolled to its
 //! update rows with a ready update in the footer, and `update-notes` the
 //! What's new window the footer's button opens over that ready update.

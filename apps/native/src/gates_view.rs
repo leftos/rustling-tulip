@@ -6,6 +6,8 @@
 //! footer strip. Every text comes from [`crate::gates`]; this module only
 //! renders it, sends the stepper's writes and folds their answers.
 
+mod builders;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -26,7 +28,6 @@ use crate::ellipsis::{ellipsized, truncating};
 use crate::fonts::{self, DEFAULT_FAMILY, ui_px, ui_px_at};
 use crate::gates::{
     self, GateClaimSeen, GateRow, GateTabStatus, HistoryAsk, HistoryLists, HistoryRow, RunKey,
-    builders,
 };
 use crate::needs_you;
 use crate::open::OpenJob;
@@ -368,6 +369,7 @@ struct Block<'a> {
     rows: Vec<GateRow>,
     waiting: Vec<&'a GateWaiting>,
     remote: bool,
+    reserve: builders::Reserve<'a>,
 }
 
 /// A run of the history that has a log, as its row's click asks for its tab.
@@ -1288,8 +1290,9 @@ impl RootView {
         blocks
     }
 
-    /// One pool's block: its header, its problem or refusal line, its slot
-    /// rows and the gates waiting for it.
+    /// One pool's block: its header, its problem or refusal line, who has
+    /// reserved it, its slot rows, the gates waiting for it, the runs held
+    /// back from it and its builder's own slots.
     #[expect(
         clippy::too_many_lines,
         reason = "the header's parts, the note lines and the rows build one block in order"
@@ -1407,6 +1410,9 @@ impl RootView {
                 wait_row(&block.key, n, gate, history, s)
             })
             .collect();
+        let hold = builders::hold_line(&block.reserve, &pool, s);
+        let held_back = builders::held_back(&block.reserve, &pool, s);
+        let own_slots = builders::own_slots(&block.reserve, &pool, s);
         div()
             .driver_id(move || pool)
             .flex()
@@ -1417,8 +1423,11 @@ impl RootView {
             .child(header)
             .children(error)
             .children(problem)
+            .children(hold)
             .children(rows)
             .children(waits)
+            .children(held_back)
+            .children(own_slots)
             .into_any_element()
     }
 
@@ -1691,9 +1700,10 @@ impl RootView {
                     ),
                 ),
             GateSlotState::Free | GateSlotState::Unknown => {
+                let free = block.reserve.free_word(*state);
                 let text = stale_pid.map_or_else(
-                    || "free".to_owned(),
-                    |pid| format!("free · stale pid {pid}"),
+                    || free.to_owned(),
+                    |pid| format!("{free} · stale pid {pid}"),
                 );
                 frame.child(
                     line_one.child(
@@ -1797,6 +1807,7 @@ fn local_blocks<'a>(state: &'a GateState, host: &HostKey) -> Vec<Block<'a>> {
             rows: gates::slot_rows(pool.kind, &pool.slots),
             waiting: gates::pool_waiting(pool),
             remote: false,
+            reserve: builders::Reserve::default(),
         })
         .collect()
 }
@@ -1814,6 +1825,7 @@ fn remote_blocks(state: &GateState) -> Vec<Block<'_>> {
         rows: gates::slot_rows(GateSlotKind::Unknown, &pool.slots),
         waiting: Vec::new(),
         remote: true,
+        reserve: pool.into(),
     });
     let builders = state.builders.iter().enumerate().map(|(n, pool)| {
         let label = pool
@@ -1832,6 +1844,7 @@ fn remote_blocks(state: &GateState) -> Vec<Block<'_>> {
             rows: gates::slot_rows(GateSlotKind::Unknown, &pool.slots),
             waiting: Vec::new(),
             remote: true,
+            reserve: pool.into(),
         }
     });
     remote.chain(builders).collect()
@@ -1957,7 +1970,7 @@ fn recent_block(history: &History, s: &Section<'_>) -> AnyElement {
 }
 
 /// One recent run: its result glyph, short command and held time, then
-/// its repo, slot, failure, fallback tag and age; a bad run is washed and
+/// its repo, slot, failure, routing, fallback tag and age; a bad run is washed and
 /// barred in the danger colour. A click on a run with a log opens its tab.
 #[expect(
     clippy::too_many_lines,
@@ -2023,6 +2036,7 @@ fn recent_row(n: usize, run: &GateHistoryRun, s: &Section<'_>) -> AnyElement {
             .text_color(gpui::rgb(t.ochre))
             .child(tagged_text(format!("{selector}-fallback"), "fell back"))
     });
+    let detail = gates::run_detail(run);
     let line_two = div()
         .flex()
         .items_center()
@@ -2032,10 +2046,17 @@ fn recent_row(n: usize, run: &GateHistoryRun, s: &Section<'_>) -> AnyElement {
         .whitespace_nowrap()
         .text_size(ui_px_at(offset, SMALL_TEXT))
         .text_color(gpui::rgb(t.subtle))
-        .child(div().min_w(px(0.0)).overflow_hidden().child(tagged_text(
-            format!("{selector}-detail"),
-            gates::run_detail(run),
-        )))
+        .child(
+            tagged_box(&format!("{selector}-detail"), &detail)
+                .relative()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .children(ellipsized(
+                    &format!("{selector}-detail"),
+                    SharedString::from(detail.clone()),
+                    StyledText::new(detail),
+                )),
+        )
         .children(fallback)
         .child(
             div()
@@ -2063,6 +2084,9 @@ fn recent_row(n: usize, run: &GateHistoryRun, s: &Section<'_>) -> AnyElement {
                     .w(px(2.0))
                     .bg(gpui::rgb(t.danger)),
             )
+        })
+        .when_some(builders::routing_tooltip(run), |row, tip| {
+            row.tooltip(tooltip(tip))
         })
         .child(line_one)
         .child(line_two);
@@ -2109,8 +2133,9 @@ fn week_row(n: usize, row: &GateCommandSummary, s: &Section<'_>) -> AnyElement {
 }
 
 /// One queue ticket: its kind, short command, folder and time waited, then
-/// its `usual` time when known, the wait in the danger colour past it. A click
-/// opens its log's tab once the history names the log.
+/// its `usual` time when known, the wait in the danger colour past it; then
+/// the builders it waits for, if any. A click opens its log's tab once the
+/// history names the log.
 fn queue_row(
     n: usize,
     ticket: &GateQueueTicket,
@@ -2132,12 +2157,7 @@ fn queue_row(
     let over = ticket
         .arrived
         .is_some_and(|since| gates::over_usual((now - since).num_seconds(), limit));
-    let row = div()
-        .id(SharedString::from(selector.clone()))
-        .driver_id({
-            let selector = selector.clone();
-            move || selector
-        })
+    let line = div()
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -2176,6 +2196,12 @@ fn queue_row(
             offset,
             t,
         ));
+    let waits = builders::waits_line(&selector, ticket, s);
+    let row = div()
+        .id(SharedString::from(selector.clone()))
+        .driver_id(move || selector)
+        .child(line)
+        .children(waits);
     s.opens_log(row, s.queued_run(ticket.pid))
         .into_any_element()
 }

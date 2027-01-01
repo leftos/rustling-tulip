@@ -30,7 +30,9 @@ use crate::costs::{costs_opened, shot_costs};
 use crate::dashboard::{dashboard_facts, dashboard_tracks, phone_session_facts};
 use crate::dispatch::{shot_dispatch_runs, shot_run_transcript, shot_subagent_transcript};
 use crate::fixture::{Fixture, pane, parse_message};
-use crate::gates::{shot_gate_history, shot_gate_state, shot_host_gate_state};
+use crate::gates::{
+    shot_gate_reply, shot_gate_state, shot_host_gate_state, shot_reserved_gate_state,
+};
 use crate::phone_data::{
     phone_linear_context, phone_linear_issues, scrollback_screen, shot_dir_listing, shot_host_info,
 };
@@ -81,7 +83,7 @@ fn local_features(view: View) -> Vec<String> {
     ];
     // Only the gates shots list the gate feature, so the other views keep
     // no Gates item or footer pill.
-    if matches!(view, View::Gates | View::GatesHosts) {
+    if matches!(view, View::Gates | View::GatesHosts | View::GatesReserved) {
         features.push(protocol::FEATURE_GATE_STATE.to_owned());
     }
     // Only the costs shot lists costs, so the other views keep the
@@ -285,6 +287,7 @@ impl FakeDaemon {
         let gates = match self.view {
             View::Gates => Some(shot_gate_state(self.now)),
             View::GatesHosts => Some(shot_host_gate_state(self.now, "LEFTOS-DESK", 16)),
+            View::GatesReserved => Some(shot_reserved_gate_state(self.now)),
             _ => None,
         };
         if let Some(state) = gates {
@@ -563,7 +566,7 @@ impl FakeDaemon {
                 shot_accounts(self.now, request_id.clone())
             }
             ClientMessage::GateHistory { request_id } => {
-                shot_gate_history(self.now, request_id.clone())
+                shot_gate_reply(self.view, self.now, request_id.clone())
             }
             ClientMessage::GetCosts { request_id, .. } => shot_costs(self.now, request_id.clone()),
             ClientMessage::SuggestBranchName { target, request_id } => {

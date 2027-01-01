@@ -1644,19 +1644,31 @@ A waiting gate's row and a queue ticket do once the history names the log of the
 
 Gates waiting for a pool are listed under it with their folder, command and time waited, oldest first. Below the pools sit the critical block, the remote and builder pools, and the queue of tickets, oldest first.
 
+A queued ticket that waits for a builder has a second line naming the ones that may take it: `waits for a`, `waits for a or b` or `waits for a, b or c`, without the `user@`, and `the remote builder` for a remote pool with no name.
+
 The critical block says who holds the critical gate (`held by <command>`) and how many wait (`N waiting`). A held slot with no claim reads `waiting for the other slots to empty`, plus ` · N waiting`. With its slot free or unknown and nobody waiting, the block is not drawn.
 
 The remote pool is titled `BUILDER · <NAME>` from the `host` in the host's `gate\remote.json`, or `REMOTE` when the daemon sends no name. It and the other builder titles drop the `user@`, and a long title ends in `…` so the count stays in the panel.
+
+A builder's block (the remote pool or a builder's own) also says when the builder is reserved. The line, in ochre with the reservation's age on the right, reads `Reserved by {repo}`, or `Reserved for a measurement` with no repo, then ` · measuring`, ` · waiting for {n} runs` or ` · waiting for running work`, and nothing more when the progress is unknown. Its tooltip is the command, when known, then `PID {pid}`.
+
+A free slot of a reserved builder reads `reserved` in place of `free` (`reserved · stale pid <n>` when stale); a slot in an unknown state still reads `free`.
+
+Under the slots, a `Held back` caption heads two-line rows, one for each run of that host waiting behind the builder's hold or drain: the command and its age, then `{folder} · behind the measurement`, `… behind a drain` or `… waiting`. A run whose live claim is already in one of the pool's slots is left out. The tooltip carries the full command, the folder and what the run waits behind.
+
+The block ends with the builder's own slots, `{taken} of {count} taken on the builder itself · {age} ago` (the count and age only when known), from the builder's last answer to that host; claim files the builder could not read count as taken. The daemon cuts the answer's moment to its minute, so a rewritten answer is not a new state.
 
 The history comes from `GateHistory`, a separate pull of each section's daemon. Recent runs lists up to five runs that are running or ended in the last 2 h, running ones first and then newest end first, open runs and journal runs merged by pid and process start, covered runs left out because their parent's row shows the work.
 
 A row leads with a result glyph: `✓` ok, `◉` running, `✕` failed, `⏱` timed out (a failure at status 124), `⏸` abandoned and `·` for any other state. A failed, timed-out or abandoned row is a bad row, washed and barred in the danger colour with its word on line two.
 
+Line two of a run that did not run remotely also says why: ` · sent back by {host}: {reason}` or ` · sent back: {reason}` from the last attempt on a builder, else ` · kept here: {reason}`. The row's tooltip lists every attempt, then the kept-here line.
+
 Last 7 days lists the first four summary rows of passed runs by repo and command; its header folds it, and the fold state, per host, lives in memory only. Neither block is saved.
 
 A busy row, a waiting gate and a queue ticket append the usual time after the time held or waited (` / 4m`). A busy row, a queue ticket and a waiting gate (through the queue ticket of its pid) take the run's own median when the gate expects one of it (`expected.p50`), else the `p50_seconds` of the host's history summary row whose command key, repo and remote flag match the gate's own, and with neither, no usual shows.
 
-An estimate the gate filled from similar commands (its `expected.key` holds `<filter>`) gives way to that history row, in the usual time and in the danger colour, and the tooltip says its run count is of similar commands.
+An estimate the gate filled from similar commands (its `expected.key` holds `<filter>`, `<files>` or `<args>`) gives way to that history row, in the usual time and in the danger colour, and the tooltip says its run count is of similar commands.
 
 The whole time turns the danger colour while it runs over the run's expected 90th percentile (`expected.p90`), or over the usual when there is none.
 
@@ -1668,7 +1680,9 @@ With the panel hidden, a gate log tab waits for a reply while its run is queued,
 
 A refusal is logged at info and consumed, with no toast. A host that answers `unsupported_message` shows no history blocks and is not asked again until its next `Welcome`.
 
-The panel repaints every second while a time on it still reads in seconds or a shown gate log tab (the active one or a popped-out one) follows a running gate, else every 30 s. Driver selectors: `gates-panel`, `gates-header`, `gates-pool-<kind>-title`, `gates-slot-<kind>-<index>`, `gates-recent`, `gates-week`, `gates-week-toggle`, `gates-menu`, `footer-gates`, `footer-gates-tail`.
+The panel repaints every second while a time on it still reads in seconds or a shown gate log tab (the active one or a popped-out one) follows a running gate, else every 30 s.
+
+Driver selectors: `gates-panel`, `gates-header`, `gates-pool-<kind>-title`, `gates-slot-<kind>-<index>`, `gates-recent`, `gates-week`, `gates-week-toggle`, `gates-menu`, `footer-gates`, `footer-gates-tail`. A builder block adds `-hold`, `-held`, `-held-<n>` and `-own-slots` to its pool selector, and a queue row adds `-waits` to its own.
 
 A remote section's selectors read `gates@<host key>-…` in place of `gates-…`, and its heading is `gates@<host key>-host`.
 

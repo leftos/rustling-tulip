@@ -55,10 +55,70 @@ fn gate_waiting(pid: u32) -> GateWaiting {
     }
 }
 
+/// A measuring run's hold on a builder, waiting for 2 runs or `measuring`.
+fn gate_hold(measuring: bool) -> GateBuilderHold {
+    GateBuilderHold {
+        pid: 4800,
+        since: Some(gate_time("2026-11-05T09:57:00Z")),
+        repo: Some("repo".to_owned()),
+        command: Some("cargo bench".to_owned()),
+        measuring,
+        still_going: (!measuring).then_some(2),
+    }
+}
+
+/// A run held back behind a measuring run's hold, and one behind a drain.
+fn gate_held_back() -> Vec<GateHeldBackRun> {
+    [(4801, GateBehind::Hold), (4802, GateBehind::Drain)]
+        .map(|(pid, behind)| GateHeldBackRun {
+            pid,
+            behind,
+            since: Some(gate_time("2026-11-05T09:58:30Z")),
+            cwd: Some(r"X:\dev\other".to_owned()),
+            command_line: Some("cargo build".to_owned()),
+        })
+        .to_vec()
+}
+
+fn gate_own_slots() -> GateBuilderSlots {
+    GateBuilderSlots {
+        at: Some(gate_time("2026-11-05T09:59:00Z")),
+        taken: 3,
+        count: Some(4),
+    }
+}
+
+/// A remote ticket with every field filled.
+fn gate_ticket() -> GateQueueTicket {
+    GateQueueTicket {
+        kind: "heavy".to_owned(),
+        holds: false,
+        remote: true,
+        pool: Some("1a2b3c4d".to_owned()),
+        also_pools: vec!["host".to_owned(), "5e6f7a8b".to_owned()],
+        pinned: true,
+        pid: 4300,
+        arrived: Some(gate_time("2026-11-05T09:59:30Z")),
+        age_seconds: 30.0,
+        cwd: Some(r"X:\dev\other".to_owned()),
+        command_line: Some("gate.exe run -- cargo build".to_owned()),
+        reason: Some("release build".to_owned()),
+        expected: Some(GateExpected {
+            p50: Some(42.0),
+            p90: Some(90.5),
+            n: Some(12),
+            key: Some("cargo build".to_owned()),
+        }),
+        command_key: Some("cargo build".to_owned()),
+        repo: Some("other".to_owned()),
+    }
+}
+
 /// A state with every part filled: both pools, a busy slot with a claim,
 /// a held slot, a free slot with a stale claim, an extra slot, a queue
-/// ticket, a waiting gate, a critical holder, a remote pool, a builder
-/// pool and a covered run.
+/// ticket, a waiting gate, a critical holder, a remote pool and a builder
+/// pool (each with a hold, held-back runs and its own slots) and a covered
+/// run.
 fn gate_full_state() -> GateState {
     let busy = GateSlot {
         claim: Some(gate_claim(4100)),
@@ -91,27 +151,7 @@ fn gate_full_state() -> GateState {
             }),
             waiting: vec![gate_waiting(4600)],
         }),
-        queue: vec![GateQueueTicket {
-            kind: "heavy".to_owned(),
-            holds: false,
-            remote: true,
-            pool: Some("1a2b3c4d".to_owned()),
-            pinned: true,
-            pid: 4300,
-            arrived: Some(gate_time("2026-11-05T09:59:30Z")),
-            age_seconds: 30.0,
-            cwd: Some(r"X:\dev\other".to_owned()),
-            command_line: Some("gate.exe run -- cargo build".to_owned()),
-            reason: Some("release build".to_owned()),
-            expected: Some(GateExpected {
-                p50: Some(42.0),
-                p90: Some(90.5),
-                n: Some(12),
-                key: Some("cargo build".to_owned()),
-            }),
-            command_key: Some("cargo build".to_owned()),
-            repo: Some("other".to_owned()),
-        }],
+        queue: vec![gate_ticket()],
         pools: vec![
             GatePool {
                 kind: GateSlotKind::Heavy,
@@ -137,6 +177,9 @@ fn gate_full_state() -> GateState {
             count: 1,
             problem: None,
             slots: vec![gate_slot(0, GateSlotState::Free)],
+            hold: Some(gate_hold(false)),
+            held_back: gate_held_back(),
+            own_slots: Some(gate_own_slots()),
         }),
         builders: vec![GateBuilderPool {
             id: "1a2b3c4d".to_owned(),
@@ -147,6 +190,9 @@ fn gate_full_state() -> GateState {
             problem: None,
             routed: true,
             slots: vec![gate_slot(0, GateSlotState::Free)],
+            hold: Some(gate_hold(true)),
+            held_back: gate_held_back(),
+            own_slots: Some(gate_own_slots()),
         }],
         covered: vec![GateCoveredRun {
             pid: 4700,
@@ -370,6 +416,11 @@ fn gate_unknown_enum_values_decode_in_place() {
         serde_json::from_str(r#"{"kind":"heavy","pid":7,"state":"paused"}"#).expect("decodes");
     assert_eq!(run.state, GateRunState::Unknown);
     assert_eq!(run.pid, 7);
+
+    let held: GateHeldBackRun =
+        serde_json::from_str(r#"{"pid":8,"behind":"lunch"}"#).expect("decodes");
+    assert_eq!(held.behind, GateBehind::Unknown);
+    assert_eq!(held.pid, 8);
 }
 
 #[test]
@@ -407,6 +458,29 @@ fn gate_missing_optional_fields_default() {
     );
     let remote: GateRemotePool = serde_json::from_str("{}").expect("decodes");
     assert_eq!(remote.name, None);
+    assert_eq!(remote.hold, None);
+    assert_eq!(remote.held_back, []);
+    assert_eq!(remote.own_slots, None);
+    let builder: GateBuilderPool = serde_json::from_str(r#"{"id":"b"}"#).expect("decodes");
+    assert_eq!(builder.hold, None);
+    assert_eq!(builder.held_back, []);
+    assert_eq!(builder.own_slots, None);
+    let ticket: GateQueueTicket =
+        serde_json::from_str(r#"{"kind":"heavy","pid":5}"#).expect("decodes");
+    assert_eq!(ticket.also_pools, Vec::<String>::new());
+    let run: GateHistoryRun = serde_json::from_str(r#"{"kind":"heavy","pid":5}"#).expect("decodes");
+    assert_eq!(run.not_routed, None);
+    assert_eq!(run.fell_back, []);
+    let hold: GateBuilderHold = serde_json::from_str("{}").expect("decodes");
+    assert_eq!(hold, GateBuilderHold::default());
+    assert!(!hold.measuring);
+    let held: GateHeldBackRun = serde_json::from_str("{}").expect("decodes");
+    assert_eq!(held.behind, GateBehind::Unknown);
+    assert_eq!(held, GateHeldBackRun::default());
+    let own: GateBuilderSlots = serde_json::from_str("{}").expect("decodes");
+    assert_eq!(own, GateBuilderSlots::default());
+    let back: GateFellBack = serde_json::from_str("{}").expect("decodes");
+    assert_eq!(back, GateFellBack::default());
     let claim: GateClaim =
         serde_json::from_str(r#"{"pid":5,"surprise":true}"#).expect("an unknown field is ignored");
     assert_eq!(claim.pid, Some(5));
@@ -579,6 +653,17 @@ fn gate_history_run(state: GateRunState, pid: u32) -> GateHistoryRun {
         }),
         cold: Some(true),
         critical_pid: Some(4900),
+        not_routed: Some("no pattern".to_owned()),
+        fell_back: vec![
+            GateFellBack {
+                reason: "full".to_owned(),
+                host: None,
+            },
+            GateFellBack {
+                reason: "unreachable".to_owned(),
+                host: Some("builder@box".to_owned()),
+            },
+        ],
         log: Some(r"X:\dev\repo.wt\rt-1\.tmp\test.log".to_owned()),
         log_overwritten: false,
     }

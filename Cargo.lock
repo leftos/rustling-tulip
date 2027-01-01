@@ -2771,12 +2771,12 @@ dependencies = [
 [[package]]
 name = "gate-args"
 version = "0.1.0"
-source = "git+https://github.com/leftos/gate?rev=da849b16a0027b7c5be7984dae028a02d85e7c11#da849b16a0027b7c5be7984dae028a02d85e7c11"
+source = "git+https://github.com/leftos/gate?rev=d30358804c9fd9c0f6a534fa51217d14e521fea4#d30358804c9fd9c0f6a534fa51217d14e521fea4"
 
 [[package]]
 name = "gate-router"
 version = "0.1.0"
-source = "git+https://github.com/leftos/gate?rev=da849b16a0027b7c5be7984dae028a02d85e7c11#da849b16a0027b7c5be7984dae028a02d85e7c11"
+source = "git+https://github.com/leftos/gate?rev=d30358804c9fd9c0f6a534fa51217d14e521fea4#d30358804c9fd9c0f6a534fa51217d14e521fea4"
 dependencies = [
  "serde_json",
  "sha2 0.11.1",
@@ -2786,7 +2786,7 @@ dependencies = [
 [[package]]
 name = "gate-state"
 version = "0.1.0"
-source = "git+https://github.com/leftos/gate?rev=da849b16a0027b7c5be7984dae028a02d85e7c11#da849b16a0027b7c5be7984dae028a02d85e7c11"
+source = "git+https://github.com/leftos/gate?rev=d30358804c9fd9c0f6a534fa51217d14e521fea4#d30358804c9fd9c0f6a534fa51217d14e521fea4"
 dependencies = [
  "flate2",
  "gate-router",
@@ -2804,7 +2804,7 @@ dependencies = [
 [[package]]
 name = "gate-wire"
 version = "0.1.0"
-source = "git+https://github.com/leftos/gate?rev=da849b16a0027b7c5be7984dae028a02d85e7c11#da849b16a0027b7c5be7984dae028a02d85e7c11"
+source = "git+https://github.com/leftos/gate?rev=d30358804c9fd9c0f6a534fa51217d14e521fea4#d30358804c9fd9c0f6a534fa51217d14e521fea4"
 dependencies = [
  "base64 0.23.1",
  "gate-args",
@@ -6089,7 +6089,7 @@ dependencies = [
 [[package]]
 name = "proc-table"
 version = "0.1.0"
-source = "git+https://github.com/leftos/gate?rev=da849b16a0027b7c5be7984dae028a02d85e7c11#da849b16a0027b7c5be7984dae028a02d85e7c11"
+source = "git+https://github.com/leftos/gate?rev=d30358804c9fd9c0f6a534fa51217d14e521fea4#d30358804c9fd9c0f6a534fa51217d14e521fea4"
 dependencies = [
  "jiff 0.2.41",
  "windows-sys 0.61.2",

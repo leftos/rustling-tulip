@@ -57,9 +57,9 @@ const CHAT_WINDOW_SIZE: (u16, u16) = (1000, 1100);
 /// grouped picker above the branch field the keyboard opens on.
 const SPAWN_HOSTS_WINDOW_SIZE: (u16, u16) = (1000, 1300);
 
-/// The `gates-hosts` shot's window: tall enough for This PC's whole section
-/// and the slot rows of the one under it.
-const GATES_HOSTS_WINDOW_SIZE: (u16, u16) = (1000, 1300);
+/// The `gates-hosts` and `gates-reserved` shots' window: tall enough for This
+/// PC's whole section and the slot rows of the one under it.
+const GATES_TALL_WINDOW_SIZE: (u16, u16) = (1000, 1300);
 
 /// The `phone-home` shot's window: a phone held upright, in points.
 const PHONE_WINDOW_SIZE: (u16, u16) = (390, 844);
@@ -138,6 +138,7 @@ pub(super) enum View {
     Accounts,
     Gates,
     GatesHosts,
+    GatesReserved,
     Costs,
     Plan,
     PlanEmpty,
@@ -197,7 +198,7 @@ pub(super) enum View {
 }
 
 impl View {
-    pub(super) const ALL: [Self; 102] = [
+    pub(super) const ALL: [Self; 103] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -243,6 +244,7 @@ impl View {
         Self::Accounts,
         Self::Gates,
         Self::GatesHosts,
+        Self::GatesReserved,
         Self::Costs,
         Self::Plan,
         Self::PlanEmpty,
@@ -469,6 +471,7 @@ impl View {
             Self::Accounts => "accounts",
             Self::Gates => "gates",
             Self::GatesHosts => "gates-hosts",
+            Self::GatesReserved => "gates-reserved",
             Self::Costs => "costs",
             Self::Plan => "plan",
             Self::PlanEmpty => "plan-empty",
@@ -594,7 +597,7 @@ impl View {
             | Self::ChatWaiting
             | Self::ChatDraftClear => CHAT_WINDOW_SIZE,
             Self::SpawnHosts => SPAWN_HOSTS_WINDOW_SIZE,
-            Self::GatesHosts => GATES_HOSTS_WINDOW_SIZE,
+            Self::GatesHosts | Self::GatesReserved => GATES_TALL_WINDOW_SIZE,
             Self::PhoneHome
             | Self::PhoneHomeSorted
             | Self::PhoneHomeHosts
@@ -707,6 +710,10 @@ impl View {
             Self::Accounts => root.accounts_open() && root.accounts_chip_text().is_some(),
             // The Gates panel over the fake daemon's gate state.
             Self::Gates => root.shown_activity() == Activity::Gates,
+            // The same with its history answered.
+            Self::GatesReserved => {
+                Self::Gates.reached(root) && root.gates_recent_count().is_some()
+            }
             // The same with a section for "box", both histories answered.
             Self::GatesHosts => {
                 let hosts = root.gates_hosts();

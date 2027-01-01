@@ -98,6 +98,7 @@ impl Shot {
             | View::Accounts
             | View::Gates
             | View::GatesHosts
+            | View::GatesReserved
             | View::Costs
             | View::Plan
             | View::PlanEmpty
