@@ -33,6 +33,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - In the Plan tab, Start stays where it is when an issue's details fail to load.
 - Chat shows a running script's card while Claude Code's file panel is open.
 - Chat shows a script's card as soon as the script starts, where a long one used to appear only once it ended.
+- Chat shows what Claude says before a long script while that script runs, where it used to appear only once the script ended.
 - In Chat, a script that returns nothing shows as done when it ends, instead of running for good.
 - Opening a chat around a /clear no longer jumps back to the old conversation or drops its waiting messages.
 - Pop-out windows that reopen when the app starts stay behind the main window instead of covering it.

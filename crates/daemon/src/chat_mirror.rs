@@ -32,7 +32,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use agent_api::{
@@ -43,6 +43,7 @@ use protocol::{
     AgentId, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState, DaemonMessage,
     PendingInput, PendingQuestion, SessionStatus, StretchLine, SummarySource, ToolKind,
 };
+use regex::Regex;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
@@ -2472,10 +2473,25 @@ impl SessionMirror {
         }
     }
 
+    /// Show the narrated reply `text` the screen shows over the open calls,
+    /// whose cards a new one sends again below it.
+    fn take_narrated_reply(&mut self, session_id: &str, text: String) {
+        if let Some(moved) = self.chat.merge_reply(text) {
+            self.flush_live_moving(session_id, moved);
+        }
+    }
+
     fn flush_live(&mut self, session_id: &str) {
+        self.flush_live_moving(session_id, Vec::new());
+    }
+
+    /// Send the live entries changed since they were last sent, in one append
+    /// that also removes `moved`, the ids among them that go to the end.
+    fn flush_live_moving(&mut self, session_id: &str, moved: Vec<String>) {
         let entries = self.chat.take_changed_live();
         if !entries.is_empty() {
-            let removed = self.pending.take_dropped();
+            let mut removed = moved;
+            removed.extend(self.pending.take_dropped());
             self.tell(&DaemonMessage::ChatAppend {
                 session_id: session_id.to_owned(),
                 entries,
@@ -2514,18 +2530,37 @@ impl ChatTap {
         if let Some(queue) = dialogs::read_queue(&self.agent, screen) {
             mirror.take_queue(&self.session_id, queue);
         }
+        self.observe_reply(mirror, screen);
         let cards = dialogs::read_live_cards(&self.agent, screen);
         // Reading the view costs a parse: only cards the chat would take
         // are worth it.
         if !mirror.chat.would_take(&cards) {
             return;
         }
-        // A subagent's view shows its own work, not the main conversation's.
-        let subagent_in_view = dialogs::read_view(&self.agent, screen)
-            .is_some_and(|view| view.agent_in_view.is_some());
-        if !subagent_in_view {
+        if !self.subagent_in_view(screen) {
             mirror.take_live_cards(&self.session_id, cards);
         }
+    }
+
+    /// Give `mirror` the narrated reply `screen` shows over the calls the chat
+    /// holds open. With none open nothing is parsed, and a screen that shows no
+    /// such reply changes nothing: one that scrolled off stays in the chat.
+    fn observe_reply(&self, mirror: &mut SessionMirror, screen: &Screen) {
+        if mirror.chat.first_open_call().is_none() {
+            return;
+        }
+        let Some(text) = dialogs::read_narrated_reply(&self.agent, screen) else {
+            return;
+        };
+        if mirror.chat.wants_reply(&text) && !self.subagent_in_view(screen) {
+            mirror.take_narrated_reply(&self.session_id, text);
+        }
+    }
+
+    /// Whether `screen` shows a subagent's view: its own work, not the main
+    /// conversation's.
+    fn subagent_in_view(&self, screen: &Screen) -> bool {
+        dialogs::read_view(&self.agent, screen).is_some_and(|view| view.agent_in_view.is_some())
     }
 }
 
@@ -2859,6 +2894,9 @@ pub(crate) struct ChatState {
     /// The eval number and description of each live card that left; the
     /// screen's card of one is not taken again.
     ended_cards: HashSet<(u32, String)>,
+    /// The letters of the narrated reply last refused or last to leave, which
+    /// the screen may go on showing: it is not taken again. Empty for none.
+    refused_reply: String,
     /// What the plugin keeps between the transcript's lines (such as which
     /// script a later call belongs to); made by the plugin on the first line
     /// read, and gone with the rest of the chat when the transcript restarts
@@ -2899,14 +2937,17 @@ enum LiveBody {
     /// The card of a call the transcript says has started, shown until the
     /// call's own record lands under the same id.
     Call { entry: Box<ChatEntry> },
+    /// A reply the agent sends no live line for, as the screen shows it over
+    /// the calls of its message. At most one, before the cards of those calls.
+    Reply { text: String },
 }
 
 impl LiveItem {
-    /// The id the item is sent under: `live:` and its key for an answer,
-    /// the card's own id for a card.
+    /// The id the item is sent under: `live:` and its key for an answer or a
+    /// narrated reply, the card's own id for a card.
     fn id(&self) -> String {
         match &self.body {
-            LiveBody::Answer { .. } => format!("live:{}", self.key),
+            LiveBody::Answer { .. } | LiveBody::Reply { .. } => format!("live:{}", self.key),
             LiveBody::Card { .. } | LiveBody::Call { .. } => self.key.clone(),
         }
     }
@@ -2921,6 +2962,11 @@ impl LiveItem {
                 text: pieces.values().map(String::as_str).collect(),
                 live: true,
             },
+            LiveBody::Reply { text } => ChatEntry::Answer {
+                id: self.id(),
+                text: text.clone(),
+                live: true,
+            },
             LiveBody::Card { entry, .. } | LiveBody::Call { entry } => entry.as_ref().clone(),
         }
     }
@@ -2929,25 +2975,38 @@ impl LiveItem {
     fn is_blank_answer(&self) -> bool {
         match &self.body {
             LiveBody::Answer { pieces, .. } => pieces.values().all(|piece| piece.trim().is_empty()),
-            LiveBody::Card { .. } | LiveBody::Call { .. } => false,
+            LiveBody::Card { .. } | LiveBody::Call { .. } | LiveBody::Reply { .. } => false,
         }
     }
 
-    /// The eval number of a screen card's script; `None` for an answer and a
-    /// started call.
+    /// Whether it is the card of a call the transcript says has started.
+    fn is_open_call(&self) -> bool {
+        matches!(self.body, LiveBody::Call { .. })
+    }
+
+    /// The text of a narrated reply; `None` for any other item.
+    fn narrated_text(&self) -> Option<&str> {
+        match &self.body {
+            LiveBody::Reply { text } => Some(text),
+            LiveBody::Answer { .. } | LiveBody::Card { .. } | LiveBody::Call { .. } => None,
+        }
+    }
+
+    /// The eval number of a screen card's script; `None` for an answer, a
+    /// narrated reply and a started call.
     fn card_eval(&self) -> Option<u32> {
         match self.body {
             LiveBody::Card { eval, .. } => Some(eval),
-            LiveBody::Answer { .. } | LiveBody::Call { .. } => None,
+            LiveBody::Answer { .. } | LiveBody::Call { .. } | LiveBody::Reply { .. } => None,
         }
     }
 
     /// The eval number and description of a screen card's script; `None` for
-    /// an answer and a started call.
+    /// an answer, a narrated reply and a started call.
     fn card_script(&self) -> Option<(u32, String)> {
         match &self.body {
             LiveBody::Card { entry, .. } => card_script(entry),
-            LiveBody::Answer { .. } | LiveBody::Call { .. } => None,
+            LiveBody::Answer { .. } | LiveBody::Call { .. } | LiveBody::Reply { .. } => None,
         }
     }
 }
@@ -3165,6 +3224,7 @@ impl ChatState {
             .retain(|prompt, _| Some(prompt) == turn.as_ref());
         self.finished.clear();
         self.changed.clear();
+        self.refused_reply.clear();
     }
 
     /// Forget the producers of entries that went. The places of records stay
@@ -3340,9 +3400,90 @@ impl ChatState {
         self.stale |= self.catching_up;
     }
 
-    /// The cards of the calls still open leave, finished; their ids.
+    /// The cards of the calls still open leave, finished, and the narrated
+    /// reply over them with them; their ids.
     fn end_calls(&mut self) -> Vec<String> {
-        self.end_live_where(|live| matches!(live.body, LiveBody::Call { .. }))
+        self.end_live_where(|live| live.is_open_call() || live.narrated_text().is_some())
+    }
+
+    /// The card of the first call still open, once the chat is caught up: the
+    /// screen is read for a narrated reply only while there is one.
+    fn first_open_call(&self) -> Option<&LiveItem> {
+        if self.catching_up {
+            return None;
+        }
+        self.live.iter().find(|live| live.is_open_call())
+    }
+
+    /// Whether `text`, a narrated reply the screen shows, is to be shown over
+    /// the first open call: it is not shown already, no answer of the chat
+    /// is its copy (the screen still draws an earlier message's) and the answer
+    /// of that call's message has not landed. A text refused for an answer is
+    /// kept, so that an unchanged screen is told by one comparison.
+    fn wants_reply(&mut self, text: &str) -> bool {
+        let Some(key) = self.first_open_call().map(|call| reply_key(&call.key)) else {
+            return false;
+        };
+        let words = letters(text);
+        if words.is_empty() || words == self.refused_reply || self.finished.contains(&key) {
+            return false;
+        }
+        let mut shown = self.live.iter().filter_map(LiveItem::narrated_text);
+        if shown.any(|shown| letters(shown) == words) {
+            return false;
+        }
+        let held = self.entries.iter().any(|entry| match entry {
+            ChatEntry::Answer { text, .. } => same_reply(&drawn_letters(text), &words),
+            _ => false,
+        });
+        if held {
+            self.refused_reply = words;
+        }
+        !held
+    }
+
+    /// Show the narrated reply `text` before the cards of the open calls, in
+    /// place of the one shown there, whose drawing it goes on with. Returns
+    /// the ids of the cards a new one moves below it; `None` with no open
+    /// call.
+    fn merge_reply(&mut self, text: String) -> Option<Vec<String>> {
+        let call = self.first_open_call()?;
+        let (key, prompt) = (reply_key(&call.key), call.prompt.clone());
+        let body = LiveBody::Reply { text };
+        let mut shown = self.live.iter_mut();
+        if let Some(live) = shown.find(|live| live.narrated_text().is_some()) {
+            live.body = body;
+            self.changed.insert(live.key.clone());
+            return Some(Vec::new());
+        }
+        let (calls, mut live): (Vec<LiveItem>, Vec<LiveItem>) = std::mem::take(&mut self.live)
+            .into_iter()
+            .partition(LiveItem::is_open_call);
+        let moved: Vec<String> = calls.iter().map(LiveItem::id).collect();
+        self.changed.extend(moved.iter().cloned());
+        self.changed.insert(key.clone());
+        live.push(LiveItem { key, prompt, body });
+        live.extend(calls);
+        self.live = live;
+        Some(moved)
+    }
+
+    /// New entry `id` landed: the narrated reply leaves, finished, when the
+    /// entry is an answer the agent sent no live line for, which is the
+    /// transcript's copy of it, or the record of the call it was shown over.
+    /// Its id.
+    fn reply_landed(
+        &mut self,
+        id: &str,
+        entry: &ChatEntry,
+        facts: &TranscriptLineFacts,
+    ) -> Vec<String> {
+        let answer = matches!(entry, ChatEntry::Answer { .. }) && facts.unstreamed_answer;
+        if answer && let Some(key) = self.first_open_call().map(|call| reply_key(&call.key)) {
+            self.finished.insert(key);
+        }
+        let key = reply_key(id);
+        self.end_live_where(|live| live.narrated_text().is_some() && (answer || live.key == key))
     }
 
     /// The record of call `id` landed: its live card leaves, and the id is
@@ -3388,8 +3529,8 @@ impl ChatState {
     /// Put `entry` in place of the entry with `id`, returning that one's
     /// place, or at the end with the line's time; a new answer takes the
     /// place of its live message, whose id goes to `removed`, unless the
-    /// line is an answer the agent never sent as live lines, and a new call
-    /// the place of its live card.
+    /// line is an answer the agent never sent as live lines, which takes the
+    /// place of the narrated reply, and a new call the place of its live card.
     fn upsert(
         &mut self,
         id: String,
@@ -3407,6 +3548,7 @@ impl ChatState {
             if matches!(entry, ChatEntry::Answer { .. }) && !facts.unstreamed_answer {
                 removed.extend(self.answer_landed());
             }
+            removed.extend(self.reply_landed(&id, entry, facts));
             removed.extend(self.call_landed(&id));
             self.times.entry(id).or_insert(facts.timestamp);
             self.push(entry.clone());
@@ -3497,6 +3639,9 @@ impl ChatState {
         self.changed.remove(&live.key);
         if let Some(script) = live.card_script() {
             self.ended_cards.insert(script);
+        }
+        if let Some(text) = live.narrated_text() {
+            self.refused_reply = letters(text);
         }
         let id = live.id();
         self.finished.insert(live.key);
@@ -3871,6 +4016,84 @@ fn card_script(entry: &ChatEntry) -> Option<(u32, String)> {
         return None;
     };
     Some((facts.eval?, facts.description.clone()))
+}
+
+/// The key of the narrated reply shown over open call `call`.
+fn reply_key(call: &str) -> String {
+    format!("reply:{call}")
+}
+
+/// The letters and digits of `text` in order: what a reply's copy on the
+/// screen and its copy in the transcript share, whatever the wrapping and the
+/// Markdown marks.
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// How many letters at one end two long texts share when they are copies of
+/// one reply.
+const SHARED_END: usize = 60;
+
+/// Whether the letters of an answer and of a reply on the screen are copies
+/// of one text: equal, or alike for [`SHARED_END`] letters at either end, since
+/// the terminal draws some Markdown in between otherwise (a code block's
+/// language, a list's numbers).
+fn same_reply(answer: &str, reply: &str) -> bool {
+    answer == reply
+        || open_alike(answer.chars(), reply.chars())
+        || open_alike(answer.chars().rev(), reply.chars().rev())
+}
+
+/// Whether both texts have [`SHARED_END`] letters and open with the same ones.
+fn open_alike(one: impl Iterator<Item = char>, other: impl Iterator<Item = char>) -> bool {
+    let opening: Vec<char> = one.take(SHARED_END).collect();
+    opening.len() == SHARED_END && other.take(SHARED_END).eq(opening)
+}
+
+/// A Markdown link's target, with the bracket that closes the link's text.
+static LINK_TARGET: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\]\([^)]*\)").ok());
+
+/// The [`letters`] of transcript answer `text` that the terminal draws: no
+/// link's target and no stretch's long half.
+fn drawn_letters(text: &str) -> String {
+    let linked = match LINK_TARGET.as_ref() {
+        Some(target) => target.replace_all(text, "]"),
+        None => text.into(),
+    };
+    letters(&short_forms(&linked))
+}
+
+/// `text` with each `{{short|long}}` stretch as its short half.
+fn short_forms(text: &str) -> String {
+    let mut shorts = String::new();
+    let mut rest = text;
+    while let Some((before, inner)) = rest.split_once("{{") {
+        shorts.push_str(before);
+        rest = inner;
+        if let Some((short, after)) = stretch(inner) {
+            shorts.push_str(short);
+            rest = after;
+        }
+    }
+    shorts.push_str(rest);
+    shorts
+}
+
+/// The short half of the stretch whose text after its `{{` opens `inner`, and
+/// what follows its `}}`; stretches nest in the long half. `None` when it is
+/// no whole stretch.
+fn stretch(inner: &str) -> Option<(&str, &str)> {
+    let (short, mut rest) = inner.split_once('|')?;
+    if short.contains("}}") {
+        return None;
+    }
+    let mut depth = 1_usize;
+    while depth > 0 {
+        let (long, after) = rest.split_once("}}")?;
+        depth = depth + long.matches("{{").count() - 1;
+        rest = after;
+    }
+    Some((short, rest))
 }
 
 /// What groups a live line's pieces: its message, else its prompt.
@@ -5987,7 +6210,7 @@ pub(crate) mod tests {
         use super::*;
 
         /// The line written as `REPL` call `tool_id` running `Build it` starts.
-        fn started(tool_id: &str) -> String {
+        pub(super) fn started(tool_id: &str) -> String {
             serde_json::json!({
                 "type": "call-started", "sessionId": "conv", "timestamp": stamp(2),
                 "toolUseId": tool_id, "name": "REPL",
@@ -5998,12 +6221,12 @@ pub(crate) mod tests {
         }
 
         /// The notice that the user interrupted a turn, naming `prompt_id`.
-        fn interrupted(prompt_id: Option<&str>) -> String {
+        pub(super) fn interrupted(prompt_id: Option<&str>) -> String {
             prompt("i-3", 3, prompt_id, "[Request interrupted by user]")
         }
 
         /// The entry ids and the removed ids of each append `sent` holds.
-        fn appends(
+        pub(super) fn appends(
             sent: &mut mpsc::UnboundedReceiver<DaemonMessage>,
         ) -> Vec<(Vec<String>, Vec<String>)> {
             let mut appends = Vec::new();
@@ -6019,13 +6242,13 @@ pub(crate) mod tests {
             appends
         }
 
-        fn append(entries: &[&str], removed: &[&str]) -> (Vec<String>, Vec<String>) {
+        pub(super) fn append(entries: &[&str], removed: &[&str]) -> (Vec<String>, Vec<String>) {
             let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
             (owned(entries), owned(removed))
         }
 
         /// A loaded mirror in P1's turn, its appends read.
-        fn mirror_in_turn() -> (SessionMirror, mpsc::UnboundedReceiver<DaemonMessage>) {
+        pub(super) fn mirror_in_turn() -> (SessionMirror, mpsc::UnboundedReceiver<DaemonMessage>) {
             let (mut mirror, mut sent) = loaded_mirror();
             tail(&mut mirror, &prompt("u-1", 1, Some("P1"), "go"));
             appends(&mut sent);
@@ -6224,6 +6447,348 @@ pub(crate) mod tests {
             chat.catch_up();
             assert!(chat.merge_cards(vec![live_card(9)]));
             assert_eq!(ids(&chat.reply().0), ["u-1", "live-script:9"]);
+        }
+    }
+
+    /// Narrated replies, which the screen shows while the transcript holds
+    /// nothing of their message but the calls it started.
+    mod narrated_replies {
+        use super::compaction::holding;
+        use super::started_calls::{append, appends, interrupted, mirror_in_turn, started};
+        use super::*;
+        use crate::screen::fixture_screen::screen_from;
+
+        const REPLY: &str = "● The old labels are saved.\n  Next come the new ones. · summary\n\n\
+                             ● Running sh label.sh\n  ⎿  $ sh label.sh (4s)\n";
+        const REWRAPPED: &str = "● The old labels are\n  saved. Next come the new\n  ones.\n  \
+                                 · summary\n\n● Running sh label.sh\n";
+        const TEXT: &str = "The old labels are saved. Next come the new ones.";
+        const LIVE: &str = "live:reply:toolu_9";
+
+        /// A loaded chat whose screen and transcript a test writes.
+        struct Watched {
+            chat: ChatMirror,
+            sent: mpsc::UnboundedReceiver<DaemonMessage>,
+        }
+
+        impl Watched {
+            /// In P1's turn, its appends read.
+            fn in_turn() -> Self {
+                let (mirror, sent) = mirror_in_turn();
+                Self {
+                    chat: holding(mirror),
+                    sent,
+                }
+            }
+
+            /// In P1's turn with call `toolu_9` open, its appends read.
+            fn with_call() -> Self {
+                let mut watched = Self::in_turn();
+                watched.line(&started("toolu_9"));
+                watched.appends();
+                watched
+            }
+
+            /// As [`Self::with_call`], the narrated reply shown above the card.
+            fn with_reply() -> Self {
+                let mut watched = Self::with_call();
+                watched.see(REPLY);
+                assert_eq!(watched.texts(), [TEXT]);
+                watched.appends();
+                watched
+            }
+
+            fn with_mirror<T>(&self, act: impl FnOnce(&mut SessionMirror) -> T) -> T {
+                let mut sessions = lock(&self.chat.inner.sessions);
+                act(sessions.get_mut("s1").expect("s1 is mirrored"))
+            }
+
+            fn line(&self, line: &str) {
+                self.with_mirror(|mirror| tail(mirror, line));
+            }
+
+            fn see(&self, screen: &str) {
+                self.chat
+                    .tap("s1", &agent_registry::default_agent())
+                    .observe(&screen_from(screen));
+            }
+
+            fn appends(&mut self) -> Vec<(Vec<String>, Vec<String>)> {
+                appends(&mut self.sent)
+            }
+
+            /// The entries a load now would carry.
+            fn loaded(&self) -> Vec<ChatEntry> {
+                let msg = self.with_mirror(|mirror| mirror.chat_message("s1", None));
+                let DaemonMessage::Chat { entries, .. } = msg else {
+                    unreachable!("a chat message is a chat");
+                };
+                entries
+            }
+
+            fn loaded_ids(&self) -> Vec<String> {
+                ids(&self.loaded()).into_iter().map(str::to_owned).collect()
+            }
+
+            /// The text of each live answer a load now would carry.
+            fn texts(&self) -> Vec<String> {
+                self.loaded()
+                    .into_iter()
+                    .filter_map(|entry| match entry {
+                        ChatEntry::Answer {
+                            text, live: true, ..
+                        } => Some(text),
+                        _ => None,
+                    })
+                    .collect()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_is_shown_above_the_open_call_in_one_append() {
+            let mut watched = Watched::with_call();
+            watched.see(REPLY);
+            assert_eq!(
+                watched.appends(),
+                [append(&[LIVE, "toolu_9"], &["toolu_9"])],
+                "the card leaves and comes back under the reply"
+            );
+            assert_eq!(watched.texts(), [TEXT]);
+            watched.with_mirror(|mirror| {
+                assert_eq!(mirror.chat.last_prompts(), Vec::<&str>::new());
+            });
+        }
+
+        #[tokio::test]
+        async fn without_an_open_call_no_narrated_reply_is_read() {
+            let mut watched = Watched::in_turn();
+            watched.see(REPLY);
+            assert_eq!(watched.appends(), []);
+            assert_eq!(watched.loaded_ids(), ["u-1"]);
+        }
+
+        #[tokio::test]
+        async fn the_same_narrated_reply_on_a_later_frame_sends_nothing() {
+            let mut watched = Watched::with_reply();
+            for screen in [REPLY, REWRAPPED, "● Running sh label.sh\n"] {
+                watched.see(screen);
+                assert_eq!(watched.appends(), [], "{screen}");
+                assert_eq!(watched.texts(), [TEXT], "{screen}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_that_grew_is_replaced_in_its_place() {
+            let mut watched = Watched::with_reply();
+            watched
+                .see("● The old labels are saved.\n  Next come the new ones, in blue. · summary\n");
+            assert_eq!(watched.appends(), [append(&[LIVE], &[])]);
+            assert_eq!(
+                watched.texts(),
+                ["The old labels are saved. Next come the new ones, in blue."]
+            );
+            assert_eq!(watched.loaded_ids(), ["u-1", LIVE, "toolu_9"]);
+        }
+
+        /// A chat holding the narrated answer `held` of an earlier turn, with
+        /// call `toolu_9` open in the next one, its appends read.
+        fn after_answer(held: &str) -> Watched {
+            let mut watched = Watched::in_turn();
+            watched.line(&narration("a-1", 2, held));
+            watched.line(&prompt("u-2", 3, Some("P2"), "go on"));
+            watched.line(&started("toolu_9"));
+            watched.appends();
+            watched
+        }
+
+        /// Two texts of at least 60 letters and digits each.
+        const OPENING: &str = "The spring photos are sorted by album and every blurry one is gone \
+                               from the folder now.";
+        const ENDING: &str = "The summer ones come next, and the labels of last year will follow \
+                              once they are done.";
+
+        #[tokio::test]
+        async fn a_narrated_reply_an_earlier_answer_holds_is_refused() {
+            for held in [
+                TEXT,
+                "The **old** `labels` are saved.\n\n- Next come the _new_ ones.",
+                "The [old labels](https://labels.test/old/2) are saved. Next come the new ones.",
+                "The old {{labels|that is, the {{paper|thin}} ones}} are saved. Next come the \
+                 {{new|blue}} ones.",
+            ] {
+                let mut watched = after_answer(held);
+                watched.see(REPLY);
+                watched.see(REPLY);
+                assert_eq!(watched.appends(), [], "{held}");
+                assert_eq!(watched.texts(), Vec::<String>::new(), "{held}");
+                watched.see("● Something else. · summary\n");
+                assert_eq!(watched.texts(), ["Something else."], "{held}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_whose_words_stand_inside_a_longer_answer_is_shown() {
+            for (held, reply) in [
+                (
+                    "First this. The old labels are saved. Next come the new ones. Then that.",
+                    TEXT,
+                ),
+                ("Now running the tests. All passed.", "Running the tests"),
+                ("Now Running the tests. All passed.", "Running the tests"),
+            ] {
+                let watched = after_answer(held);
+                watched.see(&format!("● {reply} · summary\n"));
+                assert_eq!(watched.texts(), [reply], "{held}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_short_narrated_reply_a_long_answer_opens_with_is_shown() {
+            let watched = after_answer(&format!("{TEXT} {OPENING} {ENDING}"));
+            watched.see(REPLY);
+            assert_eq!(watched.texts(), [TEXT]);
+        }
+
+        #[tokio::test]
+        async fn a_long_narrated_reply_drawn_without_its_code_language_is_refused() {
+            let mut watched =
+                after_answer(&format!("{OPENING}\n\n```sh\nls photos\n```\n\n{ENDING}"));
+            watched.see(&format!(
+                "● {OPENING}\n\n  ls photos\n\n  {ENDING} · summary\n"
+            ));
+            assert_eq!(watched.appends(), []);
+        }
+
+        #[tokio::test]
+        async fn a_long_narrated_reply_drawn_with_its_list_renumbered_is_refused() {
+            let mut watched = after_answer(&format!(
+                "{OPENING}\n\n1. spring\n1. summer\n1. autumn\n\n{ENDING}"
+            ));
+            watched.see(&format!(
+                "● {OPENING}\n\n  1. spring\n  2. summer\n  3. autumn\n\n  {ENDING} · summary\n"
+            ));
+            assert_eq!(watched.appends(), []);
+        }
+
+        #[tokio::test]
+        async fn a_long_narrated_reply_in_another_script_is_refused_by_one_shared_end() {
+            let shared = "é→".repeat(60);
+            for (held, reply) in [
+                (format!("{shared} sh"), format!("{shared} ß")),
+                (format!("sh {shared}"), format!("ß {shared}")),
+            ] {
+                let mut watched = after_answer(&held);
+                watched.see(&format!("● {reply} · summary\n"));
+                assert_eq!(watched.appends(), [], "{held}");
+            }
+        }
+
+        #[tokio::test]
+        async fn long_texts_that_share_59_letters_at_each_end_are_two_replies() {
+            let text = |middle: &str| {
+                let (opening, ending) = ("a".repeat(59), "c".repeat(59));
+                format!("{opening} {} {ending}", middle.repeat(80))
+            };
+            let watched = after_answer(&text("b"));
+            watched.see(&format!("● {} · summary\n", text("d")));
+            assert_eq!(watched.texts(), [text("d")]);
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_gives_way_to_its_record() {
+            let mut watched = Watched::with_reply();
+            watched.line(&narration("a-2", 2, TEXT));
+            assert_eq!(watched.appends(), [append(&["a-2"], &[LIVE])]);
+            watched.see(REPLY);
+            assert_eq!(watched.appends(), [], "the chat holds it once");
+            watched.line(&repl_call("c-2", 2, "toolu_9"));
+            assert_eq!(watched.appends(), [append(&["toolu_9"], &["toolu_9"])]);
+            assert_eq!(watched.loaded_ids(), ["u-1", "a-2", "toolu_9"]);
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_leaves_when_its_call_lands_without_an_answer() {
+            let mut watched = Watched::with_reply();
+            watched.line(&repl_call("c-2", 2, "toolu_9"));
+            assert_eq!(
+                watched.appends(),
+                [append(&["toolu_9"], &[LIVE, "toolu_9"])]
+            );
+            assert_eq!(watched.loaded_ids(), ["u-1", "toolu_9"]);
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_leaves_with_the_last_open_call() {
+            for end in [
+                Some(turn_end("e-1", 3)),
+                Some(prompt("u-2", 3, Some("P2"), "again")),
+                Some(interrupted(None)),
+                Some(interrupted(Some("P1"))),
+                None,
+            ] {
+                let mut watched = Watched::with_reply();
+                match &end {
+                    Some(line) => watched.line(line),
+                    None => watched.with_mirror(|mirror| mirror.take_stopped("s1", true)),
+                }
+                let removed: Vec<String> =
+                    watched.appends().into_iter().flat_map(|a| a.1).collect();
+                assert_eq!(removed, [LIVE, "toolu_9"], "{end:?}");
+                assert_eq!(watched.texts(), Vec::<String>::new(), "{end:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_that_left_is_not_shown_over_the_next_turns_call() {
+            let mut watched = Watched::with_reply();
+            watched.line(&prompt("u-2", 3, Some("P2"), "again"));
+            watched.line(&started("toolu_10"));
+            watched.appends();
+            watched.see(REPLY);
+            assert_eq!(watched.appends(), [], "the screen still draws the old one");
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_stands_before_every_open_call_of_its_message() {
+            let mut watched = Watched::with_reply();
+            watched.line(&started("toolu_10"));
+            assert_eq!(watched.appends(), [append(&["toolu_10"], &[])]);
+            assert_eq!(watched.loaded_ids(), ["u-1", LIVE, "toolu_9", "toolu_10"]);
+            watched.line(&narration("a-2", 2, TEXT));
+            watched.line(&repl_call("c-2", 2, "toolu_9"));
+            watched.see(REPLY);
+            assert_eq!(watched.loaded_ids(), ["u-1", "a-2", "toolu_9", "toolu_10"]);
+
+            let mut both = Watched::with_call();
+            both.line(&started("toolu_10"));
+            both.appends();
+            both.see(REPLY);
+            assert_eq!(
+                both.appends(),
+                [append(
+                    &[LIVE, "toolu_9", "toolu_10"],
+                    &["toolu_9", "toolu_10"]
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_narrated_reply_in_a_subagents_view_is_not_read() {
+            let mut watched = Watched::with_call();
+            let rule = "─".repeat(40);
+            let agents = format!("{} Sleeper A ─", "─".repeat(28));
+            watched.see(&format!(
+                "{REPLY}\n{agents}\n❯ Message @general-purpose…\n{rule}\n"
+            ));
+            assert_eq!(watched.appends(), []);
+            watched.see(&format!("{REPLY}\n{rule}\n❯ \n{rule}\n"));
+            assert_eq!(watched.texts(), [TEXT], "the main view shows it");
+        }
+
+        #[tokio::test]
+        async fn a_later_load_carries_the_narrated_reply_then_the_card() {
+            let watched = Watched::with_reply();
+            assert_eq!(watched.loaded_ids(), ["u-1", LIVE, "toolu_9"]);
         }
     }
 
@@ -6537,7 +7102,7 @@ pub(crate) mod tests {
         }
 
         /// A chat mirror that holds `mirror` as `s1`'s.
-        fn holding(mirror: SessionMirror) -> ChatMirror {
+        pub(super) fn holding(mirror: SessionMirror) -> ChatMirror {
             let chat = ChatMirror::new(
                 SessionRegistry::new(crate::history::test_support::scratch_dirs("compaction")),
                 LiveLines::default(),

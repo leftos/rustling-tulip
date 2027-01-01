@@ -16,6 +16,7 @@ mod dialogs;
 mod home;
 mod hooks;
 mod import;
+mod narrated_reply;
 pub mod options;
 mod pricing;
 mod providers;
@@ -834,6 +835,11 @@ impl Agent for ClaudePlugin {
     /// The cards of the Code Mode scripts Claude's screen shows running.
     fn read_live_cards(&self, rows: &[String]) -> Vec<ChatEntry> {
         scripts::running_scripts(rows)
+    }
+
+    /// The narrated reply Claude's screen shows.
+    fn read_narrated_reply(&self, rows: &[String]) -> Option<String> {
+        narrated_reply::narrated_reply(rows)
     }
 
     /// The key that brings up `goal`'s view in Claude's terminal.

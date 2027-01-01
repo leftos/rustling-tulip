@@ -1,0 +1,25 @@
+❯ Sort the garden photos by season
+
+● The old captions are saved, without the blurry ones,
+  and the list now says which album each picture goes to.
+  Next come the labels, so a later search finds every
+  picture by its season, and then the albums can follow.
+  · summary
+
+● Write(labels/spring.txt)
+  ⎿  Wrote 12 lines to labels/spring.txt
+
+  Read 1 file
+
+● Running sh label-photos.sh --season spring --log
+  labels.log…
+  ⎿  $ sh label-photos.sh --season spring --log
+     labels.log … (43s · 4 lines)
+
+✽ Sorting… (Label the spring photos · 1m 12s · ↓ 3.1k
+  tokens)
+
+───────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on · esc to interrupt

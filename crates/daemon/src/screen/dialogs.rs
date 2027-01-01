@@ -207,6 +207,21 @@ pub fn read_live_cards(agent: &AgentId, screen: &Screen) -> Vec<ChatEntry> {
     plugin.read_live_cards(&screen.rows())
 }
 
+/// The text of the lowest reply `screen` shows whole that the agent sends no
+/// live line for, as `agent`'s plugin reads it; `None` for an agent with no
+/// registered plugin or a screen that shows none.
+#[must_use]
+pub fn read_narrated_reply(agent: &AgentId, screen: &Screen) -> Option<String> {
+    let Some(plugin) = agent_registry::plugin(agent) else {
+        tracing::debug!(
+            "no agent plugin `{}` is registered; its screen has no narrated reply",
+            agent.0
+        );
+        return None;
+    };
+    plugin.read_narrated_reply(&screen.rows())
+}
+
 /// The one key that moves `agent`'s screen, read as `reading`, towards
 /// `goal`; [`ViewRefusal::Unsupported`] for an agent with no registered
 /// plugin.
