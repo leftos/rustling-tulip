@@ -189,22 +189,46 @@ pub(crate) fn stepped(count: u32, up: bool) -> Option<u32> {
 #[must_use]
 pub(crate) fn critical_note(state: &GateState) -> Option<String> {
     let critical = state.critical.as_ref()?;
-    let holder = critical.holder.as_ref().map(|slot| {
-        slot.claim
-            .as_ref()
-            .and_then(|claim| claim.command.as_deref())
-            .map_or_else(
-                || "a gate with no claim".to_owned(),
-                protocol::short_command,
-            )
-    });
-    let waiting = critical.waiting.len();
+    // The daemon sends the critical row even when its slot is free.
+    let holder = critical
+        .holder
+        .as_ref()
+        .filter(|slot| taken(slot))
+        .map(holder_text);
+    // A holder with no claim is one of the waiting gates itself.
+    let unclaimed = critical.holder.as_ref().is_some_and(unclaimed_hold);
+    let waiting = critical
+        .waiting
+        .len()
+        .saturating_sub(usize::from(unclaimed));
     match (holder, waiting) {
         (None, 0) => None,
         (None, n) => Some(format!("{n} waiting")),
-        (Some(holder), 0) => Some(format!("held by {holder}")),
-        (Some(holder), n) => Some(format!("held by {holder} · {n} waiting")),
+        (Some(holder), 0) => Some(holder),
+        (Some(holder), n) => Some(format!("{holder} · {n} waiting")),
     }
+}
+
+/// Whether `slot` is held by a gate that has no claim on it yet.
+fn unclaimed_hold(slot: &GateSlot) -> bool {
+    slot.state == GateSlotState::Held && slot.claim.is_none()
+}
+
+/// What the taken critical row `slot` says about its holder. A held row with
+/// no claim is a critical gate still waiting for the slots' holders.
+fn holder_text(slot: &GateSlot) -> String {
+    if unclaimed_hold(slot) {
+        return "waiting for the other slots to empty".to_owned();
+    }
+    let command = slot
+        .claim
+        .as_ref()
+        .and_then(|claim| claim.command.as_deref())
+        .map_or_else(
+            || "a gate with no claim".to_owned(),
+            protocol::short_command,
+        );
+    format!("held by {command}")
 }
 
 /// The footer strip's text: `Gates <taken>/<total>` over the local pools.
@@ -1053,14 +1077,41 @@ mod tests {
             critical_note(&gates).as_deref(),
             Some("held by cargo nextest run · 2 waiting")
         );
+    }
+
+    /// [`critical_note`] of a holder with no claim in `state`, `waiting` gates behind it.
+    fn unclaimed_note(state: GateSlotState, waiting: u32) -> Option<String> {
+        let mut gates = self::state(Vec::new());
         gates.critical = Some(GateCriticalState {
-            holder: Some(slot(0, GateSlotState::Held)),
-            waiting: Vec::new(),
+            holder: Some(slot(0, state)),
+            waiting: (0..waiting).map(|pid| waiter(pid, None)).collect(),
         });
-        assert_eq!(
-            critical_note(&gates).as_deref(),
-            Some("held by a gate with no claim")
-        );
+        critical_note(&gates)
+    }
+
+    #[test]
+    fn a_free_or_unknown_critical_row_holds_nothing() {
+        for state in [GateSlotState::Free, GateSlotState::Unknown] {
+            assert_eq!(unclaimed_note(state, 0), None, "{state:?}");
+            assert_eq!(
+                unclaimed_note(state, 2).as_deref(),
+                Some("2 waiting"),
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_critical_row_with_no_claim_is_waiting_not_holding() {
+        let alone = unclaimed_note(GateSlotState::Held, 0).expect("a held row has a note");
+        assert!(!alone.starts_with("held by"), "{alone}");
+        assert!(alone.contains("slots"), "{alone}");
+        let own_only = unclaimed_note(GateSlotState::Held, 1).expect("a held row has a note");
+        assert_eq!(own_only, alone);
+        let behind = unclaimed_note(GateSlotState::Held, 3).expect("a held row has a note");
+        assert_eq!(behind, format!("{alone} · 2 waiting"));
+        let busy = unclaimed_note(GateSlotState::Busy, 0).expect("a busy row has a note");
+        assert!(busy.starts_with("held by "), "{busy}");
     }
 
     #[test]
