@@ -3130,6 +3130,30 @@ mod tests {
     }
 
     #[test]
+    fn a_poll_settling_an_eval_with_no_return_value_finishes_its_script() {
+        let delivery = poll_text(&[("uxbJyUIU", 4)]).replace("<result>ok</result>", "<result/>");
+        let records = [
+            model_call("h1", "toolu_e", "REPL"),
+            result_of("h2", "toolu_e", "(dispatched #4)", false),
+            model_call("h3", "toolu_p", "Poll"),
+            result_of("h4", "toolu_p", &delivery, false),
+        ];
+        let (_, chat) = replay(&records.join("\n"));
+        let (result, facts) = script_in(&chat, "toolu_e");
+        assert!(
+            matches!(
+                result,
+                Some(ToolOutcome {
+                    is_error: false,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(facts.ms, Some(100));
+    }
+
+    #[test]
     fn calls_after_a_delivery_of_two_scripts_or_two_at_once_results_stay_untied() {
         let delivered = [
             model_call("f1", "toolu_d1", "REPL"),

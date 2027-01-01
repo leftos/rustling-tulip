@@ -29,6 +29,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - The jump palette no longer opens over the menu of a dispatch run, the CPU and RAM pill or the version.
 - In the Plan tab, Start stays where it is when an issue's details fail to load.
 - Chat shows a running script's card while Claude Code's file panel is open.
+- In Chat, a script that returns nothing shows as done when it ends, instead of running for good.
 - Opening a chat around a /clear no longer jumps back to the old conversation or drops its waiting messages.
 - Pop-out windows that reopen when the app starts stay behind the main window instead of covering it.
 - A window that was minimized stays minimized when an update restarts the app.
