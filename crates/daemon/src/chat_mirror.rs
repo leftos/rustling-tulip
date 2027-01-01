@@ -2476,19 +2476,16 @@ impl SessionMirror {
     /// Show the narrated reply `text` the screen shows over the open calls,
     /// whose cards a new one sends again below it.
     fn take_narrated_reply(&mut self, session_id: &str, text: String) {
-        if let Some(moved) = self.chat.merge_reply(text) {
-            self.flush_live_moving(session_id, moved);
+        if self.chat.merge_reply(text) {
+            self.flush_live(session_id);
         }
     }
 
-    fn flush_live(&mut self, session_id: &str) {
-        self.flush_live_moving(session_id, Vec::new());
-    }
-
     /// Send the live entries changed since they were last sent, in one append
-    /// that also removes `moved`, the ids among them that go to the end.
-    fn flush_live_moving(&mut self, session_id: &str, moved: Vec<String>) {
+    /// that also removes the cards among them that go to the end.
+    fn flush_live(&mut self, session_id: &str) {
         let entries = self.chat.take_changed_live();
+        let moved = self.chat.take_moved();
         if !entries.is_empty() {
             let mut removed = moved;
             removed.extend(self.pending.take_dropped());
@@ -2887,6 +2884,10 @@ pub(crate) struct ChatState {
     /// The keys of live messages and cards changed since they were last
     /// sent.
     changed: HashSet<String>,
+    /// The cards of open calls that a new live answer or narrated reply went
+    /// above since the last send, which the next append names in `removed`
+    /// so that a client draws them after it. In the order they are drawn.
+    moved: Vec<String>,
     /// The eval number and description of each script the transcript has
     /// carried; the screen's card of one is not taken. Both, since a new
     /// agent process numbers its scripts anew.
@@ -3224,6 +3225,7 @@ impl ChatState {
             .retain(|prompt, _| Some(prompt) == turn.as_ref());
         self.finished.clear();
         self.changed.clear();
+        self.moved.clear();
         self.refused_reply.clear();
     }
 
@@ -3272,6 +3274,7 @@ impl ChatState {
         let stale = std::mem::take(&mut self.stale);
         if stale {
             self.changed.clear();
+            self.moved.clear();
         }
         stale
     }
@@ -3443,29 +3446,70 @@ impl ChatState {
     }
 
     /// Show the narrated reply `text` before the cards of the open calls, in
-    /// place of the one shown there, whose drawing it goes on with. Returns
-    /// the ids of the cards a new one moves below it; `None` with no open
-    /// call.
-    fn merge_reply(&mut self, text: String) -> Option<Vec<String>> {
-        let call = self.first_open_call()?;
+    /// place of the one shown there, whose drawing it goes on with. False
+    /// with no open call, which shows nothing.
+    fn merge_reply(&mut self, text: String) -> bool {
+        let Some(call) = self.first_open_call() else {
+            return false;
+        };
         let (key, prompt) = (reply_key(&call.key), call.prompt.clone());
         let body = LiveBody::Reply { text };
         let mut shown = self.live.iter_mut();
         if let Some(live) = shown.find(|live| live.narrated_text().is_some()) {
             live.body = body;
             self.changed.insert(live.key.clone());
-            return Some(Vec::new());
+            return true;
         }
+        self.insert_above_calls(LiveItem { key, prompt, body });
+        true
+    }
+
+    /// Put the new live answer `item` above the cards of the open calls, as the
+    /// answer of their message. Below them when one stands there already: it
+    /// is a later message's then, and the records of the calls are still to be
+    /// read.
+    fn insert_answer(&mut self, item: LiveItem) {
+        let mut above = self.live.iter().take_while(|live| !live.is_open_call());
+        let answered = above
+            .any(|live| matches!(live.body, LiveBody::Answer { .. }) && !live.is_blank_answer());
+        if answered {
+            self.changed.insert(item.key.clone());
+            self.live.push(item);
+        } else {
+            self.insert_above_calls(item);
+        }
+    }
+
+    /// Put the new `item` after everything live but the cards of the open
+    /// calls, which go below it.
+    fn insert_above_calls(&mut self, item: LiveItem) {
         let (calls, mut live): (Vec<LiveItem>, Vec<LiveItem>) = std::mem::take(&mut self.live)
             .into_iter()
             .partition(LiveItem::is_open_call);
-        let moved: Vec<String> = calls.iter().map(LiveItem::id).collect();
-        self.changed.extend(moved.iter().cloned());
-        self.changed.insert(key.clone());
-        live.push(LiveItem { key, prompt, body });
+        for call in &calls {
+            let id = call.id();
+            self.changed.insert(call.key.clone());
+            if !self.moved.contains(&id) {
+                self.moved.push(id);
+            }
+        }
+        self.changed.insert(item.key.clone());
+        live.push(item);
         live.extend(calls);
         self.live = live;
-        Some(moved)
+    }
+
+    /// The moved cards the next append names, leaving out each one whose call
+    /// is no longer open: what ended it has named it already, and naming it
+    /// again would remove its record's row.
+    fn take_moved(&mut self) -> Vec<String> {
+        let mut moved = std::mem::take(&mut self.moved);
+        moved.retain(|id| {
+            self.live
+                .iter()
+                .any(|live| live.is_open_call() && live.key == *id)
+        });
+        moved
     }
 
     /// New entry `id` landed: the narrated reply leaves, finished, when the
@@ -3692,12 +3736,13 @@ impl ChatState {
             if let LiveBody::Answer { pieces, .. } = &mut live.body {
                 pieces.insert(line.index, line.text);
             }
+            self.changed.insert(key);
         } else {
             let Some(ordinal) = self.ordinal_for(&prompt, &key, &line, place) else {
                 return;
             };
-            self.live.push(LiveItem {
-                key: key.clone(),
+            self.insert_answer(LiveItem {
+                key,
                 prompt,
                 body: LiveBody::Answer {
                     ordinal,
@@ -3705,7 +3750,6 @@ impl ChatState {
                 },
             });
         }
-        self.changed.insert(key);
     }
 
     /// The ordinal the new live message `key` of `prompt`'s turn takes, opened
@@ -6435,6 +6479,141 @@ pub(crate) mod tests {
             assert!(chat.live.is_empty());
             apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
             assert!(!chat.would_take(&[live_card(9)]));
+        }
+
+        /// A loaded mirror in P1's turn with the cards of `tool_ids` sent.
+        fn mirror_with_calls(
+            tool_ids: &[&str],
+        ) -> (SessionMirror, mpsc::UnboundedReceiver<DaemonMessage>) {
+            let (mut mirror, mut sent) = mirror_in_turn();
+            for tool_id in tool_ids {
+                tail(&mut mirror, &started(tool_id));
+            }
+            appends(&mut sent);
+            (mirror, sent)
+        }
+
+        #[tokio::test]
+        async fn a_live_answer_arriving_after_a_started_call_goes_above_its_card() {
+            let (mut mirror, mut sent) = mirror_with_calls(&["toolu_9"]);
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            mirror.flush_live("s1");
+            assert_eq!(
+                appends(&mut sent),
+                [append(&["live:m1", "toolu_9"], &["toolu_9"])]
+            );
+            assert_eq!(ids(&mirror.chat.reply().0), ["u-1", "live:m1", "toolu_9"]);
+            mirror.chat.merge_live(live("P1", "m1", 1, " it"));
+            mirror.flush_live("s1");
+            assert_eq!(appends(&mut sent), [append(&["live:m1"], &[])]);
+        }
+
+        #[tokio::test]
+        async fn a_later_messages_answer_stays_below_the_card_of_the_one_before() {
+            let (mut mirror, mut sent) = mirror_in_turn();
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            tail(&mut mirror, &started("toolu_9"));
+            appends(&mut sent);
+            mirror.chat.merge_live(live("P1", "m2", 0, "built"));
+            mirror.flush_live("s1");
+            assert_eq!(appends(&mut sent), [append(&["live:m2"], &[])]);
+            assert_eq!(
+                ids(&mirror.chat.reply().0),
+                ["u-1", "live:m1", "toolu_9", "live:m2"]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_live_answer_sent_later_still_moves_the_cards_once() {
+            let (mut mirror, mut sent) = mirror_with_calls(&["toolu_9", "toolu_10"]);
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            mirror.chat.merge_live(live("P1", "m1", 1, " it"));
+            mirror.flush_live("s1");
+            assert_eq!(
+                appends(&mut sent),
+                [append(
+                    &["live:m1", "toolu_9", "toolu_10"],
+                    &["toolu_9", "toolu_10"]
+                )]
+            );
+            mirror.flush_live("s1");
+            assert_eq!(appends(&mut sent), []);
+        }
+
+        #[tokio::test]
+        async fn a_record_landing_before_the_answer_is_sent_keeps_its_row() {
+            let (mut mirror, mut sent) = mirror_with_calls(&["toolu_9"]);
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            tail(&mut mirror, &repl_call("c-2", 2, "toolu_9"));
+            assert_eq!(appends(&mut sent), [append(&["toolu_9"], &["toolu_9"])]);
+            mirror.flush_live("s1");
+            assert_eq!(appends(&mut sent), [append(&["live:m1"], &[])]);
+        }
+
+        #[tokio::test]
+        async fn a_call_ending_before_the_answer_is_sent_is_named_once() {
+            let ends = [
+                Some(turn_end("e-1", 3)),
+                Some(prompt("u-2", 3, Some("P2"), "again")),
+                Some(interrupted(None)),
+                Some(interrupted(Some("P1"))),
+                None,
+            ];
+            for end in ends {
+                let (mut mirror, mut sent) = mirror_with_calls(&["toolu_9"]);
+                mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+                match &end {
+                    Some(line) => tail(&mut mirror, line),
+                    None => mirror.take_stopped("s1", true),
+                }
+                mirror.flush_live("s1");
+                let told = appends(&mut sent);
+                let named = told.iter().flat_map(|(_, removed)| removed);
+                assert_eq!(named.filter(|id| *id == "toolu_9").count(), 1, "{end:?}");
+                let shown = told.iter().flat_map(|(entries, _)| entries);
+                assert_eq!(shown.filter(|id| *id == "toolu_9").count(), 0, "{end:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_chat_loaded_before_the_answer_is_sent_keeps_its_order() {
+            let (mut mirror, mut sent) = mirror_with_calls(&["toolu_9"]);
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            let loaded = mirror.chat.reply().0;
+            assert_eq!(ids(&loaded), ["u-1", "live:m1", "toolu_9"]);
+            mirror.flush_live("s1");
+            assert_eq!(
+                appends(&mut sent),
+                [append(&["live:m1", "toolu_9"], &["toolu_9"])]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_resend_after_a_lag_still_moves_the_cards() {
+            let (mut mirror, mut sent) = mirror_with_calls(&["toolu_9"]);
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            mirror.chat.mark_live_changed();
+            mirror.flush_live("s1");
+            assert_eq!(
+                appends(&mut sent),
+                [append(&["live:m1", "toolu_9"], &["toolu_9"])]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_live_answer_held_through_the_first_read_goes_above_the_open_call() {
+            let (mut mirror, mut sent) = loaded_mirror();
+            mirror.chat = ChatState::starting_with(None, true);
+            tail(&mut mirror, &prompt("u-1", 1, Some("P1"), "go"));
+            tail(&mut mirror, &started("toolu_9"));
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            mirror.finish_read("s1");
+            assert_eq!(
+                whole_chat(&mut sent),
+                Some(append(&["u-1", "live:m1", "toolu_9"], &[]).0)
+            );
+            mirror.flush_live("s1");
+            assert_eq!(appends(&mut sent), []);
         }
 
         #[test]

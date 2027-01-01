@@ -265,6 +265,29 @@ impl ChatLog {
         self.hidden
     }
 
+    /// Whether the live answer `id` may still be growing: no tool call
+    /// follows it, since an answer a call follows is complete. A script's or
+    /// subagent's inner call counts for nothing, as its card is the outer
+    /// call's. False for a finished answer and for an id the log does not
+    /// hold.
+    #[must_use]
+    pub fn is_being_written(&self, id: &str) -> bool {
+        let mut from = self
+            .entries
+            .iter()
+            .skip_while(|entry| entry_id(entry) != Some(id));
+        matches!(from.next(), Some(ChatEntry::Answer { live: true, .. }))
+            && !from.any(|entry| {
+                matches!(
+                    entry,
+                    ChatEntry::Tool {
+                        parent_id: None,
+                        ..
+                    }
+                )
+            })
+    }
+
     /// Opens or closes the tool card `id`, returning its new state. A row
     /// that is not a tool call, or an id the log does not hold, changes
     /// nothing and stays closed.
@@ -2448,6 +2471,63 @@ mod tests {
             kind: protocol::ToolKind::Other,
             script: None,
         }
+    }
+
+    /// A log holding a live answer `live:m1` followed by `after`.
+    fn live_then(after: Vec<ChatEntry>) -> ChatLog {
+        let mut log = ChatLog::default();
+        let mut entries = vec![user("u1"), answer("live:m1", true)];
+        entries.extend(after);
+        log.load(entries, 0);
+        log
+    }
+
+    #[test]
+    fn a_live_answer_at_the_end_is_being_written() {
+        assert!(live_then(Vec::new()).is_being_written("live:m1"));
+    }
+
+    #[test]
+    fn a_live_answer_a_tool_call_follows_is_complete() {
+        let log = live_then(vec![tool("t1", None)]);
+        assert!(!log.is_being_written("live:m1"));
+    }
+
+    #[test]
+    fn rows_of_other_kinds_leave_a_live_answer_being_written() {
+        let thinking = ChatEntry::Thinking {
+            id: "k1".to_owned(),
+            secs: None,
+        };
+        let system = ChatEntry::System {
+            id: "s1".to_owned(),
+            text: "cleared".to_owned(),
+        };
+        let pending = ChatEntry::User {
+            id: "u2".to_owned(),
+            text: "next".to_owned(),
+            pending: true,
+        };
+        for after in [thinking, system, pending] {
+            let log = live_then(vec![after.clone()]);
+            assert!(log.is_being_written("live:m1"), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_scripts_inner_call_leaves_a_live_answer_being_written() {
+        let mut inner = tool("t2", None);
+        if let ChatEntry::Tool { parent_id, .. } = &mut inner {
+            *parent_id = Some("t1".to_owned());
+        }
+        assert!(live_then(vec![inner]).is_being_written("live:m1"));
+    }
+
+    #[test]
+    fn a_finished_or_unknown_answer_is_not_being_written() {
+        let log = live_then(vec![answer("a1", false)]);
+        assert!(!log.is_being_written("a1"));
+        assert!(!log.is_being_written("nowhere"));
     }
 
     /// The ids of the log's rows, in display order.

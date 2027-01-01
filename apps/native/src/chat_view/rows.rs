@@ -553,7 +553,8 @@ pub(crate) fn chat_row(
     let row = match entry {
         ChatEntry::User { text, pending, .. } => user_row(look, id, text, *pending),
         ChatEntry::Answer { text, live, .. } => {
-            let answer = answer_row(look, id, text, *live, rows.docs.get(id));
+            let writing = *live && rows.log.is_being_written(id);
+            let answer = answer_row(look, id, text, writing, rows.docs.get(id));
             if look.finals.contains(id) {
                 final_reply_box(look, id, answer)
             } else {

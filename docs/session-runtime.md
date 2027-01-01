@@ -189,6 +189,8 @@ The screen adds three things to history that the transcript does not hold in tim
 
 Claude Code 2.1.353 or later writes a `call-started` line as a call starts, and a script's card comes from it in any look, under the call's own `toolu_` id (`TranscriptLineFacts.started_call`). It is sent after the live answers still to be sent. From a chat's first such line on, the screen's cards leave and none is taken, until the chat restarts.
 
+The hook can hand over a message's text after that line, so a new live answer goes above the cards of the open calls (`ChatState::insert_answer`): the append that first carries it names those cards in both `removed` and `entries`. With a live answer already above them, the new one is a later message's and stays below.
+
 When the call's own record lands, the append names the id in both `removed` and `entries`, so the card moves below the thinking and the reply written before it. An open card also leaves when its turn ends (turn end, a new prompt or an interrupt), when the session stops, or when a rewind drops its turn. No card shows for a call the chat already holds, with no open turn, or for a session whose agent has ended.
 
 That card (`live-script:N`, from the plugin's `read_live_cards` over the grid rows, `running_scripts` in `scripts.rs`) shows the script's description and number, running.
