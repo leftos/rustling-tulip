@@ -1167,6 +1167,8 @@ pub fn gate_state(machine: &str) -> protocol::GateState {
             timeout_seconds: None,
             command_key: None,
             repo: None,
+            reason: None,
+            expected: None,
         }),
         ..gate_slot(index, GateSlotState::Busy)
     };
@@ -1231,6 +1233,8 @@ pub fn gate_state_full(machine: &str, log: &Path) -> protocol::GateState {
         timeout_seconds: Some(600.0),
         command_key: None,
         repo: None,
+        reason: None,
+        expected: None,
     };
     let heavy = &mut state.pools[0];
     heavy.count = 4;
@@ -1292,6 +1296,7 @@ pub fn gate_state_full(machine: &str, log: &Path) -> protocol::GateState {
     state.remote = Some(GateRemotePool {
         count: 1,
         problem: None,
+        name: None,
         slots: vec![protocol::GateSlot {
             claim: Some(claim(4400, "cargo test", r"X:\dev\repo", None)),
             ..gate_slot(0, GateSlotState::Busy)

@@ -21,7 +21,7 @@ use protocol::{
 use crate::driver_id::DriverId as _;
 use crate::ellipsis::{ellipsized, truncating};
 use crate::fonts::{self, DEFAULT_FAMILY, ui_px, ui_px_at};
-use crate::gates::{self, GateClaimSeen, GateRow, GateTabStatus, RunKey};
+use crate::gates::{self, GateClaimSeen, GateRow, GateTabStatus, RunKey, builders};
 use crate::needs_you;
 use crate::open::OpenJob;
 use crate::open_view::Then;
@@ -208,6 +208,28 @@ struct Block<'a> {
     rows: Vec<GateRow>,
     waiting: Vec<&'a GateWaiting>,
     remote: bool,
+}
+
+/// What the panel's blocks share: the gate state and history summary they
+/// read, and the moment, text sizes and colours they draw with.
+struct Section<'a> {
+    state: &'a GateState,
+    summary: &'a [GateCommandSummary],
+    now: DateTime<Utc>,
+    offset: i8,
+    shift: i8,
+    t: UiTheme,
+}
+
+impl Section<'_> {
+    /// The id of the panel's element `rest`: `gates-<rest>`.
+    #[expect(
+        clippy::unused_self,
+        reason = "the blocks name their elements through the section that draws them"
+    )]
+    fn id(&self, rest: &str) -> String {
+        format!("gates-{rest}")
+    }
 }
 
 impl RootView {
@@ -536,22 +558,14 @@ impl RootView {
 
     /// The Last 7 days block: its header, which folds it, then the first
     /// four summary rows or a line saying there are none.
-    fn week_block(
-        &self,
-        history: &History,
-        offset: i8,
-        shift: i8,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
+    fn week_block(&self, history: &History, s: &Section<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let (t, offset) = (&s.t, s.offset);
         let open = !self.gates_ui.week_folded;
         let rows = gates::week_rows(&history.summary);
         let header = section_header(
             "Last 7 days",
             if open { "passed runs" } else { "▸ folded" },
-            offset,
-            shift,
-            &t,
+            s,
         )
         .id("gates-week-toggle")
         .driver_id(|| "gates-week-toggle".to_owned())
@@ -570,7 +584,7 @@ impl RootView {
         } else {
             rows.iter()
                 .enumerate()
-                .map(|(n, row)| week_row(n, row, offset, &t))
+                .map(|(n, row)| week_row(n, row, offset, t))
                 .collect()
         };
         div()
@@ -762,9 +776,16 @@ impl RootView {
         let t = theme(cx);
         let offset = fonts::ui_text_size(cx);
         let shift = fonts::ui_weight_shift(cx);
-        let now = Utc::now();
         let mut blocks: Vec<AnyElement> = Vec::new();
         if let Some(state) = self.gate_state.as_ref() {
+            let s = Section {
+                state,
+                summary: self.gates_summary(),
+                now: Utc::now(),
+                offset,
+                shift,
+                t: theme(cx),
+            };
             for pool in gates::local_pools(state) {
                 let block = Block {
                     key: gates::kind_name(pool.kind).to_owned(),
@@ -779,23 +800,16 @@ impl RootView {
                     waiting: gates::pool_waiting(pool),
                     remote: false,
                 };
-                blocks.push(self.pool_block(&block, now, cx));
+                blocks.push(self.pool_block(&block, &s, cx));
             }
-            blocks.extend(critical_block(state, offset, shift, &t));
+            blocks.extend(critical_block(state, &s));
             for block in remote_blocks(state) {
-                blocks.push(self.pool_block(&block, now, cx));
+                blocks.push(self.pool_block(&block, &s, cx));
             }
-            blocks.extend(queue_block(
-                state,
-                self.gates_summary(),
-                now,
-                offset,
-                shift,
-                &t,
-            ));
+            blocks.extend(queue_block(state, &s));
             if let Some(history) = self.gates_ui.history.as_ref() {
-                blocks.push(recent_block(history, now, offset, shift, &t));
-                blocks.push(self.week_block(history, offset, shift, cx));
+                blocks.push(recent_block(history, &s));
+                blocks.push(self.week_block(history, &s, cx));
             }
         }
         let header = div()
@@ -854,16 +868,9 @@ impl RootView {
         clippy::too_many_lines,
         reason = "the header's parts, the note lines and the rows build one block in order"
     )]
-    fn pool_block(
-        &self,
-        block: &Block<'_>,
-        now: DateTime<Utc>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let offset = fonts::ui_text_size(cx);
-        let shift = fonts::ui_weight_shift(cx);
-        let key = block.key.clone();
+    fn pool_block(&self, block: &Block<'_>, s: &Section<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let (t, offset, shift) = (&s.t, s.offset, s.shift);
+        let pool = s.id(&format!("pool-{}", block.key));
         let waiting = block.waiting.len();
         let header = div()
             .flex()
@@ -872,17 +879,11 @@ impl RootView {
             .px(px(12.0))
             .pt(px(4.0))
             .pb(px(5.0))
-            .child(caps(&block.title, offset, shift, &t).driver_id({
-                let selector = format!("gates-pool-{key}-title");
-                move || selector
-            }))
+            .child(pool_title(&block.title, format!("{pool}-title"), s))
             .child(
                 div()
                     .driver_id({
-                        let tag = format!(
-                            "gates-pool-{key}-count={} of {} busy",
-                            block.taken, block.count
-                        );
+                        let tag = format!("{pool}-count={} of {} busy", block.taken, block.count);
                         move || tag
                     })
                     .flex()
@@ -901,12 +902,12 @@ impl RootView {
                     .child(format!("of {} busy", block.count)),
             )
             .when(waiting > 0, |header| {
-                let selector = format!("gates-pool-{key}-waiting");
+                let selector = format!("{pool}-waiting");
                 header
                     .child(
                         div()
                             .driver_id({
-                                let selector = format!("gates-pool-{key}-dot");
+                                let selector = format!("{pool}-dot");
                                 move || selector
                             })
                             .flex_none()
@@ -939,22 +940,20 @@ impl RootView {
             .and_then(|(kind, _)| self.gates_ui.error(kind).map(|message| (kind, message)))
             .map(|(kind, message)| {
                 note_line(offset, t.danger_text).child(tagged_text(
-                    format!("gates-error-{}", gates::kind_name(kind)),
+                    s.id(&format!("error-{}", gates::kind_name(kind))),
                     message.to_owned(),
                 ))
             });
         let problem = block.problem.map(|problem| {
-            note_line(offset, t.faint).child(tagged_text(
-                format!("gates-pool-{key}-problem"),
-                problem.to_owned(),
-            ))
+            note_line(offset, t.faint)
+                .child(tagged_text(format!("{pool}-problem"), problem.to_owned()))
         });
-        let summary = self.gates_summary();
+        let summary = s.summary;
         let rows: Vec<AnyElement> = block
             .rows
             .iter()
             .filter_map(|row| {
-                let usual = match row {
+                let history = match row {
                     GateRow::Slot {
                         command_key, repo, ..
                     } => gates::usual(
@@ -965,7 +964,7 @@ impl RootView {
                     ),
                     GateRow::PoolHeader { .. } => None,
                 };
-                Self::slot_row(&key, block.name, row, block.remote, usual, now, cx)
+                Self::slot_row(block, row, history, s, cx)
             })
             .collect();
         let waits: Vec<AnyElement> = block
@@ -973,17 +972,17 @@ impl RootView {
             .iter()
             .enumerate()
             .map(|(n, gate)| {
-                let usual = gates::usual(
+                let history = gates::usual(
                     summary,
                     gate.command_key.as_deref(),
                     gate.repo.as_deref(),
                     false,
                 );
-                wait_row(&key, n, gate, usual, now, offset, shift, &t)
+                wait_row(&block.key, n, gate, history, s)
             })
             .collect();
         div()
-            .driver_id(move || format!("gates-pool-{key}"))
+            .driver_id(move || pool)
             .flex()
             .flex_col()
             .py(px(6.0))
@@ -1084,12 +1083,10 @@ impl RootView {
         reason = "the busy, held and free rows share line one and differ only in the match"
     )]
     fn slot_row(
-        key: &str,
-        name: &str,
+        block: &Block<'_>,
         row: &GateRow,
-        remote: bool,
-        usual: Option<f64>,
-        now: DateTime<Utc>,
+        history: Option<f64>,
+        s: &Section<'_>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let GateRow::Slot {
@@ -1104,23 +1101,24 @@ impl RootView {
             log,
             timeout_seconds,
             processes,
+            reason,
+            expected,
             ..
         } = row
         else {
             return None;
         };
-        let t = theme(cx);
-        let offset = fonts::ui_text_size(cx);
-        let shift = fonts::ui_weight_shift(cx);
-        let selector = format!("gates-slot-{key}-{index}");
-        let label = format!("{name} {index}");
+        let (t, now, offset, shift) = (&s.t, s.now, s.offset, s.shift);
+        let hover = t.hover_bg;
+        let selector = s.id(&format!("slot-{}-{index}", block.key));
+        let label = format!("{} {index}", block.name);
         let line_one = div()
             .flex()
             .items_center()
             .gap(px(COLUMN_GAP))
             .h(ui_px(cx, ROW_HEIGHT))
             .min_w(px(0.0))
-            .child(slot_glyph(*state, remote, &t))
+            .child(slot_glyph(*state, block.remote, t))
             .child(
                 div()
                     .flex_none()
@@ -1140,13 +1138,15 @@ impl RootView {
             .flex_col()
             .w_full()
             .px(px(12.0))
-            .hover(move |style| style.bg(gpui::rgb(t.hover_bg)));
+            .hover(move |style| style.bg(gpui::rgb(hover)));
         let row = match state {
             GateSlotState::Busy => {
                 let short = command.as_deref().map_or_default(protocol::short_command);
                 let held = started.map_or_default(|since| needs_you::waited(now, since));
+                let usual = builders::usual_seconds(expected.as_ref(), history);
+                let limit = builders::over_limit(expected.as_ref(), history);
                 let over = started
-                    .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
+                    .is_some_and(|since| gates::over_usual((now - since).num_seconds(), limit));
                 let detail = [cwd.as_deref().map(gates::folder_label), last_line.clone()]
                     .into_iter()
                     .flatten()
@@ -1159,6 +1159,7 @@ impl RootView {
                     *timeout_seconds,
                     *processes,
                 );
+                let tip = builders::run_tooltip(tip, reason.as_deref(), expected.as_ref());
                 let line_one = line_one
                     .child(mono(
                         tagged_box(&format!("{selector}-command"), &short)
@@ -1177,7 +1178,7 @@ impl RootView {
                         if over { t.danger } else { t.text_2 },
                         usual,
                         offset,
-                        &t,
+                        t,
                     ));
                 // The ellipsized copy is drawn absolutely over its box, which
                 // ignores the box's padding, so the indent sits on a wrapper.
@@ -1305,7 +1306,7 @@ fn remote_blocks(state: &GateState) -> Vec<Block<'_>> {
     let remote = state.remote.iter().map(|pool| Block {
         key: "remote".to_owned(),
         name: "remote",
-        title: "REMOTE".to_owned(),
+        title: builders::remote_title(pool.name.as_deref()),
         taken: gates::taken_count(&pool.slots),
         count: pool.count,
         problem: pool.problem.as_deref(),
@@ -1323,7 +1324,7 @@ fn remote_blocks(state: &GateState) -> Vec<Block<'_>> {
         Block {
             key: format!("builder-{n}"),
             name: "builder",
-            title: format!("BUILDER · {}", label.to_uppercase()),
+            title: builders::builder_title(label),
             taken: gates::taken_count(&pool.slots),
             count: pool.count,
             problem: pool.problem.as_deref(),
@@ -1338,11 +1339,14 @@ fn remote_blocks(state: &GateState) -> Vec<Block<'_>> {
 
 /// The critical block: its heading and a note naming the holder and the
 /// waiting count, only while one holds or waits.
-fn critical_block(state: &GateState, offset: i8, shift: i8, t: &UiTheme) -> Option<AnyElement> {
+fn critical_block(state: &GateState, s: &Section<'_>) -> Option<AnyElement> {
+    let (t, offset) = (&s.t, s.offset);
     let note = gates::critical_note(state)?;
+    let id = s.id("critical");
+    let note_id = s.id("critical-note");
     Some(
         div()
-            .driver_id(|| "gates-critical".to_owned())
+            .driver_id(move || id)
             .flex()
             .flex_col()
             .py(px(6.0))
@@ -1355,39 +1359,33 @@ fn critical_block(state: &GateState, offset: i8, shift: i8, t: &UiTheme) -> Opti
                     .px(px(12.0))
                     .pt(px(4.0))
                     .pb(px(5.0))
-                    .child(caps("CRITICAL", offset, shift, t)),
+                    .child(caps("CRITICAL", s)),
             )
-            .child(note_line(offset, t.faint).child(tagged_text("gates-critical-note", note)))
+            .child(note_line(offset, t.faint).child(tagged_text(note_id, note)))
             .into_any_element(),
     )
 }
 
 /// The queue block, oldest ticket first, one line each, each with its
-/// usual time from `summary`; only with tickets.
-fn queue_block(
-    state: &GateState,
-    summary: &[GateCommandSummary],
-    now: DateTime<Utc>,
-    offset: i8,
-    shift: i8,
-    t: &UiTheme,
-) -> Option<AnyElement> {
+/// usual time; only with tickets.
+fn queue_block(state: &GateState, s: &Section<'_>) -> Option<AnyElement> {
     let tickets = gates::queue(state);
     if tickets.is_empty() {
         return None;
     }
     let rows = tickets.into_iter().enumerate().map(|(n, ticket)| {
-        let usual = gates::usual(
-            summary,
+        let history = gates::usual(
+            s.summary,
             ticket.command_key.as_deref(),
             ticket.repo.as_deref(),
             ticket.remote || ticket.pool.is_some(),
         );
-        queue_row(n, ticket, usual, now, offset, t)
+        queue_row(n, ticket, history, s)
     });
+    let id = s.id("queue");
     Some(
         div()
-            .driver_id(|| "gates-queue".to_owned())
+            .driver_id(move || id)
             .flex()
             .flex_col()
             .py(px(6.0))
@@ -1398,7 +1396,7 @@ fn queue_block(
                     .px(px(12.0))
                     .pt(px(4.0))
                     .pb(px(5.0))
-                    .child(caps("QUEUE", offset, shift, t)),
+                    .child(caps("QUEUE", s)),
             )
             .children(rows)
             .into_any_element(),
@@ -1407,7 +1405,8 @@ fn queue_block(
 
 /// A history block's header: `title` on the left, `note` faint on the
 /// right.
-fn section_header(title: &str, note: &str, offset: i8, shift: i8, t: &UiTheme) -> Div {
+fn section_header(title: &str, note: &str, s: &Section<'_>) -> Div {
+    let (t, offset) = (&s.t, s.offset);
     div()
         .flex()
         .items_center()
@@ -1415,7 +1414,7 @@ fn section_header(title: &str, note: &str, offset: i8, shift: i8, t: &UiTheme) -
         .px(px(12.0))
         .pt(px(8.0))
         .pb(px(4.0))
-        .child(caps(title, offset, shift, t))
+        .child(caps(title, s))
         .child(
             div()
                 .ml_auto()
@@ -1429,13 +1428,8 @@ fn section_header(title: &str, note: &str, offset: i8, shift: i8, t: &UiTheme) -
 
 /// The Recent runs block: its header, then a row per recent run or a line
 /// saying there are none.
-fn recent_block(
-    history: &History,
-    now: DateTime<Utc>,
-    offset: i8,
-    shift: i8,
-    t: &UiTheme,
-) -> AnyElement {
+fn recent_block(history: &History, s: &Section<'_>) -> AnyElement {
+    let (t, now, offset) = (&s.t, s.now, s.offset);
     let runs = gates::recent_runs(&history.runs, &history.open, now);
     let body: Vec<AnyElement> = if runs.is_empty() {
         vec![
@@ -1456,7 +1450,7 @@ fn recent_block(
         .pb(px(6.0))
         .border_b_1()
         .border_color(gpui::rgb(t.line))
-        .child(section_header("Recent runs", "last 2 h", offset, shift, t))
+        .child(section_header("Recent runs", "last 2 h", s))
         .children(body)
         .into_any_element()
 }
@@ -1624,12 +1618,11 @@ fn week_row(n: usize, row: &GateCommandSummary, offset: i8, t: &UiTheme) -> AnyE
 fn queue_row(
     n: usize,
     ticket: &GateQueueTicket,
-    usual: Option<f64>,
-    now: DateTime<Utc>,
-    offset: i8,
-    t: &UiTheme,
+    history: Option<f64>,
+    s: &Section<'_>,
 ) -> AnyElement {
-    let selector = format!("gates-queue-{n}");
+    let (t, now, offset) = (&s.t, s.now, s.offset);
+    let selector = s.id(&format!("queue-{n}"));
     let short = ticket
         .command_line
         .as_deref()
@@ -1638,9 +1631,11 @@ fn queue_row(
     let waited = ticket
         .arrived
         .map_or_default(|since| needs_you::waited(now, since));
+    let usual = builders::usual_seconds(ticket.expected.as_ref(), history);
+    let limit = builders::over_limit(ticket.expected.as_ref(), history);
     let over = ticket
         .arrived
-        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
+        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), limit));
     div()
         .driver_id({
             let selector = selector.clone();
@@ -1690,29 +1685,26 @@ fn queue_row(
 /// The `n`th gate waiting for pool `key`: its ordinal, command and time
 /// waited, then its `usual` time when known, the wait in the danger colour
 /// past it; then its folder.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the row's data, its usual time and the text sizes and theme every row takes"
-)]
 fn wait_row(
     key: &str,
     n: usize,
     gate: &GateWaiting,
-    usual: Option<f64>,
-    now: DateTime<Utc>,
-    offset: i8,
-    shift: i8,
-    t: &UiTheme,
+    history: Option<f64>,
+    s: &Section<'_>,
 ) -> AnyElement {
-    let selector = format!("gates-wait-{key}-{n}");
+    let (t, now, offset, shift) = (&s.t, s.now, s.offset, s.shift);
+    let selector = s.id(&format!("wait-{key}-{n}"));
     let short = protocol::short_command(&gate.command_line);
     let folder = gate.cwd.as_deref().map_or_default(gates::folder_label);
     let waited = gate
         .since
         .map_or_default(|since| needs_you::waited(now, since));
+    let expected = gates::ticket_expected(s.state, gate.pid);
+    let usual = builders::usual_seconds(expected, history);
+    let limit = builders::over_limit(expected, history);
     let over = gate
         .since
-        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
+        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), limit));
     let tip = [Some(gate.command_line.as_str()), gate.cwd.as_deref()]
         .into_iter()
         .flatten()
@@ -1818,15 +1810,38 @@ fn timed(
         .children(usual)
 }
 
+/// A pool header's title, which ends in `…` rather than push the count out.
+fn pool_title(title: &str, id: String, s: &Section<'_>) -> Div {
+    let text = tagged_box(&format!("{id}-text"), title)
+        .relative()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .children(ellipsized(
+            &id,
+            SharedString::from(title.to_owned()),
+            StyledText::new(title.to_owned()),
+        ));
+    caps_box(s)
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .driver_id(move || id)
+        .child(text)
+}
+
 /// A caps heading: `text` in the small semibold heading style.
-fn caps(text: &str, offset: i8, shift: i8, t: &UiTheme) -> Div {
+fn caps(text: &str, s: &Section<'_>) -> Div {
+    caps_box(s).child(SharedString::from(text.to_owned()))
+}
+
+/// The box of a caps heading, in its style.
+fn caps_box(s: &Section<'_>) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
-        .text_size(ui_px_at(offset, CAPS_TEXT))
-        .font_weight(fonts::ui_weight_at(shift, FontWeight::SEMIBOLD))
-        .text_color(gpui::rgb(t.text_2))
-        .child(SharedString::from(text.to_owned()))
+        .text_size(ui_px_at(s.offset, CAPS_TEXT))
+        .font_weight(fonts::ui_weight_at(s.shift, FontWeight::SEMIBOLD))
+        .text_color(gpui::rgb(s.t.text_2))
 }
 
 /// A muted line under a pool header, in `color`.

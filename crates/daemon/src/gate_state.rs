@@ -8,6 +8,8 @@
     )
 )]
 
+mod builders;
+
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -116,10 +118,18 @@ fn claim_of(value: &Value, repos: &RepoFolders) -> protocol::GateClaim {
         command,
         log: fields.get("log").and_then(Value::as_str).map(str::to_owned),
         timeout_seconds: fields.get("timeoutSeconds").and_then(Value::as_f64),
+        reason: fields
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        expected: fields
+            .get("expected")
+            .and_then(Value::as_object)
+            .map(expected_of),
     }
 }
 
-/// What the durations store expected of a queued gate, from its ticket's `expected` object.
+/// What the durations store expected of a run, from the `expected` object of its ticket or claim.
 fn expected_of(fields: &Map<String, Value>) -> protocol::GateExpected {
     protocol::GateExpected {
         p50: fields.get("p50").and_then(Value::as_f64),
@@ -191,6 +201,7 @@ fn remote_of(pool: &::gate_state::RemotePool, repos: &RepoFolders) -> protocol::
         count: pool.count,
         problem: pool.problem.clone(),
         slots: pool.slots.iter().map(|row| slot_of(row, repos)).collect(),
+        name: None,
     }
 }
 
@@ -304,10 +315,15 @@ pub(crate) fn read_once(
             return None;
         }
     }
-    Some(to_wire(
+    let mut state = to_wire(
         &::gate_state::dashboard_state(inputs, processes, mutexes, cwds),
         repos,
-    ))
+    );
+    // The crate's remote pool carries no name.
+    if let Some(remote) = state.remote.as_mut() {
+        remote.name = builders::remote_host_name(&inputs.local_app_data);
+    }
+    Some(state)
 }
 
 /// The process environment, as [`gate_installed`] asks it.
@@ -1265,6 +1281,30 @@ mod tests {
         }
     }
 
+    /// The remote pool is named from the `remote.json` the read's own data folder holds.
+    #[test]
+    fn gate_state_names_the_remote_pool_from_its_configuration() {
+        let dir = fresh_dir("gate_state_names_the_remote_pool_from_its_configuration");
+        fs::create_dir_all(dir.join("gate").join("slots")).expect("the slots folder is created");
+        fs::write(
+            dir.join("gate").join("remote.json"),
+            r#"{"host":"builder@box","slots":2}"#,
+        )
+        .expect("remote.json is written");
+
+        let state = read_once(
+            &inputs(&dir),
+            &EmptyTable,
+            &QuietProbe,
+            &QuietProbe,
+            &no_repos(),
+        )
+        .expect("a gate folder reports a state");
+
+        let remote = state.remote.expect("a configured remote pool is reported");
+        assert_eq!(remote.name.as_deref(), Some("builder@box"));
+    }
+
     /// A slot row with nothing on it.
     fn empty_slot(index: u32, name: &str, state: SlotState) -> SlotRow {
         SlotRow {
@@ -1338,6 +1378,8 @@ mod tests {
             timeout_seconds: Some(600.0),
             command_key: Some("cargo test".to_owned()),
             repo: None,
+            reason: None,
+            expected: None,
         }
     }
 
@@ -1720,6 +1762,8 @@ mod tests {
                 timeout_seconds: None,
                 command_key: Some("cargo test".to_owned()),
                 repo: None,
+                reason: None,
+                expected: None,
             })
         );
     }

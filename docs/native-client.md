@@ -1542,14 +1542,20 @@ The panel shows only the daemon host's gates, headed `GATES · <machine>` with i
 
 Each local pool, heavy first, has a header (`HEAVY · 2 of 3 busy`, busy counting busy and held), a slot-count stepper and its slots by index, with any slot past the count last, shown only because it has a claim. The stepper (`gates-step-up-<kind>`, `gates-step-down-<kind>`) sets the count from 1 to 64 and sends `SetGateSlotCount`, one write per pool at a time; a refusal shows under the pool. Its tooltip names the default for this machine. A slot is one of four states:
 
-- Busy: two lines. Line one is the slot name in muted text (`heavy 0`), the short command (the program's file name without folder or extension, then the rest) and, right-aligned, the time held from the claim's start. Line two, muted and ellipsized, is the folder label (the last two path components) and the holding gate's last log line. The tooltip carries the full command, the full folder, the log path, the ceiling and the process count.
+- Busy: two lines. Line one is the slot name in muted text (`heavy 0`), the short command (the program's file name without folder or extension, then the rest) and, right-aligned, the time held from the claim's start. Line two, muted and ellipsized, is the folder label (the last two path components) and the holding gate's last log line.
+
+  The tooltip carries the full command, the full folder, the log path, the ceiling and the process count, then `Reason: <reason>` and `Usually <p50>, 9 in 10 within <p90> (<n> runs)`, each part only when known.
 - Held: a slot taken by a gate with no live claim, drawn as one line with `held` in ochre.
 - Free: one muted line, `free`.
 - Stale: a free slot whose claim file names a process that is gone, `free · stale pid <n>`.
 
 A click on a busy row whose claim reports a pid, a slot start and a log opens, or focuses, that run's gate log follow tab (see "Follow tab" above); a busy row lacking any of them opens its log in the OS default app on This PC. The right-click menu copies the command, the folder or the log path (a part the gate did not report is a disabled row). There is no Stop gate item: gate-state has no stop API, and a stop would bring job-object code into the daemon.
 
-Gates waiting for a pool are listed under it with their folder, command and time waited, oldest first. Below the pools sit the critical block (who holds the critical gate and how many wait), the remote and builder pools, and the queue of tickets, oldest first.
+Gates waiting for a pool are listed under it with their folder, command and time waited, oldest first. Below the pools sit the critical block, the remote and builder pools, and the queue of tickets, oldest first.
+
+The critical block says who holds the critical gate (`held by <command>`) and how many wait (`N waiting`). A held slot with no claim reads `waiting for the other slots to empty`, plus ` · N waiting`. With its slot free or unknown and nobody waiting, the block is not drawn.
+
+The remote pool is titled `BUILDER · <NAME>` from the `host` in the host's `gate\remote.json`, or `REMOTE` when the daemon sends no name. It and the other builder titles drop the `user@`, and a long title ends in `…` so the count stays in the panel.
 
 The history comes from `GateHistory`, a separate pull of This PC's daemon. Recent runs lists up to five runs that are running or ended in the last 2 h, running ones first and then newest end first, open runs and journal runs merged by pid and process start, covered runs left out because their parent's row shows the work.
 
