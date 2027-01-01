@@ -1897,9 +1897,11 @@ pub enum ClientMessage {
     },
     /// Set auto-switch's rules: the hysteresis, in percentage points
     /// (`hysteresis_pct`), the least time between two switches
-    /// (`cooldown_secs`), how the engine picks its target (`strategy`), and
-    /// the span the fleet forecast reads usage rise over, in minutes
-    /// (`rate_window_minutes`); a field left out keeps its value. Answered
+    /// (`cooldown_secs`), how the engine picks its target (`strategy`), the
+    /// span the fleet forecast reads usage rise over, in minutes
+    /// (`rate_window_minutes`), and whether sessions started from then on go
+    /// on under another account after a switch without asking first
+    /// (`continue_across_accounts`); a field left out keeps its value. Answered
     /// like [`ClientMessage::SwitchAccount`]; a request that sets no field,
     /// or a rule the host refuses, is answered
     /// `Error { code: account_refused }`. Served on any connection origin.
@@ -1912,6 +1914,8 @@ pub enum ClientMessage {
         strategy: Option<AutoSwitchStrategy>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rate_window_minutes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continue_across_accounts: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },

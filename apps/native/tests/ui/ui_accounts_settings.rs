@@ -2035,6 +2035,51 @@ fn two_rules_go_in_one_set_auto_switch_rules(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_continue_sessions_toggle_goes_with_the_rules_on_apply(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir);
+    page(&mut h, trio(), Some(auto_switch(None)));
+    press(&mut h, "settings-accounts-continue-sessions");
+    press(&mut h, "settings-accounts-strategy-consume-first");
+    assert!(writes(&mut h).is_empty(), "nothing is sent before Apply");
+    h.click_on("settings-apply");
+    let sent = one_write(&mut h);
+    assert!(
+        matches!(
+            sent,
+            ClientMessage::SetAutoSwitchRules {
+                hysteresis_pct: None,
+                cooldown_secs: None,
+                strategy: Some(AutoSwitchStrategy::ConsumeFirst),
+                rate_window_minutes: None,
+                continue_across_accounts: Some(true),
+                ..
+            }
+        ),
+        "{sent:?}"
+    );
+}
+
+#[gpui::test]
+fn the_sessions_block_shows_only_when_the_host_reports_the_setting(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = opened(cx, &dir);
+    let mut older = auto_switch(None);
+    older.continue_across_accounts = None;
+    page(&mut h, trio(), Some(older));
+    assert!(drawn(&mut h, "settings-accounts-auto"), "the page is here");
+    assert!(!drawn(&mut h, "settings-accounts-continue-sessions"));
+    assert!(!drawn(&mut h, "settings-accounts-continue-sessions-hint"));
+
+    h.send(DaemonMessage::AccountsUpdated {
+        accounts: trio(),
+        auto: Some(auto_switch(None)),
+    });
+    assert!(drawn(&mut h, "settings-accounts-continue-sessions"));
+    assert!(drawn(&mut h, "settings-accounts-continue-sessions-hint"));
+}
+
+#[gpui::test]
 fn pressing_back_to_the_saved_value_holds_nothing(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = opened(cx, &dir);

@@ -74,7 +74,7 @@ It is alpha software.
 
 - Save several Claude logins and switch between them. The footer shows the account in use with its five-hour and weekly usage, and the account list adds its Fable weekly limit while Fable is in use; click it to switch, turn auto-switch on and see when your accounts run dry.
 - The Dashboard's need-you band shows when your accounts run dry and for how long, and every need-you count adds one while all accounts are blocked.
-- Settings › Accounts lists your saved accounts to switch, rename, reorder, remove (after you confirm) or add, logs in a new account or signs one in again, and sets auto-switch's threshold, cooldown, strategy and forecast window.
+- Settings › Accounts lists your saved accounts to switch, rename, reorder, remove (after you confirm) or add, logs in a new account or signs one in again, sets auto-switch's threshold, cooldown, strategy and forecast window, and can let new sessions continue on another account without asking.
 - Each account shows its extra-usage spend and prepaid credit balance, and Settings › Accounts can let an account spend its prepaid credits once every account's usage is used up.
 - Each account signs in through a browser profile of its own, so signing in again finds the browser already signed in to it. An account's row says a week ahead when its sign-in is about to end.
 - A toast tells you when auto-switch changes accounts, finds every account used up, or stops.

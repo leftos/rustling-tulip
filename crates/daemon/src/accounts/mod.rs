@@ -27,6 +27,7 @@ pub(crate) mod usage_scan;
 
 use crate::server::StateEvent;
 use agent_api::AccountsService;
+use protocol::AgentId;
 use snapshot::Wire;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -45,6 +46,9 @@ pub(crate) type SharedAccounts = Arc<dyn AccountsService>;
 /// The plugin's account service, its cached wire snapshot and its driver.
 pub(crate) struct Accounts {
     service: SharedAccounts,
+    /// The agent whose plugin made the service; `None` only in a test that
+    /// names none.
+    agent: Option<AgentId>,
     /// The mapped snapshot of the driver's last successful poll; `None`
     /// before the first.
     cache: RwLock<Option<Wire>>,
@@ -77,21 +81,33 @@ pub(crate) struct Accounts {
 }
 
 impl Accounts {
-    /// The handle over `service`, with nothing cached, no driver and no
-    /// login setup.
+    /// [`Accounts::for_agent`] for a test that needs no agent.
+    #[cfg(test)]
     pub(crate) fn new(service: SharedAccounts) -> Arc<Self> {
-        Self::build(service, None)
+        Self::build(service, None, None)
     }
 
-    /// [`Accounts::new`], with the login run through `setup`.
+    /// The handle over `agent`'s `service`, with nothing cached, no driver
+    /// and no login setup.
+    pub(crate) fn for_agent(service: SharedAccounts, agent: AgentId) -> Arc<Self> {
+        Self::build(service, Some(agent), None)
+    }
+
+    /// [`Accounts::for_agent`] for `setup`'s agent, with the login run
+    /// through `setup`.
     pub(crate) fn with_login(service: SharedAccounts, setup: login::LoginSetup) -> Arc<Self> {
-        Self::build(service, Some(setup))
+        Self::build(service, Some(setup.agent.clone()), Some(setup))
     }
 
-    fn build(service: SharedAccounts, login_setup: Option<login::LoginSetup>) -> Arc<Self> {
+    fn build(
+        service: SharedAccounts,
+        agent: Option<AgentId>,
+        login_setup: Option<login::LoginSetup>,
+    ) -> Arc<Self> {
         let (refresh_tx, refresh_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             service,
+            agent,
             cache: RwLock::new(None),
             wake: Notify::new(),
             engine_wake: Notify::new(),
@@ -176,6 +192,11 @@ impl Accounts {
     /// The account service.
     pub(crate) fn service(&self) -> &SharedAccounts {
         &self.service
+    }
+
+    /// The agent the service keeps accounts for.
+    pub(crate) fn agent(&self) -> Option<&AgentId> {
+        self.agent.as_ref()
     }
 
     /// A copy of the cached snapshot; `None` before the first poll.

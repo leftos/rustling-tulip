@@ -4,8 +4,8 @@
 use std::fs;
 
 use claude_accounts::{
-    AutoSwitchSection, AutoSwitchSettings, FleetSettings, RateWindow, Settings, Strategy,
-    StrategyName,
+    AutoSwitchSection, AutoSwitchSettings, FleetSettings, RateWindow, SessionsSection, Settings,
+    Strategy, StrategyName,
 };
 
 use crate::support::Scratch;
@@ -32,6 +32,9 @@ fn changed() -> Settings {
         },
         fleet: FleetSettings {
             rate_window: RateWindow::TwoHours,
+        },
+        sessions: SessionsSection {
+            continue_across_accounts: true,
         },
     }
 }
@@ -69,6 +72,7 @@ fn settings_round_trip() {
     assert_eq!(written["autoswitch"]["strategy"], "consume-first");
     assert_eq!(written["autoswitch"]["intervalSeconds"], 120.0);
     assert_eq!(written["fleet"]["rateWindowMinutes"], 120);
+    assert_eq!(written["sessions"]["continueAcrossAccounts"], true);
 
     Settings::write(&root, &Settings::default()).expect("the defaults are written");
     let written: serde_json::Value =
@@ -83,12 +87,69 @@ fn settings_round_trip() {
     assert_eq!(
         sections,
         ["autoswitch", "fleet"],
-        "both sections are always written"
+        "both older sections are always written, and sessions at its default never"
     );
     assert_eq!(
         Settings::read(&root.settings()).expect("the defaults read back"),
         Settings::default()
     );
+}
+
+#[test]
+fn settings_continue_across_accounts_is_off_by_default() {
+    let scratch = Scratch::empty("settings_continue_across_accounts_is_off_by_default");
+
+    for text in ["{}", r#"{"sessions":{}}"#] {
+        let settings = read_text(&scratch, text).expect("a section may be empty or missing");
+        assert!(!settings.sessions.continue_across_accounts, "{text}");
+    }
+}
+
+#[test]
+fn settings_turning_continue_across_accounts_off_removes_its_section() {
+    let scratch = Scratch::empty("settings_turning_continue_across_accounts_off_removes_it");
+    let root = scratch.root();
+    let mut settings = changed();
+    Settings::write(&root, &settings).expect("the settings are written with it on");
+    let has_section = || {
+        let text = fs::read(root.settings()).expect("the file reads");
+        let file: serde_json::Value = serde_json::from_slice(&text).expect("the file is JSON");
+        file.get("sessions").is_some()
+    };
+    assert!(has_section(), "the section is written while it is on");
+
+    settings.sessions.continue_across_accounts = false;
+    Settings::write(&root, &settings).expect("the settings are written with it off");
+
+    assert!(!has_section(), "an older release refuses the section");
+    assert_eq!(
+        Settings::read(&root.settings()).expect("the settings read back"),
+        settings
+    );
+}
+
+#[test]
+fn settings_written_before_the_sessions_section_keep_their_values() {
+    let scratch = Scratch::empty("settings_written_before_the_sessions_section");
+
+    let settings = read_text(
+        &scratch,
+        concat!(
+            r#"{"autoswitch":{"enabled":true,"threshold":80.5,"strategy":"consume-first","#,
+            r#""models":["opus","all"],"intervalSeconds":120.0,"cooldownSeconds":0.0,"#,
+            r#""hysteresisPct":25.0,"unhealthyTicks":7},"fleet":{"rateWindowMinutes":120}}"#
+        ),
+    )
+    .expect("a file with only the two older sections reads");
+
+    assert_eq!(
+        settings,
+        Settings {
+            sessions: SessionsSection::default(),
+            ..changed()
+        }
+    );
+    assert!(!settings.sessions.continue_across_accounts);
 }
 
 #[test]
@@ -102,6 +163,10 @@ fn settings_unknown_field_is_refused() {
     let error = read_text(&scratch, r#"{"fleet":{"rateWindowMinutes":60,"extra":1}}"#)
         .expect_err("an unknown fleet field is refused");
     assert!(error.contains("fleet.extra"), "{error}");
+
+    let error = read_text(&scratch, r#"{"sessions":{"continueAccounts":true}}"#)
+        .expect_err("an unknown sessions field is refused");
+    assert!(error.contains("sessions.continueAccounts"), "{error}");
 
     let error = read_text(&scratch, r#"{"daemon":{"enabled":true}}"#)
         .expect_err("an unknown section is refused");

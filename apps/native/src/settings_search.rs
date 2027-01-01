@@ -771,8 +771,8 @@ fn remote_access_entries() -> Vec<Entry> {
 }
 
 /// The Accounts page's rows: Add current login under the account table,
-/// then the auto-switch block's, which the page draws only while the host
-/// reports an auto-switch state. The account table's rows are the saved
+/// then the auto-switch and sessions blocks', which the page draws only
+/// while the host reports an auto-switch state. The account table's rows are the saved
 /// accounts, not settings, and no entry names them.
 fn accounts_entries() -> Vec<Entry> {
     vec![
@@ -837,6 +837,13 @@ fn accounts_entries() -> Vec<Entry> {
                 Gate::Always,
             )
         },
+        entry(
+            SettingsTab::Accounts,
+            "settings-accounts-continue-sessions",
+            "Continue sessions on another account without asking",
+            "Sessions",
+            Gate::Always,
+        ),
     ]
 }
 

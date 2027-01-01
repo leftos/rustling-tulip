@@ -12,6 +12,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - Ctrl+click a log file on another computer to follow it live in a tab, instead of opening a copy that never grows.
 - Focus follows the pointer, a new setting under General: moving onto a pane focuses it, so you can type without a click. Off by default.
 - Click a queued or recent run in the Gates view to open its log, as you can a busy one.
+- New sessions can continue after an account switch without Claude Code stopping to ask, a setting under Accounts. Off by default.
 
 ### Fixed
 

@@ -2,8 +2,9 @@
 //! shows (`settings_host`), one row each with Switch, the alias field, Up
 //! and Down and Remove (a refused sign-in's row with Log in again first),
 //! then Add current login, Log in a new account and
-//! its Cancel, the running login's status line, and the auto-switch block.
-//! The alias fields, Up and Down and the auto-switch block's values wait
+//! its Cancel, the running login's status line, the auto-switch block, and
+//! the sessions block where the host reports its setting.
+//! The alias fields, Up and Down and those two blocks' values wait
 //! for OK or Apply, which sends them all at once (each with its own request
 //! id, outside the page's one-write slot), and Cancel, the close button
 //! and Escape discard them. The action buttons (Switch, Remove behind its
@@ -76,6 +77,11 @@ const REMOVE_CONFIRM_BODY: &str =
 /// The section headings.
 const TABLE_SECTION: &str = "Accounts";
 const AUTO_SECTION: &str = "Auto-switch";
+const SESSIONS_SECTION: &str = "Sessions";
+const CONTINUE_LABEL: &str = "Continue sessions on another account without asking";
+const CONTINUE_HINT: &str = "Normally a session started on one account stops and asks before it goes on \
+     under another. With this on it goes on by itself, and the new account gets the conversation's \
+     history. Applies to sessions started after you turn it on.";
 /// An alias field's width, in px: an input's width, fixed so the rows line up.
 const ALIAS_WIDTH: f32 = 160.0;
 /// A row bar's size, in px.
@@ -111,6 +117,8 @@ pub(crate) enum AccountsControl {
     Strategy(AutoSwitchStrategy),
     /// A Forecast window segment, in minutes.
     Window(u32),
+    /// The sessions block's toggle.
+    ContinueSessions,
 }
 
 impl AccountsControl {
@@ -139,6 +147,7 @@ impl AccountsControl {
             Self::Strategy(AutoSwitchStrategy::ConsumeFirst) => "strategy-consume-first".to_owned(),
             Self::Strategy(AutoSwitchStrategy::Unknown) => "strategy-unknown".to_owned(),
             Self::Window(minutes) => format!("window-{minutes}"),
+            Self::ContinueSessions => "continue-sessions".to_owned(),
         };
         format!("settings-accounts-{part}")
     }
@@ -659,6 +668,7 @@ impl RootView {
                 cooldown_secs: rules.cooldown_secs,
                 strategy: rules.strategy,
                 rate_window_minutes: rules.rate_window_minutes,
+                continue_across_accounts: rules.continue_across_accounts,
                 request_id,
             });
         }
@@ -765,6 +775,9 @@ impl RootView {
                     .into_iter()
                     .map(|segment| (AccountsControl::Window(segment.value), live)),
             );
+            if auto.continue_across_accounts.is_some() {
+                controls.push((AccountsControl::ContinueSessions, live));
+            }
         }
         controls
             .into_iter()
@@ -846,7 +859,8 @@ impl RootView {
             | AccountsControl::HysteresisUp
             | AccountsControl::Cooldown(_)
             | AccountsControl::Strategy(_)
-            | AccountsControl::Window(_) => self.press_auto_control(control, cx),
+            | AccountsControl::Window(_)
+            | AccountsControl::ContinueSessions => self.press_auto_control(control, cx),
         }
     }
 
@@ -1075,7 +1089,7 @@ impl RootView {
         Some(backdrop("account-remove-confirm", panel, &theme(cx)))
     }
 
-    /// A press of the auto-switch block's `control`, while the host
+    /// A press of the auto-switch or sessions block's `control`, while the host
     /// reports an auto-switch state: the value it picks, or a stepper's
     /// step from the shown value, held for Apply; a value pressed back to
     /// the daemon's holds nothing.
@@ -1093,7 +1107,8 @@ impl RootView {
     }
 
     /// The Accounts page: the refusal of the last write, the account table
-    /// and Add current login, then the auto-switch block.
+    /// and Add current login, then the auto-switch block and the sessions
+    /// block.
     pub(crate) fn accounts_tab_content(
         &self,
         focused: Option<SettingsControl>,
@@ -1176,7 +1191,37 @@ impl RootView {
             .child(note);
         content.push(table.into_any_element());
         content.push(self.auto_section(page, cx).into_any_element());
+        content.extend(
+            self.sessions_section(page, cx)
+                .map(IntoElement::into_any_element),
+        );
         content
+    }
+
+    /// The sessions block: whether new sessions go on under another account
+    /// without asking; `None` while the host does not report the setting.
+    fn sessions_section(&self, page: Page, cx: &mut Context<Self>) -> Option<Div> {
+        let checked = self
+            .shown_auto(&self.settings_host)?
+            .continue_across_accounts?;
+        let t = theme(cx);
+        let switch = toggle(
+            AccountsControl::ContinueSessions.control(),
+            ToggleState {
+                checked,
+                enabled: true,
+            },
+            CONTINUE_LABEL,
+            page.focused,
+            cx,
+        );
+        let note = hint(ui_text_size(cx), CONTINUE_HINT, &t)
+            .driver_id(|| "settings-accounts-continue-sessions-hint".to_owned());
+        Some(
+            section(ui_text_size(cx), ui_weight_shift(cx), SESSIONS_SECTION)
+                .child(switch)
+                .child(note),
+        )
     }
 
     /// One account's row: its usage column, then its controls. The controls
@@ -1467,6 +1512,7 @@ struct Rules {
     cooldown_secs: Option<u64>,
     strategy: Option<AutoSwitchStrategy>,
     rate_window_minutes: Option<u32>,
+    continue_across_accounts: Option<bool>,
 }
 
 impl Rules {
@@ -1477,6 +1523,7 @@ impl Rules {
             AutoRule::Cooldown(secs) => self.cooldown_secs = Some(secs),
             AutoRule::Strategy(strategy) => self.strategy = Some(strategy),
             AutoRule::Window(minutes) => self.rate_window_minutes = Some(minutes),
+            AutoRule::ContinueSessions(on) => self.continue_across_accounts = Some(on),
         }
     }
 }
@@ -1517,6 +1564,10 @@ fn held_over(auto: &mut AutoSwitchState, value: &HostPending) {
         HostPending::AutoRule(AutoRule::Strategy(strategy)) => auto.strategy = strategy,
         HostPending::AutoRule(AutoRule::Window(minutes)) => {
             auto.rate_window_minutes = Some(minutes);
+        }
+        // A daemon that does not report the setting keeps its block hidden.
+        HostPending::AutoRule(AutoRule::ContinueSessions(on)) => {
+            auto.continue_across_accounts = auto.continue_across_accounts.map(|_| on);
         }
         _ => {}
     }
@@ -1570,6 +1621,15 @@ fn auto_hold(
                 .rate_window_minutes
                 .map(|at| HostPending::AutoRule(AutoRule::Window(at))),
         )),
+        AccountsControl::ContinueSessions => shown
+            .continue_across_accounts
+            .zip(saved.continue_across_accounts)
+            .map(|(on, at)| {
+                rule(
+                    AutoRule::ContinueSessions(!on),
+                    AutoRule::ContinueSessions(at),
+                )
+            }),
         AccountsControl::Relogin(_)
         | AccountsControl::ReloginCancel(_)
         | AccountsControl::Switch(_)

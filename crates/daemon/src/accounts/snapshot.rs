@@ -129,6 +129,7 @@ fn auto_state(auto: &AutoState) -> Option<AutoSwitchState> {
         warm_up_done: auto.warm_up_done,
         last_decision: auto.last_decision.clone(),
         fleet_verdict: auto.fleet.as_ref().and_then(fleet_verdict),
+        continue_across_accounts: Some(auto.continue_across_accounts),
     })
 }
 
@@ -227,6 +228,7 @@ pub(crate) mod test_support {
             warm_up_done: true,
             last_decision: None,
             fleet: None,
+            continue_across_accounts: false,
         }
     }
 }

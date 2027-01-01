@@ -124,5 +124,6 @@ fn shot_auto(now: DateTime<Utc>) -> protocol::AutoSwitchState {
             resumes_at: Some(now + chrono::Duration::days(3)),
             first_reset: Some(now + chrono::Duration::days(1)),
         }),
+        continue_across_accounts: Some(false),
     }
 }

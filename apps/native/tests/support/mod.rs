@@ -1121,6 +1121,7 @@ pub fn auto_switch(paused: Option<&str>) -> protocol::AutoSwitchState {
         warm_up_done: true,
         last_decision: None,
         fleet_verdict: None,
+        continue_across_accounts: Some(false),
     }
 }
 
