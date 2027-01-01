@@ -2,6 +2,7 @@
 
 mod agent_version;
 mod hook_settings;
+mod session_env;
 mod shell;
 mod worktree;
 #[cfg(test)]
@@ -1089,9 +1090,10 @@ where
     // The plugin's routing variables and key join the child's environment
     // here, after `stored_config` was captured, so they are never stored; a
     // missing key refuses before any git work.
-    let plan = backend
+    let mut plan = backend
         .spawn_env(&options, &rows, &resolve)
         .map_err(spawn_plan::SpawnFailure::from)?;
+    session_env::add_to_plan(hub, &agent, &rows, &mut plan).await;
     let env = EnvPlan {
         set: crate::child_env::compose(backend.passthrough_vars(), &rows, &plan, |name| {
             std::env::var(name).ok()

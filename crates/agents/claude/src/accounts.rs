@@ -9,6 +9,7 @@
 
 mod dispatch_spend;
 mod history;
+pub(crate) mod session_env;
 mod share;
 mod usage_scan;
 
@@ -29,7 +30,8 @@ use agent_api::{
     AccountKindRow, AccountRef, AccountRow, AccountsConfig, AccountsError, AccountsFailure,
     AccountsFailureKind, AccountsService, AccountsSnapshot, AutoState, AutoSwitchRules,
     ExtraUsageRow, FleetRow, FleetWindowRow, LoginCapture, LoginCaptureOutcome, LoginCommand,
-    ModelLimitRow, PollReport, PollScope, SwitchReport, UsageRow, UsageStatus, UsageWindowRow,
+    ModelLimitRow, PollReport, PollScope, ResolvedRows, SwitchReport, UsageRow, UsageStatus,
+    UsageWindowRow,
 };
 use chrono::{DateTime, Utc};
 use claude_accounts::engine::{
@@ -867,6 +869,9 @@ impl AccountsService for ClaudeAccounts {
         if let Some(minutes) = rules.rate_window_minutes {
             settings.fleet.rate_window = forecast_window(minutes)?;
         }
+        if let Some(on) = rules.continue_across_accounts {
+            settings.sessions.continue_across_accounts = on;
+        }
         if settings == before {
             return Ok(false);
         }
@@ -876,6 +881,15 @@ impl AccountsService for ClaudeAccounts {
         Settings::write(root, &settings).map_err(|error| settings_failure(&error))?;
         drop(switching);
         Ok(true)
+    }
+
+    /// Reads the settings each call and keeps nothing, so a change reaches the
+    /// next session. None where the account locks are unsupported.
+    fn session_env(&self, rows: &ResolvedRows) -> Vec<(String, String)> {
+        if !LOCKS_SUPPORTED {
+            return Vec::new();
+        }
+        session_env::session_env(&AccountsRoot::new(self.cfg.root.clone()), rows)
     }
 
     /// Reads the settings each call, before the store. Off, unsupported where
@@ -1088,16 +1102,16 @@ fn auto_state(root: &AccountsRoot) -> Option<AutoState> {
     if !LOCKS_SUPPORTED {
         return None;
     }
-    let (section, rate_window, paused_reason) = match Settings::read(&root.settings()) {
-        Ok(settings) => (settings.autoswitch, settings.fleet.rate_window, None),
+    let (settings, paused_reason) = match Settings::read(&root.settings()) {
+        Ok(settings) => (settings, None),
         Err(error) => (
-            AutoSwitchSection::default(),
-            RateWindow::default(),
+            Settings::default(),
             Some(format!(
                 "the auto-switch settings could not be read: {error}"
             )),
         ),
     };
+    let section = settings.autoswitch;
     let cooldown = Duration::try_from_secs_f64(section.cooldown_seconds);
     let paused_reason =
         paused_reason.or_else(|| cooldown.is_err().then(|| COOLDOWN_UNREADABLE.to_owned()));
@@ -1107,11 +1121,12 @@ fn auto_state(root: &AccountsRoot) -> Option<AutoState> {
         hysteresis_pct: section.hysteresis_pct,
         cooldown_secs: cooldown.map_or(0, |cooldown| cooldown.as_secs()),
         strategy: protocol_strategy(section.strategy),
-        rate_window_minutes: Some(rate_window.minutes()),
+        rate_window_minutes: Some(settings.fleet.rate_window.minutes()),
         paused_reason,
         warm_up_done: false,
         last_decision: None,
         fleet: None,
+        continue_across_accounts: settings.sessions.continue_across_accounts,
     })
 }
 

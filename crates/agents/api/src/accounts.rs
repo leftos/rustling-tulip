@@ -14,6 +14,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::ResolvedRows;
+
 /// Where a plugin's account service keeps its store, and where its requests
 /// go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,7 +505,8 @@ pub trait AccountsService: Send + Sync {
 
     /// Sets auto-switch's rules: the hysteresis, in percentage points, the
     /// least time between two switches, how the engine picks its target, and
-    /// the span the fleet forecast reads usage rise over, in minutes; a
+    /// the span the fleet forecast reads usage rise over, in minutes, and
+    /// whether new sessions go on under another account without asking; a
     /// `None` keeps its value. Blocks.
     ///
     /// # Errors
@@ -513,6 +516,16 @@ pub trait AccountsService: Send + Sync {
     fn set_auto_switch_rules(&self, rules: AutoSwitchRules) -> Result<bool, AccountsFailure> {
         let _ = rules;
         Err(AccountsFailure::unsupported())
+    }
+
+    /// The variables each new session of this service's agent gets on top of
+    /// its spawn plan, from the store's settings; `rows` are the spawn's
+    /// resolved environment rows, and a variable a row names is left to the
+    /// row. Settings that cannot be read give none, logged and never an
+    /// error, so no spawn fails on them. Blocks.
+    fn session_env(&self, rows: &ResolvedRows) -> Vec<(String, String)> {
+        let _ = rows;
+        Vec::new()
     }
 
     /// Runs one auto-switch engine tick when auto-switch is on: the engine
@@ -711,6 +724,9 @@ pub struct AutoState {
     /// The fleet forecast over the accounts, computed whether or not
     /// auto-switch is on; `None` while it cannot be computed.
     pub fleet: Option<FleetRow>,
+    /// Whether a session goes on under another account after a switch
+    /// without asking first.
+    pub continue_across_accounts: bool,
 }
 
 /// A usage window the fleet forecast speaks of.
@@ -762,4 +778,39 @@ pub struct AutoSwitchRules {
     pub strategy: Option<AutoSwitchStrategy>,
     /// The span the fleet forecast reads usage rise over, in minutes.
     pub rate_window_minutes: Option<u32>,
+    /// Whether a session goes on under another account after a switch
+    /// without asking first; it reaches sessions started after the write.
+    pub continue_across_accounts: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A service that keeps no session settings.
+    struct Plain;
+
+    impl AccountsService for Plain {
+        fn snapshot(&self) -> Result<AccountsSnapshot, AccountsError> {
+            Ok(AccountsSnapshot::default())
+        }
+
+        fn poll(&self, _scope: PollScope) -> Result<PollReport, AccountsError> {
+            Ok(PollReport {
+                snapshot: AccountsSnapshot::default(),
+                next_poll_in: None,
+            })
+        }
+
+        fn begin_shutdown(&self, _bound: Duration) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_service_without_session_settings_adds_no_variables() {
+        let rows = ResolvedRows::new(vec![("RT_ROW".to_owned(), "x".to_owned())]);
+
+        assert_eq!(Plain.session_env(&rows), Vec::new());
+    }
 }

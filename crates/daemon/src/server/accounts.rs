@@ -85,7 +85,7 @@ pub(crate) fn start_service(
         })
     });
     info!(enabled = service.is_some(), "account service");
-    let service = service?;
+    let (service, agent) = (service?, agent?);
     let login_root = match crate::paths::resolve_account_login_dir() {
         Ok(root) => Some(root),
         Err(err) => {
@@ -93,8 +93,8 @@ pub(crate) fn start_service(
             None
         }
     };
-    Some(match (login_root, agent) {
-        (Some(root), Some(agent)) => Accounts::with_login(
+    Some(match login_root {
+        Some(root) => Accounts::with_login(
             service,
             login::LoginSetup {
                 root,
@@ -106,7 +106,7 @@ pub(crate) fn start_service(
                 sign_in: sign_in_browsers(login_hub),
             },
         ),
-        _ => Accounts::new(service),
+        None => Accounts::for_agent(service, agent),
     })
 }
 
@@ -414,6 +414,7 @@ fn auto_switch(hub: &Hub, ctx: &ConnCtx<'_>, msg: ClientMessage) {
             cooldown_secs,
             strategy,
             rate_window_minutes,
+            continue_across_accounts,
             request_id,
         } => {
             let rules = AutoSwitchRules {
@@ -421,6 +422,7 @@ fn auto_switch(hub: &Hub, ctx: &ConnCtx<'_>, msg: ClientMessage) {
                 cooldown_secs,
                 strategy,
                 rate_window_minutes,
+                continue_across_accounts,
             };
             // After the no-service check `write` makes: a host with no
             // account service answers `account_unsupported` either way.
@@ -899,6 +901,7 @@ pub(crate) mod fake {
                     warm_up_done: false,
                     last_decision: None,
                     fleet: None,
+                    continue_across_accounts: false,
                 });
                 if let Some(enabled) = enabled {
                     auto.enabled = enabled;
@@ -923,6 +926,7 @@ pub(crate) mod fake {
                     warm_up_done: false,
                     last_decision: None,
                     fleet: None,
+                    continue_across_accounts: false,
                 });
                 if let Some(hysteresis_pct) = rules.hysteresis_pct {
                     auto.hysteresis_pct = hysteresis_pct;
@@ -935,6 +939,9 @@ pub(crate) mod fake {
                 }
                 if let Some(rate_window_minutes) = rules.rate_window_minutes {
                     auto.rate_window_minutes = Some(rate_window_minutes);
+                }
+                if let Some(on) = rules.continue_across_accounts {
+                    auto.continue_across_accounts = on;
                 }
             })?;
             Ok(true)
@@ -1060,6 +1067,7 @@ mod tests {
             warm_up_done: true,
             last_decision: Some("stay".to_owned()),
             fleet: None,
+            continue_across_accounts: false,
         }
     }
 
@@ -1769,6 +1777,7 @@ mod tests {
             cooldown_secs: rules.cooldown_secs,
             strategy: rules.strategy,
             rate_window_minutes: rules.rate_window_minutes,
+            continue_across_accounts: rules.continue_across_accounts,
             request_id: Some(id.to_owned()),
         }
     }
@@ -1782,6 +1791,7 @@ mod tests {
             cooldown_secs: Some(600),
             strategy: Some(AutoSwitchStrategy::ConsumeFirst),
             rate_window_minutes: Some(120),
+            continue_across_accounts: None,
         };
 
         let reply = ask_as(&hub, set_auto_switch_rules(rules, "r1"), &AuthKind::Local).await;
@@ -1800,6 +1810,30 @@ mod tests {
         assert_eq!(auto.strategy, AutoSwitchStrategy::ConsumeFirst);
         assert_eq!(auto.rate_window_minutes, Some(120));
         assert_eq!(service.calls(), [format!("rules {rules:?}")]);
+    }
+
+    #[tokio::test]
+    async fn set_auto_switch_rules_takes_continue_across_accounts_alone() {
+        let service = Arc::new(Writable::two_accounts());
+        let (hub, _scratch) = write_hub("set-continue-across-accounts", &service);
+
+        for on in [true, false] {
+            let rules = AutoSwitchRules {
+                continue_across_accounts: Some(on),
+                ..AutoSwitchRules::default()
+            };
+            let reply = ask_as(&hub, set_auto_switch_rules(rules, "r1"), &AuthKind::Local).await;
+
+            assert!(
+                matches!(
+                    &reply,
+                    DaemonMessage::Accounts { auto: Some(auto), .. }
+                        if auto.continue_across_accounts == Some(on)
+                ),
+                "{on}: {reply:?}"
+            );
+            assert_eq!(service.calls().last(), Some(&format!("rules {rules:?}")));
+        }
     }
 
     #[tokio::test]

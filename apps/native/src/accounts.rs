@@ -1723,6 +1723,7 @@ mod tests {
             warm_up_done: true,
             last_decision: None,
             fleet_verdict: None,
+            continue_across_accounts: None,
         }
     }
 

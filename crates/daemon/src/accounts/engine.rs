@@ -251,6 +251,7 @@ mod tests {
             warm_up_done: true,
             last_decision: None,
             fleet: None,
+            continue_across_accounts: false,
         }
     }
 

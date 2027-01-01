@@ -1456,7 +1456,7 @@ mod tests {
         let env: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
         let markers: Vec<&str> = super::inherited_session_vars().collect();
         assert!(
-            markers.contains(&"CLAUDECODE") && markers.len() == 8,
+            markers.contains(&"CLAUDECODE") && markers.len() == 9,
             "the registered agents' markers: {markers:?}"
         );
         for name in markers {
@@ -1503,7 +1503,7 @@ mod tests {
         );
         let markers: Vec<&str> = super::inherited_session_vars().collect();
         assert!(
-            markers.contains(&"CLAUDECODE") && markers.len() == 8,
+            markers.contains(&"CLAUDECODE") && markers.len() == 9,
             "the registered agents' markers: {markers:?}"
         );
         for name in markers {

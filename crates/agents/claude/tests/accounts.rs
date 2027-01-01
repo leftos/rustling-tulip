@@ -29,6 +29,10 @@ use claude_accounts::{
 use protocol::AutoSwitchStrategy;
 use serde_json::json;
 
+#[cfg(accounts_locks)]
+#[path = "accounts/session_env.rs"]
+mod session_env;
+
 /// What the local server does with each request it reads.
 #[derive(Clone)]
 enum Reply {
@@ -2092,6 +2096,7 @@ fn set_auto_switch_rules_writes_the_rules() {
             cooldown_secs: Some(600),
             strategy: Some(AutoSwitchStrategy::ConsumeFirst),
             rate_window_minutes: Some(120),
+            continue_across_accounts: None,
         })
         .expect("the rules are set");
 
@@ -2179,6 +2184,7 @@ fn set_auto_switch_rules_with_the_same_values_changes_nothing() {
         cooldown_secs: Some(600),
         strategy: Some(AutoSwitchStrategy::ConsumeFirst),
         rate_window_minutes: Some(120),
+        continue_across_accounts: None,
     };
 
     assert!(

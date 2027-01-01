@@ -1,10 +1,11 @@
 //! The account store's settings file, `settings.json` in the store's root ([`AccountsRoot::settings`]): the auto-switch
-//! engine's settings (`autoswitch`) and the fleet verdict's (`fleet`).
+//! engine's settings (`autoswitch`), the fleet verdict's (`fleet`) and what the host's sessions start with (`sessions`).
 //!
 //! A missing file is [`Settings::default`]. A read is strict: an unknown field, a value of the wrong type or a value
 //! outside its range is an error naming the field (`autoswitch.threshold`), never a silent default. A write checks the
 //! same ranges first, then takes the settings lock (`.settings.lock`) and replaces the file through a temp file in the
-//! root; both sections are always written.
+//! root; the `autoswitch` and `fleet` sections are always written, `sessions` only while it differs from its default, so
+//! a file from a host that never turned it on still reads in a release that does not know the section.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -50,6 +51,24 @@ pub struct Settings {
     /// The fleet verdict.
     #[serde(default)]
     pub fleet: FleetSettings,
+    /// What the host's sessions start with.
+    #[serde(default, skip_serializing_if = "SessionsSection::is_default")]
+    pub sessions: SessionsSection,
+}
+
+/// What the host's sessions start with; every field off is the default, which is not written.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionsSection {
+    /// Whether a session goes on under another account after a switch without asking first.
+    pub continue_across_accounts: bool,
+}
+
+impl SessionsSection {
+    /// Whether the section says nothing, so the file leaves it out.
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Settings {
@@ -75,7 +94,8 @@ impl Settings {
     }
 
     /// Writes `settings` to `root`'s `settings.json`: checks them first ([`Settings::check`]), then, under the settings
-    /// lock, writes a temp file in the root and renames it onto the file. Both sections are always written.
+    /// lock, writes a temp file in the root and renames it onto the file. The `sessions` section is left out
+    /// at its default.
     ///
     /// # Errors
     ///
@@ -90,7 +110,7 @@ impl Settings {
     }
 
     /// The first value outside its range, as a message naming its field ([`AutoSwitchSection::check`]); the fleet
-    /// section's one value is checked as it is read.
+    /// section's one value is checked as it is read, and the sessions section has no range.
     ///
     /// # Errors
     ///
@@ -107,9 +127,10 @@ fn failing_field(value: &Value) -> Option<String> {
         let failure = match section.as_str() {
             "autoswitch" => field_failure::<AutoSwitchSection>(body),
             "fleet" => field_failure::<FleetSettings>(body),
+            "sessions" => field_failure::<SessionsSection>(body),
             _ => {
                 return Some(format!(
-                    "{section} is not a settings section; the sections are autoswitch and fleet"
+                    "{section} is not a settings section; the sections are autoswitch, fleet and sessions"
                 ));
             }
         };

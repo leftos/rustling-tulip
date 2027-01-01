@@ -361,7 +361,9 @@ impl Agent for ClaudePlugin {
 
     /// The markers Claude Code sets for a child: without their removal a
     /// spawned session has no transcript of its own and a messaging channel
-    /// pointing at the parent.
+    /// pointing at the parent. The last one is the account setting's, which a
+    /// daemon started from a session would otherwise hand to sessions started
+    /// with the setting off.
     fn inherited_session_vars(&self) -> &'static [&'static str] {
         &[
             "CLAUDECODE",
@@ -372,6 +374,7 @@ impl Agent for ClaudePlugin {
             "CLAUDE_CODE_MESSAGING_TOKEN",
             "CLAUDE_CODE_SESSION_ATTENDED",
             "CLAUDE_PID",
+            accounts::session_env::DISABLE_DIALOG_VAR,
         ]
     }
 
@@ -1112,6 +1115,7 @@ mod tests {
                 "CLAUDE_CODE_MESSAGING_TOKEN",
                 "CLAUDE_CODE_SESSION_ATTENDED",
                 "CLAUDE_PID",
+                "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
             ]
         );
     }

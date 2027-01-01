@@ -26,7 +26,9 @@ The outcome is `added`, `refreshed`, `kept` (the live login only: the stored cop
 
 ## Settings
 
-`Settings` is the store's `settings.json` (`AccountsRoot::settings`): an `autoswitch` section (`enabled`, which is false when the file or the key is missing since auto-switch is opt-in, `threshold`, `strategy`, `models`, `intervalSeconds`, `cooldownSeconds`, `hysteresisPct`, `unhealthyTicks`) and a `fleet` section (`rateWindowMinutes`: 30, 60, 120 or 180). `Settings::read` gives the defaults for a missing file and refuses an unknown field, a wrong type or a value out of range, naming the field. `Settings::write` checks the ranges first, then writes under `.settings.lock` through a temp file in the root, always with both sections. `AutoSwitchSection::to_engine` gives the engine's `AutoSwitchSettings`.
+`Settings` is the store's `settings.json` (`AccountsRoot::settings`): an `autoswitch` section (`enabled`, which is false when the file or the key is missing since auto-switch is opt-in, `threshold`, `strategy`, `models`, `intervalSeconds`, `cooldownSeconds`, `hysteresisPct`, `unhealthyTicks`), a `fleet` section (`rateWindowMinutes`: 30, 60, 120 or 180) and a `sessions` section (`continueAcrossAccounts`, false when missing).
+
+`Settings::read` gives the defaults for a missing file and refuses an unknown field, a wrong type or a value out of range, naming the field. `Settings::write` checks the ranges first, then writes under `.settings.lock` through a temp file in the root. It always writes `autoswitch` and `fleet`, and `sessions` only while it differs from its default, since a release that does not know the section refuses a file that has it. `AutoSwitchSection::to_engine` gives the engine's `AutoSwitchSettings`.
 
 ## Platforms
 

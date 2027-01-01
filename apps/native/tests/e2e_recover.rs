@@ -1098,6 +1098,64 @@ fn deepseek_routing_reaches_the_child_and_the_key_reaches_no_file(cx: &mut TestA
     assert_no_file_holds(&config, anthropic_key.as_bytes());
 }
 
+/// Sets whether the host's new sessions go on under another account, and waits
+/// for the daemon's answer to report it.
+fn set_continue_across_accounts(h: &mut Harness<'_>, client: &LiveClient, on: bool, id: &str) {
+    let id = id.to_owned();
+    client.send(ClientMessage::SetAutoSwitchRules {
+        hysteresis_pct: None,
+        cooldown_secs: None,
+        strategy: None,
+        rate_window_minutes: None,
+        continue_across_accounts: Some(on),
+        request_id: Some(id.clone()),
+    });
+    let mut reported = None;
+    h.wait_until("the daemon's answer to the setting", |_| {
+        reported = client.find_message(|msg| match msg {
+            DaemonMessage::Accounts {
+                auto: Some(auto),
+                request_id: Some(answered),
+                ..
+            } if *answered == id => Some(auto.continue_across_accounts),
+            _ => None,
+        });
+        reported.is_some()
+    });
+    assert_eq!(reported.flatten(), Some(on), "the setting is saved");
+}
+
+/// A session started while the host's setting is on sees Claude Code's off
+/// switch for its other-account dialog, and one started after it is turned
+/// off again does not.
+#[gpui::test]
+#[ignore = "e2e: run via .\\rt.ps1 native-e2e"]
+fn live_the_continue_setting_reaches_new_sessions(cx: &mut TestAppContext) {
+    const DIALOG_VAR: &str = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
+    require_node();
+    // A daemon started from a session with the setting on inherits the
+    // variable; it must not reach a session started with the setting off.
+    let daemon =
+        LiveDaemon::start_with_env("continue-sessions", &[(DIALOG_VAR, OsString::from("1"))]);
+    let repo = daemon.git_fixture();
+    let (mut h, client) = Harness::open_live(cx, &daemon);
+    wait_connected(&mut h, &client, &daemon);
+    let repo_id = register_repo(&mut h, &client, &daemon, &repo);
+
+    let mut earlier = Vec::new();
+    let cases = [(false, "unset"), (true, "1"), (false, "unset")];
+    for (case, (on, report)) in cases.into_iter().enumerate() {
+        set_continue_across_accounts(&mut h, &client, on, &format!("continue-{case}"));
+        client.send(spawn_default_agent_in_place(&repo_id));
+        let session = wait_snapshot(&mut h, &client, "the new session's snapshot", |s| {
+            s.mode == SessionMode::Interactive && !earlier.contains(&s.id)
+        });
+        wait_scrollback_contains(&mut h, &client, &session.id, "[fake-claude] ready");
+        wait_env_report(&mut h, &client, &session.id, DIALOG_VAR, report);
+        earlier.push(session.id);
+    }
+}
+
 #[gpui::test]
 #[ignore = "e2e: run via .\\rt.ps1 native-e2e"]
 fn live_recovers_sessions_whose_tracer_died(cx: &mut TestAppContext) {

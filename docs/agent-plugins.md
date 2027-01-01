@@ -89,6 +89,10 @@ The optional `accounts(&AccountsConfig) -> Option<Arc<dyn AccountsService>>` (de
 
 The `accounts` module of `agent-api` holds the config, the `Send + Sync` service the hub shares with no lock, and its row types. The service has `snapshot`, `poll(PollScope::OnDemand)` (a `PollReport` of the new snapshot and `next_poll_in`) and `begin_shutdown(bound)` (stops new credential refreshes and waits for in-flight ones; true once idle).
 
+`session_env(rows)` gives the variables each new session of the service's agent gets on top of its spawn plan, none by default. The daemon adds them after `spawn_env` (`server/spawn/session_env.rs`), a name the plan already sets keeping the plan's value, and a failure never fails the spawn.
+
+Claude's sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` while the store's `sessions.continueAcrossAccounts` is on, unless an env row names the variable; settings that cannot be read add nothing, with a warning in the log. A value in the daemon's own environment never reaches a session (the plugin lists the variable in `inherited_session_vars`), so only the setting or an env row turns it on.
+
 The trait also carries `chat_entries`, `chat_line_facts` (the chat mirror; its `TranscriptLineFacts.model` names the model a main-thread, model-written reply used, and `model_switch` the label and effort a model-switch command's output reported).
 
 It also carries `model_label` (the model id in the form a person reads, the id itself by default; the Claude plugin formats `claude-opus-5-5` as `Opus 5.5`), `model_switch_command` (the text typed at the agent's prompt to open its model switcher, which the chat's model pill sends; none by default, `/model` for Claude) and the associated `ChatContext` and `inherited_session_vars`.
@@ -101,7 +105,7 @@ For messages queued while the agent works, `chat_line_facts` reports a line's ch
 |---|---|---|
 | Identity and display | `descriptor` | Sends it to clients in `Agents`; validates options against its schema; logs with its id |
 | Binary | `program_env_var`, `default_program` | Reads the override, then runs `resolve_agent_program`; `main.rs` logs every plugin's override |
-| Environment | `passthrough_vars`, `spawn_env`, `inherited_session_vars` | The app's base keep-list plus the plugin's own variables, then the plugin's routing `set` and `remove`; `keys` is the app's `user_env` lookup, read at each spawn and never stored; the plugin lists the parent-session variables a child must not inherit (`tracer_client::inherited_session_vars()` unions them over the registry) |
+| Environment | `passthrough_vars`, `spawn_env`, `inherited_session_vars` | The app's base keep-list plus the plugin's own variables, then the plugin's routing `set` and `remove`; `keys` is the app's `user_env` lookup, read at each spawn and never stored; the account service's `session_env` then adds to its own agent's sessions; the plugin lists the parent-session variables a child must not inherit (`tracer_client::inherited_session_vars()` unions them over the registry) |
 | Request validation | `check_request` | Runs in `spawn_session` after the app's schema validation, before rows are sealed and before git work |
 | Extra folders | `prepare_extra_folders` | Runs in `spawn_session` before an interactive or headless workspace spawn's child starts, off the async threads, with the folders the argv opens beside the start folder, each taken to its trust root (below); an error is logged "extra folder trust not recorded" and the spawn goes on. The default does nothing; Claude records its folder trust for them |
 | Conversation id | `conversation_plan` | Acts on the plan (below); records the id as `conversation_id` and passes it in `SpawnContext` |

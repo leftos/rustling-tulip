@@ -220,6 +220,10 @@ pub struct AutoSwitchState {
     pub last_decision: Option<String>,
     #[serde(default)]
     pub fleet_verdict: Option<FleetVerdict>,
+    /// Whether a session goes on under another account after a switch without
+    /// asking first; `None` from a daemon that does not send it.
+    #[serde(default)]
+    pub continue_across_accounts: Option<bool>,
 }
 
 /// What happened to the host's accounts, as [`crate::DaemonMessage::AccountEvent`]

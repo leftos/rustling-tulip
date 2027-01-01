@@ -99,7 +99,8 @@ pub use secret::{
     AccessToken, CredentialBlob, OAUTH_EXPIRY_BUFFER, OauthCredentials, RefreshToken, Secret,
 };
 pub use settings::{
-    AutoSwitchSection, FleetSettings, RateWindow, Settings, SettingsError, StrategyName,
+    AutoSwitchSection, FleetSettings, RateWindow, SessionsSection, Settings, SettingsError,
+    StrategyName,
 };
 pub use store::{
     AccountConfig, AccountKind, AccountNumber, AccountRecord, AutoSwitchSettings, MAX_ALIAS_CHARS,

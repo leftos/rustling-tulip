@@ -441,6 +441,7 @@ fn full_auto_switch_state() -> AutoSwitchState {
             resumes_at: None,
             first_reset: None,
         }),
+        continue_across_accounts: Some(true),
     }
 }
 
@@ -557,12 +558,14 @@ fn set_auto_switch_rules_round_trips() {
         cooldown_secs: Some(600),
         strategy: Some(AutoSwitchStrategy::ConsumeFirst),
         rate_window_minutes: Some(120),
+        continue_across_accounts: Some(true),
         request_id: Some("r1".to_owned()),
     };
     let sent = serde_json::to_string(&msg).expect("serializes");
     let want = concat!(
         r#"{"type":"set_auto_switch_rules","hysteresis_pct":7.5,"cooldown_secs":600,"#,
-        r#""strategy":"consume_first","rate_window_minutes":120,"request_id":"r1"}"#
+        r#""strategy":"consume_first","rate_window_minutes":120,"#,
+        r#""continue_across_accounts":true,"request_id":"r1"}"#
     );
     assert_eq!(sent, want);
     let back: ClientMessage = serde_json::from_str(&sent).expect("decodes");
@@ -574,6 +577,7 @@ fn set_auto_switch_rules_round_trips() {
                 cooldown_secs: Some(cooldown_secs),
                 strategy: Some(strategy),
                 rate_window_minutes: Some(rate_window_minutes),
+                continue_across_accounts: Some(true),
                 request_id: Some(id),
             } if (*hysteresis_pct - 7.5).abs() < f64::EPSILON
                 && *cooldown_secs == 600
@@ -594,6 +598,7 @@ fn set_auto_switch_rules_round_trips() {
                 cooldown_secs: None,
                 strategy: None,
                 rate_window_minutes: None,
+                continue_across_accounts: None,
                 request_id: None,
             }
         ),
@@ -629,6 +634,20 @@ fn an_auto_switch_state_without_rules_fields_decodes() {
 
     assert_eq!(state.strategy, AutoSwitchStrategy::Best);
     assert_eq!(state.rate_window_minutes, None);
+    assert_eq!(state.continue_across_accounts, None);
+}
+
+#[test]
+fn an_auto_switch_state_round_trips_whether_sessions_continue() {
+    for on in [true, false] {
+        let state = AutoSwitchState {
+            continue_across_accounts: Some(on),
+            ..full_auto_switch_state()
+        };
+        let json = serde_json::to_string(&state).expect("serializes");
+        let back: AutoSwitchState = serde_json::from_str(&json).expect("decodes");
+        assert_eq!(back, state, "{json}");
+    }
 }
 
 #[test]

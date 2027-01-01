@@ -9897,7 +9897,7 @@ pub(crate) enum HostPending {
     LinearEnabled(bool),
 }
 
-/// An auto-switch rule the Accounts page holds for Apply, which sends every
+/// An auto-switch rule or session setting the Accounts page holds for Apply, which sends every
 /// held rule in one `SetAutoSwitchRules`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum AutoRule {
@@ -9906,6 +9906,8 @@ pub(crate) enum AutoRule {
     Strategy(AutoSwitchStrategy),
     /// The forecast window, in minutes.
     Window(u32),
+    /// Whether new sessions go on under another account without asking.
+    ContinueSessions(bool),
 }
 
 impl HostPending {

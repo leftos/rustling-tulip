@@ -751,6 +751,7 @@ mod tests {
                 cooldown_secs: None,
                 strategy: None,
                 rate_window_minutes: None,
+                continue_across_accounts: None,
                 request_id: Some("t2".to_owned()),
             },
             &AuthKind::Tailnet(test_peer()),
