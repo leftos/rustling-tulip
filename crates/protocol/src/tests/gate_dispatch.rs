@@ -20,6 +20,13 @@ fn gate_claim(pid: u32) -> GateClaim {
         timeout_seconds: Some(600.0),
         command_key: Some("cargo nextest run".to_owned()),
         repo: Some("repo".to_owned()),
+        reason: Some("release build".to_owned()),
+        expected: Some(GateExpected {
+            p50: Some(42.0),
+            p90: Some(90.5),
+            n: Some(12),
+            key: Some("cargo nextest run".to_owned()),
+        }),
     }
 }
 
@@ -126,6 +133,7 @@ fn gate_full_state() -> GateState {
             },
         ],
         remote: Some(GateRemotePool {
+            name: Some("builder@box".to_owned()),
             count: 1,
             problem: None,
             slots: vec![gate_slot(0, GateSlotState::Free)],
@@ -393,8 +401,12 @@ fn gate_missing_optional_fields_default() {
             timeout_seconds: None,
             command_key: None,
             repo: None,
+            reason: None,
+            expected: None,
         }
     );
+    let remote: GateRemotePool = serde_json::from_str("{}").expect("decodes");
+    assert_eq!(remote.name, None);
     let claim: GateClaim =
         serde_json::from_str(r#"{"pid":5,"surprise":true}"#).expect("an unknown field is ignored");
     assert_eq!(claim.pid, Some(5));

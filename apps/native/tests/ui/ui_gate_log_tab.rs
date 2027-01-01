@@ -816,6 +816,8 @@ fn take(slot: &mut protocol::GateSlot, started: DateTime<Utc>, log: &std::path::
         timeout_seconds: None,
         command_key: None,
         repo: None,
+        reason: None,
+        expected: None,
     });
 }
 

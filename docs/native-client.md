@@ -1629,7 +1629,9 @@ Once a remote host has a section, the panel header reads `GATES` alone and each 
 
 Each local pool, heavy first, has a header (`HEAVY · 2 of 3 busy`, busy counting busy and held), on This PC a slot-count stepper, and its slots by index, with any slot past the count last, shown only because it has a claim. The stepper (`gates-step-up-<kind>`, `gates-step-down-<kind>`) sets the count from 1 to 64 and sends `SetGateSlotCount`, one write per pool at a time; a refusal shows under the pool. Its tooltip names the default for this machine. A slot is one of four states:
 
-- Busy: two lines. Line one is the slot name in muted text (`heavy 0`), the short command (the program's file name without folder or extension, then the rest) and, right-aligned, the time held from the claim's start. Line two, muted and ellipsized, is the folder label (the last two path components) and the holding gate's last log line. The tooltip carries the full command, the full folder, the log path, the ceiling and the process count.
+- Busy: two lines. Line one is the slot name in muted text (`heavy 0`), the short command (the program's file name without folder or extension, then the rest) and, right-aligned, the time held from the claim's start. Line two, muted and ellipsized, is the folder label (the last two path components) and the holding gate's last log line.
+
+  The tooltip carries the full command, the full folder, the log path, the ceiling and the process count, then `Reason: <reason>` and `Usually <p50>, 9 in 10 within <p90> (<n> runs)`, each part only when known.
 - Held: a slot taken by a gate with no live claim, drawn as one line with `held` in ochre.
 - Free: one muted line, `free`.
 - Stale: a free slot whose claim file names a process that is gone, `free · stale pid <n>`.
@@ -1640,7 +1642,11 @@ A click on a Recent runs row whose history run has a log opens that run's tab th
 
 A waiting gate's row and a queue ticket do once the history names the log of their queued run. A run whose log a later run has overwritten, and a Last 7 days row, open nothing.
 
-Gates waiting for a pool are listed under it with their folder, command and time waited, oldest first. Below the pools sit the critical block (who holds the critical gate and how many wait), the remote and builder pools, and the queue of tickets, oldest first.
+Gates waiting for a pool are listed under it with their folder, command and time waited, oldest first. Below the pools sit the critical block, the remote and builder pools, and the queue of tickets, oldest first.
+
+The critical block says who holds the critical gate (`held by <command>`) and how many wait (`N waiting`). A held slot with no claim reads `waiting for the other slots to empty`, plus ` · N waiting`. With its slot free or unknown and nobody waiting, the block is not drawn.
+
+The remote pool is titled `BUILDER · <NAME>` from the `host` in the host's `gate\remote.json`, or `REMOTE` when the daemon sends no name. It and the other builder titles drop the `user@`, and a long title ends in `…` so the count stays in the panel.
 
 The history comes from `GateHistory`, a separate pull of each section's daemon. Recent runs lists up to five runs that are running or ended in the last 2 h, running ones first and then newest end first, open runs and journal runs merged by pid and process start, covered runs left out because their parent's row shows the work.
 
@@ -1648,7 +1654,11 @@ A row leads with a result glyph: `✓` ok, `◉` running, `✕` failed, `⏱` ti
 
 Last 7 days lists the first four summary rows of passed runs by repo and command; its header folds it, and the fold state, per host, lives in memory only. Neither block is saved.
 
-A busy row, a waiting gate and a queue ticket append the usual time after the time held or waited (` / 4m`), the `p50_seconds` of its host's summary row whose command key, repo and remote flag match the gate's own; the whole time turns the danger colour while it runs over the usual, and a gate with no matching row shows no usual.
+A busy row, a waiting gate and a queue ticket append the usual time after the time held or waited (` / 4m`). A busy row, a queue ticket and a waiting gate (through the queue ticket of its pid) take the run's own median when the gate expects one of it (`expected.p50`), else the `p50_seconds` of the host's history summary row whose command key, repo and remote flag match the gate's own, and with neither, no usual shows.
+
+An estimate the gate filled from similar commands (its `expected.key` holds `<filter>`) gives way to that history row, in the usual time and in the danger colour, and the tooltip says its run count is of similar commands.
+
+The whole time turns the danger colour while it runs over the run's expected 90th percentile (`expected.p90`), or over the usual when there is none.
 
 The footer pill `Gates <taken>/<total>` (`footer-gates`), shown while This PC has a gate state, counts This PC's taken slots over the local pools' counts, and a click shows the panel. While the history holds a run that failed or timed out in the last 10 minutes the pill carries a danger-coloured tail, ` · ✕ failed · <repo> · <ago> ago`, the repo left out when unknown. The `<ago>` counts up and the tail goes after its 10 minutes with nothing else happening ("Stack", live times).
 

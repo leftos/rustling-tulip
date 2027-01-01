@@ -26,6 +26,7 @@ use crate::ellipsis::{ellipsized, truncating};
 use crate::fonts::{self, DEFAULT_FAMILY, ui_px, ui_px_at};
 use crate::gates::{
     self, GateClaimSeen, GateRow, GateTabStatus, HistoryAsk, HistoryLists, HistoryRow, RunKey,
+    builders,
 };
 use crate::needs_you;
 use crate::open::OpenJob;
@@ -1304,10 +1305,7 @@ impl RootView {
             .px(px(12.0))
             .pt(px(4.0))
             .pb(px(5.0))
-            .child(caps(&block.title, s).driver_id({
-                let selector = format!("{pool}-title");
-                move || selector
-            }))
+            .child(pool_title(&block.title, format!("{pool}-title"), s))
             .child(
                 div()
                     .driver_id({
@@ -1381,7 +1379,7 @@ impl RootView {
             .rows
             .iter()
             .filter_map(|row| {
-                let usual = match row {
+                let history = match row {
                     GateRow::Slot {
                         command_key, repo, ..
                     } => gates::usual(
@@ -1392,7 +1390,7 @@ impl RootView {
                     ),
                     GateRow::PoolHeader { .. } => None,
                 };
-                Self::slot_row(block, row, usual, s, cx)
+                Self::slot_row(block, row, history, s, cx)
             })
             .collect();
         let waits: Vec<AnyElement> = block
@@ -1400,13 +1398,13 @@ impl RootView {
             .iter()
             .enumerate()
             .map(|(n, gate)| {
-                let usual = gates::usual(
+                let history = gates::usual(
                     summary,
                     gate.command_key.as_deref(),
                     gate.repo.as_deref(),
                     false,
                 );
-                wait_row(&block.key, n, gate, usual, s)
+                wait_row(&block.key, n, gate, history, s)
             })
             .collect();
         div()
@@ -1513,7 +1511,7 @@ impl RootView {
     fn slot_row(
         block: &Block<'_>,
         row: &GateRow,
-        usual: Option<f64>,
+        history: Option<f64>,
         s: &Section<'_>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1529,6 +1527,8 @@ impl RootView {
             log,
             timeout_seconds,
             processes,
+            reason,
+            expected,
             ..
         } = row
         else {
@@ -1568,8 +1568,10 @@ impl RootView {
             GateSlotState::Busy => {
                 let short = command.as_deref().map_or_default(protocol::short_command);
                 let held = started.map_or_default(|since| needs_you::waited(now, since));
+                let usual = builders::usual_seconds(expected.as_ref(), history);
+                let limit = builders::over_limit(expected.as_ref(), history);
                 let over = started
-                    .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
+                    .is_some_and(|since| gates::over_usual((now - since).num_seconds(), limit));
                 let detail = [cwd.as_deref().map(gates::folder_label), last_line.clone()]
                     .into_iter()
                     .flatten()
@@ -1582,6 +1584,7 @@ impl RootView {
                     *timeout_seconds,
                     *processes,
                 );
+                let tip = builders::run_tooltip(tip, reason.as_deref(), expected.as_ref());
                 let line_one = line_one
                     .child(mono(
                         tagged_box(&format!("{selector}-command"), &short)
@@ -1803,7 +1806,7 @@ fn remote_blocks(state: &GateState) -> Vec<Block<'_>> {
     let remote = state.remote.iter().map(|pool| Block {
         key: "remote".to_owned(),
         name: "remote",
-        title: "REMOTE".to_owned(),
+        title: builders::remote_title(pool.name.as_deref()),
         taken: gates::taken_count(&pool.slots),
         count: pool.count,
         problem: pool.problem.as_deref(),
@@ -1821,7 +1824,7 @@ fn remote_blocks(state: &GateState) -> Vec<Block<'_>> {
         Block {
             key: format!("builder-{n}"),
             name: "builder",
-            title: format!("BUILDER · {}", label.to_uppercase()),
+            title: builders::builder_title(label),
             taken: gates::taken_count(&pool.slots),
             count: pool.count,
             problem: pool.problem.as_deref(),
@@ -1862,20 +1865,20 @@ fn critical_block(state: &GateState, s: &Section<'_>) -> Option<AnyElement> {
 }
 
 /// The queue block, oldest ticket first, one line each, each with its
-/// usual time from the history; only with tickets.
+/// usual time; only with tickets.
 fn queue_block(state: &GateState, s: &Section<'_>) -> Option<AnyElement> {
     let tickets = gates::queue(state);
     if tickets.is_empty() {
         return None;
     }
     let rows = tickets.into_iter().enumerate().map(|(n, ticket)| {
-        let usual = gates::usual(
+        let history = gates::usual(
             s.gates.summary(),
             ticket.command_key.as_deref(),
             ticket.repo.as_deref(),
             ticket.remote || ticket.pool.is_some(),
         );
-        queue_row(n, ticket, usual, s)
+        queue_row(n, ticket, history, s)
     });
     let id = s.id("queue");
     Some(
@@ -2111,7 +2114,7 @@ fn week_row(n: usize, row: &GateCommandSummary, s: &Section<'_>) -> AnyElement {
 fn queue_row(
     n: usize,
     ticket: &GateQueueTicket,
-    usual: Option<f64>,
+    history: Option<f64>,
     s: &Section<'_>,
 ) -> AnyElement {
     let (t, now, offset) = (&s.t, s.now, s.offset);
@@ -2124,9 +2127,11 @@ fn queue_row(
     let waited = ticket
         .arrived
         .map_or_default(|since| needs_you::waited(now, since));
+    let usual = builders::usual_seconds(ticket.expected.as_ref(), history);
+    let limit = builders::over_limit(ticket.expected.as_ref(), history);
     let over = ticket
         .arrived
-        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
+        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), limit));
     let row = div()
         .id(SharedString::from(selector.clone()))
         .driver_id({
@@ -2183,7 +2188,7 @@ fn wait_row(
     key: &str,
     n: usize,
     gate: &GateWaiting,
-    usual: Option<f64>,
+    history: Option<f64>,
     s: &Section<'_>,
 ) -> AnyElement {
     let (t, now, offset, shift) = (&s.t, s.now, s.offset, s.shift);
@@ -2193,9 +2198,16 @@ fn wait_row(
     let waited = gate
         .since
         .map_or_default(|since| needs_you::waited(now, since));
+    let expected = s
+        .gates
+        .state
+        .as_ref()
+        .and_then(|state| gates::ticket_expected(state, gate.pid));
+    let usual = builders::usual_seconds(expected, history);
+    let limit = builders::over_limit(expected, history);
     let over = gate
         .since
-        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), usual));
+        .is_some_and(|since| gates::over_usual((now - since).num_seconds(), limit));
     let tip = [Some(gate.command_line.as_str()), gate.cwd.as_deref()]
         .into_iter()
         .flatten()
@@ -2301,15 +2313,38 @@ fn timed(
         .children(usual)
 }
 
+/// A pool header's title, which ends in `…` rather than push the count out.
+fn pool_title(title: &str, id: String, s: &Section<'_>) -> Div {
+    let text = tagged_box(&format!("{id}-text"), title)
+        .relative()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .children(ellipsized(
+            &id,
+            SharedString::from(title.to_owned()),
+            StyledText::new(title.to_owned()),
+        ));
+    caps_box(s)
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .driver_id(move || id)
+        .child(text)
+}
+
 /// A caps heading: `text` in the small semibold heading style.
 fn caps(text: &str, s: &Section<'_>) -> Div {
+    caps_box(s).child(SharedString::from(text.to_owned()))
+}
+
+/// The box of a caps heading, in its style.
+fn caps_box(s: &Section<'_>) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
         .text_size(ui_px_at(s.offset, CAPS_TEXT))
         .font_weight(fonts::ui_weight_at(s.shift, FontWeight::SEMIBOLD))
         .text_color(gpui::rgb(s.t.text_2))
-        .child(SharedString::from(text.to_owned()))
 }
 
 /// A muted line under a pool header, in `color`.

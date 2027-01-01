@@ -3,16 +3,22 @@
 //! count, the per-pool rows, the queue and waiting lists in age order, and
 //! the short command and folder labels a row shows.
 
+pub(crate) mod builders;
+
 use std::collections::VecDeque;
 
 use chrono::{DateTime, Utc};
 use protocol::{
-    GateClaim, GateCommandSummary, GateHistoryRun, GatePool, GateQueueTicket, GateRunState,
-    GateSlot, GateSlotKind, GateSlotState, GateState, GateWaiting,
+    GateClaim, GateCommandSummary, GateExpected, GateHistoryRun, GatePool, GateQueueTicket,
+    GateRunState, GateSlot, GateSlotKind, GateSlotState, GateState, GateWaiting,
 };
 
 /// One row of the Gates panel's pool list, in [`rows`]'s order.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a handful of rows built per draw, nearly all of them slots, so boxing buys nothing"
+)]
 pub(crate) enum GateRow {
     /// A pool's header line, such as `HEAVY · 2 of 3 busy`.
     PoolHeader { kind: GateSlotKind, text: String },
@@ -45,6 +51,10 @@ pub(crate) enum GateRow {
         command_key: Option<String>,
         /// The repo the live claim's folder belongs to.
         repo: Option<String>,
+        /// The reason the live claim's run was given.
+        reason: Option<String>,
+        /// What the gate expects of the live claim's run.
+        expected: Option<GateExpected>,
     },
 }
 
@@ -167,6 +177,8 @@ pub(crate) fn slot_rows(kind: GateSlotKind, slots: &[GateSlot]) -> Vec<GateRow> 
                 processes: slot.processes,
                 command_key: claim.and_then(|claim| claim.command_key.clone()),
                 repo: claim.and_then(|claim| claim.repo.clone()),
+                reason: claim.and_then(|claim| claim.reason.clone()),
+                expected: claim.and_then(|claim| claim.expected.clone()),
             }
         })
         .collect()
@@ -528,13 +540,30 @@ pub(crate) fn usual(
         .map(|row| row.p50_seconds)
 }
 
+/// What the gate expects of the waiting gate `pid`, as its queue ticket
+/// says it; `None` with no ticket.
+#[must_use]
+pub(crate) fn ticket_expected(state: &GateState, pid: u32) -> Option<&GateExpected> {
+    state
+        .queue
+        .iter()
+        .find(|ticket| ticket.pid == pid)
+        .and_then(|ticket| ticket.expected.as_ref())
+}
+
 /// A usual time as a row shows it after its held time or age: ` / 4m`,
 /// read as [`crate::needs_you::waited`] reads a wait.
 #[must_use]
 pub(crate) fn usual_text(seconds: f64) -> String {
+    format!(" / {}", duration_text(seconds))
+}
+
+/// An expected length of `seconds`, read as [`crate::needs_you::waited`]
+/// reads a wait.
+fn duration_text(seconds: f64) -> String {
     let since = DateTime::<Utc>::UNIX_EPOCH;
-    let now = since + chrono::TimeDelta::milliseconds(rounded(seconds.max(0.0) * 1000.0));
-    format!(" / {}", crate::needs_you::waited(now, since))
+    let now = since + chrono::TimeDelta::milliseconds(rounded(seconds.clamp(0.0, 1e9) * 1000.0));
+    crate::needs_you::waited(now, since)
 }
 
 /// Whether a held time or age of `seconds` is over the `usual`.
@@ -1098,6 +1127,8 @@ mod tests {
             timeout_seconds: None,
             command_key: None,
             repo: None,
+            reason: None,
+            expected: None,
         }
     }
 
@@ -1177,6 +1208,8 @@ mod tests {
                 processes,
                 command_key: _,
                 repo: _,
+                reason: _,
+                expected: _,
             } => format!(
                 "slot {kind:?} {index} {state:?} {command:?} {cwd:?} {} {pid:?} {last_line:?} {stale_pid:?} {extra} {log:?} {timeout_seconds:?} {processes}",
                 started.is_some()
@@ -1208,6 +1241,7 @@ mod tests {
         gates.remote = Some(protocol::GateRemotePool {
             count: 1,
             problem: None,
+            name: None,
             slots: vec![slot(0, GateSlotState::Busy)],
         });
         gates.builders = vec![protocol::GateBuilderPool {
@@ -1371,6 +1405,13 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_usual_time_from_a_gate_file_is_text_not_a_panic() {
+        for seconds in [1e300, f64::MAX] {
+            assert!(!usual_text(seconds).is_empty(), "{seconds}");
+        }
+    }
+
+    #[test]
     fn strip_text_counts_the_taken_local_slots_of_their_total() {
         let mut gates = state(vec![
             pool(
@@ -1391,6 +1432,7 @@ mod tests {
         gates.remote = Some(protocol::GateRemotePool {
             count: 1,
             problem: None,
+            name: None,
             slots: vec![slot(0, GateSlotState::Busy)],
         });
         assert_eq!(
@@ -2473,6 +2515,7 @@ mod tests {
         live.remote = Some(protocol::GateRemotePool {
             count: 1,
             problem: None,
+            name: None,
             slots: vec![busy(0, logged(4300))],
         });
         claims.remember(&live);

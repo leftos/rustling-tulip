@@ -551,6 +551,7 @@ mod tests {
                 Some(claim(101, Some("C:/work/s1"), "cargo build", at(1))),
                 None,
             )],
+            name: None,
         });
 
         let placed = nodes(&state, &[owner("s1", &["C:/work/s1"])], at(5));

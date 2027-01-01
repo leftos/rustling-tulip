@@ -1520,3 +1520,100 @@ fn a_run_failed_with_status_124_tails_the_footer_as_timed_out(cx: &mut TestAppCo
     assert!(tail.contains("⏱ timed out"), "{tail}");
     assert!(drawn(&mut h, &format!("footer-gates-tail={tail}")));
 }
+
+/// The Gates panel showing [`gate_state_full`] with its remote pool named `name`.
+fn named_remote(h: &mut Harness<'_>, dir: &TestDir, name: Option<&str>) {
+    let mut state = gate_state_full("BOX", &dir.path().join("gate.log"));
+    let remote = state.remote.as_mut().expect("the fixture's remote pool");
+    remote.name = name.map(str::to_owned);
+    h.reconnect_with_features(&[protocol::FEATURE_GATE_STATE]);
+    h.send(gate_state_msg(Some(state)));
+    h.click_on("activity-gates");
+}
+
+#[gpui::test]
+fn the_remote_pool_is_titled_by_its_builder(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    named_remote(&mut h, &dir, Some("builder@box"));
+    assert!(drawn(&mut h, "gates-pool-remote-title-text=BUILDER · BOX"));
+}
+
+#[gpui::test]
+fn a_remote_pool_with_no_name_is_titled_remote(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    named_remote(&mut h, &dir, None);
+    assert!(drawn(&mut h, "gates-pool-remote-title-text=REMOTE"));
+}
+
+#[gpui::test]
+fn a_long_builder_name_leaves_the_count_in_the_panel(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    named_remote(&mut h, &dir, Some(&"very-long-builder-name-".repeat(4)));
+    let title = h.bounds("gates-pool-remote-title");
+    let count = h.bounds("gates-pool-remote-count=1 of 1 busy");
+    assert!(
+        title.right() <= count.left(),
+        "{title:?} runs into {count:?}"
+    );
+    assert!(
+        count.right() <= h.bounds("gates-panel").right(),
+        "{count:?}"
+    );
+}
+
+#[gpui::test]
+fn a_rows_usual_time_is_the_runs_own_when_the_gate_expects_one(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let expected = |p50| protocol::GateExpected {
+        p50: Some(p50),
+        ..protocol::GateExpected::default()
+    };
+    let mut state = gate_state_full("BOX", &dir.path().join("gate.log"));
+    let claim = state.pools[0].slots[0]
+        .claim
+        .as_mut()
+        .expect("a busy claim");
+    claim.expected = Some(expected(240.0));
+    state.queue[0].expected = Some(expected(180.0));
+    h.reconnect_with_features(&[protocol::FEATURE_GATE_STATE]);
+    h.send(gate_state_msg(Some(state)));
+    h.click_on("activity-gates");
+    assert!(drawn(&mut h, "gates-slot-heavy-0-usual= / 4m"));
+    assert!(drawn(&mut h, "gates-queue-0-usual= / 3m"));
+}
+
+#[gpui::test]
+fn a_waiting_row_takes_the_usual_time_of_its_queue_ticket(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    let mut state = gate_state_full("BOX", &dir.path().join("gate.log"));
+    let since = chrono::Utc::now() - chrono::Duration::minutes(11);
+    let waiting = &mut state.pools[0].waiting[0];
+    waiting.since = Some(since);
+    waiting.command_key = Some("cargo clippy".to_owned());
+    waiting.repo = Some("other".to_owned());
+    let ticket = &mut state.queue[0];
+    ticket.arrived = Some(since);
+    ticket.command_key = Some("cargo clippy".to_owned());
+    ticket.repo = Some("other".to_owned());
+    ticket.expected = Some(protocol::GateExpected {
+        p50: Some(240.0),
+        p90: Some(900.0),
+        ..protocol::GateExpected::default()
+    });
+    h.reconnect_with_features(&[protocol::FEATURE_GATE_STATE]);
+    h.send(gate_state_msg(Some(state)));
+    h.click_on("activity-gates");
+    let id = one_history(&mut h);
+    let mut summary = gate_history_summary();
+    summary[0].command = "cargo clippy".to_owned();
+    summary[0].repo = Some("other".to_owned());
+    summary[0].p50_seconds = 600.0;
+    h.send(gate_history_msg(Some(id), Vec::new(), Vec::new(), summary));
+    assert!(drawn(&mut h, "gates-queue-0-usual= / 4m"));
+    assert!(drawn(&mut h, "gates-wait-heavy-0-usual= / 4m"));
+}

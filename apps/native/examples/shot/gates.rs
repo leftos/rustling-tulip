@@ -186,6 +186,8 @@ pub(super) fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
         timeout_seconds: Some(1800.0),
         command_key: None,
         repo: None,
+        reason: None,
+        expected: None,
     };
     // A busy slot's claim carries the key and repo of its summary row in
     // `shot_gate_history`, so its row shows the usual time.
@@ -206,7 +208,7 @@ pub(super) fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
         ..slot(index, GateSlotState::Busy)
     };
     let waiting_since = now - chrono::Duration::minutes(1);
-    let heavy = GatePool {
+    let mut heavy = GatePool {
         kind: GateSlotKind::Heavy,
         count: 4,
         default: 4,
@@ -249,6 +251,15 @@ pub(super) fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
             repo: Some("ops-tower".to_owned()),
         }],
     };
+    if let Some(claim) = heavy.slots[0].claim.as_mut() {
+        claim.reason = Some("full suite before landing".to_owned());
+        claim.expected = Some(protocol::GateExpected {
+            p50: Some(240.0),
+            p90: Some(420.0),
+            n: Some(12),
+            key: claim.command_key.clone(),
+        });
+    }
     let light = GatePool {
         kind: GateSlotKind::Light,
         count: 2,
@@ -294,6 +305,7 @@ pub(super) fn shot_gate_state(now: DateTime<Utc>) -> protocol::GateState {
         remote: Some(GateRemotePool {
             count: 2,
             problem: None,
+            name: Some("builder@leftos-buildbox".to_owned()),
             slots: vec![
                 busy(
                     0,

@@ -100,6 +100,10 @@ pub struct GateRemotePool {
     /// or ignored.
     #[serde(default)]
     pub count: u32,
+    /// The ssh destination of the builder the remote configuration names;
+    /// `None` when it names none or the daemon could not read it.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Why the remote configuration was ignored, or that it is absent while
     /// a remote claim exists.
     #[serde(default)]
@@ -196,6 +200,12 @@ pub struct GateClaim {
     /// The repo `cwd` belongs to, named as [`GateHistoryRun::repo`] names it.
     #[serde(default)]
     pub repo: Option<String>,
+    /// The free text the gate was given as its reason for the run.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// What the gate's durations store expected of the run.
+    #[serde(default)]
+    pub expected: Option<GateExpected>,
 }
 
 /// A live gate's arrival ticket, kept while it waits for its slot; a
