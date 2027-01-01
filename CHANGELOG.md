@@ -4,6 +4,28 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ## Unreleased
 
+## v0.23.11-alpha
+
+### Highlights
+
+- Chat keeps up with long scripts: what Claude says and the script's card show while it runs, and finished ones show as done.
+- New sessions can continue after an account switch without Claude Code stopping to ask, a setting under Accounts.
+- The Gates view names each builder and shows when one is reserved, by whom, and what waits behind it.
+
+### Added
+
+- New sessions can continue after an account switch without Claude Code stopping to ask, a setting under Accounts. Off by default.
+- The Gates view names the remote builder, and a running gate's tooltip gives its reason and how long it usually takes.
+- The Gates view shows when a builder is reserved for a measurement, by whom, and which of your runs are waiting behind it.
+- The Gates view says which builders a queued run waits for, and why a finished one ran on this computer instead.
+
+### Fixed
+
+- Chat shows a script's card as soon as the script starts, where a long one used to appear only once it ended.
+- Chat shows what Claude says before a long script while that script runs, where it used to appear only once the script ended.
+- In Chat, a script that returns nothing shows as done when it ends, instead of running for good.
+- The Gates view no longer names a holder of the critical slot while that slot is free.
+
 ## v0.23.10-alpha
 
 ### Fixed
