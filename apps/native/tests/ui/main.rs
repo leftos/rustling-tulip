@@ -44,6 +44,7 @@ mod ui_follow_tab;
 mod ui_font_size;
 mod ui_gate_log_tab;
 mod ui_gates;
+mod ui_gates_builders;
 mod ui_history;
 mod ui_host_chips;
 mod ui_host_groups;

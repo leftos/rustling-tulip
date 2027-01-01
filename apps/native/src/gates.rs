@@ -269,8 +269,8 @@ pub(crate) fn slot_tooltip(
     lines.join("\n")
 }
 
-/// Whether some time the panel shows, a claim's hold or a gate's wait,
-/// still reads in seconds at `now`.
+/// Whether some time the panel shows, a claim's hold, a gate's wait or a
+/// builder's reservation, still reads in seconds at `now`.
 #[must_use]
 pub(crate) fn fresh(state: &GateState, now: DateTime<Utc>) -> bool {
     let young = |time: Option<DateTime<Utc>>| {
@@ -292,6 +292,7 @@ pub(crate) fn fresh(state: &GateState, now: DateTime<Utc>) -> bool {
         .any(|claim| young(claim.started))
         || waits.into_iter().any(|gate| young(gate.since))
         || state.queue.iter().any(|ticket| young(ticket.arrived))
+        || builders::hold_times(state).any(young)
 }
 
 /// `n` as an English ordinal: `1st`, `2nd`, `3rd`, `4th`, `11th`, `21st`.
@@ -483,7 +484,8 @@ pub(crate) fn held_text(seconds: Option<f64>) -> String {
 
 /// A recent run's second line before its tag and age: the repo (the
 /// folder's label with none), `· {kind} #{slot + 1}` (the kind alone with
-/// no slot), and on a bad row `· {word}` and ` · exit {status}`.
+/// no slot), on a bad row `· {word}` and ` · exit {status}`, then why it ran
+/// here ([`builders::routing_text`]).
 #[must_use]
 pub(crate) fn run_detail(run: &GateHistoryRun) -> String {
     let repo = run
@@ -503,6 +505,10 @@ pub(crate) fn run_detail(run: &GateHistoryRun) -> String {
             detail.push_str(" · exit ");
             detail.push_str(&status.to_string());
         }
+    }
+    if let Some(routing) = builders::routing_text(run) {
+        detail.push_str(" · ");
+        detail.push_str(&routing);
     }
     detail
 }
@@ -918,6 +924,7 @@ mod tests {
             expected: None,
             command_key: None,
             repo: None,
+            also_pools: Vec::new(),
         }
     }
 
@@ -987,6 +994,9 @@ mod tests {
             problem: None,
             name: None,
             slots: vec![slot(0, GateSlotState::Busy)],
+            hold: None,
+            held_back: Vec::new(),
+            own_slots: None,
         });
         gates.builders = vec![protocol::GateBuilderPool {
             id: "b1".to_owned(),
@@ -997,6 +1007,9 @@ mod tests {
             problem: None,
             routed: true,
             slots: vec![slot(0, GateSlotState::Held)],
+            hold: None,
+            held_back: Vec::new(),
+            own_slots: None,
         }];
         assert_eq!(
             busy_count(&gates),
@@ -1178,6 +1191,9 @@ mod tests {
             problem: None,
             name: None,
             slots: vec![slot(0, GateSlotState::Busy)],
+            hold: None,
+            held_back: Vec::new(),
+            own_slots: None,
         });
         assert_eq!(
             strip_text(&gates),
@@ -1290,6 +1306,8 @@ mod tests {
             remote_take: None,
             cold: None,
             critical_pid: None,
+            not_routed: None,
+            fell_back: Vec::new(),
         }
     }
 
@@ -1741,6 +1759,9 @@ mod tests {
             problem: None,
             name: None,
             slots: vec![busy(0, logged(4300))],
+            hold: None,
+            held_back: Vec::new(),
+            own_slots: None,
         });
         claims.remember(&live);
         claims.remember(&state(vec![pool(GateSlotKind::Light, 2, vec![])]));

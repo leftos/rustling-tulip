@@ -97,6 +97,7 @@ impl Shot {
             | View::SettingsToastPosition
             | View::Accounts
             | View::Gates
+            | View::GatesReserved
             | View::Costs
             | View::Plan
             | View::PlanEmpty

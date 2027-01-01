@@ -1553,6 +1553,8 @@ A click on a busy row whose claim reports a pid, a slot start and a log opens, o
 
 Gates waiting for a pool are listed under it with their folder, command and time waited, oldest first. Below the pools sit the critical block, the remote and builder pools, and the queue of tickets, oldest first.
 
+A queued ticket that waits for a builder has a second line naming the ones that may take it: `waits for a`, `waits for a or b` or `waits for a, b or c`, without the `user@`, and `the remote builder` for a remote pool with no name.
+
 The critical block says who holds the critical gate (`held by <command>`) and how many wait (`N waiting`). A held slot with no claim reads `waiting for the other slots to empty`, plus ` · N waiting`. With its slot free or unknown and nobody waiting, the block is not drawn.
 
 The remote pool is titled `BUILDER · <NAME>` from the `host` in the host's `gate\remote.json`, or `REMOTE` when the daemon sends no name. It and the other builder titles drop the `user@`, and a long title ends in `…` so the count stays in the panel.

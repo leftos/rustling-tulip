@@ -1292,6 +1292,7 @@ pub fn gate_state_full(machine: &str, log: &Path) -> protocol::GateState {
         expected: None,
         command_key: None,
         repo: None,
+        also_pools: Vec::new(),
     }];
     state.remote = Some(GateRemotePool {
         count: 1,
@@ -1301,6 +1302,9 @@ pub fn gate_state_full(machine: &str, log: &Path) -> protocol::GateState {
             claim: Some(claim(4400, "cargo test", r"X:\dev\repo", None)),
             ..gate_slot(0, GateSlotState::Busy)
         }],
+        hold: None,
+        held_back: Vec::new(),
+        own_slots: None,
     });
     debug_assert_eq!(state.pools[1].kind, GateSlotKind::Light);
     state
@@ -1373,6 +1377,8 @@ pub fn gate_history_run(
         remote_take: None,
         cold: None,
         critical_pid: None,
+        not_routed: None,
+        fell_back: Vec::new(),
     }
 }
 

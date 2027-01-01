@@ -202,6 +202,9 @@ fn remote_of(pool: &::gate_state::RemotePool, repos: &RepoFolders) -> protocol::
         problem: pool.problem.clone(),
         slots: pool.slots.iter().map(|row| slot_of(row, repos)).collect(),
         name: None,
+        hold: pool.hold.as_ref().map(builders::hold_of),
+        held_back: builders::held_back_of(&pool.held_back),
+        own_slots: pool.box_slots.as_ref().map(builders::own_slots_of),
     }
 }
 
@@ -216,6 +219,9 @@ fn builder_of(pool: &::gate_state::BuilderPool, repos: &RepoFolders) -> protocol
         problem: pool.problem.clone(),
         routed: pool.routed,
         slots: pool.slots.iter().map(|row| slot_of(row, repos)).collect(),
+        hold: pool.hold.as_ref().map(builders::hold_of),
+        held_back: builders::held_back_of(&pool.held_back),
+        own_slots: pool.box_slots.as_ref().map(builders::own_slots_of),
     }
 }
 
@@ -253,6 +259,7 @@ fn ticket_of(ticket: &::gate_state::QueueTicket, repos: &RepoFolders) -> protoco
         expected: ticket.expected.as_ref().map(expected_of),
         command_key,
         repo: repo_of(repos, ticket.cwd.as_deref()),
+        also_pools: ticket.also_pools.clone(),
     }
 }
 
@@ -557,6 +564,8 @@ fn history_run_of(run: &::gate_state::HistoryRun) -> protocol::GateHistoryRun {
             }),
         cold: run.cold,
         critical_pid: run.critical_pid,
+        not_routed: run.not_routed.clone(),
+        fell_back: run.fell_back.iter().map(builders::fell_back_of).collect(),
     }
 }
 
@@ -1389,12 +1398,13 @@ mod tests {
     }
 
     /// A queued heavy gate's ticket, arrived at `START`, `age_seconds` old.
-    fn queued(age_seconds: f64) -> QueueTicket {
+    pub(super) fn queued(age_seconds: f64) -> QueueTicket {
         QueueTicket {
             kind: "heavy".to_owned(),
             holds: false,
             remote: false,
             pool: None,
+            also_pools: Vec::new(),
             pinned: false,
             pid: 4242,
             arrived: START.to_owned(),
@@ -1617,6 +1627,9 @@ mod tests {
             count: 2,
             problem: Some("no ssh".to_owned()),
             slots: vec![empty_slot(0, "gate-remote-slot-0", SlotState::Busy)],
+            hold: None,
+            held_back: Vec::new(),
+            box_slots: None,
         });
         state.builders = vec![BuilderPool {
             id: "0123abcd".to_owned(),
@@ -1631,6 +1644,9 @@ mod tests {
                 "gate-builder-0123abcd-slot-0",
                 SlotState::Held,
             )],
+            hold: None,
+            held_back: Vec::new(),
+            box_slots: None,
         }];
         state.covered = vec![CoveredRun {
             pid: 800,
@@ -2038,7 +2054,7 @@ mod tests {
     }
 
     /// A journal run in `state` with every field set, its moments at `START` and `NOW`.
-    fn journal_run(state: RunState, pid: u32) -> HistoryRun {
+    pub(super) fn journal_run(state: RunState, pid: u32) -> HistoryRun {
         HistoryRun {
             command: "cargo test".to_owned(),
             cwd: Some("X:\\dev\\repo".to_owned()),
@@ -2068,6 +2084,11 @@ mod tests {
             remote_take: None,
             cold: Some(false),
             critical_pid: Some(9),
+            log: Some("X:\\dev\\repo\\.tmp\\a.log".to_owned()),
+            not_routed: None,
+            fell_back: Vec::new(),
+            balanced: None,
+            phases: None,
         }
     }
 
@@ -2100,6 +2121,8 @@ mod tests {
             remote_take: None,
             cold: Some(false),
             critical_pid: Some(9),
+            not_routed: None,
+            fell_back: Vec::new(),
         }
     }
 

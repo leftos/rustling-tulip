@@ -63,6 +63,9 @@
 //! `panes-accent` shows a 2x2 grid of four panes with the Theme pane
 //! focused, and `panes-accent-chosen` the same grid with the Periwinkle
 //! pane focused.
+//! `gates-reserved` shows the Gates panel with two builders reserved by
+//! measuring runs, the runs held back from one and a queue row waiting for
+//! either.
 //! `update` shows Settings scrolled to its
 //! update rows with a ready update in the footer, and `update-notes` the
 //! What's new window the footer's button opens over that ready update.

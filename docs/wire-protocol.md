@@ -113,6 +113,8 @@ The rules of the daemon/client protocol that the types in `crates/protocol/src/`
 
   A daemon that lists `gate_state` (`FEATURE_GATE_STATE`) in `Welcome.features` pushes the host's gate slots as `GateState { state }` (`gate_state`), `state` being `null` when there is no gate state (a host without the gate installed has none, though it still lists the feature; there `SetGateSlotCount` and `GateHistory` are refused with `Error { code: "unsupported_message" }`, as on a daemon without gate support), and answers two requests to the requester alone.
 
+  The remote pool and each builder's pool carry `hold` (the measuring run that has reserved the builder, or `null`), `held_back` (that host's live runs waiting behind a hold or a drain, oldest first) and `own_slots` (the builder's own slots as of its last answer, `null` while it has not said). A queue ticket's `also_pools` names the other remote pools it waits for at once, `host` being the remote pool.
+
   `SetGateSlotCount { kind, count, request_id? }` (`set_gate_slot_count`, local origin only) sets a pool's slot count, 1 to 64, and a `null` count clears it back to the gate's formula; it is answered `GateSlotCountSet { kind, count, request_id? }` (`gate_slot_count_set`) once written, a count outside 1 to 64 with `Error { code: "invalid_request" }` and a failed write with `gate_write_failed`, both echoing `request_id`, and a tailnet connection with `Error { code: "local_only" }` with no `request_id`, like the other local-only messages.
 
   `GateHistory { request_id? }` (`gate_history`) is answered `GateHistory { request_id?, runs, open, summary }`: the recent runs, every open run, and one summary row per repository, command and remote flag.

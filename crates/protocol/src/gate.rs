@@ -110,6 +110,90 @@ pub struct GateRemotePool {
     pub problem: Option<String>,
     #[serde(default)]
     pub slots: Vec<GateSlot>,
+    /// The measuring run that has reserved the builder.
+    #[serde(default)]
+    pub hold: Option<GateBuilderHold>,
+    /// The live runs of this machine waiting behind a hold or a drain of the
+    /// builder, oldest first. One behind a drain may also hold a slot.
+    #[serde(default)]
+    pub held_back: Vec<GateHeldBackRun>,
+    /// The builder's own slots; `None` while it has not said.
+    #[serde(default)]
+    pub own_slots: Option<GateBuilderSlots>,
+}
+
+/// A measuring run that has reserved a builder, so that no other run starts
+/// there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateBuilderHold {
+    /// The run's gate's process id.
+    #[serde(default)]
+    pub pid: u32,
+    /// When the run reserved the builder.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    /// The run's repository.
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// The run's command.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Whether the builder is the run's own; `false` while it waits for the
+    /// runs still going there.
+    #[serde(default)]
+    pub measuring: bool,
+    /// How many other runs the builder still held while the run waits for
+    /// them; `None` when not known.
+    #[serde(default)]
+    pub still_going: Option<u32>,
+}
+
+/// A live run waiting behind a builder's hold or drain.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateHeldBackRun {
+    /// The run's gate's process id.
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub behind: GateBehind,
+    /// When the run began to wait.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// The gated command.
+    #[serde(default)]
+    pub command_line: Option<String>,
+}
+
+/// What a held-back run waits behind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateBehind {
+    /// A measuring run that has reserved the builder.
+    Hold,
+    /// The builder's drain.
+    Drain,
+    /// Forward-compat fallback: a reason the current build doesn't know, or
+    /// none sent.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// A builder's own slots across every PC that sends it runs, as its last
+/// answer to this machine said.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateBuilderSlots {
+    /// The minute of that answer.
+    #[serde(default)]
+    pub at: Option<DateTime<Utc>>,
+    /// How many of the slots are taken.
+    #[serde(default)]
+    pub taken: u32,
+    /// The builder's slot count; `None` when the builder could not say.
+    #[serde(default)]
+    pub count: Option<u32>,
 }
 
 /// One builder's own remote pool.
@@ -138,6 +222,15 @@ pub struct GateBuilderPool {
     pub routed: bool,
     #[serde(default)]
     pub slots: Vec<GateSlot>,
+    /// As [`GateRemotePool::hold`].
+    #[serde(default)]
+    pub hold: Option<GateBuilderHold>,
+    /// As [`GateRemotePool::held_back`].
+    #[serde(default)]
+    pub held_back: Vec<GateHeldBackRun>,
+    /// As [`GateRemotePool::own_slots`].
+    #[serde(default)]
+    pub own_slots: Option<GateBuilderSlots>,
 }
 
 /// One gate slot's row.
@@ -225,6 +318,10 @@ pub struct GateQueueTicket {
     /// The id of the builder's pool the gate queues for.
     #[serde(default)]
     pub pool: Option<String>,
+    /// The other remote pools the gate waits for at once, after `pool`: each
+    /// a builder's pool id, or `host` for the remote pool.
+    #[serde(default)]
+    pub also_pools: Vec<String>,
     /// True for a run pinned to one builder.
     #[serde(default)]
     pub pinned: bool,
@@ -437,6 +534,24 @@ pub struct GateHistoryRun {
     /// builder.
     #[serde(default)]
     pub critical_pid: Option<u32>,
+    /// Why the run was kept on this machine rather than sent to a builder, in
+    /// the gate's words; `None` for a remote run.
+    #[serde(default)]
+    pub not_routed: Option<String>,
+    /// Each attempt on a builder that sent the run back, in order.
+    #[serde(default)]
+    pub fell_back: Vec<GateFellBack>,
+}
+
+/// One attempt on a builder that sent a run back.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateFellBack {
+    /// Why the attempt sent the run back, as [`GateHistoryRun::fallback`].
+    #[serde(default)]
+    pub reason: String,
+    /// The builder the attempt was on; `None` when the gate did not say.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 /// The remote slot a routed run held before it fell back to run locally.

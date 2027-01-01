@@ -228,6 +228,8 @@ pub(crate) fn test_run(
         remote_take: None,
         cold: None,
         critical_pid: None,
+        not_routed: None,
+        fell_back: Vec::new(),
     }
 }
 

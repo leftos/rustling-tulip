@@ -714,15 +714,18 @@
     {
       "paths": [
         "apps/native/src/gates.rs",
-        "apps/native/tests/ui/ui_gates.rs"
+        "apps/native/src/gates/builders.rs",
+        "apps/native/tests/ui/ui_gates.rs",
+        "apps/native/tests/ui/ui_gates_builders.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^gates::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_gates)::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^gates::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_gates|ui_gates_builders)::/))"
     },
     {
       "paths": [
-        "apps/native/src/gates_view.rs"
+        "apps/native/src/gates_view.rs",
+        "apps/native/src/gates_view/builders.rs"
       ],
-      "filter": "binary_id(rustling-tulip-native::ui) & test(/^(ui_gates|ui_gate_log_tab)::/)"
+      "filter": "binary_id(rustling-tulip-native::ui) & test(/^(ui_gates|ui_gates_builders|ui_gate_log_tab)::/)"
     },
     {
       "paths": [

@@ -77,7 +77,7 @@
       native-shot
                  Write a PNG of the native client's window showing one view
                  (`main`, `main-compact`, `main-narrow`, `source-control`, `diff`, `diff-wrap`, `settings`,
-                 `settings-claude`, `spawn`, `viewer`, `viewer-md`, `dashboard`, `dashboard-compact`, `connections`, `connections-ssh`, `connections-scan-error`, `menu`, `safe-start`, `panes-accent`, `panes-accent-chosen`, `update`, `update-countdown`, `chat`, `chat-compact`, `chat-model-picker`, `chat-waiting`, `summary`, `themes`, `themes-edit`, `multi-host`, `spawn-hosts` or `settings-hosts`, `settings-accounts`, `settings-accounts-rows`, `settings-sounds`, `settings-toast-position`, `accounts`, `costs`, `dispatch`, `subagents`, `host-rebind`, `perf`, `exited`, `abandoned`, `empty-main`, `first-connect`, `phone-home`, `phone-sheet`, `phone-session`, `phone-session-sheet`, `phone-session-waiting`, `phone-composer-edit`, `phone-terminal`, `phone-linear`; default `main`) over a fake daemon with fixed
+                 `settings-claude`, `spawn`, `viewer`, `viewer-md`, `dashboard`, `dashboard-compact`, `connections`, `connections-ssh`, `connections-scan-error`, `menu`, `safe-start`, `panes-accent`, `panes-accent-chosen`, `update`, `update-countdown`, `chat`, `chat-compact`, `chat-model-picker`, `chat-waiting`, `summary`, `themes`, `themes-edit`, `multi-host`, `spawn-hosts` or `settings-hosts`, `settings-accounts`, `settings-accounts-rows`, `settings-sounds`, `settings-toast-position`, `accounts`, `gates-reserved`, `costs`, `dispatch`, `subagents`, `host-rebind`, `perf`, `exited`, `abandoned`, `empty-main`, `first-connect`, `phone-home`, `phone-sheet`, `phone-session`, `phone-session-sheet`, `phone-session-waiting`, `phone-composer-edit`, `phone-terminal`, `phone-linear`; default `main`) over a fake daemon with fixed
                  content, via
                  `cargo run --example shot`. No daemon starts; the window
                  stays cloaked and never takes focus. Writes
@@ -1425,7 +1425,7 @@ Commands:
              chat, chat-compact, chat-model-picker, chat-waiting, summary,
              themes, themes-edit, multi-host, spawn-hosts, settings-hosts, settings-accounts,
              settings-accounts-rows, settings-sounds, settings-toast-position,
-             accounts, costs, plan, plan-empty, plan-error, plan-backlog, plan-detail,
+             accounts, gates-reserved, costs, plan, plan-empty, plan-error, plan-backlog, plan-detail,
              plan-detail-start, plan-detail-answer, plan-detail-narrow,
              dispatch, subagents, host-rebind, perf,
              exited, abandoned, empty-main, first-connect, phone-home, phone-sheet, phone-session,
