@@ -62,7 +62,7 @@ It is alpha software.
 - A strip under the chat shows what is still running: subagents, background shells and the next wakeup, with their ages.
 - A Bash or PowerShell card shows its command one statement per line, and a command that writes a log offers Tail: a scrolling box under the card that follows the file as it grows, wherever the file is. A file path in an answer or a question card is a link in its own colour that opens the file, and Ctrl+Shift+click on it offers the same menu as the terminal's.
 - Pull a draft left in the terminal's prompt box into the message box to edit, send it as it stands or clear it once you confirm, and send or edit Claude's suggested next prompt with one click.
-- Each Code Mode script shows as one line with its description, time and the calls it ran, and a failed script's error under it.
+- Each Code Mode script shows as soon as it starts, under what Claude said before it, as one line with its description, time and the calls it ran, and a failed script's error under it.
 - The Summary view (Ctrl+Shift+U) shows a session as one line per stretch of work, each opening into its messages.
 - The pane header shows how much of the session's context is used, coloured as the Dashboard colours it, or the tokens used when the model's limit isn't known.
 - Long replies written as expandable text open a short phrase into its longer form with a click, one level at a time.
@@ -83,11 +83,13 @@ It is alpha software.
 
 ### Gates
 
-- On Windows, a Gates view on the activity rail shows this PC's gate slots, the runs holding them, waiting gates and the queue, and sets each pool's slot count. Each row shows its command's usual time beside its own.
+- On Windows, a Gates view on the activity rail shows this PC's gate slots, the runs holding them, waiting gates and the queue, and sets each pool's slot count. Each row shows its command's usual time beside its own, and its tooltip gives the run's reason and how long it usually takes.
+- Every remote builder has a block under its own name. While one is reserved for a measurement, the block says by whom and lists your runs waiting behind it.
+- A queued run names the builders it waits for, and a finished one says why it ran on this PC instead.
 - Click a running gate to open its log in a tab that follows it as it grows and shows whether the run passed or failed.
 - It lists the last two hours' gated runs with how each ended, and the last seven days' most frequent passed commands. A footer pill counts busy slots and names a run that failed in the last ten minutes.
 
-![The Gates view: the heavy, light and remote pools with their running commands and usual times, a held slot, the queue and recent runs, and the footer's Gates pill naming a failed run](docs/images/gates.png)
+![The Gates view: the heavy, light and builder pools with their running commands and usual times, a held slot, the queue and recent runs, and the footer's Gates pill naming a failed run](docs/images/gates.png)
 
 ### Several hosts in one window
 
