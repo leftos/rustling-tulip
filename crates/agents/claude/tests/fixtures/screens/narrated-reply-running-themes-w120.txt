@@ -1,0 +1,13 @@
+λ ✓ Count the garden photos of each season #41 · 1.4s
+[$ 1 ran] [◧ 1 read]
+
+● Every season has an album now, and the pictures with no date went to a folder of their own. I am labelling the spring
+  ones first, because the summer labels reuse their names · summary
+
+[$ 2 ran]
+λ … Label the spring photos and list the ones left over #42
+
+✻ Sorting… (Label the spring photos and list the ones left over · 1m 12s · ↓ 3.1k tokens)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

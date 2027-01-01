@@ -1304,6 +1304,12 @@ pub trait Agent: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The text of the lowest reply the agent's screen shows whole that the
+    /// agent sends no live line for; none by default.
+    fn read_narrated_reply(&self, _rows: &[String]) -> Option<String> {
+        None
+    }
+
     /// The one key that moves the screen read as `reading` towards `goal`,
     /// [`ViewStep::Done`] once it is there, or why no key leads there.
     fn next_view_key(&self, _goal: ViewGoal, _reading: &ViewReading) -> ViewStep {
@@ -1604,6 +1610,9 @@ pub trait AgentPlugin: Send + Sync {
 
     /// See [`Agent::read_live_cards`].
     fn read_live_cards(&self, rows: &[String]) -> Vec<ChatEntry>;
+
+    /// See [`Agent::read_narrated_reply`].
+    fn read_narrated_reply(&self, rows: &[String]) -> Option<String>;
 
     /// See [`Agent::next_view_key`].
     fn next_view_key(&self, goal: ViewGoal, reading: &ViewReading) -> ViewStep;
@@ -1950,6 +1959,10 @@ impl<A: Agent> AgentPlugin for A {
 
     fn read_live_cards(&self, rows: &[String]) -> Vec<ChatEntry> {
         Agent::read_live_cards(self, rows)
+    }
+
+    fn read_narrated_reply(&self, rows: &[String]) -> Option<String> {
+        Agent::read_narrated_reply(self, rows)
     }
 
     fn next_view_key(&self, goal: ViewGoal, reading: &ViewReading) -> ViewStep {
