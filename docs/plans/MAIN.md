@@ -168,6 +168,8 @@
 - [ ] RT-2553 Stop tests pinning the exact wording of sentences people read
 - [ ] RT-2570 Skip push checks on backup branches and run a push's checks at once
 - [ ] RT-2571 Remove vs-chromium-project.txt, now that one index covers X:\dev
+- [ ] RT-2587 Time rust-lld against the MSVC linker on our test builds
+- [ ] RT-2588 Profile the test suite and apply the shared testing rules
 
 ## Elevated daemon and security
 
@@ -225,6 +227,8 @@
 - [ ] RT-2527 Clear or refresh a stale context figure after a compaction or a lost connection
 - [ ] RT-2538 Warn of high context before Claude's auto-compact, not only near the model's whole window
 - [ ] RT-2582 Hide the review step's Back button on a host too old to answer it
+- [ ] RT-2591 End a turn's live answer in Chat when the turn is interrupted
+- [ ] RT-2592 End a script card in Chat left running by an agent process that died
 
 ## Settings and themes
 
@@ -786,7 +790,6 @@
 - [ ] RT-2167 Report Claude's 2.1.330 sessions list as an overlay in the chat reader
 - [ ] RT-2169 Keep quoted heads-up text from reading as a heads-up overlay
 - [ ] RT-2192 Open a tapped .html page on the phone
-- [ ] RT-2263 Show a live script card under bare Claude Code from the spinner's description
 - [ ] RT-2266 Draw the viewer ⋯ menu in a popped-out viewer and close it from every menu opener
 - [ ] RT-2267 Check the summarizer's arguments against the cmd shim refusals
 - [ ] RT-2268 Run the push switch's queued effects on the desktop client
