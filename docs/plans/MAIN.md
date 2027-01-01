@@ -164,7 +164,6 @@
 - [ ] RT-2482 Stop the gate from killing a TestFlight upload that waits on Apple
 - [ ] RT-2496 Make the settings-dashboard and summary screenshots reliable
 - [ ] RT-2518 Route or shorten the gated commands no builder pattern covers
-- [ ] RT-2552 Make cargo deny pass again: zbus advisory in the Linux-only dependencies
 - [ ] RT-2553 Stop tests pinning the exact wording of sentences people read
 - [ ] RT-2570 Skip push checks on backup branches and run a push's checks at once
 - [ ] RT-2571 Remove vs-chromium-project.txt, now that one index covers X:\dev
@@ -568,6 +567,7 @@
 - [ ] RT-2525 Bring the Dashboard's model prices up to date
 - [ ] RT-2551 Draw the Dashboard's no-record hatch as a pattern, not one path per stroke
 - [ ] RT-2554 Know a gate log tab's run by its process start, not by one of its slot starts
+- [ ] RT-2594 Strip terminal colour codes from a gate's output line in the Gates view
 
 ## Repos, workspaces and worktrees
 
