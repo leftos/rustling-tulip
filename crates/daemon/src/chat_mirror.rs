@@ -1593,6 +1593,7 @@ impl SessionMirror {
         if changed {
             self.send_change(session_id, &change);
         }
+        self.send_started(session_id, facts);
         if !facts.ended_tasks.is_empty() {
             self.update_work(session_id);
         }
@@ -1600,6 +1601,35 @@ impl SessionMirror {
             self.update_model(session_id);
         }
         self.send_pending(session_id);
+    }
+
+    /// Send the card of the call one transcript line says has started, after
+    /// the live answers still to be sent. A line read after the agent ended is
+    /// an old one: its call runs no more, and its card is not shown.
+    fn send_started(&mut self, session_id: &str, facts: &TranscriptLineFacts) {
+        if facts.started_call.is_none() {
+            return;
+        }
+        if self.stopped {
+            self.chat.end_calls();
+        } else {
+            self.flush_live(session_id);
+        }
+    }
+
+    /// The agent ended, and with it the calls it had open: their cards leave
+    /// the loaders' chat. A read still catching up sends the chat whole at its
+    /// end.
+    fn end_open_calls(&mut self, session_id: &str) {
+        let removed = self.chat.end_calls();
+        if removed.is_empty() || self.chat.catching_up {
+            return;
+        }
+        let change = Change {
+            removed,
+            ..Change::default()
+        };
+        self.send_change(session_id, &change);
     }
 
     /// Settle the pending entries one transcript line lands, adding the ids
@@ -1641,9 +1671,13 @@ impl SessionMirror {
 
     /// The transcript's first read, or the read after a restart, ended: the
     /// queue the screen last showed decides which of the messages the old
-    /// lines queued still wait, then the loaders are sent the chat.
+    /// lines queued still wait, then the loaders are sent the chat. A call
+    /// still open in a session whose agent has ended runs no more.
     fn finish_read(&mut self, session_id: &str) {
         let whole = self.chat.catch_up();
+        if self.stopped {
+            self.chat.end_calls();
+        }
         self.pending
             .finish_read(&self.chat.last_prompts(), Instant::now());
         if self.stopped {
@@ -1676,10 +1710,12 @@ impl SessionMirror {
         self.send_pending(session_id);
     }
 
-    /// Take whether the session's agent has ended, which ends its queue.
+    /// Take whether the session's agent has ended, which ends its queue and
+    /// the calls it had open.
     fn take_stopped(&mut self, session_id: &str, stopped: bool) {
         self.stopped = stopped;
         if stopped {
+            self.end_open_calls(session_id);
             self.pending.drop_queued();
             self.send_pending(session_id);
         }
@@ -2441,10 +2477,12 @@ pub(crate) struct ChatState {
     /// Whether the loaders show a chat this one no longer extends, so the
     /// end of the read sends it whole.
     stale: bool,
-    /// The answers still arriving and the cards of work the screen shows
-    /// running before the transcript holds it, in the order each first
-    /// came.
+    /// The answers still arriving and the cards of work running before the
+    /// transcript holds it, in the order each first came.
     live: Vec<LiveItem>,
+    /// Whether the transcript has named a call as it started. Its cards come
+    /// from there from then on, and the screen's are not taken.
+    names_calls: bool,
     /// The place the next live message of each prompt's turn takes when its
     /// line has none (a turn the live lines did not see begin): the turn's
     /// answers already written when its first such message came, then one
@@ -2488,8 +2526,8 @@ enum Unplaced {
     NewMessage,
 }
 
-/// One answer still arriving, or one card of work the screen shows running,
-/// in its prompt's turn.
+/// One answer still arriving, or one card of work running, in its prompt's
+/// turn.
 struct LiveItem {
     key: String,
     prompt: String,
@@ -2506,6 +2544,9 @@ enum LiveBody {
     },
     /// A card the screen shows running, and its script's eval number.
     Card { eval: u32, entry: Box<ChatEntry> },
+    /// The card of a call the transcript says has started, shown until the
+    /// call's own record lands under the same id.
+    Call { entry: Box<ChatEntry> },
 }
 
 impl LiveItem {
@@ -2514,13 +2555,13 @@ impl LiveItem {
     fn id(&self) -> String {
         match &self.body {
             LiveBody::Answer { .. } => format!("live:{}", self.key),
-            LiveBody::Card { .. } => self.key.clone(),
+            LiveBody::Card { .. } | LiveBody::Call { .. } => self.key.clone(),
         }
     }
 
     /// The item as it stands: an answer's pieces in index order with nothing
     /// between them, since each piece carries its own line breaks; a card as
-    /// the screen showed it last.
+    /// the screen showed it last, or as the transcript started it.
     fn entry(&self) -> ChatEntry {
         match &self.body {
             LiveBody::Answer { pieces, .. } => ChatEntry::Answer {
@@ -2528,7 +2569,7 @@ impl LiveItem {
                 text: pieces.values().map(String::as_str).collect(),
                 live: true,
             },
-            LiveBody::Card { entry, .. } => entry.as_ref().clone(),
+            LiveBody::Card { entry, .. } | LiveBody::Call { entry } => entry.as_ref().clone(),
         }
     }
 
@@ -2536,24 +2577,25 @@ impl LiveItem {
     fn is_blank_answer(&self) -> bool {
         match &self.body {
             LiveBody::Answer { pieces, .. } => pieces.values().all(|piece| piece.trim().is_empty()),
-            LiveBody::Card { .. } => false,
+            LiveBody::Card { .. } | LiveBody::Call { .. } => false,
         }
     }
 
-    /// The eval number of a card's script; `None` for an answer.
+    /// The eval number of a screen card's script; `None` for an answer and a
+    /// started call.
     fn card_eval(&self) -> Option<u32> {
         match self.body {
             LiveBody::Card { eval, .. } => Some(eval),
-            LiveBody::Answer { .. } => None,
+            LiveBody::Answer { .. } | LiveBody::Call { .. } => None,
         }
     }
 
-    /// The eval number and description of a card's script; `None` for an
-    /// answer.
+    /// The eval number and description of a screen card's script; `None` for
+    /// an answer and a started call.
     fn card_script(&self) -> Option<(u32, String)> {
         match &self.body {
             LiveBody::Card { entry, .. } => card_script(entry),
-            LiveBody::Answer { .. } => None,
+            LiveBody::Answer { .. } | LiveBody::Call { .. } => None,
         }
     }
 }
@@ -2805,13 +2847,16 @@ impl ChatState {
     }
 
     /// The read being caught up with ended: the held live lines take their
-    /// places. Returns whether the loaders must be sent the chat whole, which
-    /// then carries every live answer.
+    /// places, before the cards of the calls it left open. Returns whether the
+    /// loaders must be sent the chat whole, which then carries every live
+    /// answer and card.
     fn catch_up(&mut self) -> bool {
         self.catching_up = false;
+        let calls = std::mem::take(&mut self.live);
         for line in std::mem::take(&mut self.held) {
             self.merge_live(line);
         }
+        self.live.extend(calls);
         let stale = std::mem::take(&mut self.stale);
         if stale {
             self.changed.clear();
@@ -2848,7 +2893,8 @@ impl ChatState {
     /// live message it is the transcript's copy of. A new prompt or an
     /// interrupt notice ends the turn before it and the live answers of the
     /// prompts before it, and a prompt's first entry begins a turn. A new turn
-    /// end ends the live answers of its prompt.
+    /// end ends the live answers of its prompt. A call the line says has
+    /// started is shown live until its own record lands.
     fn apply_line(
         &mut self,
         plugin: &dyn AgentPlugin,
@@ -2866,6 +2912,7 @@ impl ChatState {
             self.turn_prompt.clone_from(&facts.prompt_id);
             change.removed = self.end_live_before(facts.prompt_id.as_deref());
         }
+        self.take_call_facts(facts, &mut change.removed);
         let mut starts_turn = facts.is_user_prompt;
         let mut context = self
             .context
@@ -2901,6 +2948,68 @@ impl ChatState {
         change
     }
 
+    /// Take what a line says of the calls still open: an interrupt ends them,
+    /// also one that names the prompt whose turn it ended, and a call that
+    /// started gets its card. From the first such call on the transcript names
+    /// them all, so the screen's cards leave. The ids that left go to
+    /// `removed`.
+    fn take_call_facts(&mut self, facts: &TranscriptLineFacts, removed: &mut Vec<String>) {
+        if facts.is_interrupt {
+            removed.extend(self.end_calls());
+        }
+        let Some(entry) = &facts.started_call else {
+            return;
+        };
+        self.names_calls = true;
+        removed.extend(self.end_live_where(|live| live.card_eval().is_some()));
+        self.merge_call(entry);
+    }
+
+    /// Show the card of a call that started in the current turn, unless the
+    /// chat holds the call already: its record is sometimes written first.
+    fn merge_call(&mut self, entry: &ChatEntry) {
+        let Some(id) = entry_id(entry) else {
+            return;
+        };
+        let Some(prompt) = self.open_turn().cloned() else {
+            return;
+        };
+        if self.index.contains_key(id) || self.live.iter().any(|live| live.key == id) {
+            return;
+        }
+        self.changed.insert(id.to_owned());
+        self.live.push(LiveItem {
+            key: id.to_owned(),
+            prompt,
+            body: LiveBody::Call {
+                entry: Box::new(entry.clone()),
+            },
+        });
+        self.stale |= self.catching_up;
+    }
+
+    /// The cards of the calls still open leave, finished; their ids.
+    fn end_calls(&mut self) -> Vec<String> {
+        self.end_live_where(|live| matches!(live.body, LiveBody::Call { .. }))
+    }
+
+    /// The record of call `id` landed: its live card leaves, and the id is
+    /// returned, so that the append carrying the record names it in both lists
+    /// and a client draws it at the end. A card that left earlier (the agent
+    /// stopped before its last lines were read) is named too, since a client
+    /// refuses an id that left otherwise.
+    fn call_landed(&mut self, id: &str) -> Option<String> {
+        let open = self
+            .live
+            .iter()
+            .position(|live| live.key == id && matches!(live.body, LiveBody::Call { .. }));
+        if let Some(at) = open {
+            let live = self.live.remove(at);
+            return Some(self.finish_live(live));
+        }
+        self.finished.contains(id).then(|| id.to_owned())
+    }
+
     /// A script that ran at once, its result written at `at`: one with an
     /// outcome but no eval number and no time yet takes the milliseconds
     /// from its call's time to `at` when both are known. A background
@@ -2927,7 +3036,8 @@ impl ChatState {
     /// Put `entry` in place of the entry with `id`, returning that one's
     /// place, or at the end with the line's time; a new answer takes the
     /// place of its live message, whose id goes to `removed`, unless the
-    /// line is an answer the agent never sent as live lines.
+    /// line is an answer the agent never sent as live lines, and a new call
+    /// the place of its live card.
     fn upsert(
         &mut self,
         id: String,
@@ -2945,6 +3055,7 @@ impl ChatState {
             if matches!(entry, ChatEntry::Answer { .. }) && !facts.unstreamed_answer {
                 removed.extend(self.answer_landed());
             }
+            removed.extend(self.call_landed(&id));
             self.times.entry(id).or_insert(facts.timestamp);
             self.push(entry.clone());
         }
@@ -3227,12 +3338,17 @@ impl ChatState {
         self.card_turn().is_some() && cards.iter().any(|card| self.card_wanted(card).is_some())
     }
 
-    /// The prompt whose turn takes live cards: the current one, once the
-    /// chat is caught up and while that turn has not ended.
+    /// The prompt whose turn takes the screen's cards: the open one, once the
+    /// chat is caught up and while the transcript has named no call itself.
     fn card_turn(&self) -> Option<&String> {
-        if self.catching_up {
+        if self.catching_up || self.names_calls {
             return None;
         }
+        self.open_turn()
+    }
+
+    /// The prompt of the current turn, while that turn has not ended.
+    fn open_turn(&self) -> Option<&String> {
         self.turn_prompt
             .as_ref()
             .filter(|prompt| !self.ended_prompts.contains(*prompt))
@@ -5567,6 +5683,252 @@ pub(crate) mod tests {
             ["u-1", "m-1", "u-2", "m-2", "u-3", "m-3", "u-4"]
         );
         assert!(!chat.stale, "nothing is owed a send");
+    }
+
+    /// The cards of calls the transcript says have started, before their
+    /// records.
+    mod started_calls {
+        use super::*;
+
+        /// The line written as `REPL` call `tool_id` running `Build it` starts.
+        fn started(tool_id: &str) -> String {
+            serde_json::json!({
+                "type": "call-started", "sessionId": "conv", "timestamp": stamp(2),
+                "toolUseId": tool_id, "name": "REPL",
+                "input": {"code": "1", "description": "Build it"},
+                "promptUuid": "u-1", "lastRowUuid": "u-1",
+            })
+            .to_string()
+        }
+
+        /// The notice that the user interrupted a turn, naming `prompt_id`.
+        fn interrupted(prompt_id: Option<&str>) -> String {
+            prompt("i-3", 3, prompt_id, "[Request interrupted by user]")
+        }
+
+        /// The entry ids and the removed ids of each append `sent` holds.
+        fn appends(
+            sent: &mut mpsc::UnboundedReceiver<DaemonMessage>,
+        ) -> Vec<(Vec<String>, Vec<String>)> {
+            let mut appends = Vec::new();
+            while let Ok(msg) = sent.try_recv() {
+                if let DaemonMessage::ChatAppend {
+                    entries, removed, ..
+                } = msg
+                {
+                    let shown = ids(&entries).into_iter().map(str::to_owned).collect();
+                    appends.push((shown, removed));
+                }
+            }
+            appends
+        }
+
+        fn append(entries: &[&str], removed: &[&str]) -> (Vec<String>, Vec<String>) {
+            let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+            (owned(entries), owned(removed))
+        }
+
+        /// A loaded mirror in P1's turn, its appends read.
+        fn mirror_in_turn() -> (SessionMirror, mpsc::UnboundedReceiver<DaemonMessage>) {
+            let (mut mirror, mut sent) = loaded_mirror();
+            tail(&mut mirror, &prompt("u-1", 1, Some("P1"), "go"));
+            appends(&mut sent);
+            (mirror, sent)
+        }
+
+        /// A chat in P1's turn.
+        fn chat_in_turn() -> ChatState {
+            let mut chat = ChatState::default();
+            apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+            chat
+        }
+
+        #[tokio::test]
+        async fn a_started_call_is_shown_at_once_after_the_live_answer_before_it() {
+            let (mut mirror, mut sent) = mirror_in_turn();
+            mirror.chat.merge_live(live("P1", "m1", 0, "building"));
+            tail(&mut mirror, &started("toolu_9"));
+            assert_eq!(
+                appends(&mut sent),
+                [append(&["live:m1", "toolu_9"], &[])],
+                "no row of it is on the screen"
+            );
+            assert!(mirror.chat.last_prompts().is_empty(), "the card is work");
+        }
+
+        #[tokio::test]
+        async fn a_calls_record_replaces_its_card_below_what_was_written_before_it() {
+            let (mut mirror, mut sent) = mirror_in_turn();
+            tail(&mut mirror, &started("toolu_9"));
+            tail(&mut mirror, &thinking("t-2", 2));
+            tail(&mut mirror, &answer("a-2", 2, "building"));
+            appends(&mut sent);
+            tail(&mut mirror, &repl_call("c-2", 2, "toolu_9"));
+            assert_eq!(appends(&mut sent), [append(&["toolu_9"], &["toolu_9"])]);
+            assert_eq!(
+                ids(&mirror.chat.reply().0),
+                ["u-1", "t-2", "a-2", "toolu_9"]
+            );
+            tail(&mut mirror, &repl_receipt("r-3", 3, "toolu_9", 9));
+            assert_eq!(appends(&mut sent), [append(&["toolu_9"], &[])]);
+        }
+
+        #[tokio::test]
+        async fn a_started_line_after_its_calls_record_or_read_twice_changes_nothing() {
+            let (mut mirror, mut sent) = mirror_in_turn();
+            tail(&mut mirror, &repl_call("c-2", 2, "toolu_9"));
+            tail(&mut mirror, &started("toolu_10"));
+            appends(&mut sent);
+            tail(&mut mirror, &started("toolu_9"));
+            tail(&mut mirror, &started("toolu_10"));
+            assert_eq!(appends(&mut sent), []);
+            assert_eq!(ids(&mirror.chat.reply().0), ["u-1", "toolu_9", "toolu_10"]);
+        }
+
+        #[test]
+        fn two_open_calls_land_in_turn() {
+            let mut chat = chat_in_turn();
+            apply(&mut chat, &started("toolu_9"));
+            apply(&mut chat, &started("toolu_10"));
+            assert_eq!(ids(&chat.take_changed_live()), ["toolu_9", "toolu_10"]);
+            let first = apply(&mut chat, &repl_call("c-2", 2, "toolu_9"));
+            assert_eq!(first.removed, ["toolu_9"]);
+            let done = apply(&mut chat, &repl_done("r-3", 3, "toolu_9"));
+            assert!(done.removed.is_empty(), "the other script still runs");
+            assert_eq!(ids(&chat.reply().0), ["u-1", "toolu_9", "toolu_10"]);
+            let second = apply(&mut chat, &repl_call("c-4", 4, "toolu_10"));
+            assert_eq!(second.removed, ["toolu_10"]);
+            assert_eq!(ids(&chat.reply().0), ["u-1", "toolu_9", "toolu_10"]);
+            assert!(chat.live.is_empty());
+        }
+
+        #[test]
+        fn a_started_call_ends_with_its_turn() {
+            for end in [
+                turn_end("e-1", 3),
+                prompt("u-2", 3, Some("P2"), "again"),
+                interrupted(None),
+                interrupted(Some("P1")),
+            ] {
+                let mut chat = chat_in_turn();
+                apply(&mut chat, &started("toolu_9"));
+                let change = apply(&mut chat, &end);
+                assert_eq!(change.removed, ["toolu_9"], "{end}");
+                assert!(chat.live.is_empty(), "{end}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_started_call_ends_with_a_stop_and_a_record_read_later_still_shows() {
+            let (mut mirror, mut sent) = mirror_in_turn();
+            tail(&mut mirror, &started("toolu_9"));
+            appends(&mut sent);
+            mirror.take_stopped("s1", true);
+            mirror.take_stopped("s1", true);
+            assert_eq!(appends(&mut sent), [append(&[], &["toolu_9"])]);
+            tail(&mut mirror, &started("toolu_10"));
+            assert_eq!(appends(&mut sent), [], "nothing runs after the stop");
+            assert_eq!(ids(&mirror.chat.reply().0), ["u-1"]);
+            tail(&mut mirror, &repl_call("c-2", 2, "toolu_9"));
+            assert_eq!(
+                appends(&mut sent),
+                [append(&["toolu_9"], &["toolu_9"])],
+                "a client refuses an id that left unless the append names it in both"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rewind_keeps_only_the_new_turns_started_call() {
+            let (mut mirror, mut sent) = mirror_in_turn();
+            tail(&mut mirror, &answer("a-1", 2, "one"));
+            tail(&mut mirror, &prompt("u-2", 3, Some("P2"), "b"));
+            tail(&mut mirror, &started("toolu_9"));
+            mirror.pending_rewind.note("b".to_owned(), None);
+            tail(&mut mirror, &prompt("u-3", 4, Some("P3"), "b"));
+            tail(&mut mirror, &started("toolu_10"));
+            tail(&mut mirror, &rewound());
+            assert_eq!(
+                whole_chat(&mut sent),
+                Some(append(&["u-1", "a-1", "u-3", "toolu_10"], &[]).0)
+            );
+        }
+
+        #[test]
+        fn a_first_read_holding_a_call_and_its_record_shows_only_the_record() {
+            let mut chat = ChatState::starting_with(None, true);
+            for line in [
+                prompt("u-1", 1, Some("P1"), "go"),
+                started("toolu_9"),
+                answer("a-2", 2, "building"),
+                repl_call("c-2", 2, "toolu_9"),
+            ] {
+                apply(&mut chat, &line);
+            }
+            chat.catch_up();
+            assert!(chat.live.is_empty());
+            assert_eq!(ids(&chat.reply().0), ["u-1", "a-2", "toolu_9"]);
+        }
+
+        #[test]
+        fn an_open_call_of_the_first_read_follows_the_held_live_answer_until_its_record() {
+            let mut chat = ChatState::starting_with(None, true);
+            apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+            apply(&mut chat, &started("toolu_9"));
+            chat.merge_live(live("P1", "m1", 0, "building"));
+            assert!(chat.catch_up(), "the chat is sent whole");
+            assert_eq!(ids(&chat.reply().0), ["u-1", "live:m1", "toolu_9"]);
+            apply(&mut chat, &answer("a-2", 2, "building"));
+            let call = apply(&mut chat, &repl_call("c-2", 2, "toolu_9"));
+            assert_eq!(call.removed, ["toolu_9"]);
+            assert_eq!(ids(&chat.reply().0), ["u-1", "a-2", "toolu_9"]);
+        }
+
+        #[tokio::test]
+        async fn a_first_read_of_a_stopped_session_shows_no_open_call() {
+            let (mut mirror, mut sent) = loaded_mirror();
+            mirror.chat = ChatState::starting_with(None, true);
+            mirror.take_stopped("s1", true);
+            tail(&mut mirror, &prompt("u-1", 1, Some("P1"), "go"));
+            tail(&mut mirror, &started("toolu_9"));
+            mirror.finish_read("s1");
+            assert_eq!(whole_chat(&mut sent), Some(append(&["u-1"], &[]).0));
+            assert!(mirror.chat.live.is_empty());
+        }
+
+        #[test]
+        fn a_started_line_ends_the_screens_cards_and_refuses_later_ones() {
+            let mut chat = ChatState::default();
+            card_in_turn(&mut chat);
+            let change = apply(&mut chat, &started("toolu_9"));
+            assert_eq!(change.removed, ["live-script:9"]);
+            assert_eq!(ids(&chat.take_changed_live()), ["toolu_9"]);
+            let other = vec![live_card_named(10, "Test it")];
+            assert!(!chat.would_take(&other));
+            assert!(!chat.merge_cards(other));
+            assert_eq!(ids(&chat.reply().0), ["u-1", "toolu_9"]);
+        }
+
+        #[test]
+        fn a_started_call_with_no_turn_is_not_shown_and_still_refuses_the_screens_cards() {
+            let mut chat = ChatState::default();
+            let change = apply(&mut chat, &started("toolu_9"));
+            assert!(change.entries.is_empty() && change.removed.is_empty());
+            assert!(chat.live.is_empty());
+            apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+            assert!(!chat.would_take(&[live_card(9)]));
+        }
+
+        #[test]
+        fn a_restart_takes_the_screens_cards_again() {
+            let mut chat = chat_in_turn();
+            apply(&mut chat, &started("toolu_9"));
+            assert!(!chat.would_take(&[live_card(9)]));
+            chat.restart();
+            apply(&mut chat, &prompt("u-1", 1, Some("P1"), "go"));
+            chat.catch_up();
+            assert!(chat.merge_cards(vec![live_card(9)]));
+            assert_eq!(ids(&chat.reply().0), ["u-1", "live-script:9"]);
+        }
     }
 
     /// A rewind's record read with no pending Restore, as a restart's re-read

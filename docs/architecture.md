@@ -128,7 +128,7 @@ One native window shows This PC and every saved tailnet and SSH host at once; th
 
   That a prompt is pending, and its structured text, is hook `pending_input`; a card is drawn from the parser's reading, and the hook's kind only checks the answers against it. The one text the card takes from the hook is a Plan card's body when the screen's is empty (the plan box scrolled off): the hook's plan text, with its first non-blank line as the subject when that is empty too, filled in after the prompt id is computed. A dialog with no hook (folder trust, new MCP servers, the auto-mode default question) still gets a card, and a `pending_input` with no dialog on the screen gets none.
 
-  A running Code Mode script shows as a live card read from the screen, since the transcript holds it only once it ends; the transcript's own card replaces it (`docs/session-runtime.md` "Chat mirror").
+  A running Code Mode script shows as a live card until the transcript holds the call's own record, which replaces it. With Claude Code 2.1.353 or later the card comes from the transcript's `call-started` line as the script starts; before that it is read from the screen (`docs/session-runtime.md` "Chat mirror").
 
   A message queued while Claude works shows as a pending entry until Claude picks it up, whether sent from the chat or typed in the terminal, commands included: plain and `!` messages from the transcript's queue records, slash commands and any shell command with no record from the screen. One list holds them with the chat sends (`chat_pending.rs`; `docs/session-runtime.md` "Chat mirror").
 
