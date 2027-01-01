@@ -92,8 +92,8 @@ pub(super) fn agent_row(look: &RowLook<'_>, id: &str, from: &str, text: &str) ->
     )
 }
 
-/// An answer as Markdown; a live one carries a blue left border, a cursor
-/// and a "writing" tag, tagged `chat-live-<pane>-<id>`.
+/// An answer as Markdown; one still `live`, being written, carries a blue
+/// left border, a cursor and a "writing" tag, tagged `chat-live-<pane>-<id>`.
 pub(super) fn answer_row(
     look: &RowLook<'_>,
     id: &str,

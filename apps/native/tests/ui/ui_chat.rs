@@ -873,6 +873,27 @@ fn an_edit_ends_a_run_and_keeps_its_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_live_answer_drops_its_writing_mark_once_a_tool_card_follows_it(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = opened(cx, &dir);
+    h.send(reply(Some(&id), vec![user("u1")]));
+    h.send(append(vec![answer("live:m1", "one", true)], &[]));
+    assert!(
+        drawn_now(&mut h, "chat-live-p1-live:m1"),
+        "the answer is being written"
+    );
+    h.send(append(
+        vec![kinded("t1", "REPL", ToolKind::Script, false)],
+        &[],
+    ));
+    assert!(
+        !drawn_now(&mut h, "chat-live-p1-live:m1"),
+        "the call that follows it shows it is complete"
+    );
+    assert!(painted(&mut h, "chat-row-p1-live:m1"), "its row stays");
+}
+
+#[gpui::test]
 fn a_live_answer_grows_then_gives_way_to_the_transcript_answer(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, id) = opened(cx, &dir);
