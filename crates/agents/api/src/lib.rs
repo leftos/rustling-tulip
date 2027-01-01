@@ -377,6 +377,9 @@ pub struct TranscriptLineFacts {
     /// The change to the user's queued messages the line records: none for a
     /// queued item that is not the user's own message.
     pub queue: Option<QueueChange>,
+    /// The card of a call the line says has started, before the record that
+    /// carries the call: the same card that record gives, under the same id.
+    pub started_call: Option<Box<ChatEntry>>,
 }
 
 /// One change a plugin read from a line of its CLI's headless output, for the

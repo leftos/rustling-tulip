@@ -139,6 +139,7 @@ pub(crate) fn record_facts(record: &Value) -> TranscriptLineFacts {
         uuid: main_thread_id(record, "uuid"),
         parent_uuid: main_thread_id(record, "parentUuid"),
         queue: queue_change(record),
+        started_call: started_call(record),
     }
 }
 
@@ -223,6 +224,21 @@ fn main_thread_id(record: &Value, key: &str) -> Option<String> {
     str_at(record, key)
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
+}
+
+/// The card of the script call a main-thread `call-started` line says has
+/// started: the one the call's own record gives, which Claude Code writes only
+/// once every call of its message has returned. None for another tool's call,
+/// or one with no id or input.
+fn started_call(record: &Value) -> Option<Box<ChatEntry>> {
+    if str_at(record, "type") != Some("call-started")
+        || str_at(record, "name") != Some(SCRIPT_TOOL)
+        || !record.get("input").is_some_and(Value::is_object)
+    {
+        return None;
+    }
+    let id = main_thread_id(record, "toolUseId")?;
+    Some(Box::new(tool_card(record, &id, SCRIPT_TOOL, None, None)))
 }
 
 /// Whether `record` is Claude Code's record that the conversation was rewound
@@ -2036,6 +2052,7 @@ mod tests {
                 uuid: Some(uid("01")),
                 parent_uuid: None,
                 queue: None,
+                started_call: None,
             }
         );
     }
@@ -2852,6 +2869,54 @@ mod tests {
         let (result, facts) = script_in(&out, "toolu_r3");
         assert_eq!(result, None);
         assert_eq!(facts.description, "Read the repo status", "{facts:?}");
+    }
+
+    /// The line Claude Code writes as the script call of fixture `repl` starts.
+    fn call_started() -> Value {
+        let record: Value = serde_json::from_str(line("repl", "40")).expect("the call's record");
+        let call = record
+            .pointer("/message/content/0")
+            .expect("the record holds the call");
+        json!({
+            "type": "call-started", "sessionId": "s-1",
+            "timestamp": "2026-09-27T10:00:01.500Z",
+            "toolUseId": call["id"], "name": call["name"], "input": call["input"],
+            "promptUuid": uid("01"), "lastRowUuid": uid("01"),
+        })
+    }
+
+    #[test]
+    fn a_started_scripts_card_is_the_one_its_record_gives() {
+        let started = call_started().to_string();
+        assert_eq!(
+            line_facts(&started)
+                .started_call
+                .map(|card| *card)
+                .as_slice(),
+            alone("repl", "40")
+        );
+        assert_eq!(chat_entries(&started, &|_| None), Vec::new());
+    }
+
+    #[test]
+    fn a_started_call_of_another_tool_or_with_a_part_missing_gives_no_card() {
+        let with = |key: &str, value: Value| {
+            let mut record = call_started();
+            record[key] = value;
+            record.to_string()
+        };
+        for broken in [
+            with("name", json!("Bash")),
+            with("name", Value::Null),
+            with("toolUseId", json!("")),
+            with("toolUseId", Value::Null),
+            with("input", Value::Null),
+            with("isSidechain", json!(true)),
+            with("type", json!("assistant")),
+            call_started().to_string().replace("\"input\"", "input"),
+        ] {
+            assert_eq!(line_facts(&broken).started_call, None, "{broken}");
+        }
     }
 
     #[test]

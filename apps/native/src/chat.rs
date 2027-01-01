@@ -159,7 +159,8 @@ impl ChatLog {
     }
 
     /// Applies one append: the `removed` ids leave first, then `entries` are
-    /// upserted, so an id both removed and carried comes back at the bottom.
+    /// upserted, so an id both removed and carried comes back at the bottom,
+    /// as open as it was.
     /// A removed live answer's open stretches move to the new finished
     /// answer that replaces it: the removed live answers and the new finished
     /// answers the append takes pair up in order, each live answer by its own
@@ -178,7 +179,15 @@ impl ChatLog {
             .filter(|id| !self.gone.contains(id) || removed.iter().any(|gone| gone == id))
             .map(ToOwned::to_owned)
             .collect();
+        let open = |ids: &HashSet<String>| -> Vec<String> {
+            let moves = |id: &&str| ids.contains(*id) && removed.iter().any(|gone| gone == id);
+            let carried = entries.iter().filter_map(entry_id);
+            carried.filter(moves).map(ToOwned::to_owned).collect()
+        };
+        let (cards, runs) = (open(&self.expanded), open(&self.open_runs));
         self.remove(removed);
+        self.expanded.extend(cards);
+        self.open_runs.extend(runs);
         for entry in &entries {
             if let Some(id) = entry_id(entry)
                 && removed.iter().any(|gone| gone == id)
@@ -5048,6 +5057,39 @@ mod run_tests {
             unreachable!("the transcript card draws as a script row: {rows:?}");
         };
         assert_eq!(script_line(row).state, ScriptState::Running);
+    }
+
+    #[test]
+    fn a_started_calls_card_moves_below_the_answer_when_its_record_lands() {
+        let running = || {
+            script_call(
+                "toolu_9",
+                "Build it",
+                Some(facts("Build it", None, None)),
+                None,
+            )
+        };
+        let mut log = ChatLog::default();
+        log.append(vec![running()], &[]);
+        log.append(vec![answer("a-1")], &[]);
+        log.append(vec![running()], &["toolu_9".to_owned()]);
+        let ids: Vec<&str> = log.entries().filter_map(entry_id).collect();
+        assert_eq!(ids, ["a-1", "toolu_9"]);
+    }
+
+    #[test]
+    fn a_card_that_moves_to_the_bottom_stays_open_and_one_that_leaves_does_not() {
+        let running = |id| script_call(id, "Build it", Some(facts("Build it", None, None)), None);
+        let mut log = ChatLog::default();
+        log.append(vec![running("toolu_8"), running("toolu_9")], &[]);
+        for id in ["toolu_8", "toolu_9"] {
+            assert!(log.toggle_expanded(id));
+            log.toggle_run(id);
+        }
+        let removed = ["toolu_8".to_owned(), "toolu_9".to_owned()];
+        log.append(vec![answer("a-1"), running("toolu_9")], &removed);
+        assert!(log.is_expanded("toolu_9") && log.is_run_open("toolu_9"));
+        assert!(!log.is_expanded("toolu_8") && !log.is_run_open("toolu_8"));
     }
 
     #[test]
