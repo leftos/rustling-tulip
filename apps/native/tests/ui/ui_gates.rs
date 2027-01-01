@@ -454,6 +454,27 @@ fn the_queue_and_critical_blocks_show_only_with_something_in_them(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_free_critical_holder_with_nobody_waiting_draws_no_critical_block(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = Harness::with(cx, &dir, &Fixture::default());
+    pushed(&mut h);
+    h.click_on("activity-gates");
+    let mut state = gate_state("BOX");
+    let mut free = state.pools[0].slots[2].clone();
+    free.extra = None;
+    state.critical = Some(protocol::GateCriticalState {
+        holder: Some(free),
+        waiting: Vec::new(),
+    });
+    h.send(gate_state_msg(Some(state)));
+    assert!(drawn(&mut h, "gates-pool-heavy"));
+    assert!(
+        !drawn(&mut h, "gates-critical"),
+        "a free slot has no holder"
+    );
+}
+
+#[gpui::test]
 fn plus_sends_the_next_count_and_waits_for_the_reply(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let mut h = Harness::with(cx, &dir, &Fixture::default());

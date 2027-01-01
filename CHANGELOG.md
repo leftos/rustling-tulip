@@ -27,6 +27,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 - A session you stop or park from another client leaves Needs you, and one that a signal ended on a Mac stays there.
 - On the phone, the Paste button's corners match its border at every text size.
 - The app's own permission toast shows the command it asks about in a readable colour.
+- The Gates view no longer names a holder of the critical slot while that slot is free.
 - The jump palette no longer opens over the menu of a dispatch run, the CPU and RAM pill or the version.
 - In the Plan tab, Start stays where it is when an issue's details fail to load.
 - Chat shows a running script's card while Claude Code's file panel is open.
