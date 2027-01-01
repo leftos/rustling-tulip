@@ -21,6 +21,7 @@ use crate::chat_waiting::{ChatNow, WaitingCard};
 use crate::links::IssueContext;
 use crate::summary::SummaryLog;
 use crate::target::HostKey;
+use crate::tool_links::ToolLinks;
 
 impl SessionChat {
     /// The chat's rows.
@@ -437,6 +438,7 @@ impl ChatPanes {
             hosts: HashMap::new(),
             tails: ChatTails::default(),
             full_results: FullResults::default(),
+            tool_links: ToolLinks::default(),
             tail_scrolls: HashMap::new(),
             work_strip_timer: None,
             waiting_timer: None,

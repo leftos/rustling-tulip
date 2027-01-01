@@ -236,6 +236,7 @@ pub mod toast_activation;
 mod toast_stack;
 mod toast_view;
 mod toast_window;
+mod tool_links;
 mod touch_edit;
 mod transcript_log_view;
 mod transcript_view;

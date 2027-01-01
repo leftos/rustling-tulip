@@ -56,6 +56,15 @@ fn command_in(input: &str) -> Option<String> {
     value.get("command")?.as_str().map(str::to_owned)
 }
 
+/// The directory a shell card's command opens by changing into
+/// ([`leading_cd`]), its command read as [`tool_statements`] reads it.
+pub(crate) fn tool_cd(name: &str, summary: &str, input: &str) -> Option<String> {
+    ShellFamily::of_tool(name)?;
+    let command = command_in(input);
+    let (dir, _) = leading_cd(command.as_deref().unwrap_or(summary))?;
+    Some(dir.to_owned())
+}
+
 /// The directory and the rest of a command that opens by changing into a
 /// directory: `cd`, white space, a directory (a `'…'` or `"…"` quoted string,
 /// its quotes dropped, or a run of non-space characters), then `&&` and a

@@ -1144,6 +1144,12 @@ A pane showing an interactive agent session that offers a chat has three views: 
 
   "Thought for Ns" is one muted line; a tool card shows its name, one-liner (the name once when the call has nothing to summarise) and running, done or failed state, and a click shows Input and Result or Error, with a Bash or PowerShell card's whole command above them, one statement per line (`shell_lines::split_statements`: split at newlines and top-level `;`, `&&` and `||`, never inside quotes, `$(…)`, backticks, heredocs or here-strings; the one-line summary's statements when the 4 KiB input cap cut the command); system rows are muted pills, a receipt reads "question — answer", a turn's duration reads "Worked for …" and older entries read "N earlier messages".
 
+  The paths and web addresses in an open tool card are links too, on the desktop and the phone (`tool_links.rs`): anywhere in its command lines and Result, and in the Input's JSON where a string value is one link as a whole. They follow `LinkRoute` and open as an answer's links do, and a tap on one leaves the card open. A followed transcript's cards draw none of these; their Ctrl+click works as on any transcript line.
+
+  Besides rooted paths, a relative path of two components or more counts when its file name has an extension. A path ends at its first colon, keeping a `:line[:column]`, and a compiler's `a.cs(12,5)` opens at that line. A pattern or a variable (`src/*.rs`, `$HOME/a.rs`) is no link, and neither is the one a cut Result breaks off in.
+
+  Git's `a/` and `b/` are left off on a diff's header lines, and a path with spaces links inside quotes or as a whole Input value other than `command`. After a leading `cd <dir> &&` with a rooted `<dir>`, the card's relative paths are read from that folder (`tool_links::in_folder`), and a Git Bash `/x/dev` is read as `X:/dev`.
+
   Muted lines read "Loading the chat…" and "No messages yet".
 - **Prompt cards**: one card for the session's current prompt sits over the chat, with any others stacked behind it as ghosts.
 

@@ -391,7 +391,7 @@ fn piece(span: &Span, range: Range<usize>, link: Option<LinkTarget>) -> Option<S
 
 /// What a link of `kind` found in plain text opens: a file at its path (a
 /// `file://` URI's without its `?query`), or a web address that passes the URL check.
-fn text_target(text: &str, kind: LinkKind) -> Option<LinkTarget> {
+pub(crate) fn text_target(text: &str, kind: LinkKind) -> Option<LinkTarget> {
     match kind {
         LinkKind::Path if links::is_file_uri(text) => {
             let (uri, anchor) = split_fragment(text);

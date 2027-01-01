@@ -916,6 +916,30 @@ pub(crate) fn linked_text(
         .map(|(range, span)| (range, span_style(span, route, t)))
         .collect();
     let styled = StyledText::new(joined).with_highlights(highlights);
+    clickable_links(styled, links, id, route, owner)
+}
+
+/// The style of a followed link to `target` in a plain text.
+pub(crate) fn link_highlight(target: &LinkTarget, route: LinkRoute, t: &UiTheme) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(hsla(link_color(target, route, t))),
+        underline: Some(UnderlineStyle {
+            thickness: px(DECORATION),
+            ..UnderlineStyle::default()
+        }),
+        ..HighlightStyle::default()
+    }
+}
+
+/// `styled`, text of `owner`'s rows tagged `id`, whose `links` open on a
+/// click as a chat answer's links do, the click going no further.
+pub(crate) fn clickable_links(
+    styled: StyledText,
+    links: Vec<(Range<usize>, LinkTarget)>,
+    id: &str,
+    route: LinkRoute,
+    owner: &RowOwnerKey,
+) -> AnyElement {
     let (bounds, targets): (Vec<Range<usize>>, Vec<LinkTarget>) = links.iter().cloned().unzip();
     let click = LinkClick {
         tab_id: id.to_owned(),

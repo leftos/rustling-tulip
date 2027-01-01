@@ -25,6 +25,7 @@ use crate::driver_id::DriverId as _;
 use crate::fonts::ui_px_at;
 use crate::scrollbar::Scrollbar;
 use crate::text_select::SelectDraw;
+use crate::tool_links::ToolLinks;
 use crate::ui_theme::{UiTheme, theme};
 use crate::viewer_md_view::LinkRoute;
 use crate::{RootView, UI_TEXT_SIZE};
@@ -72,6 +73,8 @@ pub(crate) struct RowLook<'a> {
     /// The links an answer follows: web, stretch and file links on the
     /// desktop, web and stretch links on the phone.
     pub(crate) link_route: LinkRoute,
+    /// The links already found in the tool cards' texts.
+    pub(crate) tool_links: &'a ToolLinks,
 }
 
 /// Whose rows a look draws: a session's chat, or the transcript a follow

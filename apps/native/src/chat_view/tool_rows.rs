@@ -22,8 +22,9 @@ use crate::chat_tail::{NO_OUTPUT, Tail, TailShows};
 use crate::driver_id::DriverId as _;
 use crate::fonts::{self, ui_px_at};
 use crate::text_select::select_text;
+use crate::tool_links::{self, SourceKind};
 use crate::ui_theme::UiTheme;
-use crate::viewer_md_view::{Painter, render_row};
+use crate::viewer_md_view::{Painter, clickable_links, link_highlight, render_row};
 use crate::{RootView, UI_TEXT_SIZE, shell_lines};
 
 /// Whether a bubble holding `text` draws in the terminal font: any box
@@ -230,16 +231,18 @@ pub(super) fn tool_card(
         )
         .when(open, |card| {
             let statements = shell_lines::tool_statements(tool.name, tool.summary, tool.input);
+            let folder = tool_links::cd_folder(tool.name, tool.summary, tool.input);
             card.when(!statements.is_empty(), |card| {
-                card.child(command_lines(look, tool.id, statements))
+                card.child(command_lines(look, tool.id, statements, folder.as_deref()))
             })
             .child(tool_detail(
                 look,
                 "Input",
                 tool.input,
-                (tool.id, UnitSource::ToolInput),
+                (tool.id, CardText::INPUT),
             ))
             .when_some(drawn_outcome(tool.result), |card, outcome| {
+                let written = CardText::result(folder.as_deref());
                 let label = if outcome.is_error { "Error" } else { "Result" };
                 let full = look
                     .owner
@@ -248,8 +251,7 @@ pub(super) fn tool_card(
                 let text = drawn_tool_result(full, outcome);
                 let selector = format!("chat-tool-result-section-{}", tool.id);
                 card.child(
-                    tool_detail(look, label, text, (tool.id, UnitSource::ToolResult))
-                        .debug_selector(|| selector),
+                    tool_detail(look, label, text, (tool.id, written)).debug_selector(|| selector),
                 )
                 .children(show_all_control(look, tool, outcome, cx))
             })
@@ -566,7 +568,12 @@ fn tail_box(
 /// An open shell tool card's command, one statement per line on the code
 /// background (each tagged `chat-tool-line-<pane>-<id>-<n>`); a statement
 /// longer than the card wraps.
-fn command_lines(look: &RowLook<'_>, id: &str, statements: Vec<String>) -> Div {
+fn command_lines(
+    look: &RowLook<'_>,
+    id: &str,
+    statements: Vec<String>,
+    folder: Option<&str>,
+) -> Div {
     let t = &look.theme;
     div()
         .flex()
@@ -580,14 +587,35 @@ fn command_lines(look: &RowLook<'_>, id: &str, statements: Vec<String>) -> Div {
         .children(statements.into_iter().enumerate().map(|(n, statement)| {
             let name = format!("chat-tool-line-{}-{id}-{n}", look.pane_id);
             let source = UnitSource::ToolStatement { line: n };
-            div().driver_id(|| name).child(select_text(
-                look.select,
-                id,
-                source,
-                statement,
-                Vec::new(),
-            ))
+            let links_id = format!("chat-tool-links-{}-{id}-line-{n}", look.pane_id);
+            let written = CardText { source, folder };
+            let text = linked_select_text(look, id, written, statement, links_id);
+            div().driver_id(|| name).child(text)
         }))
+}
+
+/// One of a card's texts: where it is from, and the folder its relative
+/// paths are read from when the command changed into one.
+#[derive(Clone, Copy)]
+struct CardText<'a> {
+    source: UnitSource,
+    folder: Option<&'a str>,
+}
+
+impl<'a> CardText<'a> {
+    /// The card's Result, read from `folder`.
+    fn result(folder: Option<&'a str>) -> Self {
+        Self {
+            source: UnitSource::ToolResult,
+            folder,
+        }
+    }
+
+    /// The card's Input, whose paths are as written.
+    const INPUT: Self = Self {
+        source: UnitSource::ToolInput,
+        folder: None,
+    };
 }
 
 /// One labelled block of an open tool card, its text the `source` text of
@@ -596,21 +624,67 @@ fn tool_detail(
     look: &RowLook<'_>,
     label: &'static str,
     text: &str,
-    (entry, source): (&str, UnitSource),
+    (entry, written): (&str, CardText<'_>),
 ) -> Div {
     let t = &look.theme;
+    let section = if written.source == UnitSource::ToolInput {
+        "input"
+    } else {
+        "result"
+    };
+    let links_id = format!("chat-tool-links-{}-{entry}-{section}", look.pane_id);
+    let body = linked_select_text(look, entry, written, text.to_owned(), links_id);
     div()
         .flex()
         .flex_col()
         .gap(px(2.0))
         .child(div().text_color(gpui::rgb(t.faint)).child(label))
-        .child(div().child(select_text(
-            look.select,
-            entry,
-            source,
-            text.to_owned(),
-            Vec::new(),
-        )))
+        .child(div().child(body))
+}
+
+/// `text`, entry `entry`'s `written` text, selectable as the pane draws it,
+/// with the paths and web addresses a session card's route follows drawn as
+/// links that open on a click (the text then tagged `id`). A transcript's
+/// card and a text without links draw as plain text.
+fn linked_select_text(
+    look: &RowLook<'_>,
+    entry: &str,
+    written: CardText<'_>,
+    text: String,
+    id: String,
+) -> AnyElement {
+    let CardText { source, folder } = written;
+    let links: Vec<_> = match look.owner {
+        RowOwner::Session(_) => {
+            let kind = if source == UnitSource::ToolInput {
+                SourceKind::Json
+            } else {
+                SourceKind::Plain
+            };
+            look.tool_links
+                .find(&text, kind)
+                .iter()
+                .filter(|(_, target)| look.link_route.follows(target))
+                .map(|(range, target)| {
+                    (range.clone(), tool_links::in_folder(target.clone(), folder))
+                })
+                .collect()
+        }
+        RowOwner::Transcript(_) => Vec::new(),
+    };
+    if links.is_empty() {
+        return select_text(look.select, entry, source, text, Vec::new()).into_any_element();
+    }
+    let highlights = links
+        .iter()
+        .map(|(range, target)| {
+            let style = link_highlight(target, look.link_route, &look.theme);
+            (range.clone(), style)
+        })
+        .collect();
+    let styled = select_text(look.select, entry, source, text, highlights);
+    let clickable = clickable_links(styled, links, &id, look.link_route, &look.owner.key());
+    div().driver_id(|| id).child(clickable).into_any_element()
 }
 
 /// A row the daemon wrote: a muted pill centred in the column.

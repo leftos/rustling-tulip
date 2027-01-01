@@ -313,7 +313,14 @@
         "apps/native/src/work_strip.rs",
         "apps/native/tests/ui/ui_chat.rs"
       ],
-      "filter": "(binary_id(rustling-tulip-native) & test(/^chat_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_chat::/))"
+      "filter": "(binary_id(rustling-tulip-native) & test(/^chat_view::/)) | (binary_id(rustling-tulip-native::ui) & test(/^(ui_chat|ui_tool_links)::/))"
+    },
+    {
+      "paths": [
+        "apps/native/src/tool_links.rs",
+        "apps/native/tests/ui/ui_tool_links.rs"
+      ],
+      "filter": "(binary_id(rustling-tulip-native) & test(/^tool_links::/)) | (binary_id(rustling-tulip-native::ui) & test(/^ui_tool_links::/))"
     },
     {
       "paths": [

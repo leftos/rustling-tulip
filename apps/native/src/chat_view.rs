@@ -50,6 +50,7 @@ use crate::target::HostKey;
 use crate::text_input::TextInput;
 pub(crate) use crate::text_select::SelectDraw;
 use crate::text_select::TextRegistry;
+use crate::tool_links::ToolLinks;
 use crate::{RootView, new_request_id};
 pub(crate) use composer_row::{card_key, composer_line_disables};
 use handles::HandleDrag;
@@ -364,6 +365,8 @@ pub(crate) struct ChatPanes {
     /// The whole tool results the cut tool cards asked their hosts for, by
     /// session and tool id.
     pub(crate) full_results: FullResults,
+    /// The links found in the tool cards' texts, so each is read once.
+    pub(crate) tool_links: ToolLinks,
     tail_scrolls: HashMap<(String, String), ScrollHandle>,
     /// Repaints the running-work strips while one shows, so their ages and
     /// countdowns keep counting.

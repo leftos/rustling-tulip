@@ -389,6 +389,7 @@ impl RootView {
             min_run: 1,
             select: None,
             link_route: LinkRoute::Chat,
+            tool_links: &self.chat.tool_links,
         }
     }
 
@@ -435,6 +436,7 @@ impl RootView {
             min_run: 1,
             select,
             link_route: LinkRoute::Chat,
+            tool_links: &self.chat.tool_links,
         }
     }
 
