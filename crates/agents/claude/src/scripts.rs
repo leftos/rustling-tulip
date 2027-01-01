@@ -335,7 +335,8 @@ fn whole<T: std::str::FromStr>(text: &str) -> Option<T> {
 
 /// The event an element describes; none when it is no delivered repl-eval:
 /// another kind, an eval that is no whole number, a nonce the manifest does
-/// not list, or a body that opens with neither a result nor an error.
+/// not list, or a body that opens with neither a result nor an error, each
+/// possibly self-closing.
 fn event_of(tag: &str, body: &str, nonces: Option<&HashSet<&str>>) -> Option<ReplEvent> {
     if attribute(tag, "kind") != Some("repl-eval") {
         return None;
@@ -379,11 +380,18 @@ fn past_leading_elements(body: &str) -> &str {
 /// An event's outcome, read from the element its body opens with once any
 /// leading `<log>` and `<refused>` elements are passed, as a script's result
 /// may quote any markup: `<result>` is a success, `<error>` a failure with
-/// its first line. Also the outcome's text.
+/// its first line; the self-closing `<result/>` and `<error/>` are the same
+/// with no text and no error line. Also the outcome's text.
 fn outcome_of(body: &str) -> Option<(bool, Option<String>, String)> {
     let opening = past_leading_elements(body);
     if let Some(rest) = opening.strip_prefix("<result>") {
         return Some((true, None, inner_text(rest, "</result>")));
+    }
+    if opening.starts_with("<result/>") {
+        return Some((true, None, String::new()));
+    }
+    if opening.starts_with("<error/>") {
+        return Some((false, None, String::new()));
     }
     let rest = opening.strip_prefix("<error>")?;
     let error = first_line(rest)
@@ -705,6 +713,39 @@ mod tests {
         );
         assert_eq!(evals(&queued_events(&quoted)), [(10, true)]);
         assert_eq!(queued_events(&event(12, 100, "<note>hi</note>", None)), []);
+    }
+
+    #[test]
+    fn a_script_that_returns_nothing_is_a_success_with_no_text() {
+        let log = "<log>item settled (+428 chars)</log>";
+        for body in ["<result/>".to_owned(), format!("{log}\n<result/>")] {
+            let (settled, _) = outcomes(&body);
+            assert_eq!(settled, [(true, None, String::new())], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_delivery_reads_an_empty_result_and_the_event_after_it() {
+        let empty = event(1, 10, "<log>done</log>\n<result/>", Some("AAAA"));
+        let full = event(2, 10, "<result>x</result>", Some("BBBB"));
+        let text = poll(&["AAAA", "BBBB"], &format!("{empty}\n{full}"));
+        let read: Vec<(u32, bool, String)> = poll_events(&text)
+            .into_iter()
+            .map(|event| (event.eval, event.ok, event.text))
+            .collect();
+        assert_eq!(read, [(1, true, String::new()), (2, true, "x".to_owned())]);
+    }
+
+    #[test]
+    fn an_empty_error_element_is_a_failure_with_no_error_line() {
+        let (settled, _) = outcomes("<error/>");
+        assert_eq!(settled, [(false, None, String::new())]);
+    }
+
+    #[test]
+    fn a_queued_event_with_an_empty_result_is_read() {
+        let queued = event(3, 10, "<result/>", None);
+        assert_eq!(evals(&queued_events(&queued)), [(3, true)]);
     }
 
     /// No running card.
