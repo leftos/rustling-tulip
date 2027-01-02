@@ -569,8 +569,8 @@
 - [ ] RT-2554 Know a gate log tab's run by its process start, not by one of its slot starts
 - [ ] RT-2594 Strip terminal colour codes from a gate's output line in the Gates view
 - [ ] RT-2596 Show a gate log as readable output, with its failures and the gate's own lines apart · release vNext
-  - [ ] RT-2600 Find text in a gate log tab · release vNext
-  - [ ] RT-2602 Open the paths and read the long lines in a gate log tab · release vNext
+  - [/] RT-2600 Find text in a gate log tab · release vNext
+  - [/] RT-2602 Open the paths and read the long lines in a gate log tab · release vNext
 
 ## Repos, workspaces and worktrees
 
