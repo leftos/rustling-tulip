@@ -228,7 +228,6 @@
 - [ ] RT-2582 Hide the review step's Back button on a host too old to answer it
 - [ ] RT-2591 End a turn's live answer in Chat when the turn is interrupted
 - [ ] RT-2592 End a script card in Chat left running by an agent process that died
-- [/] RT-2597 Show the spinner row's description of the current work at the bottom of Chat · release vNext
 
 ## Settings and themes
 
@@ -570,7 +569,7 @@
 - [ ] RT-2554 Know a gate log tab's run by its process start, not by one of its slot starts
 - [ ] RT-2594 Strip terminal colour codes from a gate's output line in the Gates view
 - [ ] RT-2596 Show a gate log as readable output, with its failures and the gate's own lines apart · release vNext
-  - [ ] RT-2598 Read a gate log into an outline and numbered lines in the daemon · release vNext
+  - [/] RT-2598 Read a gate log into an outline and numbered lines in the daemon · release vNext
   - [ ] RT-2599 Draw a gate log tab as its output with the outline beside it · release vNext
   - [ ] RT-2600 Find text in a gate log tab · release vNext
 
