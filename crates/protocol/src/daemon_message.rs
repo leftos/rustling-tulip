@@ -955,6 +955,27 @@ pub enum DaemonMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
+    /// The lines of a viewed gate log that a
+    /// [`crate::ClientMessage::FindInGateLog`] found, sent after what the
+    /// view sent of the same read of the log. `pid` and `started` name the
+    /// run as the request named it.
+    GateLogMatches {
+        pid: u32,
+        started: DateTime<Utc>,
+        request_id: String,
+        /// The numbers of the matching lines at or after the search's
+        /// `from`, in order, at most 1,000.
+        lines: Vec<u64>,
+        /// The number of the first line not searched: the log's line count
+        /// when it was searched to its end, the last match's number + 1 when
+        /// `more`. The search's `from` when nothing was searched (an empty
+        /// query, or a log missing for now). Unasked lines whose `first` is
+        /// below it replaced lines already searched.
+        searched: u64,
+        /// Whether the search stopped at 1,000 matches with lines left to
+        /// search.
+        more: bool,
+    },
     /// Persisted scrollback bytes (raw PTY output for interactive sessions,
     /// raw stream-json lines for headless), base64-encoded. `truncated` is
     /// true when the on-disk ring buffer overflowed at some point and the

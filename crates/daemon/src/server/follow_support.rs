@@ -351,6 +351,43 @@ impl Conn {
         self.send(hub, msg).await;
     }
 
+    /// Search `pid`'s log for `query` from line `from` on.
+    pub(super) async fn find(
+        &self,
+        hub: &Hub,
+        pid: u32,
+        (query, from): (&str, u64),
+        request_id: &str,
+    ) {
+        let msg = ClientMessage::FindInGateLog {
+            pid,
+            started: run_started(),
+            query: query.to_owned(),
+            from,
+            request_id: request_id.to_owned(),
+        };
+        self.send(hub, msg).await;
+    }
+
+    /// The next search's answer: its request id, lines, `searched` and
+    /// `more`.
+    pub(super) async fn next_matches(&mut self) -> (String, Vec<u64>, u64, bool) {
+        let msg = self.next_sent().await;
+        let DaemonMessage::GateLogMatches {
+            pid,
+            started,
+            request_id,
+            lines,
+            searched,
+            more,
+        } = msg
+        else {
+            panic!("expected a GateLogMatches, got {msg:?}");
+        };
+        assert_eq!((pid, started), (RUN_PID, run_started()));
+        (request_id, lines, searched, more)
+    }
+
     /// The next message a follow or a view sends.
     pub(super) async fn next_sent(&mut self) -> DaemonMessage {
         tokio::time::timeout(HANG_GUARD, self.file_rx.recv())

@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use protocol::GateLogLine;
 use tokio_util::sync::CancellationToken;
 
+use super::find::{MAX_MATCHES, Needle};
 use super::index::{Entry, Index, MAX_LINE};
 use super::line::line_text;
 use super::outline::Outline;
@@ -22,6 +23,8 @@ const PIECE: u64 = 1024 * 1024;
 const MAX_LINES: usize = 1000;
 /// The most characters of a line's text.
 const TEXT_CHARS: usize = 4096;
+/// How many lines a search reads between two looks at the cancel token.
+const FIND_LINES: usize = 256;
 
 /// A wish for the lines from number `first` on, `count` of them.
 #[derive(Debug, Clone)]
@@ -30,6 +33,43 @@ pub(crate) struct RangeRequest<T> {
     pub(crate) count: u32,
     /// What the asker knows the answer by.
     pub(crate) tag: T,
+}
+
+/// A wish for the numbers of the lines that hold `query`, from the line
+/// numbered `from` on.
+#[derive(Debug, Clone)]
+pub(crate) struct SearchRequest<T> {
+    pub(crate) query: String,
+    pub(crate) from: u64,
+    /// What the asker knows the answer by.
+    pub(crate) tag: T,
+}
+
+/// What a round is asked: ranges of lines, and at most one search.
+#[derive(Debug, Clone)]
+pub(crate) struct Asked<T> {
+    pub(crate) ranges: Vec<RangeRequest<T>>,
+    pub(crate) search: Option<SearchRequest<T>>,
+}
+
+impl<T> Default for Asked<T> {
+    fn default() -> Self {
+        Self {
+            ranges: Vec::new(),
+            search: None,
+        }
+    }
+}
+
+/// What a search found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Matches {
+    /// The numbers of the matching lines, in order, at most [`MAX_MATCHES`].
+    pub(crate) lines: Vec<u64>,
+    /// The number of the first line not searched.
+    pub(crate) searched: u64,
+    /// Whether the search stopped at [`MAX_MATCHES`] with lines left.
+    pub(crate) more: bool,
 }
 
 /// Lines in a row, the first of them numbered `first`.
@@ -64,6 +104,8 @@ pub(crate) struct News<T> {
     /// The lines each request asked for, at most [`MAX_LINES`] and none
     /// past the log's end, with its tag.
     pub(crate) ranges: Vec<(T, Lines)>,
+    /// What the search asked for found, with its tag.
+    pub(crate) matches: Option<(T, Matches)>,
 }
 
 /// A gate log being read.
@@ -88,14 +130,14 @@ impl Reader {
     }
 
     /// Read the file at `path`, a path [`locate`] takes, to its end and
-    /// answer `wanted`. Disk work: run it on a blocking thread.
+    /// answer `asked`. Disk work: run it on a blocking thread.
     pub(crate) fn round<T: Clone>(
         &mut self,
         path: &Path,
-        wanted: &[RangeRequest<T>],
+        asked: &Asked<T>,
         cancel: &CancellationToken,
     ) -> Round<T> {
-        match self.look(path, wanted, cancel) {
+        match self.look(path, asked, cancel) {
             Ok(news) => Round::Read(news),
             Err(StepError::Missing) => {
                 self.seen.forget();
@@ -108,13 +150,13 @@ impl Reader {
     fn look<T: Clone>(
         &mut self,
         path: &Path,
-        wanted: &[RangeRequest<T>],
+        asked: &Asked<T>,
         cancel: &CancellationToken,
     ) -> Result<News<T>, StepError> {
         let resolved = locate(path, cancel).map_err(StepError::Failed)?;
         let mut file = open_regular(&resolved)?;
         self.read_on(&mut file, cancel)
-            .and_then(|()| self.answer(&mut file, wanted))
+            .and_then(|()| self.answer(&mut file, asked, cancel))
             .map_err(|err| StepError::Failed(format!("reading {}: {err}", resolved.display())))
     }
 
@@ -152,11 +194,12 @@ impl Reader {
         Ok(())
     }
 
-    /// The news, and the lines `wanted`, from the file just read.
+    /// The news, and what was `asked`, from the file just read.
     fn answer<T: Clone>(
         &mut self,
         file: &mut File,
-        wanted: &[RangeRequest<T>],
+        asked: &Asked<T>,
+        cancel: &CancellationToken,
     ) -> IoResult<News<T>> {
         let total = self.index.len();
         let newest = total.saturating_sub(MAX_LINES);
@@ -166,13 +209,17 @@ impl Reader {
             .map_or(total, |from| from.max(newest));
         let mut source = BufReader::new(file);
         let new = self.lines(&mut source, first as u64, MAX_LINES)?;
-        let mut ranges = Vec::with_capacity(wanted.len());
-        for request in wanted {
+        let mut ranges = Vec::with_capacity(asked.ranges.len());
+        for request in &asked.ranges {
             let count =
                 usize::try_from(request.count).map_or(MAX_LINES, |count| count.min(MAX_LINES));
             let lines = self.lines(&mut source, request.first, count)?;
             ranges.push((request.tag.clone(), lines));
         }
+        let matches = match &asked.search {
+            Some(wish) => Some((wish.tag.clone(), self.search(&mut source, wish, cancel)?)),
+            None => None,
+        };
         self.index.settle();
         let reset = std::mem::take(&mut self.reset);
         Ok(News {
@@ -181,7 +228,47 @@ impl Reader {
             total: total as u64,
             outline_changed: self.outline.take_changed() || reset,
             ranges,
+            matches,
         })
+    }
+
+    /// The lines that hold the query of `wish`, read back a piece at a time.
+    fn search<T>(
+        &self,
+        source: &mut BufReader<&mut File>,
+        wish: &SearchRequest<T>,
+        cancel: &CancellationToken,
+    ) -> IoResult<Matches> {
+        let mut found = Matches {
+            lines: Vec::new(),
+            searched: wish.from,
+            more: false,
+        };
+        let Some(needle) = Needle::new(&wish.query) else {
+            return Ok(found);
+        };
+        let total = self.index.len() as u64;
+        let mut at = wish.from.min(total);
+        while at < total {
+            if cancel.is_cancelled() {
+                return Err(Error::other("the search was stopped"));
+            }
+            let piece = self.lines(source, at, FIND_LINES)?;
+            for (number, line) in (at..).zip(&piece.lines) {
+                if !needle.is_in(&line.text) {
+                    continue;
+                }
+                found.lines.push(number);
+                if found.lines.len() == MAX_MATCHES {
+                    found.searched = number + 1;
+                    found.more = found.searched < total;
+                    return Ok(found);
+                }
+            }
+            at += piece.lines.len() as u64;
+        }
+        found.searched = total;
+        Ok(found)
     }
 
     fn lines(
@@ -272,7 +359,7 @@ mod tests {
 
         fn round(&mut self) -> Round<()> {
             self.reader
-                .round(&self.path, &[], &CancellationToken::new())
+                .round(&self.path, &Asked::default(), &CancellationToken::new())
         }
 
         fn news(&mut self) -> News<()> {
@@ -280,14 +367,57 @@ mod tests {
         }
 
         fn range<T: Clone + std::fmt::Debug>(&mut self, wanted: &[RangeRequest<T>]) -> News<T> {
+            let asked = Asked {
+                ranges: wanted.to_vec(),
+                search: None,
+            };
+            self.asked(&asked)
+        }
+
+        fn asked<T: Clone + std::fmt::Debug>(&mut self, asked: &Asked<T>) -> News<T> {
             let round = self
                 .reader
-                .round(&self.path, wanted, &CancellationToken::new());
+                .round(&self.path, asked, &CancellationToken::new());
             match round {
                 Round::Read(news) => news,
                 other => panic!("not read: {other:?}"),
             }
         }
+
+        /// What a search for `query` from line `from` on finds.
+        fn find(&mut self, query: &str, from: u64) -> Matches {
+            let asked = Asked {
+                ranges: Vec::new(),
+                search: Some(search(query, from)),
+            };
+            let ((), found) = self.asked(&asked).matches.expect("a search is answered");
+            found
+        }
+    }
+
+    fn search(query: &str, from: u64) -> SearchRequest<()> {
+        SearchRequest {
+            query: query.to_owned(),
+            from,
+            tag: (),
+        }
+    }
+
+    fn matches(lines: &[u64], searched: u64, more: bool) -> Matches {
+        Matches {
+            lines: lines.to_vec(),
+            searched,
+            more,
+        }
+    }
+
+    /// The command's lines `texts`.
+    fn commands(texts: &[&str]) -> String {
+        texts
+            .iter()
+            .map(|text| format!("2026-11-05T10:00:00Z out {text}\n"))
+            .collect::<Vec<_>>()
+            .concat()
     }
 
     /// The command's lines numbered `numbers`, each naming its own.
@@ -438,11 +568,104 @@ mod tests {
     }
 
     #[test]
+    fn a_search_finds_lines_without_regard_to_case() {
+        let mut log = Log::new(&commands(&[
+            "Disk full",
+            "ok",
+            "a DISK",
+            "İstanbul",
+            "straße",
+        ]));
+        assert_eq!(log.find("disk", 0), matches(&[0, 2], 5, false));
+        assert_eq!(log.find("İSTANBUL", 0), matches(&[3], 5, false));
+        assert_eq!(log.find("STRAẞE", 0), matches(&[4], 5, false));
+        assert_eq!(log.find("strasse", 0), matches(&[], 5, false));
+    }
+
+    #[test]
+    fn a_search_looks_at_the_text_a_line_is_shown_with() {
+        let mut log = Log::new(&format!(
+            "{}2026-11-05T10:00:01Z gat spawn pid=10 parent=9 disk.exe\n",
+            commands(&["di\u{1b}[31msk full"])
+        ));
+        assert_eq!(log.find("disk full", 0), matches(&[0], 1, false));
+        assert_eq!(log.find("[31m", 0), matches(&[], 1, false));
+        assert_eq!(log.find("disk.exe", 0), matches(&[], 1, false));
+    }
+
+    #[test]
+    fn a_search_does_not_look_past_what_a_line_is_cut_to() {
+        let short = "x".repeat(TEXT_CHARS - 6) + "needle";
+        let long = "x".repeat(TEXT_CHARS) + "needle";
+        let mut log = Log::new(&commands(&[&long, &short]));
+        assert_eq!(log.find("needle", 0), matches(&[1], 2, false));
+    }
+
+    #[test]
+    fn a_search_begins_where_it_is_told_to() {
+        let mut log = Log::new(&commands(&["hit", "hit", "miss", "hit"]));
+        assert_eq!(log.find("hit", 2), matches(&[3], 4, false));
+        assert_eq!(log.find("hit", 4), matches(&[], 4, false), "at the end");
+        assert_eq!(log.find("hit", u64::MAX), matches(&[], 4, false));
+        assert_eq!(log.find("", 2), matches(&[], 2, false), "an empty query");
+    }
+
+    #[test]
+    fn a_search_stops_at_a_thousand_matches() {
+        let all: Vec<u64> = (0..1000).collect();
+        let mut log = Log::new(&numbered(0..1000));
+        assert_eq!(log.find("line", 0), matches(&all, 1000, false));
+        log.append(&numbered(1000..1001));
+        assert_eq!(log.find("line", 0), matches(&all, 1000, true));
+        assert_eq!(log.find("line", 1000), matches(&[1000], 1001, false));
+    }
+
+    #[test]
+    fn a_search_numbers_the_next_line_after_its_last_match() {
+        let texts: Vec<&str> = ["hit", "miss"].repeat(1001);
+        let mut log = Log::new(&commands(&texts));
+        let found = log.find("hit", 0);
+        assert_eq!(found.lines.len(), 1000);
+        assert_eq!(
+            (found.lines[999], found.searched, found.more),
+            (1998, 1999, true)
+        );
+        assert_eq!(
+            log.find("hit", found.searched),
+            matches(&[2000], 2002, false)
+        );
+    }
+
+    #[test]
+    fn a_later_search_finds_what_a_log_gained() {
+        let mut log = Log::new(&commands(&["hit", "miss"]));
+        let first = log.find("hit", 0);
+        assert_eq!(first, matches(&[0], 2, false));
+        log.append(&commands(&["miss", "hit"]));
+        assert_eq!(log.find("hit", first.searched), matches(&[3], 4, false));
+    }
+
+    #[test]
+    fn a_cancelled_search_stops() {
+        let mut log = Log::new(&numbered(0..3));
+        log.news();
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let mut file = File::open(&log.path).expect("open the log");
+        let mut source = BufReader::new(&mut file);
+        let stopped = log
+            .reader
+            .search(&mut source, &search("line", 0), &cancelled)
+            .expect_err("the search stops between its pieces");
+        assert!(stopped.to_string().contains("stopped"), "{stopped}");
+    }
+
+    #[test]
     fn a_cancelled_round_stops_and_the_next_one_reads_it_all() {
         let mut log = Log::new(&numbered(0..2));
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        let round: Round<()> = log.reader.round(&log.path, &[], &cancelled);
+        let round: Round<()> = log.reader.round(&log.path, &Asked::default(), &cancelled);
         let Round::Failed(why) = round else {
             panic!("the round went on: {round:?}");
         };

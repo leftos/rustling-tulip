@@ -9,14 +9,15 @@
 //!
 //! `ViewGateLog` starts a view of the same log, found the same way and
 //! audited the same, on a task of its own ([`crate::gate_log::view`]), which
-//! `ReadGateLogLines` asks for lines and `UnviewGateLog` stops. A run's follow
+//! `ReadGateLogLines` asks for lines, `FindInGateLog` searches and
+//! `UnviewGateLog` stops. A run's follow
 //! and its view are two entries, and neither touches the other.
 
 use super::Hub;
 use super::connection::ConnCtx;
 use super::tail::{Refusal, answer, spawn_entry, spawn_follow, stop_under, untail};
 use crate::file_tail::{self, Echo, Follow};
-use crate::gate_log::view::{self, LineRequest, View};
+use crate::gate_log::view::{self, FindRequest, LineRequest, Request, View};
 use crate::gate_state::{GateHub, NoGateLog, RepoFolders};
 use chrono::{DateTime, Utc};
 use protocol::error_codes::{INVALID_REQUEST, LOG_OVERWRITTEN, NOT_FOUND, UNSUPPORTED_MESSAGE};
@@ -58,12 +59,26 @@ pub(super) async fn handle(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) {
             count,
             request_id,
         } => {
-            let request = LineRequest {
+            let request = Request::Lines(LineRequest {
                 first,
                 count,
                 tag: request_id,
-            };
-            read_lines(ctx, &view_key(pid, started), request).await;
+            });
+            ask_view(ctx, &view_key(pid, started), request).await;
+        }
+        ClientMessage::FindInGateLog {
+            pid,
+            started,
+            query,
+            from,
+            request_id,
+        } => {
+            let request = Request::Find(FindRequest {
+                query,
+                from,
+                tag: request_id,
+            });
+            ask_view(ctx, &view_key(pid, started), request).await;
         }
         other => warn!(
             ?other,
@@ -164,25 +179,24 @@ async fn start_view(
 async fn refuse_all(
     out_tx: &mpsc::UnboundedSender<DaemonMessage>,
     refusal: &Refusal,
-    mut asked: mpsc::UnboundedReceiver<LineRequest>,
+    mut asked: mpsc::UnboundedReceiver<Request>,
 ) {
     asked.close();
     while let Some(request) = asked.recv().await {
-        answer(out_tx, refusal.clone(), Some(request.tag));
+        answer(out_tx, refusal.clone(), Some(request.into_tag()));
     }
 }
 
 /// Hand `request` to this connection's view under `key`, or refuse it when
 /// there is none.
-async fn read_lines(ctx: &ConnCtx<'_>, key: &(String, String), request: LineRequest) {
-    let request_id = request.tag.clone();
-    let taken = ctx
-        .tails
-        .lock()
-        .await
-        .get(key)
-        .is_some_and(|view| view.ask(request));
-    if !taken {
+async fn ask_view(ctx: &ConnCtx<'_>, key: &(String, String), request: Request) {
+    let tails = ctx.tails.lock().await;
+    let untaken = match tails.get(key) {
+        Some(view) => view.ask(request),
+        None => Some(request),
+    };
+    drop(tails);
+    if let Some(request_id) = untaken.map(Request::into_tag) {
         let refusal = (
             NOT_FOUND,
             format!("this connection does not view {}", key.1),
@@ -642,6 +656,75 @@ mod tests {
             ("not_found".to_owned(), Some("r1".to_owned())),
             "a follow is no view"
         );
+    }
+
+    #[tokio::test]
+    async fn a_search_of_a_viewed_run_is_answered_with_its_request_id() {
+        let (hub, _scratch, log) = gate_log_hub("gate-view-find", "run.log");
+        let mut conn = Conn::new();
+        conn.open_view(&hub, &log, &["one", "Two", "three"]).await;
+        conn.find(&hub, RUN_PID, ("two", 0), "f1").await;
+        assert_eq!(
+            conn.next_matches().await,
+            ("f1".to_owned(), vec![1], 3, false)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_search_of_a_run_not_viewed_is_refused() {
+        let (hub, _scratch, log) = gate_log_hub("gate-view-find-none", "run.log");
+        write_log(&log, log_of(&["one"]).as_bytes());
+        let mut conn = Conn::new();
+        conn.find(&hub, RUN_PID, ("one", 0), "f1").await;
+        assert_eq!(
+            conn.refusal(),
+            ("not_found".to_owned(), Some("f1".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_lookup_refuses_the_search_that_waited() {
+        let mut journal = ParkedJournal::new("gate-view-find-refused");
+        let mut conn = Conn::new();
+        conn.view(&journal.hub, RUN_PID + 1).await;
+        journal.parked().await;
+        conn.find(&journal.hub, RUN_PID + 1, ("one", 0), "f1").await;
+        drop(journal.release);
+        assert_eq!(conn.next_error().await.2.as_deref(), Some("view"));
+        let (code, _, id) = conn.next_error().await;
+        assert_eq!((code.as_str(), id.as_deref()), ("not_found", Some("f1")));
+        conn.entries_gone().await;
+    }
+
+    /// A view with a search waiting behind a held read of its log, which
+    /// `end` then stops: nothing more is sent.
+    async fn a_search_ended_by(name: &str, end: impl AsyncFnOnce(&Conn, &Hub)) {
+        let (hub, _scratch, log) = gate_log_hub(name, name);
+        let mut conn = Conn::new();
+        conn.open_view(&hub, &log, &["one"]).await;
+        let hold = OpenHold::new(name);
+        held(&hold).await;
+        conn.find(&hub, RUN_PID, ("one", 0), "f1").await;
+        end(&conn, &hub).await;
+        assert!(conn.out_rx.try_recv().is_err(), "nothing is refused");
+        assert_eq!(remaining_tails(conn).await, 0);
+        drop(hold);
+    }
+
+    #[tokio::test]
+    async fn an_unview_during_a_search_sends_no_answer() {
+        a_search_ended_by("find-unview.log", async |conn: &Conn, hub: &Hub| {
+            conn.unview(hub).await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_closing_during_a_search_sends_no_answer() {
+        a_search_ended_by("find-close.log", async |conn: &Conn, _: &Hub| {
+            stop_transfers(&conn.lane, &conn.fetches, &conn.tails).await;
+        })
+        .await;
     }
 
     #[tokio::test]

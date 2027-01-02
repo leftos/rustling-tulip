@@ -5,6 +5,7 @@
 //! [`view`] serves what it finds to a client.
 
 mod failure;
+mod find;
 mod index;
 mod line;
 mod outline;

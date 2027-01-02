@@ -50,8 +50,10 @@ pub const FEATURE_GATE_LOG_TAIL: &str = "gate_log_tail";
 /// ([`crate::ClientMessage::ViewGateLog`],
 /// [`crate::ClientMessage::ReadGateLogLines`],
 /// [`crate::ClientMessage::UnviewGateLog`],
+/// [`crate::ClientMessage::FindInGateLog`],
 /// [`crate::DaemonMessage::GateLogOutline`],
-/// [`crate::DaemonMessage::GateLogLines`]). Listed only beside
+/// [`crate::DaemonMessage::GateLogLines`],
+/// [`crate::DaemonMessage::GateLogMatches`]). Listed only beside
 /// `gate_log_tail`. A client offers the view only when the connected daemon
 /// lists it.
 pub const FEATURE_GATE_LOG_VIEW: &str = "gate_log_view";

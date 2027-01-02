@@ -74,6 +74,37 @@ fn the_gate_log_view_requests_round_trip() {
 }
 
 #[test]
+fn a_gate_log_search_round_trips_and_reads_a_left_out_from_as_zero() {
+    let run = r#""pid":42,"started":"2026-11-05T10:00:00.500Z""#;
+    let asked: ClientMessage = assert_round_trip(&format!(
+        r#"{{"type":"find_in_gate_log",{run},"query":"disk","from":12,"request_id":"f1"}}"#
+    ));
+    assert!(matches!(
+        asked,
+        ClientMessage::FindInGateLog { pid: 42, query, from: 12, request_id, .. }
+            if query == "disk" && request_id == "f1"
+    ));
+    let bare: ClientMessage = serde_json::from_str(&format!(
+        r#"{{"type":"find_in_gate_log",{run},"query":"disk","request_id":"f2"}}"#
+    ))
+    .expect("a search");
+    assert!(matches!(bare, ClientMessage::FindInGateLog { from: 0, .. }));
+}
+
+#[test]
+fn gate_log_matches_round_trip() {
+    let run = r#""pid":42,"started":"2026-11-05T10:00:00.500Z""#;
+    let found: DaemonMessage = assert_round_trip(&format!(
+        r#"{{"type":"gate_log_matches",{run},"request_id":"f1","lines":[3,9],"searched":10,"more":true}}"#
+    ));
+    assert!(matches!(
+        found,
+        DaemonMessage::GateLogMatches { pid: 42, request_id, lines, searched: 10, more: true, .. }
+            if lines == [3, 9] && request_id == "f1"
+    ));
+}
+
+#[test]
 fn a_gate_log_outline_round_trips_and_leaves_out_an_unknown_start() {
     let run = r#""pid":42,"started":"2026-11-05T10:00:00.500Z""#;
     let rest = r#""stages":[{"kind":"command","line":0,"took_ms":5}],"failures":[{"title":"a","line":1,"lines":2,"at_ms":3}],"more_failures":true,"programs":[{"name":"a.exe","cpu_ms":1,"count":1}]"#;

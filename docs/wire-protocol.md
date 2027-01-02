@@ -147,6 +147,10 @@ The rules of the daemon/client protocol that the types in `crates/protocol/src/`
 
   `GateLogOutline { pid, started, begun_at?, stages, failures, more_failures, programs }` comes whole, after the first lines and then at most once a second while it changes. The first `GateLogLines` a view sends unasked carries `reset`, and so does one after the log shrank, was replaced or came back: the client drops its lines and its outline. An outline always follows a reset.
 
+  `FindInGateLog { pid, started, query, from, request_id }` searches a viewed log for the lines that hold `query` without regard to case, from line `from` on (0 when left out), in the text `GateLogLines` would carry. `GateLogMatches { pid, started, request_id, lines, searched, more }` answers with their numbers, at most 1,000.
+
+  `searched` is the first line not searched, so a client searches on from there once the log has grown or `more` is set. Unasked `GateLogLines` whose `first` is below it replaced lines already searched: the client drops its matches from `first` on and searches on from there. Both sides fold case a character at a time (`find.rs` here, `viewer_find.rs` in the client), so the client finds the same places in a line. Of the searches waiting for a read of the log only the newest is answered; the answer comes after that read's lines and outline.
+
   A request for a run the connection does not view is refused with `not_found`, and one whose log cannot be read with `invalid_request`. While the log is missing, a request is answered with no lines, before any `reset`; a client tells answers by their `request_id`. One still waiting when its view is stopped or restarted gets no answer.
 
   The native client asks each host with a gate state: when the Gates view opens, every 15 s while it shows or a gate log tab waits for a reply (`docs/native-client.md` "Gates"), and otherwise every 60 s, one request per host at a time; a refusal echoing that id is logged at info and consumed, and a host answering `unsupported_message` is not asked again until its next `Welcome`.

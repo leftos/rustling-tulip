@@ -959,6 +959,24 @@ pub enum ClientMessage {
         count: u32,
         request_id: String,
     },
+    /// Search a gate log this connection views for the lines that hold
+    /// `query` without regard to case, from the line numbered `from` on,
+    /// answered by a [`crate::DaemonMessage::GateLogMatches`] with this
+    /// `request_id`. Each round of the view takes only the newest search
+    /// waiting: an older one is dropped and never answered, so a client keeps
+    /// only its newest `request_id`. Refused as
+    /// [`Self::ReadGateLogLines`] is. Advertised by the `gate_log_view`
+    /// feature.
+    FindInGateLog {
+        pid: u32,
+        started: DateTime<Utc>,
+        /// The text looked for; an empty one matches nothing.
+        query: String,
+        /// The number of the first line to search, 0 for all.
+        #[serde(default)]
+        from: u64,
+        request_id: String,
+    },
     /// Request the persisted scrollback for a session, replayed on attach.
     /// The daemon answers with [`crate::DaemonMessage::Scrollback`].
     LoadScrollback {

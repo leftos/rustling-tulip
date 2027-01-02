@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::Hub;
 use super::connection::{ConnCtx, TailRegistry};
 use crate::file_tail::{self, Echo, Follow};
-use crate::gate_log::view::LineRequest;
+use crate::gate_log::view::Request;
 use crate::session::{SessionEvent, SessionRegistry};
 use crate::sync::lock;
 use protocol::error_codes::{INVALID_REQUEST, NOT_FOUND};
@@ -37,8 +37,8 @@ pub(super) struct TailEntry {
     id: u64,
     token: CancellationToken,
     task: JoinHandle<()>,
-    /// Where a view takes requests for lines; `None` for a follow.
-    requests: Option<mpsc::UnboundedSender<LineRequest>>,
+    /// Where a view takes requests; `None` for a follow.
+    requests: Option<mpsc::UnboundedSender<Request>>,
 }
 
 impl TailEntry {
@@ -47,11 +47,12 @@ impl TailEntry {
         self.token.cancel();
     }
 
-    /// Hand `request` to the view; whether it took it.
-    pub(super) fn ask(&self, request: LineRequest) -> bool {
-        self.requests
-            .as_ref()
-            .is_some_and(|requests| requests.send(request).is_ok())
+    /// Hand `request` to the view; the request back when it did not take it.
+    pub(super) fn ask(&self, request: Request) -> Option<Request> {
+        match &self.requests {
+            Some(requests) => requests.send(request).err().map(|refused| refused.0),
+            None => Some(request),
+        }
     }
 
     /// Stop the follow and wait for its task to end.
@@ -200,7 +201,7 @@ pub(super) async fn spawn_follow(
 pub(super) async fn spawn_entry<W>(
     ctx: &ConnCtx<'_>,
     key: (String, String),
-    requests: Option<mpsc::UnboundedSender<LineRequest>>,
+    requests: Option<mpsc::UnboundedSender<Request>>,
     work: impl FnOnce(CancellationToken) -> W,
 ) where
     W: Future<Output = ()> + Send + 'static,

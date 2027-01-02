@@ -1200,7 +1200,8 @@ async fn dispatch(hub: &Hub, msg: ClientMessage, ctx: &ConnCtx<'_>) -> anyhow::R
         | ClientMessage::UntailGateLog { .. }
         | ClientMessage::ViewGateLog { .. }
         | ClientMessage::UnviewGateLog { .. }
-        | ClientMessage::ReadGateLogLines { .. }) => {
+        | ClientMessage::ReadGateLogLines { .. }
+        | ClientMessage::FindInGateLog { .. }) => {
             gate_log::handle(hub, m, ctx).await;
         }
         ClientMessage::Shutdown { drain } => {
