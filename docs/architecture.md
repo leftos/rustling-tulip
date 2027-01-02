@@ -331,6 +331,12 @@ One native window shows This PC and every saved tailnet and SSH host at once; th
 
   The same log can be viewed (`ViewGateLog`, `FEATURE_GATE_LOG_VIEW`). A task per view (`gate_log/view.rs`) owns a reader (`gate_log/reader.rs`) that goes through the log once from its start and then takes each append. It keeps where each line is (`index.rs`) and the run's outline (`outline.rs`: stages, failures by the patterns in `failure.rs`, top programs), never the text, which it reads back from the file for the lines a client asks for.
 
+  Why a view and not the raw end of the file: most lines of a large log are the gate's own process lines (`spawn pid=`, `exit pid=`), which filled the follow's 64 KiB, so a failed run often opened with neither its failure nor its output. The process lines are left out of the numbering in the daemon, before any size limit.
+
+  The stages are Waited (a wait for a builder, a slot or the work folder), Set up (from `gate: preflighting` to the command's first line), Command and Brought results back. A run is in one stage at a time, and each is listed once, where it first began, with the time of all its stretches together.
+
+  Failure detection is best effort, so a failed run with none found reads "None recognised", never that it has no failure. The patterns cover nextest, rustc and clippy, .NET, pytest, prek and the gate's own verdicts. Lines that only sum up (`error: could not compile`) count when nothing was found before them, and a title found twice is listed once. `err` on a line never means an error: cargo, nextest and prek write everything to stderr.
+
   The follow uses File tail's `file_tail.rs` reader; the path is the gate's own, joined to the run's folder when relative, and skips File tail's path checks; [wire-protocol.md](./wire-protocol.md) holds the matching, overwritten logs and refusals.
 
   The history read (`GateHistory`) is a separate pull: the daemon holds one `JournalCache` behind a `Mutex` (`live_gate_reads`, shared with the Dashboard's window read), reads it under `spawn_blocking`, and maps a worktree folder to its repo through the registry (`RepoFolders`; `<repo>.wt\<name>` is `<repo>`). A journal read error answers empty lists and never takes the slots down, and the daemon never calls the journal writers.
