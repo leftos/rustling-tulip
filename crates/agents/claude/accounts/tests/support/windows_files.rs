@@ -8,11 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 #[cfg(windows)]
-use std::path::PathBuf;
-#[cfg(windows)]
-use std::thread::{self, JoinHandle};
-#[cfg(windows)]
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
 
 /// `FILE_SHARE_READ` and `FILE_SHARE_WRITE`: a handle that lets others read and write the file, but not rename or
 /// delete it.
@@ -40,27 +36,23 @@ pub fn temp_files(folder: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Opens the first temp file to appear in `folder` without delete sharing, so it can be neither renamed nor removed
-/// while the returned handle lives; gives up after 5 s.
+/// Opens the temp file of the next write in `folder` without delete sharing, before that write's first rename
+/// ([`claude_accounts::on_temp_written`]), so it can be neither renamed nor removed while the handle lives. The handle
+/// comes through the receiver once the write got that far.
 #[cfg(windows)]
-pub fn pin_first_temp(folder: PathBuf) -> JoinHandle<File> {
-    thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let pinned = temp_files(&folder).first().and_then(|name| {
-                OpenOptions::new()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                    .open(folder.join(name))
-                    .ok()
-            });
-            if let Some(file) = pinned {
-                return file;
-            }
-            assert!(Instant::now() < deadline, "no temp file appeared");
-            thread::sleep(Duration::from_millis(1));
-        }
-    })
+pub fn pin_next_temp(folder: &Path) -> mpsc::Receiver<File> {
+    let (sender, receiver) = mpsc::channel();
+    claude_accounts::on_temp_written(folder, move |temp| {
+        let pinned = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(temp)
+            .expect("the temp file opens");
+        sender
+            .send(pinned)
+            .expect("the test still waits for the temp file's handle");
+    });
+    receiver
 }
 
 /// Opens `path` with no sharing, so nothing can read, replace or delete it until the handle drops.

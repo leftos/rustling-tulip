@@ -24,7 +24,7 @@ use crate::support::{ALICE, Scratch, grant_users_write};
 #[cfg(windows)]
 use crate::support::{ALICE_CRED, assert_owner_only};
 #[cfg(windows)]
-use crate::windows_files::pin_first_temp;
+use crate::windows_files::pin_next_temp;
 #[cfg(windows)]
 use crate::windows_files::temp_files as shared_temp_files;
 
@@ -120,10 +120,12 @@ fn next_temp_serial(
     sequence: &Sequence,
 ) -> u64 {
     let held = hold_readable(&scratch.path("accounts.json"));
-    let pinner = pin_first_temp(scratch.backup());
+    let pinner = pin_next_temp(&scratch.backup());
     let refused = store.write_sequence(guard, sequence);
     drop(held);
-    let pinned = pinner.join().expect("the temp file was pinned");
+    let pinned = pinner
+        .try_recv()
+        .expect("the temp-written hook never ran for the sequence write");
     assert!(refused.is_err(), "a held roster cannot be replaced");
     drop(pinned);
     let left = shared_temp_files(&scratch.backup());

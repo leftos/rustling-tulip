@@ -105,7 +105,7 @@ pub use settings::{
 pub use store::{
     AccountConfig, AccountKind, AccountNumber, AccountRecord, AutoSwitchSettings, MAX_ALIAS_CHARS,
     NewAccount, Retention, SealCanary, Sequence, Store, StoreError, StoreErrorKind, Strategy,
-    default_canary,
+    default_canary, on_temp_written,
 };
 pub use switch::{
     KEYCHAIN_CACHE, LoginState, OutgoingProbe, SwitchAccount, SwitchError, SwitchErrorKind,

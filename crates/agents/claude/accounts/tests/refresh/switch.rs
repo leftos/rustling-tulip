@@ -2762,23 +2762,35 @@ mod rollback_failed {
     }
 }
 
-/// The tests whose assertions race a write's sub-second retry window: a loaded machine can exhaust the retries before
-/// the racing thread acts. Each one races a write that a Windows handle without delete sharing makes fail, so they run
-/// on Windows alone.
+/// The tests whose switch meets a write held off by a handle without delete sharing: what is done meanwhile runs in
+/// that write's own hook ([`claude_accounts::on_temp_written`]), after its temp file is written and before its first
+/// rename, so nothing races the write's retries. The held handles make them Windows-only.
 #[cfg(windows)]
-mod timing {
+mod held_writes {
     use std::fs;
     use std::path::Path;
-    use std::thread;
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc;
 
     use claude_accounts::{LoginState, SwitchErrorKind};
 
     use super::{FAKE_TOKENS, fresh, global, live, readable_only, rig, stranger_rig, switch_to};
-    use crate::windows_files::{pin_first_temp, temp_files};
+    use crate::windows_files::{pin_next_temp, temp_files};
 
-    /// The forward credential write is held off, retrying, until a thread that sees its temp file has made a
-    /// `~/.claude.json` the snapshot did not find: the direct activation leaves that file alone and rolls back.
+    /// Runs `act` in the next write in `folder`, once its temp file is written and before its first rename. Something
+    /// comes through the receiver once it ran.
+    fn once_temp_written(folder: &Path, act: impl FnOnce() + Send + 'static) -> mpsc::Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        claude_accounts::on_temp_written(folder, move |_| {
+            act();
+            sender
+                .send(())
+                .expect("the test still waits for the hook to run");
+        });
+        receiver
+    }
+
+    /// The forward credential write is held off until, in its own hook, a `~/.claude.json` the snapshot did not find
+    /// is made: the direct activation leaves that file alone and rolls back.
     #[test]
     fn a_global_config_that_appears_after_the_snapshot_is_not_overwritten() {
         let own = fresh("fake-access-x", "fake-refresh-x");
@@ -2792,23 +2804,15 @@ mod timing {
         fs::remove_file(&config_path).expect("the global config can be removed");
         let appeared: &[u8] = br#"{"primaryApiKey": "sk-ant-fake-key"}"#;
         let held = readable_only(&rig.claude.credentials_file());
-        let (claude_dir, writes_to) = (rig.scratch.dir.join("claude"), config_path.clone());
-
-        let error = thread::scope(|scope| {
-            scope.spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while temp_files(&claude_dir).is_empty() {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the forward credential write never started"
-                    );
-                    thread::sleep(Duration::from_millis(1));
-                }
-                fs::write(&writes_to, appeared).expect("the global config can be written");
-                drop(held);
-            });
-            switch_to(&rig, 2).expect_err("the global config appeared after the snapshot")
+        let writes_to = config_path.clone();
+        let ran = once_temp_written(&rig.scratch.dir.join("claude"), move || {
+            fs::write(&writes_to, appeared).expect("the global config can be written");
+            drop(held);
         });
+
+        let error = switch_to(&rig, 2).expect_err("the global config appeared after the snapshot");
+        ran.try_recv()
+            .expect("the temp-written hook never ran for the forward credential write");
 
         assert_eq!(error.kind(), SwitchErrorKind::WriteFailed);
         assert_eq!(error.login_state(), Some(LoginState::Source));
@@ -2830,34 +2834,23 @@ mod timing {
         serde_json::to_vec_pretty(&config).expect("the global config serializes")
     }
 
-    /// A switch to account 2 whose forward credential write is held off, retrying, until a thread that sees its temp
-    /// file has written `changed` over `~/.claude.json`. Under heavy load the credential write can exhaust its retries
-    /// before the thread writes, which still satisfies the callers' assertions without the expected-bytes check
-    /// running, as in `a_global_config_that_appears_after_the_snapshot_is_not_overwritten`: hence the critical slot.
+    /// A switch to account 2 whose forward credential write is held off until, in its own hook, `changed` is written
+    /// over `~/.claude.json`.
     fn switch_after_config_change(
         rig: &crate::support::Rig,
         changed: &[u8],
     ) -> claude_accounts::SwitchError {
         let held = readable_only(&rig.claude.credentials_file());
-        let (claude_dir, writes_to) = (
-            rig.scratch.dir.join("claude"),
-            rig.claude.global_config().to_path_buf(),
-        );
-        thread::scope(|scope| {
-            scope.spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while temp_files(&claude_dir).is_empty() {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the forward credential write never started"
-                    );
-                    thread::sleep(Duration::from_millis(1));
-                }
-                fs::write(&writes_to, changed).expect("the global config can be written");
-                drop(held);
-            });
-            switch_to(rig, 2).expect_err("the global config changed after the snapshot")
-        })
+        let writes_to = rig.claude.global_config().to_path_buf();
+        let changed = changed.to_vec();
+        let ran = once_temp_written(&rig.scratch.dir.join("claude"), move || {
+            fs::write(&writes_to, changed).expect("the global config can be written");
+            drop(held);
+        });
+        let error = switch_to(rig, 2).expect_err("the global config changed after the snapshot");
+        ran.try_recv()
+            .expect("the temp-written hook never ran for the forward credential write");
+        error
     }
 
     #[test]
@@ -2906,35 +2899,28 @@ mod timing {
     }
 
     /// A switch to account 2 whose last write before the live files, a store write onto `destination` through a temp
-    /// file beside it, is held off, retrying, until a thread that pinned that temp file has written `racer` over the
-    /// live credential file. `destination` must exist: it is held open sharing only reads, so the rename onto it keeps
-    /// failing and the temp file stays for the whole retry window, not the microseconds a free rename takes. Under heavy
-    /// load the held write can exhaust its retries before the thread writes, which fails the switch before any live
-    /// write and the callers' assertions with it: hence the critical slot.
+    /// file beside it, is held off until, in its own hook, `racer` is written over the live credential file.
+    /// `destination` must exist: it is held open sharing only reads, so the rename onto it fails until the hook lets
+    /// it go.
     fn switch_after_credential_change(
         rig: &crate::support::Rig,
         destination: &Path,
         racer: &str,
     ) -> claude_accounts::SwitchError {
         let held = readable_only(destination);
-        let pinner = pin_first_temp(
-            destination
-                .parent()
-                .expect("the held write's destination has a folder")
-                .to_path_buf(),
-        );
         let live_path = rig.claude.credentials_file();
-        thread::scope(|scope| {
-            scope.spawn(move || {
-                let pinned = pinner
-                    .join()
-                    .expect("the held write's temp file was pinned");
-                fs::write(&live_path, racer).expect("the live credential can be written");
-                drop(pinned);
-                drop(held);
-            });
-            switch_to(rig, 2).expect_err("the live credential changed after the snapshot")
-        })
+        let racer = racer.to_owned();
+        let folder = destination
+            .parent()
+            .expect("the held write's destination has a folder");
+        let ran = once_temp_written(folder, move || {
+            fs::write(&live_path, racer).expect("the live credential can be written");
+            drop(held);
+        });
+        let error = switch_to(rig, 2).expect_err("the live credential changed after the snapshot");
+        ran.try_recv()
+            .expect("the temp-written hook never ran for the held store write");
+        error
     }
 
     #[test]
@@ -3033,13 +3019,13 @@ mod timing {
         );
         let claude_dir = rig.scratch.dir.join("claude");
         let held = readable_only(&rig.claude.credentials_file());
-        let pinner = pin_first_temp(claude_dir.clone());
+        let pinner = pin_next_temp(&claude_dir);
 
         let error = switch_to(&rig, 2).expect_err("the live write fails");
         drop(held);
         let pinned = pinner
-            .join()
-            .expect("the live write's temp file was pinned");
+            .try_recv()
+            .expect("the temp-written hook never ran for the live write");
 
         assert_eq!(error.kind(), SwitchErrorKind::WriteFailed);
         assert_eq!(error.login_state(), Some(LoginState::Source));

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::support::Scratch;
 use crate::windows_files::temp_files;
 #[cfg(windows)]
-use crate::windows_files::{hold_open, pin_first_temp};
+use crate::windows_files::{hold_open, pin_next_temp};
 
 fn paths(scratch: &Scratch) -> ClaudePaths {
     ClaudePaths::new(
@@ -149,11 +149,13 @@ fn live_credentials_write_whose_temp_cannot_be_removed_reports_it() {
     write_live_credentials(&paths, &guard, &blob("fake-access-old"))
         .expect("the old file is written");
     let held = hold_open(&paths.credentials_file());
-    let pinner = pin_first_temp(scratch.dir.join(".claude"));
+    let pinner = pin_next_temp(&scratch.dir.join(".claude"));
 
     let result = write_live_credentials(&paths, &guard, &blob("fake-access-new"));
     drop(held);
-    let pinned = pinner.join().expect("the temp file was pinned");
+    let pinned = pinner
+        .try_recv()
+        .expect("the temp-written hook never ran for the live write");
 
     assert!(
         matches!(result, Err(ClaudeFileError::WriteLeftTemp(_))),

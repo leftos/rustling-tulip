@@ -785,6 +785,37 @@ fn run_hook(slot: &Mutex<Option<TestHook>>) {
     }
 }
 
+/// A hook of [`on_temp_written`], given the temp file's path.
+type TempHook = Box<dyn FnOnce(&Path) + Send>;
+
+/// The [`on_temp_written`] hooks not yet run, by the folder whose next write runs each.
+static TEMP_HOOKS: Mutex<BTreeMap<PathBuf, TempHook>> = Mutex::new(BTreeMap::new());
+
+/// Runs `hook` once, with the temp file's path, in the next write of this process whose temp file lies directly in
+/// `folder`: after the temp file was written, closed and checked, before its first rename onto the target. It is the
+/// tests' way to act on a write's temp file, or on what the write is about to meet, with no race against the write's
+/// retries. A later call for the same folder replaces a hook not yet run.
+#[doc(hidden)]
+pub fn on_temp_written(folder: &Path, hook: impl FnOnce(&Path) + Send + 'static) {
+    TEMP_HOOKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(folder.to_path_buf(), Box::new(hook));
+}
+
+/// Takes the hook [`on_temp_written`] set for `temp`'s folder, if any, and runs it with the lock released.
+fn run_temp_hook(temp: &Path) {
+    let hook = temp.parent().and_then(|folder| {
+        TEMP_HOOKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(folder)
+    });
+    if let Some(hook) = hook {
+        hook(temp);
+    }
+}
+
 /// The account store, read and written in place.
 pub struct Store {
     root: AccountsRoot,
@@ -1830,7 +1861,7 @@ impl Store {
         drop(file);
         synced
             .and_then(|()| check(&temp))
-            .and_then(|()| replace_with_retry(&temp, target))
+            .and_then(|()| rename_temp(&temp, target))
             .map_err(|error| TempWriteError {
                 error,
                 temp_left: !remove_temp(&temp),
@@ -2189,7 +2220,7 @@ pub(crate) fn replace_secret(
     drop(file);
     synced
         .and_then(|()| check(&temp))
-        .and_then(|()| replace_with_retry(&temp, target))
+        .and_then(|()| rename_temp(&temp, target))
         .map_err(|error| TempWriteError {
             error,
             temp_left: !remove_temp(&temp),
@@ -2261,8 +2292,7 @@ fn temp_name(target: &Path, serial: u64) -> PathBuf {
 pub(crate) fn write_json_atomic(target: &Path, value: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     let (temp, file) = create_temp(target, OpenOptions::new().write(true))?;
-    let written =
-        write_validated(file, &temp, &bytes).and_then(|()| replace_with_retry(&temp, target));
+    let written = write_validated(file, &temp, &bytes).and_then(|()| rename_temp(&temp, target));
     if written.is_err() {
         discard_temp(&temp);
     }
@@ -2439,6 +2469,12 @@ pub(crate) fn read_bounded(reader: &mut impl Read, size: usize) -> io::Result<Ze
     Ok(bytes)
 }
 
+/// Renames a write's temp file onto its target ([`replace_with_retry`]), the [`on_temp_written`] hook run first.
+fn rename_temp(temp: &Path, target: &Path) -> io::Result<()> {
+    run_temp_hook(temp);
+    replace_with_retry(temp, target)
+}
+
 /// Renames `from` onto `to`, replacing it, with transient sharing errors retried.
 fn replace_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     retry_transient(|| fs::rename(from, to))
@@ -2480,9 +2516,9 @@ mod tests {
 
     use super::{
         ErrorKind, File, GROWTH_RETRIES, GuardError, GuardErrorKind, MAX_READ, Map, Sequence,
-        StoreErrorKind, TEMP_SERIAL, Value, grew, guard, guard_io, io, read_bounded, read_optional,
-        read_optional_unlinked, refused_by_guard, retry_growth, root_refusal, temp_name,
-        write_json_atomic,
+        StoreErrorKind, TEMP_SERIAL, Value, grew, guard, guard_io, io, on_temp_written,
+        read_bounded, read_optional, read_optional_unlinked, refused_by_guard, retry_growth,
+        root_refusal, temp_name, write_json_atomic,
     };
 
     fn sequence_of(document: &Value) -> Sequence {
@@ -2719,6 +2755,49 @@ mod tests {
             serde_json::from_slice(&fs::read(&target).expect("the target was written"))
                 .expect("the target is JSON");
         assert_eq!(written, serde_json::json!({ "written": true }));
+    }
+
+    #[test]
+    fn a_temp_written_hook_runs_once_for_its_folder_before_the_target_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "claude-accounts-store-hook-unit-{}",
+            std::process::id()
+        ));
+        // A folder left by an earlier run is wiped first; one that does not exist is the usual case.
+        let _wiped = fs::remove_dir_all(&dir);
+        let (hooked, other) = (dir.join("hooked"), dir.join("other"));
+        fs::create_dir_all(&hooked).expect("the hooked folder can be made");
+        fs::create_dir_all(&other).expect("the other folder can be made");
+        let target = hooked.join("accounts.json");
+        fs::write(&target, LEFT).expect("the old target is written");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let seen = target.clone();
+        on_temp_written(&hooked, move |temp| {
+            let state = (temp.to_path_buf(), temp.exists(), fs::read(&seen).ok());
+            sender.send(state).expect("the test still listens");
+        });
+        let value = serde_json::json!({ "written": true });
+
+        write_json_atomic(&other.join("accounts.json"), &value).expect("another folder is written");
+        assert!(
+            receiver.try_recv().is_err(),
+            "a write in another folder does not run the hook"
+        );
+        write_json_atomic(&target, &value).expect("the hooked folder is written");
+
+        let (temp, existed, before) = receiver
+            .try_recv()
+            .expect("the temp-written hook never ran");
+        assert_eq!(temp.parent(), Some(hooked.as_path()));
+        assert!(existed, "the temp file is there when the hook runs");
+        assert_eq!(
+            before.as_deref(),
+            Some(LEFT),
+            "the target has not changed yet"
+        );
+        write_json_atomic(&target, &value).expect("the folder is written again");
+        assert!(receiver.try_recv().is_err(), "the hook runs once");
+        fs::remove_dir_all(&dir).expect("remove the test folder");
     }
 
     /// A guard refusal the store's own helpers wrap: a folder that is not below the base it is checked against.

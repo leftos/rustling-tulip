@@ -30,7 +30,7 @@ use crate::support::{
 #[cfg(windows)]
 use crate::windows_files::temp_files;
 #[cfg(windows)]
-use crate::windows_files::{hold_open, pin_first_temp};
+use crate::windows_files::{hold_open, pin_next_temp};
 
 /// Account 1's uuid in the usage fixture.
 const ONE_UUID: &str = "00000000-0000-4000-8000-000000000011";
@@ -868,13 +868,13 @@ fn failed_live_write_whose_temp_cannot_be_removed_reports_it() {
     );
     let held_paths = vec![rig.claude.credentials_file()];
     let holder = hold_during_post(&mut rig, held_paths);
-    let pinner = pin_first_temp(rig.scratch.dir.join("claude"));
+    let pinner = pin_next_temp(&rig.scratch.dir.join("claude"));
 
     let outcome = poll(&rig, &Usage::refusing(&[]));
     release(&holder);
     let pinned = pinner
-        .join()
-        .expect("the live write's temp file was pinned");
+        .try_recv()
+        .expect("the temp-written hook never ran for the live write");
 
     assert_eq!(outcome.result, PollResult::LiveWriteFailed);
     assert_eq!(
