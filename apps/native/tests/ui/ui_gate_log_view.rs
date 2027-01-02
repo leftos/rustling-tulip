@@ -577,6 +577,77 @@ fn a_stage_left_open_by_a_run_that_is_over_counts_to_the_last_line(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_tab_sent_to_a_failure_marks_the_stage_it_is_in(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, _) = failed(cx, &dir, &[21, 1000]);
+    assert_eq!(
+        stages(&mut h).1,
+        Some(1),
+        "opened at it, though the row on top is Waited's"
+    );
+    h.click_on("gate-log-failure-g1-1");
+    assert_eq!(stages(&mut h).1, Some(1));
+    h.click_on("gate-log-failure-g1-0");
+    assert_eq!(stages(&mut h).1, Some(1));
+}
+
+/// The right edge and the width of the element tagged `selector`, in pixels.
+fn edge_and_width(h: &mut Harness<'_>, selector: &str) -> (f32, f32) {
+    let bounds = h.bounds(selector);
+    assert!(bounds.size.width > px(0.0), "{selector} is drawn");
+    (bounds.right() / px(1.0), bounds.size.width / px(1.0))
+}
+
+#[gpui::test]
+fn the_headers_buttons_stay_inside_a_640_px_tab(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, run) = going(cx, &dir);
+    let (pid, started) = run;
+    h.send(DaemonMessage::TabUpdated {
+        tab: TabEntry {
+            id: "g1".to_owned(),
+            name: "cargo nextest run --workspace --cargo-profile test-release".repeat(2),
+            content: TabContent::Follow {
+                source: FollowSource::GateLog { pid, started },
+                host: None,
+            },
+            created_at: Utc::now(),
+            picked_layout: None,
+        },
+    });
+    let (_, header) = edge_and_width(&mut h, "follow-tab-header-g1");
+    let copy = edge_and_width(&mut h, "follow-tab-copy-path-g1").1;
+    let open = edge_and_width(&mut h, "follow-tab-open-g1").1;
+    let slot = edge_and_width(&mut h, "gate-log-slot-g1").1;
+    h.cx.simulate_resize(size(px(1600.0 - header + 900.0), px(800.0)));
+    assert_eq!(
+        edge_and_width(&mut h, "gate-log-slot-g1").1,
+        slot,
+        "the name gives way before the slot"
+    );
+    h.cx.simulate_resize(size(px(1600.0 - header + 640.0), px(800.0)));
+    h.cx.run_until_parked_with_frame();
+    wheel(&mut h, 2000.0);
+    let (edge, narrow) = edge_and_width(&mut h, "follow-tab-header-g1");
+    assert!((narrow - 640.0).abs() < 1.0, "the tab is {narrow} px wide");
+    for button in [
+        "gate-log-find-open-g1",
+        "gate-log-outline-g1",
+        "follow-tab-follow-g1",
+        "follow-tab-copy-path-g1",
+        "follow-tab-open-g1",
+    ] {
+        let (right, _) = edge_and_width(&mut h, button);
+        assert!(right <= edge, "{button} ends at {right}, the tab at {edge}");
+    }
+    let kept = [
+        edge_and_width(&mut h, "follow-tab-copy-path-g1").1,
+        edge_and_width(&mut h, "follow-tab-open-g1").1,
+    ];
+    assert_eq!(kept, [copy, open], "the buttons keep their width");
+}
+
+#[gpui::test]
 fn a_clicked_stage_is_marked_until_the_log_is_scrolled(cx: &mut TestAppContext) {
     let dir = TestDir::new();
     let (mut h, run) = shown(cx, &dir, &VIEWS);

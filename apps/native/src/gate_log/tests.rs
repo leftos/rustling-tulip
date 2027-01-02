@@ -330,7 +330,55 @@ fn the_margin_shows_a_seconds_first_row() {
     lands(&mut logs, part);
     let shown: Vec<Option<String>> = (9..17).map(|n| view(&logs).margin_time(n)).collect();
     let shown: Vec<&str> = shown.iter().map(|at| at.as_deref().unwrap_or("")).collect();
-    assert_eq!(shown, ["", "0:00", "", "0:01", "1:02:05", "", "", "0:03"]);
+    assert_eq!(shown, ["", "0:00", "", "0:01", "1:02:05", "", "", ""]);
+}
+
+#[test]
+fn the_margin_looks_no_farther_than_200_rows_up() {
+    let mut logs = opened();
+    let mut part = first(0..202, 202);
+    part.lines = (0..202)
+        .map(|n| match n {
+            0 => 9000,
+            200 => 6000,
+            201 => 7000,
+            _ => 5000,
+        })
+        .map(|at| line(at, "x"))
+        .collect();
+    lands(&mut logs, part);
+    assert_eq!(view(&logs).margin_time(200), None, "row 0 is later");
+    assert_eq!(view(&logs).margin_time(201).as_deref(), Some("0:07"));
+}
+
+#[test]
+fn the_line_a_tab_was_sent_to_stays_until_a_hand_scroll_follow_or_reset() {
+    let sent = |logs: &GateLogs| view(logs).sent_line("a");
+    let mut logs = opened();
+    lands(&mut logs, first(0..10, 10));
+    logs.on_outline(&HOST, run(), outline(&[], None));
+    logs.sent("a", SentTo::Failure(4));
+    assert_eq!(sent(&logs), Some(4));
+    logs.sent("a", SentTo::Stage(2));
+    assert_eq!(sent(&logs), Some(2));
+    logs.found("a", 6);
+    assert_eq!(
+        (sent(&logs), logs.tab_following("a")),
+        (Some(6), Some(false))
+    );
+    logs.scrolled("a", false);
+    assert_eq!(sent(&logs), None, "scrolled by hand");
+    logs.found("a", 6);
+    logs.resume("a");
+    assert_eq!(sent(&logs), None, "following");
+    logs.found("a", 6);
+    lands(&mut logs, first(0..10, 10));
+    assert_eq!(sent(&logs), None, "reset");
+
+    let mut logs = opened();
+    lands(&mut logs, ended(10, "gate: FAILED (status 1)"));
+    logs.on_outline(&HOST, run(), outline(&[3], None));
+    assert_eq!(sent(&logs), Some(3), "the opening place");
 }
 
 #[test]

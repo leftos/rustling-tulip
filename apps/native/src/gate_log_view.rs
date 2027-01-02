@@ -19,12 +19,13 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, MouseDownEvent, Pixels, ScrollStrategy, Stateful,
-    UniformListScrollHandle, Window, WindowId, canvas, div, prelude::*, px,
+    StyledText, UniformListScrollHandle, Window, WindowId, canvas, div, prelude::*, px,
 };
 use protocol::{ClientMessage, GateClaim, GateHistoryRun, GateState};
 
 use crate::buttons::{ButtonSize, Layer, outlined_button};
 use crate::driver_id::DriverId as _;
+use crate::ellipsis::truncating;
 use crate::follow_tab_view::{Followed, FollowedSource, PAD_X, followed};
 use crate::fonts::{self, ui_px_at};
 use crate::gate_log::SentTo;
@@ -253,6 +254,38 @@ fn gate_header_button(
             GateHeaderAction::OpenDefault => this.open_gate_log(Some(log.clone()), window, cx),
         }),
     )
+}
+
+/// How much more of a header's missing width the tab's name gives up than the
+/// slot does, so that the name goes first.
+const NAME_SHRINK: f32 = 10_000.0;
+
+/// The space between the parts of a gate log tab's header, in pixels.
+const PART_GAP: f32 = 8.0;
+
+/// The log's path in a gate log tab's header, in the room the other parts
+/// leave.
+fn header_path(log: Option<String>, t: &UiTheme) -> Div {
+    let path = div()
+        .pl(px(PART_GAP))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .text_color(gpui::rgb(t.muted))
+        .children(log);
+    div().flex_1().min_w(px(0.0)).overflow_hidden().child(path)
+}
+
+/// `words` of a gate log tab's header on one line (tagged `tag`), which ends
+/// in `…` where the header is too narrow for it, giving up width by `shrink`.
+fn header_words(tag: String, words: String, shrink: f32) -> Div {
+    let words = truncating(&tag, StyledText::new(words)).pr(px(PART_GAP));
+    div()
+        .driver_id(move || tag)
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .flex_shrink(shrink)
+        .child(words)
 }
 
 /// The tab width under which the outline is not beside the log.
@@ -604,27 +637,30 @@ impl RootView {
         let slot = self.gate_run_slot(host, key);
         let log = self.gate_run_log(host, key);
         let status = self.gate_tab_status(host, key);
-        let row = Self::follow_header_row(tab_id, offset, &t)
-            .child(div().flex_none().text_color(gpui::rgb(t.text)).child(name))
+        // What gives way, apart from the buttons: the row's gap beside a part
+        // of no width would push them out, so the parts carry their own.
+        let words = div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .items_center()
+            .child(
+                header_words(format!("gate-log-name-{tab_id}"), name, NAME_SHRINK)
+                    .text_color(gpui::rgb(t.text)),
+            )
             .children(slot.map(|slot| {
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
+                header_words(format!("gate-log-slot-{tab_id}"), slot, 1.0)
                     .text_color(gpui::rgb(t.muted))
-                    .child(slot)
             }))
             .children(status_chip(tab_id, status, self.wall_now(), &t))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(gpui::rgb(t.muted))
-                    .children(log.clone()),
-            )
-            .children(self.header_host(followed, &t))
+            .child(header_path(log.clone(), &t))
+            .children(
+                self.header_host(followed, &t)
+                    .map(|host| host.ml(px(PART_GAP))),
+            );
+        let row = Self::follow_header_row(tab_id, offset, &t)
+            .child(words)
             .children(self.find_button(tab_id, cx))
             .children(self.outline_button(tab_id, cx))
             .children(self.follow_button(tab_id, cx))

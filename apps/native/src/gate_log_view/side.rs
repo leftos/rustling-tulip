@@ -94,7 +94,8 @@ struct StageRow {
     name: String,
     took: String,
     line: u64,
-    /// Whether the tab was sent to it, or else its top row belongs to it.
+    /// Whether the line the tab was sent to, or else its top row, belongs to
+    /// it.
     marked: bool,
 }
 
@@ -181,10 +182,8 @@ impl RootView {
             .iter()
             .filter_map(|stage| Some((stage, stage_name(stage)?)))
             .collect();
-        let current = match view.sent_to_stage(tab_id) {
-            Some(line) => stages.iter().position(|(stage, _)| stage.line == line),
-            None => stages.iter().rposition(|(stage, _)| stage.line <= top),
-        };
+        let at = view.sent_line(tab_id).unwrap_or(top);
+        let current = stages.iter().rposition(|(stage, _)| stage.line <= at);
         stages
             .into_iter()
             .enumerate()

@@ -23,7 +23,7 @@ use crate::gates::RunKey;
 use crate::target::HostKey;
 
 pub(crate) use find::{Find, FindPage};
-pub(crate) use paths::{folders, opened_path};
+pub(crate) use paths::{copy_folders, copy_name, copy_reads, folders, opened_path};
 pub(crate) use text::{
     WordTone, clock_text, cpu_text, drawn, program_name, short_title, stage_name, stage_took,
     status_word, took_text,
@@ -35,6 +35,8 @@ const MARGIN: u64 = 200;
 const MAX_ASK: u64 = 1000;
 /// The most lines a view holds.
 const MAX_HELD: usize = 20_000;
+/// How many rows above one its time is compared with.
+const TIME_ROWS: u64 = 200;
 
 /// Why the daemon refused a view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,9 +84,10 @@ struct Place {
     placed: bool,
     /// The line of the failure it was last sent to.
     failure: Option<u64>,
-    /// The line of the stage it was last sent to, until it is scrolled by
-    /// hand, sent to a failure or follows the end again.
-    stage: Option<u64>,
+    /// The line it was last sent to: a stage's, a failure's, its opening place
+    /// or a find step's, until it is scrolled by hand, follows the end again
+    /// or the log is reset.
+    sent: Option<u64>,
     /// The rows it last drew; none before its first draw.
     rows: Option<Range<u64>>,
 }
@@ -95,7 +98,7 @@ impl Place {
             following: true,
             placed: false,
             failure: None,
-            stage: None,
+            sent: None,
             rows: None,
         }
     }
@@ -202,10 +205,9 @@ impl GateLogView {
         self.tabs.get(tab_id)?.failure
     }
 
-    /// The line of the stage tab `tab_id` was last sent to, while it is still
-    /// there.
-    pub(crate) fn sent_to_stage(&self, tab_id: &str) -> Option<u64> {
-        self.tabs.get(tab_id)?.stage
+    /// The line tab `tab_id` was last sent to, while it is still there.
+    pub(crate) fn sent_line(&self, tab_id: &str) -> Option<u64> {
+        self.tabs.get(tab_id)?.sent
     }
 
     /// The latest time of any line held since the last reset, in milliseconds
@@ -226,14 +228,15 @@ impl GateLogView {
     }
 
     /// The time row `number` shows: its second's, when that is later than
-    /// the row above's or the row above is not held.
+    /// that of every held line in the [`TIME_ROWS`] rows above it.
     pub(crate) fn margin_time(&self, number: u64) -> Option<String> {
         let at = self.line(number)?.at_ms;
-        let above = number
-            .checked_sub(1)
-            .and_then(|above| self.line(above))
-            .map(|line| line.at_ms / 1000);
-        above
+        let latest_above = self
+            .lines
+            .range(number.saturating_sub(TIME_ROWS)..number)
+            .map(|(_, line)| line.at_ms / 1000)
+            .max();
+        latest_above
             .is_none_or(|above| at / 1000 > above)
             .then(|| clock_text(at))
     }
@@ -307,7 +310,7 @@ impl GateLogView {
             self.find.on_reset();
             for place in self.tabs.values_mut() {
                 place.failure = None;
-                place.stage = None;
+                place.sent = None;
                 place.placed = place.placed && !place.following;
             }
         }
@@ -444,6 +447,7 @@ impl GateLogView {
             };
             place.following = false;
             place.failure = (opening == Opening::Failure(line)).then_some(line);
+            place.sent = Some(line);
             jumps.push((tab_id.clone(), line));
         }
         jumps
@@ -673,8 +677,16 @@ impl GateLogs {
         self.settle_find(tab_id);
         if let Some(place) = self.place_mut(tab_id) {
             place.following = at_end;
-            place.stage = None;
+            place.sent = None;
             place.placed |= !at_end;
+        }
+    }
+
+    /// A find step sends tab `tab_id` to `line`, and it stops following.
+    pub(crate) fn found(&mut self, tab_id: &str, line: u64) {
+        self.scrolled(tab_id, false);
+        if let Some(place) = self.place_mut(tab_id) {
+            place.sent = Some(line);
         }
     }
 
@@ -685,7 +697,7 @@ impl GateLogs {
             return false;
         };
         place.following = true;
-        place.stage = None;
+        place.sent = None;
         true
     }
 
@@ -698,12 +710,10 @@ impl GateLogs {
         };
         place.following = false;
         place.placed = true;
-        match to {
-            SentTo::Stage(line) => place.stage = Some(line),
-            SentTo::Failure(line) => {
-                place.stage = None;
-                place.failure = Some(line);
-            }
+        let (SentTo::Stage(line) | SentTo::Failure(line)) = to;
+        place.sent = Some(line);
+        if let SentTo::Failure(line) = to {
+            place.failure = Some(line);
         }
     }
 }

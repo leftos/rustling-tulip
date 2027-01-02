@@ -3,13 +3,16 @@
 //! run was started in and the ones above it, on the run's host.
 
 use std::ops::Range;
+use std::path::Path;
 
 use gpui::{Context, Div, HighlightStyle, StyledText, Window, div, prelude::*, px};
 use protocol::GateLogLine;
 
 use crate::RootView;
 use crate::ellipsis::truncating;
-use crate::gate_log::{WordTone, folders, opened_path, status_word};
+use crate::gate_log::{
+    WordTone, copy_folders, copy_name, copy_reads, folders, opened_path, status_word,
+};
 use crate::gates::RunKey;
 use crate::link_menu::LinkMenu;
 use crate::link_menu_view::{ChatFileLink, chat_link_terminal};
@@ -38,18 +41,13 @@ pub(super) struct LineMarks {
     pub(super) tint: u32,
 }
 
-/// What a click on a link to `target` opens; none for one that is no link in
-/// a log of a run whose folder is not known, as `foldered` says.
-fn opened_target(target: &LinkTarget, foldered: bool) -> Option<LinkTarget> {
+/// Whether `target` is a link in a log of a run whose folder is known or not,
+/// as `foldered` says. A file's path stays as printed, which says the folders a
+/// click reads it from.
+fn is_link(target: &LinkTarget, foldered: bool) -> bool {
     match target {
-        LinkTarget::File { path, anchor } => {
-            let path = opened_path(&path.to_string_lossy(), foldered)?;
-            Some(LinkTarget::File {
-                path: path.into(),
-                anchor: anchor.clone(),
-            })
-        }
-        _ => LinkRoute::GateLog.follows(target).then(|| target.clone()),
+        LinkTarget::File { path, .. } => opened_path(&path.to_string_lossy(), foldered).is_some(),
+        _ => LinkRoute::GateLog.follows(target),
     }
 }
 
@@ -59,7 +57,8 @@ pub(super) fn line_links(found: &ToolLinks, line: &GateLogLine, foldered: bool) 
     found
         .find(&line.text, SourceKind::Plain)
         .iter()
-        .filter_map(|(at, target)| Some((at.clone(), opened_target(target, foldered)?)))
+        .filter(|(_, target)| is_link(target, foldered))
+        .cloned()
         .collect()
 }
 
@@ -150,15 +149,25 @@ pub(super) fn line_text(
 impl RootView {
     /// The folders a relative path in the log of gate run `key` of `host` is
     /// read from, nearest first; none while nothing says where it was started.
-    pub(super) fn gate_run_folders(&self, host: &HostKey, key: RunKey) -> Vec<String> {
+    /// A builder's path, whose top folder is `copy`, is read from fewer
+    /// ([`copy_folders`]).
+    pub(super) fn gate_run_folders(
+        &self,
+        host: &HostKey,
+        key: RunKey,
+        copy: Option<&str>,
+    ) -> Vec<String> {
         let cwd = self.gate_run_says(host, key, |claim| claim.cwd.clone(), |run| run.cwd.clone());
-        cwd.map_or_default(|cwd| folders(&cwd))
+        cwd.map_or_default(|cwd| match copy {
+            Some(name) => copy_folders(&cwd, name),
+            None => folders(&cwd),
+        })
     }
 
     /// Whether gate log tab `tab_id` has a folder to read relative paths from.
     pub(super) fn gate_log_foldered(&self, tab_id: &str) -> bool {
         self.gate_run_of(tab_id)
-            .is_some_and(|(host, key)| !self.gate_run_folders(&host, key).is_empty())
+            .is_some_and(|(host, key)| !self.gate_run_folders(&host, key, None).is_empty())
     }
 
     /// The stretches gate log tab `tab_id` draws apart in line `number`, in
@@ -195,8 +204,22 @@ impl RootView {
             tracing::debug!(%tab_id, "a file link of a gone gate log tab; not opened");
             return;
         };
-        let base_dirs = self.gate_run_folders(&host, key);
-        let terminal = chat_link_terminal(&link);
+        let printed = link.path.to_string_lossy();
+        let copy = copy_name(&printed);
+        let base_dirs = self.gate_run_folders(&host, key, copy.as_deref());
+        let Some(opened) = opened_path(&printed, !base_dirs.is_empty()) else {
+            tracing::debug!(%tab_id, %printed, "a gate log link with no folder to read it from; not opened");
+            return;
+        };
+        let base_dirs = if copy.is_some() {
+            copy_reads(base_dirs, &opened)
+        } else {
+            base_dirs
+        };
+        let terminal = chat_link_terminal(&ChatFileLink {
+            path: Path::new(&opened),
+            ..link
+        });
         if link.menu {
             let menu = self.gate_log_link_menu(host, terminal, base_dirs, window);
             self.open_link_menu(menu, window, cx);

@@ -160,7 +160,7 @@ impl RootView {
     /// view, and its text sideways once the line is held. The tab stops
     /// following.
     fn show_gate_log_match(&mut self, tab_id: &str, line: u64, cx: &mut Context<Self>) {
-        self.gate_logs.scrolled(tab_id, false);
+        self.gate_logs.found(tab_id, line);
         let (_, height) = line_size(cx);
         let Some(tab) = self.gate_log_tabs_ui.get_mut(tab_id) else {
             return;

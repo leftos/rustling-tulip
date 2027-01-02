@@ -170,6 +170,28 @@ fn a_builders_path_opens_the_file_here(cx: &mut TestAppContext) {
     assert_eq!(click_row(&mut h, 0), at_line(file, 12));
 }
 
+#[gpui::test]
+fn a_builders_path_never_opens_the_checkout_beside_the_worktree(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    write_file(dir.path(), "garden/tests/beds.rs");
+    let cwd = dir.path().join("garden.wt").join("fix-a").join("garden");
+    std::fs::create_dir_all(&cwd).expect("make the worktree");
+    let text = r"  --> D:\gate-remote\work\garden-1a2b3c4d\garden\tests\beds.rs:3";
+    let (mut h, _) = shown(cx, &dir, Some(&cwd), &[text]);
+    let toasted = |h: &mut Harness<'_>| h.root(|root, _| !root.toasts().is_empty());
+    for at in along(&mut h, 0) {
+        h.click(at, Modifiers::none());
+        if toasted(&mut h) {
+            break;
+        }
+    }
+    assert_eq!(h.opened(), [], "the other checkout's file stays shut");
+    assert!(toasted(&mut h), "the click says it found nothing");
+
+    let own = write_file(&cwd, "tests/beds.rs");
+    assert_eq!(click_row(&mut h, 0), at_line(own, 3));
+}
+
 /// The host paths `sent` asks about.
 fn stats(sent: &[ClientMessage]) -> Vec<String> {
     sent.iter()

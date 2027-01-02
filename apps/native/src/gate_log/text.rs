@@ -115,14 +115,44 @@ pub(crate) fn drawn(text: &str) -> (String, usize) {
     (spread, cells)
 }
 
-/// A failure's title cut to its last part after `::`; whole when that part is
-/// not a bare name, as in a compiler error that quotes a path.
+/// What opens a test's arguments or a quoted text in a title.
+const QUOTING: [char; 5] = ['(', '[', '"', '\'', '`'];
+
+/// The most letters of a file name's extension.
+const EXTENSION: usize = 4;
+
+/// A failure's title cut to the test's own name: its last part after the last
+/// ` > ` before any argument or quoted text (vitest), else after `::` when that part is a bare name, else after the
+/// last `.` before any `(` when what leads there is a dotted name (.NET); whole
+/// otherwise, as a compiler error that quotes a path is.
 pub(crate) fn short_title(title: &str) -> &str {
     let splits = |c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"');
+    let head = &title[..title.find(QUOTING).unwrap_or(title.len())];
+    if let Some(at) = head.rfind(" > ")
+        && at + 3 < title.len()
+    {
+        return &title[at + 3..];
+    }
     match title.rsplit_once("::") {
         Some((_, last)) if !last.is_empty() && !last.contains(splits) => last,
-        _ => title,
+        _ => dotted_name(title).unwrap_or(title),
     }
+}
+
+/// The last part of a dotted test name, with the brackets after it kept; none
+/// for a file's name.
+fn dotted_name(title: &str) -> Option<&str> {
+    let stretch = &title[..title.find('(').unwrap_or(title.len())];
+    if stretch.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '\\')) {
+        return None;
+    }
+    let (_, last) = stretch.rsplit_once('.')?;
+    let extension = stretch.len() == title.len()
+        && last.len() <= EXTENSION
+        && last
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    (!last.is_empty() && !extension).then(|| &title[stretch.len() - last.len()..])
 }
 
 /// What a line's status word says.
@@ -256,6 +286,32 @@ mod tests {
         assert_eq!(program_name(&program(33_870)), "git.exe \u{d7} 33,870");
         assert_eq!(program_name(&program(116)), "git.exe \u{d7} 116");
         assert_eq!(short_title("app::ui panes::closes"), "closes");
+        for (title, short) in [
+            ("a/b.test.ts > Lamp > draws the lamps", "draws the lamps"),
+            (
+                "Garden.Tests.BedTests.Is_watered(at: \"6.30\")",
+                "Is_watered(at: \"6.30\")",
+            ),
+            ("Garden.Tests.BedTests.Is_watered", "Is_watered"),
+            (
+                "Garden.Tests.BedTests.Parses(expr: \"a > b\")",
+                "Parses(expr: \"a > b\")",
+            ),
+            ("tests/test_a.py::test_b[x>1]", "test_b[x>1]"),
+            (
+                "tests/test_a.py::test_b[x > 1]",
+                "tests/test_a.py::test_b[x > 1]",
+            ),
+            ("a.test.ts > Bed > says \"a > b\"", "says \"a > b\""),
+            ("beds.test.ts", "beds.test.ts"),
+            ("src/beds.rs", "src/beds.rs"),
+            (
+                "cannot find value x.y in scope",
+                "cannot find value x.y in scope",
+            ),
+        ] {
+            assert_eq!(short_title(title), short, "{title}");
+        }
         for whole in [
             "cannot find `a::b` in scope",
             "cannot find type `a::B`",

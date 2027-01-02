@@ -520,7 +520,7 @@ Shift+wheel, or a wheel's or trackpad's sideways part, scrolls every row's text 
 
 The paths and web addresses a tool card's Result would link are links here too (`LinkRoute::GateLog`, `gate_log_view/links.rs`): a click opens one, and Shift+click or Ctrl+right-click on a path raises the link menu. A relative path is read from the folder the run was started in, then from each folder above it, on the run's host, so a file of another computer is fetched; with no folder known it is plain text.
 
-A routed run prints paths of the builder's copy, `…/gate-remote/work/<name>-<hash>/<rest>`; such a path is read as `<rest>` from those same folders (`gate_log/paths.rs`).
+A routed run prints paths of the builder's copy, `…/gate-remote/work/<name>-<hash>/<rest>`; such a path is read as `<rest>` from the nearest of those folders named `<name>`, then from the one holding it, which is where a run over two repositories has them side by side (`gate_log/paths.rs`). No folder above is tried, so a link never opens another checkout's copy.
 
 The header's Find button, or Ctrl+F, opens a find bar under the header (`gate_log/find.rs` the search, `gate_log_view/find_bar.rs` the bar). The client holds only part of the log, so the daemon searches it (`FindInGateLog`) and answers with line numbers a page at a time, up to 10,000; the count then reads "3 of 10,000+". A growing log is searched on from where the last answer ended.
 
