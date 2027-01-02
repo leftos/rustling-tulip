@@ -60,9 +60,9 @@ The list stops at 200 failures and says so. A failure's block runs to the next l
 Behind a new feature string, `gate_log_view`, listed only with `gate_log_tail`. The run key is `pid` and `started`, never a path, as for `TailGateLog`, and the lookup and its refusals are the same.
 
 - `ViewGateLog { pid, started, request_id? }` and `UnviewGateLog { pid, started }` start and stop a view.
-- `GateLogOutline { pid, started, begun_at, stages, failures, more_failures, programs }`: whole each time, sent first and then at most once a second while it changes.
+- `GateLogOutline { pid, started, begun_at, stages, failures, more_failures, programs }`: whole each time, sent after the first lines and then at most once a second while it changes.
 - `GateLogLines { pid, started, first, lines, total, reset, request_id? }`: a run of numbered lines, each with its time since the start, its kind and its text, and how many lines the log has. The daemon sends the newest ones unasked, at most 1,000 a time: once it has read to the log's end, and then after each append. A client that sees a gap asks for it.
-- `ReadGateLogLines { pid, started, first, count, request_id }` asks for a range, which the daemon reads from the file by its index. At most 1,000 lines an answer.
+- `ReadGateLogLines { pid, started, first, count, request_id }` asks for a range, which the daemon reads from the file by its index. At most 1,000 lines and 256 KiB of text a message, so an answer can hold fewer lines than asked for. A `reset` has the client drop the lines and the outline it holds.
 
 The kind is an enum with a `#[serde(other)]` unknown variant. A line's text is cut at 4,096 characters. A client on a daemon without the feature keeps today's tab; the raw messages stay for it.
 
