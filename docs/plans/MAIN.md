@@ -569,9 +569,9 @@
 - [ ] RT-2554 Know a gate log tab's run by its process start, not by one of its slot starts
 - [ ] RT-2594 Strip terminal colour codes from a gate's output line in the Gates view
 - [ ] RT-2596 Show a gate log as readable output, with its failures and the gate's own lines apart · release vNext
-  - [/] RT-2598 Read a gate log into an outline and numbered lines in the daemon · release vNext
-  - [ ] RT-2599 Draw a gate log tab as its output with the outline beside it · release vNext
+  - [/] RT-2599 Draw a gate log tab as its output with the outline beside it · release vNext
   - [ ] RT-2600 Find text in a gate log tab · release vNext
+  - [ ] RT-2602 Open the paths and read the long lines in a gate log tab · release vNext
 
 ## Repos, workspaces and worktrees
 
@@ -846,7 +846,7 @@
 - [dispatch-follow.md](dispatch-follow.md) — RT-167, RT-1509, RT-1541, RT-1542, RT-1552, RT-1558
 - [elevated-daemon.md](elevated-daemon.md) — RT-785, RT-787, RT-867, RT-868, RT-869, RT-1841
 - [finished-toast.md](finished-toast.md) — RT-755, RT-757
-- [gate-log-view.md](gate-log-view.md) — RT-2596, RT-2598, RT-2599, RT-2600
+- [gate-log-view.md](gate-log-view.md) — RT-2596, RT-2599, RT-2600
 - [hook-relay.md](hook-relay.md) — RT-2540, RT-2543, RT-2544, RT-2545, RT-2546
 - [hook-status.md](hook-status.md) — RT-277, RT-2540
 - [mobile-app.md](mobile-app.md) — RT-83, RT-109, RT-112, RT-1735, RT-2147, RT-2274, Phone app
