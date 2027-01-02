@@ -33,19 +33,23 @@ A log that is replaced, shrinks or comes back is read again from its start, as `
 
 | Stage | Begins | Ends |
 |---|---|---|
-| Waited for a builder, a slot or the work folder | the first `gate: waiting for` or `gate: remote waiting for` line | the matching `took` line, or `; running here` |
-| Set up (builder's name) | `gate: preflighting` | the command's first `out` or `err` line |
-| Command | its first `out` or `err` line | its last one |
-| Brought results back | the first `gat` line after the command that names outputs or a sync-back | the verdict line |
+| Waited for a builder, a slot or the work folder | a `gate: waiting for` or `gate: remote waiting for` line, or its `still waiting` form, before the command | the next `gat` line that is no such line |
+| Set up (builder's name) | `gate: preflighting` | the command's first `out` or `err` line, or `; running here` |
+| Command | an `out` or `err` line | the verdict line, or the next stage |
+| Brought results back | after the command, a `gat` line that names outputs or a sync-back | the verdict line |
+
+The run is in one stage at a time, and each stage is listed once, where it first began, with the time of all its stretches together: a wait for a slot in the middle of the set-up counts as waiting, and the set-up goes on after it.
 
 **Failures**: a line of the command that matches one of these, titled by what it names, the same title listed once (nextest prints a failed test again in its summary):
 
-- nextest's `FAIL [`, `TIMEOUT [` and signal lines: the test's name
+- nextest's `FAIL [`, `TIMEOUT [`, `ABORT [` and signal lines: the test's name (a `TRY n` row only after the `Summary [` row, since a retry may pass)
 - rustc and clippy's `error:` and `error[E…]:`: the message
 - `error CS…` and `: error `: the message
-- `test … FAILED` and pytest's `FAILED …`: the test's name
+- `test … FAILED`, pytest's `FAILED …` and the .NET runner's `Failed … [12 ms]`: the test's name
 - a prek hook's `Failed` row: the hook's name
 - the gate's own `gate: TIMED OUT`, `STALLED`, `BACKSTOP`, `TRANSFER TIMED OUT` and `TRANSFER FAILED` at the start of a `gat` line's text
+
+Lines that only sum up (`error: test run failed`, `error: could not compile`, `error: aborting due to`) are failures only when nothing was found before them.
 
 The list stops at 200 failures and says so. A failure's block runs to the next line that starts a result of its own, at most 60 lines, and is what the view marks.
 
@@ -56,8 +60,8 @@ The list stops at 200 failures and says so. A failure's block runs to the next l
 Behind a new feature string, `gate_log_view`, listed only with `gate_log_tail`. The run key is `pid` and `started`, never a path, as for `TailGateLog`, and the lookup and its refusals are the same.
 
 - `ViewGateLog { pid, started, request_id? }` and `UnviewGateLog { pid, started }` start and stop a view.
-- `GateLogOutline { pid, started, begun_at, lines, stages, failures, more_failures, programs }`: whole each time, sent first and then at most once a second while it changes.
-- `GateLogLines { pid, started, first, lines, reset, request_id? }`: a run of numbered lines, each with its time since the start, its kind and its text. The daemon sends the newest ones unasked while the view follows.
+- `GateLogOutline { pid, started, begun_at, stages, failures, more_failures, programs }`: whole each time, sent first and then at most once a second while it changes.
+- `GateLogLines { pid, started, first, lines, total, reset, request_id? }`: a run of numbered lines, each with its time since the start, its kind and its text, and how many lines the log has. The daemon sends the newest ones unasked, at most 1,000 a time: once it has read to the log's end, and then after each append. A client that sees a gap asks for it.
 - `ReadGateLogLines { pid, started, first, count, request_id }` asks for a range, which the daemon reads from the file by its index. At most 1,000 lines an answer.
 
 The kind is an enum with a `#[serde(other)]` unknown variant. A line's text is cut at 4,096 characters. A client on a daemon without the feature keeps today's tab; the raw messages stay for it.
