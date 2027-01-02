@@ -40,6 +40,10 @@ rustls = { version = "0.23", default-features = false, features = [
     "logging",
 ] }
 
+[dev-dependencies]
+# `test-util`: the slow download's test moves the clock by hand.
+tokio = { workspace = true, features = ["test-util"] }
+
 [target.'cfg(windows)'.dependencies]
 # `FILE_SHARE_READ`: the verified download is held open for reading alone. The
 # update lock: `CreateMutexW`, `WaitForSingleObject`, `ReleaseMutex`.

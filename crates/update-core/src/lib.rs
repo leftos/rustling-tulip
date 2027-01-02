@@ -1375,16 +1375,13 @@ mod tests {
 
     type Routes = Vec<(String, Vec<u8>)>;
 
-    /// How long [`Pace::Pieces`] waits between two pieces.
-    const PIECE_GAP: Duration = Duration::from_millis(25);
-
     /// How a route writes its body.
-    #[derive(Clone, Copy)]
     enum Pace {
         /// All of it at once, then the connection closes.
         Whole,
-        /// The body in this many pieces, [`PIECE_GAP`] apart.
-        Pieces(usize),
+        /// The body in pieces of [`PACED_PIECE`] bytes, one each time the
+        /// test asks for the next.
+        Asked(tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>),
         /// The first half of it, then silence until the client hangs up.
         Stall,
     }
@@ -1473,15 +1470,17 @@ mod tests {
     /// Writes `paced`'s head and body at its pace, then closes the stream.
     async fn write_paced(stream: &mut tokio::net::TcpStream, paced: &Paced) {
         write_head(stream, "200 OK", paced.bytes.len()).await;
-        match paced.pace {
+        match &paced.pace {
             Pace::Whole => {
                 let _ = stream.write_all(&paced.bytes).await;
             }
-            Pace::Pieces(pieces) => {
-                let piece = paced.bytes.len().div_ceil(pieces).max(1);
-                for chunk in paced.bytes.chunks(piece) {
-                    let _ = stream.write_all(chunk).await;
-                    tokio::time::sleep(PIECE_GAP).await;
+            Pace::Asked(asked) => {
+                let mut asked = asked.lock().await;
+                for piece in paced.bytes.chunks(PACED_PIECE) {
+                    if asked.recv().await.is_none() {
+                        return;
+                    }
+                    let _ = stream.write_all(piece).await;
                 }
             }
             Pace::Stall => {
@@ -1546,9 +1545,10 @@ mod tests {
         }
     }
 
-    /// The installer a paced download serves: 120 KiB, so a slow route can
-    /// write it in 120 pieces of 1 KiB.
-    const PACED_INSTALLER_LEN: usize = 120 * 1024;
+    /// The installer a paced download serves, which [`Pace::Asked`] writes in
+    /// four pieces of [`PACED_PIECE`] bytes.
+    const PACED_INSTALLER_LEN: usize = 4 * PACED_PIECE;
+    const PACED_PIECE: usize = 30 * 1024;
 
     /// One release serving an installer of [`PACED_INSTALLER_LEN`] bytes at
     /// `pace`, and the `.sha256` of all of it, served whole.
@@ -1722,21 +1722,62 @@ mod tests {
         remove(&root);
     }
 
-    /// The stall bound the paced download tests give their client: a piece of
-    /// the slow route arrives 80 times faster than this.
+    /// The stall bound the paced download tests give their client.
     const TEST_STALL: Duration = Duration::from_secs(2);
 
-    #[tokio::test]
+    /// Waits until the one download under `root` has `length` bytes in its
+    /// file. The guard is real time: the test's own clock stands still.
+    async fn downloaded(root: &Path, length: usize) {
+        let held = || {
+            let folder = std::fs::read_dir(root).ok()?.next()?.ok()?.path();
+            Some(std::fs::metadata(folder.join(name())).ok()?.len())
+        };
+        let hung = std::time::Instant::now() + HANG_GUARD;
+        while held().is_none_or(|held| held < length as u64) {
+            assert!(
+                std::time::Instant::now() < hung,
+                "hung: the file never held {length} bytes"
+            );
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(2)))
+                .await
+                .expect("a pause between two looks");
+        }
+    }
+
+    /// The client's clock moves only when the test moves it, each time by less
+    /// than the stall bound and, over the whole transfer, by more than it, so
+    /// a busy machine cannot make a piece late.
+    #[tokio::test(start_paused = true)]
     async fn a_slow_download_that_keeps_sending_finishes() {
-        let server = serve_paced(paced_routes(Pace::Pieces(120)));
+        let (ask, asked) = tokio::sync::mpsc::unbounded_channel();
+        let server = serve_paced(paced_routes(Pace::Asked(asked.into())));
         let root = scratch("slow");
         let client = stalling_client(&v("0.5.0"), TEST_STALL).expect("the update client");
         let offer = paced_offer(&server.base);
+        // A paused clock runs ahead while the runtime is idle, but not while a
+        // blocking task runs.
+        let (still, until) = mpsc::channel::<()>();
+        let holding = tokio::task::spawn_blocking(move || until.recv().is_err());
+        let began = tokio::time::Instant::now();
 
-        let ready = tokio::time::timeout(HANG_GUARD, download(&client, &offer, &root))
-            .await
-            .expect("hung: the download never returned")
+        let sending = async {
+            downloaded(&root, 0).await;
+            for piece in 1..=PACED_INSTALLER_LEN / PACED_PIECE {
+                tokio::time::advance(TEST_STALL * 3 / 4).await;
+                ask.send(()).expect("the server waits to be asked");
+                downloaded(&root, piece * PACED_PIECE).await;
+            }
+            Ok(())
+        };
+        let (ready, ()) = tokio::try_join!(download(&client, &offer, &root), sending)
             .expect("a download that keeps sending finishes");
+
+        assert!(
+            began.elapsed() > TEST_STALL,
+            "the transfer outlasts the bound"
+        );
+        drop(still);
+        assert!(holding.await.expect("the clock's holder"), "it was let go");
 
         assert_eq!(ready.version, v("0.6.0"));
         assert_eq!(
