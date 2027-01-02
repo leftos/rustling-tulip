@@ -4,10 +4,12 @@
 //! scrolled up and the buttons that copy the path and, on This PC, open it in
 //! the default app; the banner of a failed run under it; and what the tab
 //! says in place of lines. Where the host's daemon offers a view of the log,
-//! the tab draws it: its numbered lines ([`rows`]) with the run's outline
+//! the tab draws it: its numbered lines ([`rows`]) and their links
+//! ([`links`]), with the run's outline
 //! beside them ([`side`]), or over them behind the header's Outline button in
 //! a narrow tab.
 
+mod links;
 mod rows;
 mod side;
 
@@ -19,7 +21,7 @@ use gpui::{
     ScrollStrategy, Stateful, UniformListScrollHandle, Window, WindowId, canvas, div, prelude::*,
     px,
 };
-use protocol::{ClientMessage, GateState};
+use protocol::{ClientMessage, GateClaim, GateHistoryRun, GateState};
 
 use crate::buttons::{ButtonSize, Layer, outlined_button};
 use crate::driver_id::DriverId as _;
@@ -54,13 +56,12 @@ pub(crate) const GATE_LOG_OVERWRITTEN: &str = "A later run has overwritten this 
 /// start.
 pub(crate) const GATE_CUT_NOTE: &str = "Earlier lines are not shown";
 
-/// The log of the claim with gate `pid` and slot start `started` in
-/// `state`, while it holds that claim and the claim names a log.
-fn claim_log(state: Option<&GateState>, pid: u32, started: DateTime<Utc>) -> Option<String> {
+/// The claim with gate `pid` and slot start `started` in `state`, while it
+/// holds that claim.
+fn live_claim(state: Option<&GateState>, (pid, started): RunKey) -> Option<&GateClaim> {
     gates::every_slot(state?)
         .filter_map(|slot| slot.claim.as_ref())
         .find(|claim| claim.pid == Some(pid) && claim.started == Some(started))
-        .and_then(|claim| claim.log.clone())
 }
 
 /// A held time of the seconds between `since` and `now`.
@@ -264,6 +265,8 @@ const LEAD_ROWS: u64 = 2;
 #[derive(Debug, Default)]
 pub(crate) struct GateLogTab {
     scroll: UniformListScrollHandle,
+    /// How far its text is scrolled sideways.
+    sideways: rows::Sideways,
     /// The body's width as last drawn.
     width: Option<Pixels>,
     /// The Outline button's bounds as last drawn.
@@ -328,12 +331,13 @@ impl RootView {
     }
 
     /// Scrolls each tab of `jumps` to its line, under the rows that lead to
-    /// it.
+    /// it, its text back at its start.
     pub(crate) fn scroll_gate_logs(&mut self, jumps: impl IntoIterator<Item = (String, u64)>) {
         for (tab_id, line) in jumps {
             let row = usize::try_from(line.saturating_sub(LEAD_ROWS)).unwrap_or(usize::MAX - 1);
             let tab = self.gate_log_tabs_ui.entry(tab_id).or_default();
             tab.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+            tab.sideways.reset();
         }
     }
 
@@ -558,10 +562,23 @@ impl RootView {
     /// The log of gate run `key` of `host`, a path on that host: the
     /// remembered claim's, else the live one's, else the history's.
     fn gate_run_log(&self, host: &HostKey, key: RunKey) -> Option<String> {
+        self.gate_run_says(host, key, |claim| claim.log.clone(), |run| run.log.clone())
+    }
+
+    /// What the remembered claim of gate run `key` of `host` says, as
+    /// `of_claim` reads it, else the live one, else the history's row, as
+    /// `of_run` reads it.
+    fn gate_run_says(
+        &self,
+        host: &HostKey,
+        key: RunKey,
+        of_claim: fn(&GateClaim) -> Option<String>,
+        of_run: fn(&GateHistoryRun) -> Option<String>,
+    ) -> Option<String> {
         self.gate_claim_seen(host, key)
-            .and_then(|seen| seen.claim.log.clone())
-            .or_else(|| claim_log(self.gates_ui.state(host), key.0, key.1))
-            .or_else(|| self.gate_history_run(host, key)?.run.log.clone())
+            .and_then(|seen| of_claim(&seen.claim))
+            .or_else(|| live_claim(self.gates_ui.state(host), key).and_then(of_claim))
+            .or_else(|| of_run(self.gate_history_run(host, key)?.run))
     }
 
     /// A gate log tab's header: a row with the tab's name, the slot the run

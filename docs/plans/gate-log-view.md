@@ -80,5 +80,6 @@ The header's Find opens a box over the log's top right, as the file viewer's doe
 
 - [x] Daemon: the index, the outline and the messages (RT-2598)
 - [x] Client: the view, its outline and the narrow layout (RT-2599)
+- [x] Client: links in the lines, and lines wider than the tab (RT-2602)
 - [x] Find, daemon: the search message (RT-2600)
 - [ ] Find, client: the header's box and its keys (RT-2600)

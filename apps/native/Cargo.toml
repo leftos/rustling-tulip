@@ -87,6 +87,7 @@ rustls = { version = "0.23", default-features = false, features = [
 futures = "0.3"
 base64 = "0.22"
 unicode-segmentation = "1.13.2"
+unicode-width = { workspace = true }
 regex = "1.11"
 similar = "3.2.0"
 # The text viewer's UTF-16 decoding; a UTF-16 file is text only with a BOM.

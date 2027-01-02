@@ -5,6 +5,7 @@
 //! failure it was last sent to. Nothing here draws or sends; the callers do, with the
 //! messages it returns.
 
+mod paths;
 mod text;
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,9 +20,10 @@ use protocol::{
 use crate::gates::RunKey;
 use crate::target::HostKey;
 
+pub(crate) use paths::{folders, opened_path};
 pub(crate) use text::{
-    WordTone, clock_text, cpu_text, program_name, short_title, stage_name, stage_took, status_word,
-    took_text,
+    WordTone, clock_text, cpu_text, drawn, program_name, short_title, stage_name, stage_took,
+    status_word, took_text,
 };
 
 /// How many rows on each side of the ones in view are held too.
@@ -128,6 +130,9 @@ pub(crate) struct GateLogView {
     /// The latest time of any line held since the last reset, in milliseconds
     /// since the run's start.
     last_at_ms: u64,
+    /// The cells of the longest line held since the last reset, which
+    /// dropping that line does not lower.
+    longest: usize,
     verdict: Option<Verdict>,
     /// The ranges asked for and not answered yet, by request id.
     asked: HashMap<String, Range<u64>>,
@@ -149,6 +154,7 @@ impl GateLogView {
             total: 0,
             lines: BTreeMap::new(),
             last_at_ms: 0,
+            longest: 0,
             verdict: None,
             asked: HashMap::new(),
             given_up: Vec::new(),
@@ -201,6 +207,11 @@ impl GateLogView {
     /// since the run's start.
     pub(crate) fn last_at_ms(&self) -> u64 {
         self.last_at_ms
+    }
+
+    /// The cells of the longest line held since the last reset.
+    pub(crate) fn longest(&self) -> usize {
+        self.longest
     }
 
     /// The rows tab `tab_id` last drew.
@@ -285,6 +296,7 @@ impl GateLogView {
             self.outline = None;
             self.lines.clear();
             self.last_at_ms = 0;
+            self.longest = 0;
             self.verdict = None;
             for place in self.tabs.values_mut() {
                 place.failure = None;
@@ -310,7 +322,7 @@ impl GateLogView {
     /// there, and its count of the log's lines.
     fn hold(&mut self, part: LinesPart) {
         self.total = part.total;
-        for (number, line) in (part.first..part.total).zip(part.lines) {
+        for (number, mut line) in (part.first..part.total).zip(part.lines) {
             if line.kind == GateLogLineKind::Verdict {
                 if self.verdict.is_none_or(|newest| newest.line <= number) {
                     self.verdict = Some(Verdict {
@@ -322,6 +334,9 @@ impl GateLogView {
                 self.verdict = None;
             }
             self.last_at_ms = self.last_at_ms.max(line.at_ms);
+            let (text, cells) = drawn(&line.text);
+            line.text = text;
+            self.longest = self.longest.max(cells);
             self.lines.insert(number, line);
         }
         drop(self.lines.split_off(&self.total));

@@ -683,7 +683,8 @@ fn linked_select_text(
         })
         .collect();
     let styled = select_text(look.select, entry, source, text, highlights);
-    let clickable = clickable_links(styled, links, &id, look.link_route, &look.owner.key());
+    let owner = look.owner.key();
+    let clickable = clickable_links(styled, links, &id, look.link_route, Some(&owner));
     div().driver_id(|| id).child(clickable).into_any_element()
 }
 

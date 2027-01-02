@@ -516,6 +516,12 @@ On a host whose daemon lists `gate_log_view`, the tab asks for a view of the log
 
 The lines are a `uniform_list` over the log's line count. The client asks for the lines it lacks in view and 200 either side (`ReadGateLogLines`), keeps at most 20,000 a log, and draws a line it does not hold yet as an empty row. The margin gives the time since the run began, on a row whose second differs from the row's above it. Status words are coloured, and a failure's lines are tinted in the danger colour.
 
+Shift+wheel, or a wheel's or trackpad's sideways part, scrolls every row's text sideways together, up to the end of the longest line held, while the times stay (`Sideways` in `rows.rs`). Tabs are drawn out to stops 8 cells apart as lines arrive, so a line's width is its cells. Going to a stage or a failure puts the text back at its start.
+
+The paths and web addresses a tool card's Result would link are links here too (`LinkRoute::GateLog`, `gate_log_view/links.rs`): a click opens one, and Shift+click or Ctrl+right-click on a path raises the link menu. A relative path is read from the folder the run was started in, then from each folder above it, on the run's host, so a file of another computer is fetched; with no folder known it is plain text.
+
+A routed run prints paths of the builder's copy, `…/gate-remote/work/<name>-<hash>/<rest>`; such a path is read as `<rest>` from those same folders (`gate_log/paths.rs`).
+
 The outline is a 270 px column with the headings "Stages", "Failures" and "Most CPU"; a click on a stage or a failure goes to its line, two rows below the top, and marks it. Scrolling by hand marks the stage of the top row instead. A stage a dead run left open counts to the log's last line. A failed run the daemon found no failure in reads "None recognised". A tab narrower than 720 px has an Outline button in its header instead, which opens the column over the log; a pick, a click outside, the button again or Esc in the same window closes it.
 
 A failed run opens at its first failure, or at its command's last line when it lists none; any other run opens at its end and follows. A tab scrolled by hand first keeps its place, and a reconnect keeps it too.

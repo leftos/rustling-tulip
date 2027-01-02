@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use chrono::{DateTime, Utc};
 use protocol::{GateLogLine, GateLogLineKind, GateLogProgram, GateLogStage, GateLogStageKind};
+use unicode_width::UnicodeWidthChar as _;
 
 use crate::gates;
 
@@ -91,6 +92,27 @@ fn grouped(number: u64) -> String {
         text.push(digit);
     }
     text
+}
+
+/// How many cells apart a line's tab stops are, as a terminal's.
+const TAB_STOP: usize = 8;
+
+/// `text` with each tab as the spaces to the next tab stop, and how many
+/// cells of the terminal font it takes.
+pub(crate) fn drawn(text: &str) -> (String, usize) {
+    let mut spread = String::with_capacity(text.len());
+    let mut cells = 0;
+    for c in text.chars() {
+        if c == '\t' {
+            let stop = TAB_STOP - cells % TAB_STOP;
+            spread.extend(std::iter::repeat_n(' ', stop));
+            cells += stop;
+        } else {
+            spread.push(c);
+            cells += c.width().unwrap_or(0);
+        }
+    }
+    (spread, cells)
 }
 
 /// A failure's title cut to its last part after `::`; whole when that part is
@@ -240,6 +262,21 @@ mod tests {
             "mismatched types",
         ] {
             assert_eq!(short_title(whole), whole);
+        }
+    }
+
+    #[test]
+    fn a_line_is_drawn_to_its_tab_stops_and_measured_in_cells() {
+        for (text, want, cells) in [
+            ("plain", "plain", 5),
+            ("\tat Bed.water", "        at Bed.water", 20),
+            ("bed\t\tok", "bed             ok", 18),
+            ("seedbeds\tok", "seedbeds        ok", 18),
+            ("花\tok", "花      ok", 10),
+            ("── é", "── é", 4),
+            ("", "", 0),
+        ] {
+            assert_eq!(drawn(text), (want.to_owned(), cells), "{text:?}");
         }
     }
 

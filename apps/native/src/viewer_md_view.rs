@@ -200,6 +200,9 @@ pub(crate) enum LinkRoute {
     /// (the viewer for a file, the browser for a folder), and an issue link,
     /// raised as its card.
     Phone,
+    /// A gate log line's: a web link, opened in the browser, and a file link,
+    /// opened from the run's folders as [`Self::Chat`] opens one.
+    GateLog,
     /// A Linear issue's text in the Plan tab: an issue link, shown in the
     /// tab's detail pane, and a web link, a `linear.app` one opened in the
     /// Linear app where it is installed; any other link is plain text.
@@ -223,6 +226,7 @@ impl LinkRoute {
                     | LinkTarget::File { .. }
                     | LinkTarget::Issue { .. }
             ),
+            Self::GateLog => matches!(target, LinkTarget::Url(_) | LinkTarget::File { .. }),
             Self::Plan => matches!(target, LinkTarget::Url(_) | LinkTarget::Issue { .. }),
         }
     }
@@ -278,7 +282,7 @@ impl LinkClick {
                 let prefer_viewer = menu || prefers_viewer(window.modifiers());
                 root.follow_md_link(&self.tab_id, target, prefer_viewer, window, cx);
             }
-            (LinkRoute::WebOnly | LinkRoute::Chat | LinkRoute::Phone, LinkTarget::Url(url)) => {
+            (_, LinkTarget::Url(url)) => {
                 root.dispatch_open(
                     &crate::target::HostKey::Local,
                     OpenJob::Url(url),
@@ -295,6 +299,14 @@ impl LinkClick {
                 };
                 self.chat_file(root, link, window, cx);
             }
+            (LinkRoute::GateLog, LinkTarget::File { path, anchor }) => {
+                let link = ChatFileLink {
+                    path: &path,
+                    anchor: anchor.as_deref(),
+                    menu,
+                };
+                root.gate_log_file_link(&self.tab_id, link, window, cx);
+            }
             (LinkRoute::Phone, LinkTarget::File { path, .. }) => {
                 self.phone_file(root, &path, window, cx);
             }
@@ -308,8 +320,10 @@ impl LinkClick {
             (LinkRoute::WebOnly, _) => {
                 tracing::debug!("a chat answer follows only web links");
             }
-            (LinkRoute::Chat | LinkRoute::Phone, _) => {
-                tracing::debug!("a chat answer follows only web, file and issue links");
+            (LinkRoute::Chat | LinkRoute::Phone | LinkRoute::GateLog, _) => {
+                tracing::debug!(
+                    "a chat answer or a gate log follows only web, file and issue links"
+                );
             }
         }
     }
@@ -885,7 +899,9 @@ fn span_style(span: &Span, route: LinkRoute, t: &UiTheme) -> HighlightStyle {
 /// link (a path) in lilac, every other link in periwinkle.
 fn link_color(target: &LinkTarget, route: LinkRoute, t: &UiTheme) -> u32 {
     match (route, target) {
-        (LinkRoute::Chat | LinkRoute::Phone, LinkTarget::File { .. }) => t.lilac,
+        (LinkRoute::Chat | LinkRoute::Phone | LinkRoute::GateLog, LinkTarget::File { .. }) => {
+            t.lilac
+        }
         _ => t.periwinkle,
     }
 }
@@ -916,7 +932,7 @@ pub(crate) fn linked_text(
         .map(|(range, span)| (range, span_style(span, route, t)))
         .collect();
     let styled = StyledText::new(joined).with_highlights(highlights);
-    clickable_links(styled, links, id, route, owner)
+    clickable_links(styled, links, id, route, Some(owner))
 }
 
 /// The style of a followed link to `target` in a plain text.
@@ -931,20 +947,21 @@ pub(crate) fn link_highlight(target: &LinkTarget, route: LinkRoute, t: &UiTheme)
     }
 }
 
-/// `styled`, text of `owner`'s rows tagged `id`, whose `links` open on a
-/// click as a chat answer's links do, the click going no further.
+/// `styled`, text of `owner`'s rows tagged `id`, or of a tab `id` no one's
+/// rows are in, whose `links` open on a click as `route` follows them, the
+/// click going no further.
 pub(crate) fn clickable_links(
     styled: StyledText,
     links: Vec<(Range<usize>, LinkTarget)>,
     id: &str,
     route: LinkRoute,
-    owner: &RowOwnerKey,
+    owner: Option<&RowOwnerKey>,
 ) -> AnyElement {
     let (bounds, targets): (Vec<Range<usize>>, Vec<LinkTarget>) = links.iter().cloned().unzip();
     let click = LinkClick {
         tab_id: id.to_owned(),
         route,
-        stretchtext: Some((owner.clone(), String::new())),
+        stretchtext: owner.map(|owner| (owner.clone(), String::new())),
     };
     let layout = styled.layout().clone();
     let left = click.clone();

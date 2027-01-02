@@ -384,3 +384,46 @@ fn an_answer_never_shrinks_the_log_and_news_may() {
         }
     }
 }
+
+/// A lone line of `chars` characters, numbered `number` of a log of `total`.
+fn wide(number: u64, chars: usize, total: u64) -> LinesPart {
+    LinesPart {
+        lines: vec![line(0, &"\u{e9}".repeat(chars))],
+        ..part(number..number + 1, total)
+    }
+}
+
+#[test]
+fn a_held_line_has_its_tabs_drawn_out_and_counts_them() {
+    let mut logs = opened();
+    lands(&mut logs, first(0..1, 1));
+    let indented = LinesPart {
+        lines: vec![line(0, "\tat Bed.water")],
+        ..part(1..2, 2)
+    };
+    lands(&mut logs, indented);
+    let held = view(&logs).line(1).map(|line| line.text.as_str());
+    assert_eq!(held, Some("        at Bed.water"));
+    assert_eq!(view(&logs).longest(), 20);
+}
+
+#[test]
+fn the_longest_line_counts_until_the_next_reset() {
+    let most = MAX_HELD as u64;
+    let mut logs = opened();
+    assert_eq!(view(&logs).longest(), 0);
+    lands(&mut logs, first(0..3, 3));
+    assert_eq!(view(&logs).longest(), "line 0".len());
+    lands(&mut logs, wide(3, 90, 4));
+    lands(&mut logs, wide(4, 40, 5));
+    assert_eq!(view(&logs).longest(), 90, "cells, not bytes");
+
+    let end = most + 100;
+    asks(&mut logs, end - 10..end, "r");
+    lands(&mut logs, part(5..end, end));
+    assert!(view(&logs).line(3).is_none(), "the longest was dropped");
+    assert_eq!(view(&logs).longest(), 90, "and still counts");
+
+    lands(&mut logs, first(0..1, 1));
+    assert_eq!(view(&logs).longest(), "line 0".len());
+}
