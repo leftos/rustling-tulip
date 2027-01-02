@@ -17,6 +17,7 @@
 //! confined to the fetched folder by where the opened handle really is.
 
 use crate::file_fetch::{CanonicalRoot, send_unless_cancelled};
+use crate::file_seen::{FileSeen, file_id};
 use crate::session::SessionRecord;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -37,13 +38,10 @@ use tracing::{debug, warn};
 pub const TAIL_CHUNK: usize = 64 * 1024;
 /// How often a follow looks at its file when no watcher event woke it, for
 /// file systems and folders a watcher does not cover.
-const POLL: Duration = Duration::from_secs(1);
+pub(crate) const POLL: Duration = Duration::from_secs(1);
 /// How long one blocking step (resolving, opening, reading) is waited on
 /// before the follow gives up on it for that poll.
 pub const STEP_BOUND: Duration = Duration::from_secs(5);
-/// How many bytes before the offset are compared with what was sent, to
-/// tell a file rewritten in place.
-const CHECK_BYTES: usize = 64;
 
 /// A session's folders: its working folder first, then its other members'
 /// folders, its worktrees and its `--add-dir` folders. A follow takes a
@@ -378,32 +376,6 @@ pub(crate) fn final_path(file: &File, _opened_as: &Path) -> std::io::Result<Path
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
 }
 
-/// What tells one file from another at the same path: the volume and file
-/// index on Windows.
-#[cfg(windows)]
-fn file_id(file: &File) -> std::io::Result<(u64, u64)> {
-    use std::os::windows::io::AsRawHandle as _;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle stays open while `file` lives, and `info` is a
-    // valid place for the call to write.
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &raw mut info) }
-        .map_err(std::io::Error::from)?;
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Ok((u64::from(info.dwVolumeSerialNumber), index))
-}
-
-/// What tells one file from another at the same path: the device and inode.
-#[cfg(not(windows))]
-fn file_id(file: &File) -> std::io::Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = file.metadata()?;
-    Ok((meta.dev(), meta.ino()))
-}
-
 /// What a follow's messages name it by.
 pub enum Echo {
     /// A [`protocol::ClientMessage::TailFile`] follow: its session and the
@@ -594,7 +566,7 @@ fn read_at(
 
 /// Wait for a watcher wake, a poll tick or `cancel`; a burst of wakes
 /// counts once.
-async fn continue_after_wait(
+pub(crate) async fn continue_after_wait(
     cancel: &CancellationToken,
     wake: &mut mpsc::UnboundedReceiver<()>,
     poll: &mut tokio::time::Interval,
@@ -610,7 +582,10 @@ async fn continue_after_wait(
 /// Watch `path`'s folder, waking the follow for any event naming a file of
 /// `path`'s name. No folder yet, or a watcher that cannot start, leaves the
 /// follow on its poll. Disk work: run it on a blocking thread.
-fn start_watcher(path: &Path, wake: mpsc::UnboundedSender<()>) -> Option<RecommendedWatcher> {
+pub(crate) fn start_watcher(
+    path: &Path,
+    wake: mpsc::UnboundedSender<()>,
+) -> Option<RecommendedWatcher> {
     let folder = path.parent().filter(|folder| folder.is_dir())?;
     let name = path.file_name()?.to_owned();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -643,14 +618,8 @@ struct Sink<'a> {
 /// Where a follow is in its file.
 #[derive(Clone, Default)]
 struct Cursor {
-    /// The offset after the last byte sent; `None` before the file was
-    /// first read and while it is missing.
-    offset: Option<u64>,
-    /// The file's id when last read, to tell a replaced file.
-    file_id: Option<(u64, u64)>,
-    /// The last [`CHECK_BYTES`] bytes sent, ending at `offset`, to tell a
-    /// file rewritten in place.
-    last: Vec<u8>,
+    /// What was sent of the file; forgotten while it is missing.
+    seen: FileSeen,
     /// The last refusal or read failure logged, so a repeat is not.
     noted: Option<String>,
 }
@@ -670,26 +639,10 @@ impl Cursor {
     /// than [`TAIL_CHUNK`] bytes since the last read.
     fn plan(&self, file: &mut File, len: u64, file_id: (u64, u64)) -> std::io::Result<(u64, bool)> {
         let tail_start = len.saturating_sub(TAIL_CHUNK as u64);
-        let Some(offset) = self.offset else {
-            return Ok((tail_start, true));
-        };
-        let changed =
-            len < offset || self.file_id != Some(file_id) || !self.ends_with_last(file, offset)?;
-        if changed || len - offset > TAIL_CHUNK as u64 {
-            return Ok((tail_start, true));
+        match self.seen.resume(file, len, file_id)? {
+            Some(offset) if len - offset <= TAIL_CHUNK as u64 => Ok((offset, false)),
+            _ => Ok((tail_start, true)),
         }
-        Ok((offset, false))
-    }
-
-    /// Whether the bytes before `offset` are still the ones last sent.
-    fn ends_with_last(&self, file: &mut File, offset: u64) -> std::io::Result<bool> {
-        if self.last.is_empty() {
-            return Ok(true);
-        }
-        let mut held = vec![0u8; self.last.len()];
-        file.seek(SeekFrom::Start(offset - self.last.len() as u64))?;
-        file.read_exact(&mut held)?;
-        Ok(held == self.last)
     }
 
     /// Send what a read found, if anything. Returns false when the follow
@@ -698,7 +651,7 @@ impl Cursor {
         let read = match read {
             Ok(read) => read,
             Err(StepError::Missing) => {
-                self.offset = None;
+                self.seen.forget();
                 return true;
             }
             Err(StepError::Failed(why)) => {
@@ -706,9 +659,7 @@ impl Cursor {
                 return true;
             }
         };
-        self.file_id = Some(read.file_id);
         if read.data.is_empty() && !read.reset {
-            self.offset = Some(read.offset);
             return true;
         }
         let message = sink.spec.message(
@@ -726,12 +677,9 @@ impl Cursor {
     /// Move past `read`, which was sent.
     fn advance(&mut self, read: &Read) {
         if read.reset {
-            self.last.clear();
+            self.seen.start(read.file_id, read.offset);
         }
-        self.last.extend_from_slice(&read.data);
-        let surplus = self.last.len().saturating_sub(CHECK_BYTES);
-        self.last.drain(..surplus);
-        self.offset = Some(read.offset + read.data.len() as u64);
+        self.seen.advance(&read.data);
     }
 }
 

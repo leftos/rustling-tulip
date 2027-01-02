@@ -8,17 +8,18 @@ use crate::{
     AgentDescriptor, AgentId, AlertKind, AttentionReason, AutoSwitchState, CatalogEntry, ChatEntry,
     ChatScreen, ClonableLayout, ConnectionOrigin, ContainerRef, CostsReport, DayTotals, DeviceInfo,
     DevicePairOutcome, DirEntry, DispatchRunSnapshot, EnvName, FileMatch, GateCommandSummary,
-    GateHistoryRun, GateSlotKind, GateState, GitCommit, GitCommitDetail, GitFileChange,
-    GitRemoteUrl, GitStash, HostLayout, HostOsKind, KeepAwakeMode, LinearIssue, LinearKeyState,
-    MemberBranchFate, MemberSpawnPreview, OptionValues, PairingEndReason, PathKind, PathStatEntry,
-    PendingDevice, PerfSample, PlanBoard, PlanIssue, PlanIssueDetail, PresetEntry,
-    PresetLaunchJobSnapshot, PresetTarget, RecentWork, RecoverItemResult, RemoteState, RepoEntry,
-    RootWorktreeEntry, ScreenExplanation, ScriptCommandPreview, Secret, SessionFacts,
-    SessionFolder, SessionHistoryItem, SessionNoticeKind, SessionSnapshot, ShellChoice,
-    SpawnConfig, StretchLine, SubagentListing, SuggestTarget, SummarizerKey, SummarizerProvider,
-    SummarizerSettings, SummaryLine, SummarySource, SummaryTestResult, TabEntry, TranscriptSource,
-    UserHooksWire, VscodeWorkspaceSuggestion, WorkShell, WorkSubagent, WorkspaceEntry,
-    WorktreeCleanupFailure, WorktreeInfo, default_true,
+    GateHistoryRun, GateLogFailure, GateLogLine, GateLogProgram, GateLogStage, GateSlotKind,
+    GateState, GitCommit, GitCommitDetail, GitFileChange, GitRemoteUrl, GitStash, HostLayout,
+    HostOsKind, KeepAwakeMode, LinearIssue, LinearKeyState, MemberBranchFate, MemberSpawnPreview,
+    OptionValues, PairingEndReason, PathKind, PathStatEntry, PendingDevice, PerfSample, PlanBoard,
+    PlanIssue, PlanIssueDetail, PresetEntry, PresetLaunchJobSnapshot, PresetTarget, RecentWork,
+    RecoverItemResult, RemoteState, RepoEntry, RootWorktreeEntry, ScreenExplanation,
+    ScriptCommandPreview, Secret, SessionFacts, SessionFolder, SessionHistoryItem,
+    SessionNoticeKind, SessionSnapshot, ShellChoice, SpawnConfig, StretchLine, SubagentListing,
+    SuggestTarget, SummarizerKey, SummarizerProvider, SummarizerSettings, SummaryLine,
+    SummarySource, SummaryTestResult, TabEntry, TranscriptSource, UserHooksWire,
+    VscodeWorkspaceSuggestion, WorkShell, WorkSubagent, WorkspaceEntry, WorktreeCleanupFailure,
+    WorktreeInfo, default_true,
 };
 
 /// Why a [`DaemonMessage::FileSnapshot`] carries no text. Set when the
@@ -908,6 +909,51 @@ pub enum DaemonMessage {
         offset: u64,
         #[serde(default)]
         reset: bool,
+    },
+    /// The outline of a gate log viewed by
+    /// [`crate::ClientMessage::ViewGateLog`], whole each time: sent after the
+    /// view's first lines and after every `reset`, then at most once a second
+    /// while it changes. `pid` and `started` name the run as the request
+    /// named it.
+    GateLogOutline {
+        pid: u32,
+        started: DateTime<Utc>,
+        /// The time of the log's first stamped line, which every time in
+        /// milliseconds counts from; `None` while the log has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        begun_at: Option<DateTime<Utc>>,
+        /// The run's stages, in the order it first entered them.
+        stages: Vec<GateLogStage>,
+        /// The first failures, in the log's order.
+        failures: Vec<GateLogFailure>,
+        /// Whether the log holds more failures than are listed.
+        more_failures: bool,
+        /// The programs that used the most CPU, the busiest first.
+        programs: Vec<GateLogProgram>,
+    },
+    /// Lines in a row of a gate log viewed by
+    /// [`crate::ClientMessage::ViewGateLog`], at most 1,000 and 256 KiB of
+    /// text. With a `request_id` they answer that
+    /// [`crate::ClientMessage::ReadGateLogLines`]. Without one they are the
+    /// newest of the lines that are new or changed, which replace the ones the
+    /// client holds under their numbers.
+    GateLogLines {
+        pid: u32,
+        started: DateTime<Utc>,
+        /// The number of the first of `lines`, counted from 0.
+        first: u64,
+        lines: Vec<GateLogLine>,
+        /// How many lines the log has.
+        total: u64,
+        /// The client drops every line and the outline it holds and starts
+        /// over from this message: the first one a view sends unasked, and
+        /// later one of a log that shrank, was replaced or rewritten, or came
+        /// back after going missing. An answer to a request never carries it,
+        /// and can come before the view's first while the log is missing.
+        #[serde(default)]
+        reset: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
     },
     /// Persisted scrollback bytes (raw PTY output for interactive sessions,
     /// raw stream-json lines for headless), base64-encoded. `truncated` is

@@ -341,7 +341,8 @@ struct HeldServices {
 /// `protocol::FEATURE_ACCOUNT_SPEND_CREDITS` and `protocol::FEATURE_COSTS`, in that order, after those
 /// entries: the hub holds an accounts service only where the agent's account
 /// store works, and a daemon without one lists none of them. `gate_state` then appends
-/// `protocol::FEATURE_GATE_STATE` and `protocol::FEATURE_GATE_LOG_TAIL`: the hub holds a gate state only where the
+/// `protocol::FEATURE_GATE_STATE`, `protocol::FEATURE_GATE_LOG_TAIL` and
+/// `protocol::FEATURE_GATE_LOG_VIEW`, in that order: the hub holds a gate state only where the
 /// gate's live inputs are read (64-bit Windows). `dispatch_runs` then appends
 /// `protocol::FEATURE_DISPATCH_RUNS`: the hub holds dispatch runs only where
 /// the daemon watches a live-run folder. `perf_monitor` then appends
@@ -366,6 +367,7 @@ fn welcome_message(
     if held.gate_state {
         features.push(protocol::FEATURE_GATE_STATE.to_owned());
         features.push(protocol::FEATURE_GATE_LOG_TAIL.to_owned());
+        features.push(protocol::FEATURE_GATE_LOG_VIEW.to_owned());
     }
     if held.dispatch_runs {
         features.push(protocol::FEATURE_DISPATCH_RUNS.to_owned());
@@ -1691,11 +1693,16 @@ mod tests {
         ));
         assert_eq!(
             enabled.last().map(String::as_str),
+            Some(protocol::FEATURE_GATE_LOG_VIEW),
+            "the gate log view follows the gate log follow: {enabled:?}"
+        );
+        assert_eq!(
+            enabled.get(enabled.len() - 2).map(String::as_str),
             Some(protocol::FEATURE_GATE_LOG_TAIL),
             "the gate log follow follows the gate feature: {enabled:?}"
         );
         assert_eq!(
-            enabled.get(enabled.len() - 2).map(String::as_str),
+            enabled.get(enabled.len() - 3).map(String::as_str),
             Some(protocol::FEATURE_GATE_STATE),
             "the gate feature follows the account features: {enabled:?}"
         );
@@ -1710,9 +1717,9 @@ mod tests {
             },
         ));
         assert!(
-            !disabled
-                .iter()
-                .any(|f| f == protocol::FEATURE_GATE_STATE || f == protocol::FEATURE_GATE_LOG_TAIL),
+            !disabled.iter().any(|f| f == protocol::FEATURE_GATE_STATE
+                || f == protocol::FEATURE_GATE_LOG_TAIL
+                || f == protocol::FEATURE_GATE_LOG_VIEW),
             "{disabled:?}"
         );
         assert!(
@@ -1722,6 +1729,10 @@ mod tests {
         assert!(
             !DAEMON_FEATURES.contains(&protocol::FEATURE_GATE_LOG_TAIL),
             "the gate log follow joins only with the gate feature"
+        );
+        assert!(
+            !DAEMON_FEATURES.contains(&protocol::FEATURE_GATE_LOG_VIEW),
+            "the gate log view joins only with the gate log follow"
         );
     }
 
@@ -1744,11 +1755,15 @@ mod tests {
             "the dispatch-run feature follows the gate features: {with:?}"
         );
         let gate_at = with.iter().position(|f| f == protocol::FEATURE_GATE_STATE);
-        assert_eq!(gate_at, Some(with.len() - 3), "{with:?}");
+        assert_eq!(gate_at, Some(with.len() - 4), "{with:?}");
         let log_at = with
             .iter()
             .position(|f| f == protocol::FEATURE_GATE_LOG_TAIL);
-        assert_eq!(log_at, Some(with.len() - 2), "{with:?}");
+        assert_eq!(log_at, Some(with.len() - 3), "{with:?}");
+        let view_at = with
+            .iter()
+            .position(|f| f == protocol::FEATURE_GATE_LOG_VIEW);
+        assert_eq!(view_at, Some(with.len() - 2), "{with:?}");
 
         let without = features_of(&welcome_message(
             22,

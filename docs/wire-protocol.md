@@ -141,6 +141,14 @@ The rules of the daemon/client protocol that the types in `crates/protocol/src/`
 
   Refusals are `Error` echoing `request_id`: `not_found` "unknown gate run: pid {pid} started {rfc3339}", `log_overwritten` "a later run has overwritten this log", `unsupported_message` "the gate view is not served by this daemon", and `invalid_request` "refusing to follow gate log \"<path>\": <why>" when the log cannot be prepared for following. Tailnet connections may follow, and a tailnet device's follow is audited as kind `gate-log`.
 
+  A daemon that lists `gate_log_view` (`FEATURE_GATE_LOG_VIEW`, right after `gate_log_tail` and only with it) also reads that log for a view: `ViewGateLog { pid, started, request_id? }`, `UnviewGateLog { pid, started }` and `ReadGateLogLines { pid, started, first, count, request_id }`, with the follow's run key, lookup, refusals and audit. A run can have a follow and a view at once.
+
+  The daemon numbers the log's lines from 0, leaving out the gate's process lines, and sends `GateLogLines { pid, started, first, lines, total, reset, request_id? }`, at most 1,000 lines and 256 KiB of text a message, each line with its time since the run's start, its kind and its text. Unasked ones are the newest of the new or changed lines and replace those held under their numbers; a client asks for what it lacks with `ReadGateLogLines`.
+
+  `GateLogOutline { pid, started, begun_at?, stages, failures, more_failures, programs }` comes whole, after the first lines and then at most once a second while it changes. The first `GateLogLines` a view sends unasked carries `reset`, and so does one after the log shrank, was replaced or came back: the client drops its lines and its outline. An outline always follows a reset.
+
+  A request for a run the connection does not view is refused with `not_found`, and one whose log cannot be read with `invalid_request`. While the log is missing, a request is answered with no lines, before any `reset`; a client tells answers by their `request_id`. One still waiting when its view is stopped or restarted gets no answer.
+
   The native client asks each host with a gate state: when the Gates view opens, every 15 s while it shows or a gate log tab waits for a reply (`docs/native-client.md` "Gates"), and otherwise every 60 s, one request per host at a time; a refusal echoing that id is logged at info and consumed, and a host answering `unsupported_message` is not asked again until its next `Welcome`.
 
   A daemon that lists `dispatch_runs` (`FEATURE_DISPATCH_RUNS`) in `Welcome.features`, which it does only when a live-run folder is watched, sends `DispatchRuns { runs }` (`dispatch_runs`) after `Sessions` on connect, then `DispatchRunUpdated { run }` and `DispatchRunRemoved { run_id }` to every connection as the runs change; a connection that lags is sent the full `DispatchRuns` list again.

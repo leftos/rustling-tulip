@@ -105,6 +105,31 @@
     },
     {
       "paths": [
+        "crates/daemon/src/gate_log.rs",
+        "crates/daemon/src/gate_log/**"
+      ],
+      "filter": "package(daemon) & (test(/^gate_log::/) | test(/^server::gate_log::/))"
+    },
+    {
+      "paths": [
+        "crates/daemon/src/server/gate_log.rs"
+      ],
+      "filter": "package(daemon) & test(/^server::gate_log::/)"
+    },
+    {
+      "paths": [
+        "crates/daemon/src/server/follow_support.rs"
+      ],
+      "filter": "package(daemon) & (test(/^server::tail::/) | test(/^server::gate_log::/))"
+    },
+    {
+      "paths": [
+        "crates/daemon/src/file_seen.rs"
+      ],
+      "filter": "package(daemon) & (test(/^file_tail::/) | test(/^gate_log::/) | test(/^server::tail::/) | test(/^server::gate_log::/))"
+    },
+    {
+      "paths": [
         "crates/daemon/src/chat_pending.rs"
       ],
       "filter": "package(daemon) & (test(/^chat_pending::/) | test(/^chat_mirror::/) | test(/^server::chat::/))"

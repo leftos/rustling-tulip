@@ -4,6 +4,7 @@ mod agent_descriptor;
 mod chat_transcript;
 mod costs_remote;
 mod gate_dispatch;
+mod gate_log;
 mod handshake_accounts;
 mod host_files;
 mod linear_chat;

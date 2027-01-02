@@ -45,6 +45,17 @@ pub const FEATURE_FILE_TAIL: &str = "file_tail";
 /// A client offers a gate log follow only when the connected daemon lists it.
 pub const FEATURE_GATE_LOG_TAIL: &str = "gate_log_tail";
 
+/// `Welcome.features` entry: the daemon reads a gate run's log for a view of
+/// it: its outline and its numbered lines
+/// ([`crate::ClientMessage::ViewGateLog`],
+/// [`crate::ClientMessage::ReadGateLogLines`],
+/// [`crate::ClientMessage::UnviewGateLog`],
+/// [`crate::DaemonMessage::GateLogOutline`],
+/// [`crate::DaemonMessage::GateLogLines`]). Listed only beside
+/// `gate_log_tail`. A client offers the view only when the connected daemon
+/// lists it.
+pub const FEATURE_GATE_LOG_VIEW: &str = "gate_log_view";
+
 /// `Welcome.features` entry: the daemon's log filter is reloadable at runtime
 /// ([`crate::ClientMessage::SetDetailedLogging`], [`crate::DaemonMessage::DetailedLogging`]).
 /// A client offers the Detailed logging switch only when the connected daemon

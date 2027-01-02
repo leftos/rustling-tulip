@@ -917,6 +917,48 @@ pub enum ClientMessage {
         pid: u32,
         started: DateTime<Utc>,
     },
+    /// View the log of a gate run, named and looked up as for
+    /// [`Self::TailGateLog`] and refused as there. Once the log is read to
+    /// its end the daemon sends its newest lines
+    /// ([`crate::DaemonMessage::GateLogLines`], with `reset`) and its outline
+    /// ([`crate::DaemonMessage::GateLogOutline`]), then what changes. A repeat
+    /// for the same run restarts the view. A run can have a follow and a view
+    /// at once. Advertised by the `gate_log_view` feature.
+    ViewGateLog {
+        /// The run's gate's process id.
+        pid: u32,
+        /// When the run's gate took its slot, or, for a run asked for before
+        /// it took one, when its process started.
+        started: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    /// Stop the [`ClientMessage::ViewGateLog`] view of the gate run with this
+    /// pid and start. Messages already queued for it may still arrive: a
+    /// client that has stopped a view ignores them, and one that views the run
+    /// again drops every line and outline it did not ask for that arrives
+    /// before the new view's `reset`. What carries a `request_id` is told by
+    /// the id alone: while the log is missing or cannot be read, the new view
+    /// answers requests before any `reset`. An unknown view is ignored.
+    UnviewGateLog {
+        pid: u32,
+        started: DateTime<Utc>,
+    },
+    /// Ask for the lines numbered `first..first + count` of a gate log this
+    /// connection views, answered by a [`crate::DaemonMessage::GateLogLines`]
+    /// with this `request_id`: the first of them that fit in a message, and
+    /// none past the log's end. Asked before the log was found, it is answered
+    /// once the log is read. A run this connection does not view, and a log
+    /// that cannot be read, get an `Error` with the `request_id`. A request
+    /// still waiting when the view is stopped or restarted, or the connection
+    /// ends, gets no answer.
+    ReadGateLogLines {
+        pid: u32,
+        started: DateTime<Utc>,
+        first: u64,
+        count: u32,
+        request_id: String,
+    },
     /// Request the persisted scrollback for a session, replayed on attach.
     /// The daemon answers with [`crate::DaemonMessage::Scrollback`].
     LoadScrollback {
