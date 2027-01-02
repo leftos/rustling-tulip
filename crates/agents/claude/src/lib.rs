@@ -35,13 +35,14 @@ pub use scripts::ScriptBook;
 pub use transcripts::encode_project_dir;
 
 use agent_api::{
-    ActivityReader, ActivitySource, Agent, AgentError, AgentProcess, AnswerRecipe, AnswerRefusal,
-    CatalogContext, CatalogEntry, CompactionRow, ConversationPlan, ConversationQuery, DraftReading,
-    EnvPlan, FoundConversation, HeadlessEvent, HookPlan, HookReport, HookShim, ImportedRun,
-    KeyLookup, LiveLine, QueueReading, ReadySignal, RecoveredRun, Refusal, ResolvedRows,
-    RunningConversation, ScreenRules, ScreenWork, SpawnCheck, SpawnContext, SummarizerRequest,
-    SummarizerSpec, TracerRun, TranscriptLineFacts, UserHooksState, VersionProbe, ViewGoal,
-    ViewReading, ViewStep, hook_vocabulary, workspace_prelude,
+    ActivityReader, ActivityRow, ActivitySource, Agent, AgentError, AgentProcess, AnswerRecipe,
+    AnswerRefusal, CatalogContext, CatalogEntry, CompactionRow, ConversationPlan,
+    ConversationQuery, DraftReading, EnvPlan, FoundConversation, HeadlessEvent, HookPlan,
+    HookReport, HookShim, ImportedRun, KeyLookup, LiveLine, QueueReading, ReadySignal,
+    RecoveredRun, Refusal, ResolvedRows, RunningConversation, ScreenRules, ScreenWork, SpawnCheck,
+    SpawnContext, SummarizerRequest, SummarizerSpec, TracerRun, TranscriptLineFacts,
+    UserHooksState, VersionProbe, ViewGoal, ViewReading, ViewStep, hook_vocabulary,
+    workspace_prelude,
 };
 use directories::UserDirs;
 use options::{ClaudeProvider, Effort, PermissionMode};
@@ -815,6 +816,11 @@ impl Agent for ClaudePlugin {
     /// What Claude's spinner row says of a running compaction.
     fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow> {
         dialogs::read_compaction(rows)
+    }
+
+    /// What Claude's spinner row says it is doing.
+    fn read_activity(&self, rows: &[String]) -> Option<ActivityRow> {
+        dialogs::read_activity(rows)
     }
 
     /// Whether `text` is `/compact`, alone or with instructions.

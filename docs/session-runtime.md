@@ -288,6 +288,8 @@ The running-work strip (`ChatWork`) and the summary view (`Summary`, `SummaryApp
 
 A running compaction is state of the mirror, sent as `ChatWork.compacting_since`, since the transcript holds only its end. It starts when the screen's spinner row says "Compacting conversation" (the plugin's `read_compaction` in `dialogs/compaction.rs`), for a typed, queued or automatic compaction alike. The start is back-dated by the row's own count and fixed at first sight, so the age never restarts.
 
+What the agent says it is doing is state of the mirror too, sent as `ChatWork.activity`: the description in the spinner row's parenthesis, before the elapsed time ("Commit the snapshot and push both repos"), read by the plugin's `read_activity` (`dialogs/activity.rs`), without the verb, the time and the token count. The row loses it between two steps of a turn, so `activity_hold.rs` keeps the words for 3 s after they were last seen; a screen without the spinner, a dialog, a stopped session and another conversation or transcript drop them at once. A frame that does not say (a subagent's view, one caught half drawn) leaves them. A headless session has no screen and shows none.
+
 A frame that does not say (a dialog, the agents panel holding the keys, no mode line, a subagent's view) changes nothing.
 
 It ends on the transcript's record of the end (`TranscriptLineFacts.ends_compaction`: the compact boundary, "Compaction canceled.", "Not enough messages to compact." or an "Error during compaction" stderr), unless that record is older than the compaction, as the boundary a forked resume copies is.

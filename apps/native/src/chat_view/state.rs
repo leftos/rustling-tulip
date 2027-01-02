@@ -38,8 +38,8 @@ impl SessionChat {
     /// The host's connection was replaced: the chat keeps its rows, its
     /// composer and its card box until the reload replaces them, and
     /// forgets every request and mark the old connection held, so no dead
-    /// send holds Send back, and the running compaction, so it does not
-    /// count up for ever.
+    /// send holds Send back, and what the spinner row told, so no compaction
+    /// counts up for ever and no stale words stay.
     fn mark_stale(&mut self) {
         self.stale = true;
         self.request = None;
@@ -50,7 +50,7 @@ impl SessionChat {
         self.clear = DraftClear::default();
         self.clear_armed = false;
         self.interrupt_sent = false;
-        self.work.drop_compaction();
+        self.work.drop_spinner();
         if let Some(composer) = self.composer.as_mut() {
             composer.forget_requests();
         }
@@ -245,10 +245,11 @@ impl SessionChat {
                 shells,
                 wakeup_at,
                 compacting_since,
+                activity,
                 ..
             } => self
                 .work
-                .set(subagents, shells, wakeup_at, compacting_since),
+                .set(subagents, shells, wakeup_at, compacting_since, activity),
             DaemonMessage::ChatModel {
                 model,
                 label,
@@ -543,13 +544,13 @@ impl ChatPanes {
         true
     }
 
-    /// Forgets the running compaction of every chat of `host`, whose
-    /// connection closed: no word of its end can come.
-    pub(super) fn drop_compactions(&mut self, host: &HostKey) {
+    /// Forgets what the spinner rows told of every chat of `host`, whose
+    /// connection closed: no word of their end can come.
+    pub(super) fn drop_spinners(&mut self, host: &HostKey) {
         let hosts = &self.hosts;
         for (session_id, chat) in &mut self.sessions {
             if hosts.get(session_id).unwrap_or(&HostKey::Local) == host {
-                chat.work.drop_compaction();
+                chat.work.drop_spinner();
             }
         }
     }

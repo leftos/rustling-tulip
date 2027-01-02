@@ -732,6 +732,7 @@ fn chat_work_message_round_trips() {
         shells: shells.clone(),
         wakeup_at: Some(since),
         compacting_since: Some(since - chrono::TimeDelta::seconds(12)),
+        activity: Some("Build both repos".to_string()),
     };
     let json = serde_json::to_string(&msg).expect("serialize");
     assert!(json.contains(r#""type":"chat_work""#));
@@ -742,8 +743,10 @@ fn chat_work_message_round_trips() {
             shells: read_shells,
             wakeup_at,
             compacting_since,
+            activity,
         } => {
             assert_eq!(session_id, "s1");
+            assert_eq!(activity.as_deref(), Some("Build both repos"));
             assert_eq!(
                 compacting_since,
                 Some(since - chrono::TimeDelta::seconds(12))
@@ -764,14 +767,21 @@ fn a_chat_work_without_a_compaction_leaves_the_field_out_and_decodes_to_none() {
         shells: Vec::new(),
         wakeup_at: None,
         compacting_since: None,
+        activity: None,
     };
     let json = serde_json::to_string(&msg).expect("serialize");
     assert!(!json.contains("compacting_since"), "{json}");
+    assert!(!json.contains("activity"), "{json}");
     let older = r#"{"type":"chat_work","session_id":"s1","subagents":[],"shells":[]}"#;
     match serde_json::from_str::<DaemonMessage>(older).expect("an older daemon's strip decodes") {
         DaemonMessage::ChatWork {
-            compacting_since, ..
-        } => assert_eq!(compacting_since, None),
+            compacting_since,
+            activity,
+            ..
+        } => {
+            assert_eq!(compacting_since, None);
+            assert_eq!(activity, None);
+        }
         other => panic!("unexpected variant: {other:?}"),
     }
 }

@@ -1428,18 +1428,19 @@ pub const COMPACTION_TIP: &str = "The agent is summarizing the conversation to f
 pub const SCREEN_READ_TIP: &str = "Counted from the screen; no details reported yet";
 
 /// The work still running beside a session's chat, as the daemon's last
-/// `ChatWork` reported it: its running compaction, its subagents, its
-/// background shells and its earliest pending wakeup.
+/// `ChatWork` reported it: its running compaction, the words of what its
+/// agent is doing, its subagents, its background shells and its earliest pending wakeup.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunningWork {
     subagents: Vec<WorkSubagent>,
     shells: Vec<WorkShell>,
     wakeup_at: Option<DateTime<Utc>>,
     compacting_since: Option<DateTime<Utc>>,
+    activity: Option<String>,
 }
 
 /// The running-work strip at one moment: its text, the parts that text
-/// joins, and one item per compaction, subagent, shell and wakeup.
+/// joins, and one item per compaction, activity, subagent, shell and wakeup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strip {
     /// The parts joined with [`STRIP_SEPARATOR`].
@@ -1452,18 +1453,19 @@ pub struct Strip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripKind {
     Compaction,
+    Activity,
     Subagent,
     Shell,
     Wakeup,
 }
 
-/// One compaction, subagent, shell or wakeup on the strip.
+/// One compaction, activity, subagent, shell or wakeup on the strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StripItem {
     pub kind: StripKind,
     /// Its short name: a subagent's description or type, a shell's command
-    /// or description as the strip cuts it, the compaction's or the
-    /// wakeup's part.
+    /// or description as the strip cuts it, the compaction's, the
+    /// activity's or the wakeup's part.
     pub label: String,
     pub tooltip: Option<String>,
     /// Whether a click on it does anything; nothing does yet.
@@ -1480,17 +1482,21 @@ impl RunningWork {
         shells: Vec<WorkShell>,
         wakeup_at: Option<DateTime<Utc>>,
         compacting_since: Option<DateTime<Utc>>,
+        activity: Option<String>,
     ) {
         self.subagents = subagents;
         self.shells = shells;
         self.wakeup_at = wakeup_at;
         self.compacting_since = compacting_since;
+        self.activity = activity;
     }
 
-    /// Forgets the running compaction: the connection that told of it is
-    /// gone, and with it the word that it ended.
-    pub fn drop_compaction(&mut self) {
+    /// Forgets the running compaction and the words of what the agent is
+    /// doing: the connection that told of them is gone, and with it the word
+    /// that they ended.
+    pub fn drop_spinner(&mut self) {
         self.compacting_since = None;
+        self.activity = None;
     }
 
     /// Whether nothing runs and no wakeup is pending: the strip is hidden.
@@ -1500,6 +1506,7 @@ impl RunningWork {
             && self.shells.is_empty()
             && self.wakeup_at.is_none()
             && self.compacting_since.is_none()
+            && self.activity.is_none()
     }
 
     /// The strip as of `now`, or `None` when nothing runs.
@@ -1520,6 +1527,16 @@ impl RunningWork {
                 part: parts.len(),
             });
             parts.push(text);
+        }
+        if let Some(words) = &self.activity {
+            items.push(StripItem {
+                kind: StripKind::Activity,
+                label: words.clone(),
+                tooltip: Some(words.clone()),
+                tappable: false,
+                part: parts.len(),
+            });
+            parts.push(words.clone());
         }
         if !self.subagents.is_empty() {
             let part = parts.len();
@@ -3442,7 +3459,7 @@ mod strip_tests {
         wakeup_at: Option<DateTime<Utc>>,
     ) -> Option<Strip> {
         let mut work = RunningWork::default();
-        work.set(subagents, shells, wakeup_at, None);
+        work.set(subagents, shells, wakeup_at, None, None);
         work.strip(now())
     }
 
@@ -3571,7 +3588,7 @@ mod strip_tests {
     /// A strip of `subagents` and a compaction that began `age` ago.
     fn compacting(subagents: Vec<WorkSubagent>, age: TimeDelta) -> RunningWork {
         let mut work = RunningWork::default();
-        work.set(subagents, vec![], None, Some(now() - age));
+        work.set(subagents, vec![], None, Some(now() - age), None);
         work
     }
 
@@ -3635,7 +3652,60 @@ mod strip_tests {
     fn a_dropped_compaction_leaves_the_rest_of_the_strip() {
         let mut work = compacting(vec![subagent("Sleeper A", None)], TimeDelta::seconds(12));
         assert!(!compacting(vec![], TimeDelta::zero()).is_empty());
-        work.drop_compaction();
+        work.drop_spinner();
+        assert_eq!(
+            work.strip(now()).map(|strip| strip.text).as_deref(),
+            Some("1 subagent")
+        );
+    }
+
+    #[test]
+    fn the_words_alone_give_a_strip() {
+        let mut work = RunningWork::default();
+        work.set(
+            vec![],
+            vec![],
+            None,
+            None,
+            Some("Build both repos".to_owned()),
+        );
+        assert!(!work.is_empty());
+        assert_eq!(
+            work.strip(now()).map(|strip| strip.text).as_deref(),
+            Some("Build both repos")
+        );
+    }
+
+    #[test]
+    fn the_words_follow_the_compaction_and_stand_before_the_subagents() {
+        let mut work = RunningWork::default();
+        work.set(
+            vec![subagent("Sleeper A", None)],
+            vec![],
+            None,
+            Some(now() - TimeDelta::seconds(12)),
+            Some("Build both repos".to_owned()),
+        );
+        let strip = work.strip(now());
+        assert_eq!(
+            strip.as_ref().map(|strip| strip.text.as_str()),
+            Some("Compacting\u{2026} 12s \u{b7} Build both repos \u{b7} 1 subagent")
+        );
+        let items = strip.map_or_default(|strip| strip.items);
+        let parts: Vec<(StripKind, usize)> =
+            items.iter().map(|item| (item.kind, item.part)).collect();
+        assert_eq!(
+            parts,
+            [
+                (StripKind::Compaction, 0),
+                (StripKind::Activity, 1),
+                (StripKind::Subagent, 2)
+            ]
+        );
+        assert_eq!(items[1].label, "Build both repos");
+        assert_eq!(items[1].tooltip.as_deref(), Some("Build both repos"));
+
+        work.drop_spinner();
         assert_eq!(
             work.strip(now()).map(|strip| strip.text).as_deref(),
             Some("1 subagent")
@@ -3742,7 +3812,7 @@ mod strip_tests {
         wakeup_at: Option<DateTime<Utc>>,
     ) -> Option<std::time::Duration> {
         let mut work = RunningWork::default();
-        work.set(vec![], shells, wakeup_at, None);
+        work.set(vec![], shells, wakeup_at, None, None);
         work.next_repaint(now())
     }
 
@@ -3789,13 +3859,21 @@ mod strip_tests {
             vec![shell(Some("a"), "", Some(minutes(3)))],
             None,
             None,
+            None,
         );
         assert!(!work.counts_seconds(now()));
-        work.set(vec![], vec![], Some(now() + TimeDelta::seconds(30)), None);
+        work.set(
+            vec![],
+            vec![],
+            Some(now() + TimeDelta::seconds(30)),
+            None,
+            None,
+        );
         assert!(work.counts_seconds(now()));
         work.set(
             vec![],
             vec![shell(Some("a"), "", Some(TimeDelta::seconds(10)))],
+            None,
             None,
             None,
         );

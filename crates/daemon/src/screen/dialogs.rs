@@ -12,8 +12,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use agent_api::{
-    AnswerRecipe, AnswerRefusal, CompactionRow, DraftReading, QueueReading, ScreenExpect,
-    ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
+    ActivityRow, AnswerRecipe, AnswerRefusal, CompactionRow, DraftReading, QueueReading,
+    ScreenExpect, ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
 };
 use protocol::{
     AgentId, ChatAnswerKind, ChatEntry, ChatPrompt, ChatPromptKind, ChatScreen, ComposerState,
@@ -152,6 +152,21 @@ pub fn read_compaction(agent: &AgentId, screen: &Screen) -> Option<CompactionRow
         return None;
     };
     plugin.read_compaction(&screen.rows())
+}
+
+/// What `screen` says the agent is doing, as `agent`'s plugin reads it;
+/// `None` for an agent with no registered plugin, one whose screen does not
+/// tell, or a frame that does not say.
+#[must_use]
+pub fn read_activity(agent: &AgentId, screen: &Screen) -> Option<ActivityRow> {
+    let Some(plugin) = agent_registry::plugin(agent) else {
+        tracing::debug!(
+            "no agent plugin `{}` is registered; its screen tells no activity",
+            agent.0
+        );
+        return None;
+    };
+    plugin.read_activity(&screen.rows())
 }
 
 /// Whether `text`, sent to `agent`, is the command that has it compact the

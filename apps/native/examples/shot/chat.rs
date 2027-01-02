@@ -585,6 +585,7 @@ pub(super) fn chat_work(now: DateTime<Utc>, session_id: &str) -> DaemonMessage {
         }],
         wakeup_at: Some(now + chrono::Duration::minutes(4)),
         compacting_since: None,
+        activity: Some("Commit the snapshot and push both repos".to_owned()),
     }
 }
 

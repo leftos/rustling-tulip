@@ -180,10 +180,10 @@ impl RootView {
         }));
     }
 
-    /// `host`'s connection closed: its chats' strips stop counting their
-    /// compactions.
+    /// `host`'s connection closed: its chats' strips drop what their spinner
+    /// rows told.
     pub(crate) fn drop_host_compactions(&mut self, host: &HostKey, cx: &mut Context<Self>) {
-        self.chat.drop_compactions(host);
+        self.chat.drop_spinners(host);
         self.arm_work_strip_repaint(cx);
         cx.notify();
     }

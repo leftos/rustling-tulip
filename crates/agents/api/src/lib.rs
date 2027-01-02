@@ -35,8 +35,9 @@ pub use activity::{
     MINUTE_COLUMNS, OpenCall, SubagentNode,
 };
 pub use dialogs::{
-    AnswerRecipe, AnswerRefusal, CompactionRow, DraftReading, Key, KeyHolder, QueueReading,
-    QueuedItem, RecipeStep, ScreenExpect, ScreenWork, ViewGoal, ViewReading, ViewRefusal, ViewStep,
+    ActivityRow, AnswerRecipe, AnswerRefusal, CompactionRow, DraftReading, Key, KeyHolder,
+    QueueReading, QueuedItem, RecipeStep, ScreenExpect, ScreenWork, ViewGoal, ViewReading,
+    ViewRefusal, ViewStep,
 };
 pub use screen_rules::{
     LineMatcher, ReadySignal, RuleError, ScreenRegion, ScreenRule, ScreenRules, ScreenVerdict,
@@ -1295,6 +1296,13 @@ pub trait Agent: Send + Sync + 'static {
         None
     }
 
+    /// What the spinner row of the screen whose visible rows, top to bottom,
+    /// are `rows` says the agent is doing; `None` with the meaning
+    /// [`Agent::read_compaction`] gives it.
+    fn read_activity(&self, _rows: &[String]) -> Option<ActivityRow> {
+        None
+    }
+
     /// Whether `text`, sent to the agent, is the command that has it compact
     /// the conversation; false by default.
     fn is_compaction_command(&self, _text: &str) -> bool {
@@ -1633,6 +1641,9 @@ pub trait AgentPlugin: Send + Sync {
 
     /// See [`Agent::read_compaction`].
     fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow>;
+
+    /// See [`Agent::read_activity`].
+    fn read_activity(&self, rows: &[String]) -> Option<ActivityRow>;
 
     /// See [`Agent::is_compaction_command`].
     fn is_compaction_command(&self, text: &str) -> bool;
@@ -1990,6 +2001,10 @@ impl<A: Agent> AgentPlugin for A {
 
     fn read_compaction(&self, rows: &[String]) -> Option<CompactionRow> {
         Agent::read_compaction(self, rows)
+    }
+
+    fn read_activity(&self, rows: &[String]) -> Option<ActivityRow> {
+        Agent::read_activity(self, rows)
     }
 
     fn is_compaction_command(&self, text: &str) -> bool {

@@ -1432,6 +1432,10 @@ pub enum DaemonMessage {
         /// When the compaction now running began; none while none runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compacting_since: Option<DateTime<Utc>>,
+        /// What the agent says it is doing now, in its own words; none when
+        /// its screen does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
     },
     /// The model the session's main agent answers with, as its transcript's
     /// newest main-thread reply names it. Sent to chat loaders only: to a new

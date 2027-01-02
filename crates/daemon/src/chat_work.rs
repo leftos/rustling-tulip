@@ -17,6 +17,17 @@ use protocol::{DaemonMessage, WorkShell, WorkSubagent};
 
 use crate::background_work::BackgroundWork;
 
+/// What the session's screen says of its running work.
+#[derive(Debug, Default)]
+pub(crate) struct ScreenSays {
+    /// The running work it counted at its last reading that showed a count.
+    pub(crate) counts: Option<ScreenWork>,
+    /// When the compaction now running began.
+    pub(crate) compacting_since: Option<DateTime<Utc>>,
+    /// What the agent says it is doing, in its own words.
+    pub(crate) activity: Option<String>,
+}
+
 /// The `ChatWork` message for `session_id`.
 ///
 /// Each task in `work` whose id is not in `ended` is a subagent or a shell
@@ -25,14 +36,12 @@ use crate::background_work::BackgroundWork;
 /// difference. The wakeup is `work`'s earliest one, past or not: a one-shot
 /// fires only once the agent is idle, so the `Stop` that still lists it can
 /// come after its time, and it leaves only when a later `Stop` no longer
-/// lists it. A past time means it is due. `compacting_since` is when the
-/// compaction now running began.
+/// lists it. A past time means it is due.
 pub(crate) fn chat_work(
     session_id: &str,
     work: &BackgroundWork,
     ended: &HashSet<String>,
-    screen: Option<ScreenWork>,
-    compacting_since: Option<DateTime<Utc>>,
+    screen: ScreenSays,
 ) -> DaemonMessage {
     let mut subagents = Vec::new();
     let mut shells = Vec::new();
@@ -55,7 +64,7 @@ pub(crate) fn chat_work(
             StopTaskKind::Other { .. } => {}
         }
     }
-    if let Some(screen) = screen {
+    if let Some(screen) = screen.counts {
         pad(&mut subagents, screen.subagents, || WorkSubagent {
             id: String::new(),
             description: String::new(),
@@ -76,7 +85,8 @@ pub(crate) fn chat_work(
         subagents,
         shells,
         wakeup_at: work.wakeup_at(),
-        compacting_since,
+        compacting_since: screen.compacting_since,
+        activity: screen.activity,
     }
 }
 
@@ -146,6 +156,7 @@ mod tests {
                 shells,
                 wakeup_at,
                 compacting_since: _,
+                activity: _,
             } => {
                 assert_eq!(session_id, "s1");
                 (subagents, shells, wakeup_at)
@@ -160,7 +171,11 @@ mod tests {
         screen: Option<ScreenWork>,
     ) -> (Vec<WorkSubagent>, Vec<WorkShell>, Option<DateTime<Utc>>) {
         let ended: HashSet<String> = ended.iter().map(|&id| id.to_owned()).collect();
-        parts(chat_work("s1", work, &ended, screen, None))
+        let says = ScreenSays {
+            counts: screen,
+            ..ScreenSays::default()
+        };
+        parts(chat_work("s1", work, &ended, says))
     }
 
     fn placeholder_shell() -> WorkShell {
@@ -300,11 +315,32 @@ mod tests {
 
     #[test]
     fn the_compactions_start_is_passed_on() {
-        let msg = chat_work("s1", &work_of(vec![]), &HashSet::new(), None, Some(now()));
+        let says = ScreenSays {
+            compacting_since: Some(now()),
+            ..ScreenSays::default()
+        };
+        let msg = chat_work("s1", &work_of(vec![]), &HashSet::new(), says);
         assert!(
             matches!(
                 msg,
                 DaemonMessage::ChatWork { compacting_since, .. } if compacting_since == Some(now())
+            ),
+            "{msg:?}"
+        );
+    }
+
+    #[test]
+    fn the_words_of_the_activity_are_passed_on() {
+        let says = ScreenSays {
+            activity: Some("Build both repos".to_owned()),
+            ..ScreenSays::default()
+        };
+        let msg = chat_work("s1", &work_of(vec![]), &HashSet::new(), says);
+        assert!(
+            matches!(
+                &msg,
+                DaemonMessage::ChatWork { activity, .. }
+                    if activity.as_deref() == Some("Build both repos")
             ),
             "{msg:?}"
         );

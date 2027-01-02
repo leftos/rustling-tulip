@@ -7,6 +7,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod accounts;
+mod activity_hold;
 mod activity_log;
 mod atomic_file;
 mod background_work;

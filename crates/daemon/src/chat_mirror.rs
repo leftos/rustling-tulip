@@ -36,7 +36,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use agent_api::{
-    AgentPlugin, CompactionRow, LiveLine, QueueReading, ScreenWork, TranscriptLineFacts,
+    ActivityRow, AgentPlugin, CompactionRow, LiveLine, QueueReading, ScreenWork,
+    TranscriptLineFacts,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use protocol::{
@@ -49,9 +50,10 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use crate::activity_hold::ActivityHold;
 use crate::background_work::BackgroundWork;
 use crate::chat_pending::{self, CompactionStart, LineAge, PendingSends};
-use crate::chat_work::chat_work;
+use crate::chat_work::{ScreenSays, chat_work};
 use crate::live_lines::{LiveLines, PlacedLine};
 use crate::screen::{Screen, SharedScreen, dialogs};
 use crate::session::{SessionEvent, SessionRecord, SessionRegistry};
@@ -696,7 +698,7 @@ impl ChatMirror {
         mirror.model = None;
         mirror.effort = None;
         mirror.switched = None;
-        mirror.forget_compaction();
+        mirror.forget_spinner();
         mirror.update_model(session_id);
         if let Some(writer) = mirror.writer.as_mut() {
             writer.clear();
@@ -760,7 +762,7 @@ impl ChatMirror {
                 self.seed_live(session_id, mirror);
                 mirror.pending.drop_all();
                 mirror.pending_rewind.clear();
-                mirror.forget_compaction();
+                mirror.forget_spinner();
             }
             TailEvent::CaughtUp => {
                 mirror.finish_read(session_id);
@@ -1625,6 +1627,8 @@ struct SessionMirror {
     /// The running work the screen counted at its last reading that showed
     /// a count.
     screen_work: Option<ScreenWork>,
+    /// The words of what the agent says it is doing.
+    activity: ActivityHold,
     /// The compaction now running; none while none runs.
     compacting: Option<Compacting>,
     /// What the screen's spinner row said of a compaction at its last
@@ -1689,6 +1693,7 @@ impl SessionMirror {
             pending_questions: Vec::new(),
             ended_tasks: HashSet::new(),
             screen_work: None,
+            activity: ActivityHold::default(),
             compacting: None,
             compaction_row: None,
             compaction_run: None,
@@ -1699,6 +1704,7 @@ impl SessionMirror {
                 shells: Vec::new(),
                 wakeup_at: None,
                 compacting_since: None,
+                activity: None,
             },
             model: None,
             model_shown: None,
@@ -1871,9 +1877,9 @@ impl SessionMirror {
     fn take_stopped(&mut self, session_id: &str, stopped: bool) {
         self.stopped = stopped;
         if stopped {
-            let compacted = self.compacting.is_some();
-            self.forget_compaction();
-            if compacted {
+            let shown = self.compacting.is_some() || self.activity.text().is_some();
+            self.forget_spinner();
+            if shown {
                 self.update_work(session_id);
             }
             self.end_open_calls(session_id);
@@ -1902,6 +1908,7 @@ impl SessionMirror {
             self.screen_work = Some(counted);
         }
         let wait = self.take_screen_compaction(session_id, agent, screen, now);
+        self.take_screen_activity(session_id, agent, screen, now);
         if let Some(queue) = dialogs::read_queue(agent, screen) {
             self.take_queue(session_id, queue);
         }
@@ -2056,6 +2063,34 @@ impl SessionMirror {
         }
     }
 
+    /// Take what `agent`'s `screen` says at `now` the agent is doing, after
+    /// the screen's prompt: a dialog covers the spinner row, and the agent
+    /// waits on its user.
+    fn take_screen_activity(
+        &mut self,
+        session_id: &str,
+        agent: &AgentId,
+        screen: &Screen,
+        now: DateTime<Utc>,
+    ) {
+        let asks = || {
+            let prompt = self.screen.shown.prompt.as_ref();
+            prompt.map(|_| ActivityRow::NoSpinner)
+        };
+        if let Some(row) = dialogs::read_activity(agent, screen).or_else(asks) {
+            self.take_activity(session_id, row, now);
+        }
+    }
+
+    /// Take what the spinner `row` says at `now` the agent is doing, telling
+    /// the loaders of changed words. A session whose agent has ended takes
+    /// none.
+    fn take_activity(&mut self, session_id: &str, row: ActivityRow, now: DateTime<Utc>) {
+        if !self.stopped && self.activity.take(row, now) {
+            self.update_work(session_id);
+        }
+    }
+
     /// Take what `agent`'s `screen` says at `now` of a compaction and of the
     /// command that started it; the wait it began, if any
     /// ([`Self::take_compaction`]). Called before the frame's queue is taken,
@@ -2167,7 +2202,7 @@ impl SessionMirror {
     /// compaction inside a turn cannot tell, and shows the turn's age.
     fn note_compaction(&mut self, row: CompactionRow, now: DateTime<Utc>) {
         if self.stopped {
-            self.forget_compaction();
+            self.forget_spinner();
             return;
         }
         let before = self.compaction_row.replace(row);
@@ -2193,9 +2228,11 @@ impl SessionMirror {
         }
     }
 
-    /// Forget the compaction held and what the screen last said of one: what
-    /// follows is another conversation, transcript or run of the agent.
-    fn forget_compaction(&mut self) {
+    /// Forget the compaction held, what the screen last said of one and the
+    /// words of what the agent is doing: what follows is another
+    /// conversation, transcript or run of the agent.
+    fn forget_spinner(&mut self) {
+        self.activity = ActivityHold::default();
         self.compacting = None;
         self.compaction_row = None;
         self.compaction_run = None;
@@ -2223,13 +2260,12 @@ impl SessionMirror {
 
     /// Work out the strip again and send it to every loader when it changed.
     fn update_work(&mut self, session_id: &str) {
-        let work = chat_work(
-            session_id,
-            &self.work,
-            &self.ended_tasks,
-            self.screen_work,
-            self.compacting_since(),
-        );
+        let says = ScreenSays {
+            counts: self.screen_work,
+            compacting_since: self.compacting_since(),
+            activity: self.activity.text().map(str::to_owned),
+        };
+        let work = chat_work(session_id, &self.work, &self.ended_tasks, says);
         if !same_work(&work, &self.work_shown) {
             self.tell_all(&work);
             self.work_shown = work;
@@ -2522,8 +2558,10 @@ impl ChatTap {
         if let Some(counted) = dialogs::read_work(&self.agent, screen) {
             mirror.take_screen_work(&self.session_id, counted);
         }
-        let wait = mirror.take_screen_compaction(&self.session_id, &self.agent, screen, Utc::now());
+        let now = Utc::now();
+        let wait = mirror.take_screen_compaction(&self.session_id, &self.agent, screen, now);
         self.mirror.start_record_wait(&self.session_id, wait);
+        mirror.take_screen_activity(&self.session_id, &self.agent, screen, now);
         if let Some(queue) = dialogs::read_queue(&self.agent, screen) {
             mirror.take_queue(&self.session_id, queue);
         }
@@ -2570,6 +2608,7 @@ fn same_work(a: &DaemonMessage, b: &DaemonMessage) -> bool {
                 shells,
                 wakeup_at,
                 compacting_since,
+                activity,
                 ..
             },
             DaemonMessage::ChatWork {
@@ -2577,6 +2616,7 @@ fn same_work(a: &DaemonMessage, b: &DaemonMessage) -> bool {
                 shells: other_shells,
                 wakeup_at: other_wakeup,
                 compacting_since: other_compacting,
+                activity: other_activity,
                 ..
             },
         ) => {
@@ -2584,6 +2624,7 @@ fn same_work(a: &DaemonMessage, b: &DaemonMessage) -> bool {
                 && shells == other_shells
                 && wakeup_at == other_wakeup
                 && compacting_since == other_compacting
+                && activity == other_activity
         }
         _ => false,
     }
@@ -7878,6 +7919,111 @@ pub(crate) mod tests {
             assert_eq!(strips(&mut sent), [], "a dialog's frame does not say");
             tap.observe(&screen_from(IDLE));
             assert_eq!(strips(&mut sent), [None]);
+        }
+    }
+
+    mod activity {
+        use super::compaction::holding;
+        use super::*;
+        use crate::screen::fixture_screen::screen_from;
+
+        const SAYING: &str = include_str!(
+            "../../agents/claude/tests/fixtures/screens/claude--v2.1.332-script-running-w120.txt"
+        );
+        const DIALOG: &str = include_str!("screen/fixtures/v21-perm-bash.txt");
+        const WORDS: &str = "Wait out the capture probe sleep";
+
+        /// The words of each strip `sent` holds.
+        fn words(sent: &mut mpsc::UnboundedReceiver<DaemonMessage>) -> Vec<Option<String>> {
+            let mut said = Vec::new();
+            while let Ok(msg) = sent.try_recv() {
+                if let DaemonMessage::ChatWork { activity, .. } = msg {
+                    said.push(activity);
+                }
+            }
+            said
+        }
+
+        /// A loaded mirror that holds [`WORDS`].
+        fn saying() -> (SessionMirror, mpsc::UnboundedReceiver<DaemonMessage>) {
+            let (mut mirror, mut sent) = loaded_mirror();
+            let row = ActivityRow::Doing(WORDS.to_owned());
+            mirror.take_activity("s1", row, Utc::now());
+            assert_eq!(words(&mut sent), [Some(WORDS.to_owned())]);
+            (mirror, sent)
+        }
+
+        #[tokio::test]
+        async fn a_loader_hears_new_words_once() {
+            let (mirror, mut sent) = loaded_mirror();
+            let tap = holding(mirror).tap("s1", &agent_registry::default_agent());
+            tap.observe(&screen_from(SAYING));
+            tap.observe(&screen_from(SAYING));
+            assert_eq!(words(&mut sent), [Some(WORDS.to_owned())]);
+        }
+
+        #[tokio::test]
+        async fn a_frame_that_does_not_say_keeps_the_words() {
+            let (mirror, mut sent) = loaded_mirror();
+            let tap = holding(mirror).tap("s1", &agent_registry::default_agent());
+            tap.observe(&screen_from(SAYING));
+            // No mode line under the box: a frame caught half drawn.
+            let (half_drawn, _) = SAYING.trim_end().rsplit_once('\n').expect("rows");
+            tap.observe(&screen_from(half_drawn));
+            assert_eq!(words(&mut sent), [Some(WORDS.to_owned())]);
+        }
+
+        #[tokio::test]
+        async fn a_dialog_drops_the_words() {
+            let (mirror, mut sent) = loaded_mirror();
+            let tap = holding(mirror).tap("s1", &agent_registry::default_agent());
+            tap.observe(&screen_from(SAYING));
+            tap.observe(&screen_from(DIALOG));
+            assert_eq!(words(&mut sent), [Some(WORDS.to_owned()), None]);
+        }
+
+        #[tokio::test]
+        async fn a_stopped_session_drops_the_words_and_takes_none() {
+            let (mut mirror, mut sent) = saying();
+            mirror.take_stopped("s1", true);
+            assert_eq!(words(&mut sent), [None]);
+            let row = ActivityRow::Doing(WORDS.to_owned());
+            mirror.take_activity("s1", row, Utc::now());
+            assert_eq!(words(&mut sent), []);
+        }
+
+        #[tokio::test]
+        async fn a_conversation_switch_drops_them() {
+            let (mut mirror, mut sent) = saying();
+            let (other, _) = loaded_mirror();
+            holding(other).switch("s1", &mut mirror, None, false);
+            assert_eq!(words(&mut sent), [None]);
+        }
+
+        #[tokio::test]
+        async fn a_transcript_restart_drops_them() {
+            let (mirror, mut sent) = saying();
+            let epoch = mirror.epoch;
+            let chat = holding(mirror);
+            chat.tail_event("s1", epoch, claude(), TailEvent::Restarted);
+            chat.tail_event("s1", epoch, claude(), TailEvent::CaughtUp);
+            assert_eq!(words(&mut sent), [None]);
+        }
+
+        #[tokio::test]
+        async fn a_loader_joining_midway_gets_them_from_its_first_screen() {
+            let (mut mirror, _sent) = loaded_mirror();
+            let agent = agent_registry::default_agent();
+            mirror.take_first_screen("s1", &agent, &screen_from(SAYING), Utc::now());
+            assert!(
+                matches!(
+                    &mirror.work_shown,
+                    DaemonMessage::ChatWork { activity, .. }
+                        if activity.as_deref() == Some(WORDS)
+                ),
+                "the strip a new loader is sent: {:?}",
+                mirror.work_shown
+            );
         }
     }
 

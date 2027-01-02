@@ -210,6 +210,18 @@ pub enum CompactionRow {
     NoSpinner,
 }
 
+/// What the row an agent draws while it works says it is doing, as the
+/// agent's plugin reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivityRow {
+    /// The row says what is being done, in the agent's own words.
+    Doing(String),
+    /// The agent works, and its row says no such thing.
+    Unsaid,
+    /// No such row shows: the agent does not work.
+    NoSpinner,
+}
+
 /// The queue of messages a session's screen shows waiting for the agent, as
 /// the agent's plugin reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

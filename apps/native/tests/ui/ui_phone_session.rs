@@ -4933,6 +4933,7 @@ fn a_hold_on_the_work_strip_shows_its_tooltip(cx: &mut TestAppContext) {
         shells: vec![counted],
         wakeup_at: None,
         compacting_since: None,
+        activity: None,
     });
     assert!(drawn(&mut h, "work-item-0"), "the strip shows the shell");
     let tip = "tooltip=Counted from the screen; no details reported yet";
@@ -4959,6 +4960,7 @@ fn the_work_strip_counts_a_running_compaction(cx: &mut TestAppContext) {
         shells: Vec::new(),
         wakeup_at: None,
         compacting_since: Some(now - chrono::TimeDelta::milliseconds(12_500)),
+        activity: None,
     });
     assert!(drawn(&mut h, "work-item-0"), "the strip shows it");
     let text = h.root(|root, _| root.chat_strip("a").map(|strip| strip.text));
@@ -4968,6 +4970,59 @@ fn the_work_strip_counts_a_running_compaction(cx: &mut TestAppContext) {
         .event(NetEvent::State(Connection::for_target(saved_remote())));
     let strip = h.root(|root, _| root.chat_strip("a"));
     assert_eq!(strip, None, "a lost host's compaction counts no more");
+}
+
+#[gpui::test]
+fn the_work_strip_shows_what_the_agent_is_doing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded(cx, &dir, vec![user("u1")]);
+    h.host(&saved_remote()).send(DaemonMessage::ChatWork {
+        session_id: "a".to_owned(),
+        subagents: Vec::new(),
+        shells: Vec::new(),
+        wakeup_at: None,
+        compacting_since: None,
+        activity: Some("Build both repos".to_owned()),
+    });
+    assert!(drawn(&mut h, "work-item-0"), "the strip shows it");
+    let text = h.root(|root, _| root.chat_strip("a").map(|strip| strip.text));
+    assert_eq!(text.as_deref(), Some("Build both repos"));
+
+    h.host(&saved_remote())
+        .event(NetEvent::State(Connection::for_target(saved_remote())));
+    let strip = h.root(|root, _| root.chat_strip("a"));
+    assert_eq!(strip, None, "a lost host's words are dropped");
+}
+
+#[gpui::test]
+fn the_words_keep_room_beside_more_work_than_the_strip_holds(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let mut h = chat_loaded(cx, &dir, vec![user("u1")]);
+    let now = h.root(|root, _| root.wall_now());
+    let shell = WorkShell {
+        id: "b1".to_owned(),
+        description: "Run the footer specs".to_owned(),
+        command: Some("cargo nextest run --package footer".to_owned()),
+        since: Some(now - chrono::TimeDelta::minutes(3)),
+        from_screen: false,
+    };
+    h.host(&saved_remote()).send(DaemonMessage::ChatWork {
+        session_id: "a".to_owned(),
+        subagents: Vec::new(),
+        shells: vec![shell],
+        wakeup_at: Some(now + chrono::TimeDelta::minutes(4)),
+        compacting_since: None,
+        activity: Some("Commit the snapshot and push both repos".to_owned()),
+    });
+
+    let words = h.bounds("work-item-0");
+    let counts = h.bounds("work-item-1");
+
+    assert!(words.size.width >= px(200.0), "the words' box: {words:?}");
+    assert!(
+        words.bottom() <= counts.top(),
+        "{words:?} stands over {counts:?}"
+    );
 }
 
 #[gpui::test]

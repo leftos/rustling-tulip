@@ -103,6 +103,8 @@ For messages queued while the agent works, `chat_line_facts` reports a line's ch
 
 For a running compaction, `read_compaction` reads what the screen's spinner row says (a `CompactionRow`; none by default), and `chat_line_facts` marks the line that records its end (`TranscriptLineFacts.ends_compaction`). For the pending entry of the command behind it, `is_compaction_command` says whether a sent text is that command and `read_compaction_command` reads it from the screen; both are optional, false and none by default.
 
+For what the agent says it is doing, `read_activity` reads the description on the same row (an `ActivityRow`; none by default).
+
 `read_narrated_reply` reads the lowest reply the screen shows whole that the agent sends no live line for (none by default; the Claude plugin reads its narrated replies, `docs/session-runtime.md` "Chat mirror").
 
 | Capability | Method | What the app does with it |

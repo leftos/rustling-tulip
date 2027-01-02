@@ -1371,6 +1371,7 @@ fn work(
         shells,
         wakeup_at,
         compacting_since: None,
+        activity: None,
     }
 }
 
@@ -1382,7 +1383,62 @@ fn compacting(session_id: &str, since: DateTime<Utc>) -> DaemonMessage {
         shells: Vec::new(),
         wakeup_at: None,
         compacting_since: Some(since),
+        activity: None,
     }
+}
+
+/// A `ChatWork` for `s1` whose agent says it is doing `words`, beside one
+/// subagent.
+fn doing(now: DateTime<Utc>, words: &str) -> DaemonMessage {
+    DaemonMessage::ChatWork {
+        session_id: "s1".to_owned(),
+        subagents: vec![sleeper(now, "a1", "Sleeper A")],
+        shells: Vec::new(),
+        wakeup_at: None,
+        compacting_since: None,
+        activity: Some(words.to_owned()),
+    }
+}
+
+#[gpui::test]
+fn the_strip_shows_what_the_agent_is_doing(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = opened(cx, &dir);
+    h.send(reply(Some(&id), vec![user("u1")]));
+    let now = h.root(|root, _| root.wall_now());
+    h.send(doing(now, "Commit the snapshot and push both repos"));
+    assert_eq!(
+        strip_text(&mut h).as_deref(),
+        Some("Commit the snapshot and push both repos \u{b7} 1 subagent")
+    );
+    assert!(painted(&mut h, "work-item-0"), "its segment is drawn");
+}
+
+#[gpui::test]
+fn a_long_description_ends_in_an_ellipsis_and_keeps_the_counts_in(cx: &mut TestAppContext) {
+    let dir = TestDir::new();
+    let (mut h, id) = opened(cx, &dir);
+    h.send(reply(Some(&id), vec![user("u1")]));
+    let now = h.root(|root, _| root.wall_now());
+    #[cfg(debug_assertions)]
+    rustling_tulip_native::ellipsis::enable_probe();
+    h.send(doing(
+        now,
+        &"Commit the snapshot and push both repos ".repeat(20),
+    ));
+    assert!(painted(&mut h, "work-item-1"), "the counts are painted");
+    #[cfg(debug_assertions)]
+    {
+        let drawn = rustling_tulip_native::ellipsis::drawn_text("work-activity")
+            .expect("the description is drawn");
+        assert!(drawn.ends_with('\u{2026}'), "{drawn}");
+    }
+    let strip = h.bounds("work-strip");
+    let counts = h.bounds("work-item-1");
+    assert!(
+        counts.right() <= strip.right(),
+        "{counts:?} inside {strip:?}"
+    );
 }
 
 fn sleeper(now: DateTime<Utc>, id: &str, description: &str) -> WorkSubagent {

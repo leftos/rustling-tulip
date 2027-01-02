@@ -19,6 +19,7 @@
 //! message or a running command. Claude Code 2.1.319 also draws a named session's name in a rule
 //! under a permission dialog, the screen's last row.
 
+mod activity;
 mod compaction;
 mod composer;
 mod confirm;
@@ -50,6 +51,7 @@ use question::parse_question;
 use rows::after_last_rule;
 use side_panel::{panel_cut, without_side_panel};
 
+pub(crate) use activity::read_activity;
 pub(crate) use compaction::{is_compaction_command, read_compaction, read_compaction_command};
 pub(crate) use composer::{clear_draft_recipe, read_draft};
 pub(crate) use queue::read_queue;

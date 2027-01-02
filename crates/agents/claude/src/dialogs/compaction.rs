@@ -31,6 +31,30 @@ const ROWS_ABOVE_BOX: usize = 8;
 /// Only a row whose glyph stands in the first column counts, so a reply that
 /// quotes the row, which is drawn indented, does not.
 pub(crate) fn read_compaction(rows: &[String]) -> Option<CompactionRow> {
+    Some(match spinner_row(rows)? {
+        SpinnerRow::Shown(spinner) => spinner.says,
+        SpinnerRow::Absent => CompactionRow::NoSpinner,
+    })
+}
+
+/// What a frame shows of the spinner row.
+pub(super) enum SpinnerRow {
+    Shown(Spinner),
+    /// The frame says, and no such row shows.
+    Absent,
+}
+
+/// The spinner row of a screen, and what stands under it.
+pub(super) struct Spinner {
+    /// What the row says of a compaction.
+    pub(super) says: CompactionRow,
+    /// The rows from the spinner row down to the prompt box.
+    pub(super) rows: Vec<String>,
+}
+
+/// The spinner row of the screen whose visible rows are `rows`, as
+/// [`read_compaction`] finds it; `None` when the frame does not say.
+pub(super) fn spinner_row(rows: &[String]) -> Option<SpinnerRow> {
     let left = left_of_side_panel(rows);
     let rows = left.as_deref().unwrap_or(rows);
     let view = read_view(rows);
@@ -38,11 +62,19 @@ pub(crate) fn read_compaction(rows: &[String]) -> Option<CompactionRow> {
         return None;
     }
     if rule_indices(rows).is_empty() {
-        return Some(CompactionRow::NoSpinner);
+        return Some(SpinnerRow::Absent);
     }
     let (top, bottom) = box_rules(rows)?;
     mode_line(&rows[bottom + 1..])?;
-    Some(spinner_over(&rows[..top]))
+    let above = &rows[..top];
+    Some(
+        spinner_over(above).map_or(SpinnerRow::Absent, |(at, says)| {
+            SpinnerRow::Shown(Spinner {
+                says,
+                rows: above[at..].to_vec(),
+            })
+        }),
+    )
 }
 
 /// Whether `text` is the command that compacts the conversation, alone or
@@ -78,26 +110,23 @@ pub(crate) fn read_compaction_command(rows: &[String], filled: &[bool]) -> Optio
         .find(|text| is_compaction_command(text))
 }
 
-/// What the lowest spinner row of `above`, the rows over the box, says. Past
-/// the nearest [`ROWS_ABOVE_BOX`] only the block of indented rows a spinner
-/// heads (a task list, a wrapped tip) is walked over: the first row to start
-/// in the first column is the spinner or there is none.
-fn spinner_over(above: &[String]) -> CompactionRow {
+/// Where the lowest spinner row of `above`, the rows over the box, is and what
+/// it says. Past the nearest [`ROWS_ABOVE_BOX`] only the block of indented rows
+/// a spinner heads (a task list, a wrapped tip) is walked over: the first row to
+/// start in the first column is the spinner or there is none.
+fn spinner_over(above: &[String]) -> Option<(usize, CompactionRow)> {
     let near = above.len().saturating_sub(ROWS_ABOVE_BOX);
     let says = |at: usize| {
         judged(&above[at])
             .or_else(|| says_retrying(&above[at..]).then_some(CompactionRow::OtherSpinner))
+            .map(|row| (at, row))
     };
-    (near..above.len())
-        .rev()
-        .find_map(says)
-        .or_else(|| {
-            (0..near)
-                .rev()
-                .find(|&at| !above[at].is_empty() && !above[at].starts_with(char::is_whitespace))
-                .and_then(says)
-        })
-        .unwrap_or(CompactionRow::NoSpinner)
+    (near..above.len()).rev().find_map(says).or_else(|| {
+        (0..near)
+            .rev()
+            .find(|&at| !above[at].is_empty() && !above[at].starts_with(char::is_whitespace))
+            .and_then(says)
+    })
 }
 
 /// Whether the first of `rows` is the row Claude draws in the spinner's place
@@ -156,7 +185,12 @@ fn judged(row: &str) -> Option<CompactionRow> {
 /// holds no such count.
 fn seconds(rest: &str) -> Option<u64> {
     let (_, details) = rest.split_once('(')?;
-    let count = details.split(['·', ')']).next()?.trim();
+    duration_seconds(details.split(['·', ')']).next()?.trim())
+}
+
+/// The seconds of `count`, a duration as the spinner row counts one: words
+/// of digits and a unit `d`, `h`, `m` or `s`. None for any other text.
+pub(super) fn duration_seconds(count: &str) -> Option<u64> {
     if count.is_empty() {
         return None;
     }

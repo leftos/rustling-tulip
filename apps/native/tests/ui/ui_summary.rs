@@ -405,6 +405,7 @@ fn the_strip_and_composer_show_under_the_lines(cx: &mut TestAppContext) {
         }],
         wakeup_at: None,
         compacting_since: None,
+        activity: None,
     });
     let strip = h.bounds("work-strip");
     let composer = h.bounds("chat-composer");
