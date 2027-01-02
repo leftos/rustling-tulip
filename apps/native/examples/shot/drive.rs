@@ -13,6 +13,7 @@ use crate::capture::press;
 use crate::consts::{CHAT_OPEN_STRETCH, SHOT_RUN_PANE, SUMMARY_OPEN_LINE};
 use crate::costs::open_costs;
 use crate::fakes::ShotPeersFailed;
+use crate::gate_log::GATE_LOG_WORD;
 use crate::plan::{
     PLAN_ANSWER_ISSUE, PLAN_START_ISSUE, open_plan, open_plan_backlog, open_plan_detail,
     open_plan_detail_of,
@@ -158,6 +159,7 @@ pub(super) fn drive(
         View::PanesAccentChosen => drive_panes_accent_chosen(step, window, cx),
         View::Accounts => open_accounts(window, cx),
         View::Gates | View::GatesHosts | View::GatesReserved => show_gates(window, cx),
+        View::GateLogFind => find_in_gate_log(step, window, cx),
         View::Costs => open_costs(window, cx),
         View::Plan | View::PlanEmpty | View::PlanError => open_plan(window, cx),
         View::PlanBacklog => open_plan_backlog(window, cx),
@@ -292,6 +294,18 @@ pub(super) fn drive(
             Ok(())
         }
     }
+}
+
+/// Step `step` of the `gate-log-find` shot: opens the gate log tab's find bar,
+/// then types its word.
+fn find_in_gate_log(step: usize, window: &mut Window, cx: &mut App) -> Result<()> {
+    if step == 0 {
+        return press("ctrl-f", window, cx);
+    }
+    for c in GATE_LOG_WORD.chars() {
+        press(&c.to_string(), window, cx)?;
+    }
+    Ok(())
 }
 
 /// Step `step` of the `panes-accent-chosen` shot: opens the jump palette,

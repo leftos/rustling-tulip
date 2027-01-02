@@ -14,7 +14,7 @@ pub(super) fn shot_gate_reply(
 ) -> DaemonMessage {
     match view {
         View::GatesReserved => shot_reserved_gate_history(now, request_id),
-        View::GateLog => gate_log_history(now, request_id),
+        View::GateLog | View::GateLogFind => gate_log_history(now, request_id),
         _ => shot_gate_history(now, request_id),
     }
 }

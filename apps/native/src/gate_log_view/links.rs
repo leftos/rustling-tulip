@@ -21,10 +21,22 @@ use crate::session_menu::MENU_MAX_SHARE;
 use crate::target::HostKey;
 use crate::tool_links::{SourceKind, ToolLinks};
 use crate::ui_theme::UiTheme;
+use crate::viewer_find::{Tint, merge_segments};
 use crate::viewer_md_view::{LinkRoute, clickable_links, link_highlight};
 
 /// The links of a line: the bytes each covers, and what it opens.
 pub(super) type LineLinks = Vec<(Range<usize>, LinkTarget)>;
+
+/// A stretch of a line, and how it is drawn.
+type Mark = (Range<usize>, HighlightStyle);
+
+/// What a line shows besides its text and its status word.
+pub(super) struct LineMarks {
+    pub(super) links: LineLinks,
+    /// The places find tints, in order, and the tint.
+    pub(super) places: Vec<Range<usize>>,
+    pub(super) tint: u32,
+}
 
 /// What a click on a link to `target` opens; none for one that is no link in
 /// a log of a run whose folder is not known, as `foldered` says.
@@ -53,11 +65,7 @@ pub(super) fn line_links(found: &ToolLinks, line: &GateLogLine, foldered: bool) 
 
 /// The stretches of `line` drawn apart, in order: its links, and its status
 /// word where no link covers any of it.
-fn highlights(
-    line: &GateLogLine,
-    links: &LineLinks,
-    t: &UiTheme,
-) -> Vec<(Range<usize>, HighlightStyle)> {
+fn highlights(line: &GateLogLine, links: &LineLinks, t: &UiTheme) -> Vec<Mark> {
     let free = |word: &Range<usize>| {
         !links
             .iter()
@@ -81,17 +89,46 @@ fn highlights(
     marks
 }
 
+/// `marks`, in order along a line of `len` bytes, with the background `tint`
+/// over `places`: a stretch of both keeps its own colours on it.
+fn tinted(len: usize, marks: Vec<Mark>, places: &[Range<usize>], tint: u32) -> Vec<Mark> {
+    if places.is_empty() {
+        return marks;
+    }
+    let spans: Vec<(Range<usize>, usize)> = marks
+        .iter()
+        .enumerate()
+        .map(|(index, (at, _))| (at.clone(), index))
+        .collect();
+    let apart = merge_segments(len, &spans, places, None).into_iter();
+    apart
+        .filter(|part| part.syntax.is_some() || part.tint != Tint::None)
+        .map(|part| {
+            let mark = part.syntax.and_then(|index| marks.get(index));
+            let mut style = mark.map_or_default(|(_, style)| *style);
+            if part.tint != Tint::None {
+                style.background_color = Some(gpui::rgba(tint).into());
+            }
+            (part.range, style)
+        })
+        .collect()
+}
+
 /// `line`'s text on one line that ends in `…` where its parent is narrower,
-/// its status word in its own colour and its `links` opening on a click; drawn
-/// as `name`, in tab `tab_id`.
+/// its status word in its own colour, its links opening on a click and the
+/// places find tints on their tint, as `marks` has them; drawn as `name`, in
+/// tab `tab_id`.
 pub(super) fn line_text(
     name: &str,
     tab_id: &str,
     line: &GateLogLine,
-    links: LineLinks,
+    marks: LineMarks,
     t: &UiTheme,
 ) -> Div {
-    let styled = StyledText::new(line.text.clone()).with_highlights(highlights(line, &links, t));
+    let links = marks.links;
+    let apart = highlights(line, &links, t);
+    let apart = tinted(line.text.len(), apart, &marks.places, marks.tint);
+    let styled = StyledText::new(line.text.clone()).with_highlights(apart);
     if links.is_empty() {
         return truncating(name, styled);
     }

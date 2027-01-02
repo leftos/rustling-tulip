@@ -7,8 +7,9 @@
 //! the tab draws it: its numbered lines ([`rows`]) and their links
 //! ([`links`]), with the run's outline
 //! beside them ([`side`]), or over them behind the header's Outline button in
-//! a narrow tab.
+//! a narrow tab, and finds text in them ([`find_bar`]).
 
+mod find_bar;
 mod links;
 mod rows;
 mod side;
@@ -17,9 +18,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, MouseDownEvent, Pixels,
-    ScrollStrategy, Stateful, UniformListScrollHandle, Window, WindowId, canvas, div, prelude::*,
-    px,
+    AnyElement, Bounds, ClickEvent, Context, Div, MouseDownEvent, Pixels, ScrollStrategy, Stateful,
+    UniformListScrollHandle, Window, WindowId, canvas, div, prelude::*, px,
 };
 use protocol::{ClientMessage, GateClaim, GateHistoryRun, GateState};
 
@@ -273,14 +273,21 @@ pub(crate) struct GateLogTab {
     button: Option<Bounds<Pixels>>,
     /// Whether the Outline button opened the outline over the log.
     outline_open: bool,
-    /// The open outline's keyboard focus in a pop-out, where nothing else of
-    /// the tab takes the keyboard, so Esc reaches the window.
-    focus: Option<FocusHandle>,
+    /// The find bar's field, once the bar was opened.
+    find: Option<find_bar::FindField>,
+    /// The line of the match find went to, until its text is scrolled sideways
+    /// to it.
+    reveal: Option<u64>,
 }
 
 /// Each gate log tab's part of the window, by tab id, while the tab is in the
 /// layout.
 pub(crate) type GateLogTabs = HashMap<String, GateLogTab>;
+
+/// The list's top row with line `line` under the rows that lead to it.
+fn lead_row(line: u64) -> usize {
+    usize::try_from(line.saturating_sub(LEAD_ROWS)).unwrap_or(usize::MAX - 1)
+}
 
 impl GateLogTab {
     fn narrow(&self) -> bool {
@@ -334,10 +341,11 @@ impl RootView {
     /// it, its text back at its start.
     pub(crate) fn scroll_gate_logs(&mut self, jumps: impl IntoIterator<Item = (String, u64)>) {
         for (tab_id, line) in jumps {
-            let row = usize::try_from(line.saturating_sub(LEAD_ROWS)).unwrap_or(usize::MAX - 1);
             let tab = self.gate_log_tabs_ui.entry(tab_id).or_default();
-            tab.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+            tab.scroll
+                .scroll_to_item_strict(lead_row(line), ScrollStrategy::Top);
             tab.sideways.reset();
+            tab.reveal = None;
         }
     }
 
@@ -373,24 +381,18 @@ impl RootView {
     }
 
     /// Opens the outline over tab `tab_id`'s log, drawn in `window`, or closes
-    /// it.
+    /// it. The tab takes the keyboard, so Esc there closes it.
     fn toggle_gate_log_outline(
         &mut self,
         tab_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let popped = self.is_tab_popped(tab_id);
         let Some(tab) = self.gate_log_tabs_ui.get_mut(tab_id) else {
             return;
         };
         tab.outline_open = !tab.outline_open;
-        // The main window's root has the keyboard when nothing else does; a
-        // pop-out of this tab has nothing that takes it, and would drop Esc.
-        tab.focus = (popped && tab.outline_open).then(|| cx.focus_handle());
-        if let Some(focus) = &tab.focus {
-            focus.focus(window, cx);
-        }
+        self.gate_log_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -478,7 +480,6 @@ impl RootView {
                     .left_0()
                     .bg(gpui::rgb(t.panel_bg))
                     .occlude()
-                    .when_some(tab.focus.as_ref(), InteractiveElement::track_focus)
                     .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.press_outside_outline(&pressed, event, cx);
                     }))
@@ -583,10 +584,11 @@ impl RootView {
 
     /// A gate log tab's header: a row with the tab's name, the slot the run
     /// held (muted), its state chip, the log's path (muted, ellipsized), its
-    /// host's name when that is not This PC, Outline in a narrow tab, Follow
-    /// while the tab is scrolled up, and Copy path and Open in default app, which need the path; under
-    /// it a failed run's banner. The slot and the path come from the client's
-    /// claim memory, so they stay once the run ends, and for a run it never saw
+    /// host's name when that is not This PC, Find on a tab that reads a view,
+    /// Outline in a narrow tab, Follow while the tab is scrolled up, and Copy
+    /// path and Open in default app, which need the path; under it a failed
+    /// run's banner and the open find bar. The slot and the path come from the
+    /// client's claim memory, so they stay once the run ends, and for a run it never saw
     /// busy from the history. A remote host's path is no path here, so its tab
     /// has no Open in default app.
     pub(crate) fn gate_log_header(
@@ -623,6 +625,7 @@ impl RootView {
                     .children(log.clone()),
             )
             .children(self.header_host(followed, &t))
+            .children(self.find_button(tab_id, cx))
             .children(self.outline_button(tab_id, cx))
             .children(self.follow_button(tab_id, cx))
             .child(gate_header_button(
@@ -641,5 +644,6 @@ impl RootView {
             .flex_none()
             .child(row)
             .children(status_banner(tab_id, status, offset, &t))
+            .children(self.gate_log_find_bar(tab_id, cx))
     }
 }

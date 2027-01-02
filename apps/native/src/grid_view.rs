@@ -1797,14 +1797,17 @@ impl RootView {
         }
     }
 
-    /// Gives the keyboard to the active tab: its focused pane, or a diff or
-    /// viewer tab's body. A popped or not-yet-drawn focused pane leaves the
+    /// Gives the keyboard to the active tab: its focused pane, or a diff,
+    /// viewer or gate log tab's body. A popped or not-yet-drawn focused pane leaves the
     /// window's own focus with the keyboard; a popped tab's card holds no
     /// focus, so the main window keeps the keyboard to itself.
     /// With no tab or no pane to take it, the window's own focus does, so the
     /// app's shortcuts keep working.
     pub(crate) fn focus_active_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_active_diff_tab(window, cx) || self.focus_active_viewer_tab(window, cx) {
+        if self.focus_active_diff_tab(window, cx)
+            || self.focus_active_viewer_tab(window, cx)
+            || self.focus_active_gate_log_tab(window, cx)
+        {
             return;
         }
         let Some(tab_id) = self.tabs.active_id() else {
@@ -2163,7 +2166,10 @@ impl RootView {
                 TabContent::Viewer { .. } => self
                     .viewer_tab_element(&tab.id, cx)
                     .unwrap_or_else(|| div().into_any_element()),
-                TabContent::Follow { source, .. } => self.follow_tab_element(&tab.id, source, cx),
+                TabContent::Follow { source, .. } => {
+                    let element = self.follow_tab_element(&tab.id, source, cx);
+                    self.gate_log_keyboard(&tab.id, element, cx)
+                }
                 TabContent::Grid { grid } => self.tab_grid(&tab.id, grid, self.layouts.main(), cx),
                 TabContent::Dashboard => self.dashboard_tab_element(cx),
                 TabContent::Costs => self.costs_tab_element(cx),
@@ -2707,7 +2713,10 @@ impl RootView {
             TabContent::Diff { .. } => self.diff_tab_element(tab_id).unwrap_or_else(|| {
                 muted_note(crate::fonts::ui_text_size(cx), DIFF_LOADING_TEXT, &t).into_any_element()
             }),
-            TabContent::Follow { source, .. } => self.follow_tab_element(tab_id, source, cx),
+            TabContent::Follow { source, .. } => {
+                let element = self.follow_tab_element(tab_id, source, cx);
+                self.gate_log_keyboard(tab_id, element, cx)
+            }
             TabContent::Viewer { .. }
             | TabContent::Dashboard
             | TabContent::Costs

@@ -398,7 +398,7 @@ impl RootView {
     /// every key, Esc closes a menu or a gate log's outline it draws, Up, Down and Enter move
     /// through and pick its link menu's rows, Ctrl+Shift+M switches its
     /// pane between terminal and chat, and Ctrl+Shift+P opens the jump
-    /// palette in the main window. Anything else goes on to its terminal.
+    /// palette in the main window; a gate log tab has its find keys. Anything else goes on to its terminal.
     pub(crate) fn on_popout_key(
         &mut self,
         event: &KeyDownEvent,
@@ -424,6 +424,8 @@ impl RootView {
             true
         } else if escape && self.gate_log_outline_open(here) {
             self.close_gate_log_outline(here, cx);
+            true
+        } else if self.on_gate_log_find_key(ks, window, cx) {
             true
         } else if let Some(key) = crate::keys::pane_view_key(ks) {
             // Swallowed even with nothing to switch: Ctrl+M is Enter and
@@ -552,7 +554,7 @@ impl RootView {
     }
 
     /// What takes the keyboard in pop-out window `window_id`: its terminal,
-    /// or a popped diff tab's view.
+    /// or a popped diff or gate log tab.
     fn popout_focus_in(&self, window_id: WindowId, cx: &App) -> Option<FocusHandle> {
         let key = self
             .popout_windows

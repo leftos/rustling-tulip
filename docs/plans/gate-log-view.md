@@ -74,7 +74,7 @@ Follow, the state chip, the banners, Copy path and Open in default app stay as t
 
 ## Find
 
-The header's Find opens a box over the log's top right, as the file viewer's does. `FindInGateLog { pid, started, query, from, request_id }` has the daemon search the indexed lines from `from` on, without regard to case, and answer with the numbers of the matching lines, at most 1,000, whether there are more, and how far it searched, so a growing log is searched on from there. The view marks them and steps through them, asking for the lines it does not hold. A newer query replaces one still waiting; one already running finishes first, and the log's new lines wait for it.
+The header's Find opens a bar under the header, as the file viewer's does. `FindInGateLog { pid, started, query, from, request_id }` has the daemon search the indexed lines from `from` on, without regard to case, and answer with the numbers of the matching lines, at most 1,000, whether there are more, and how far it searched, so a growing log is searched on from there. The view marks them and steps through them, asking for the lines it does not hold. A newer query replaces one still waiting; one already running finishes first, and the log's new lines wait for it.
 
 ## Steps
 
@@ -82,4 +82,4 @@ The header's Find opens a box over the log's top right, as the file viewer's doe
 - [x] Client: the view, its outline and the narrow layout (RT-2599)
 - [x] Client: links in the lines, and lines wider than the tab (RT-2602)
 - [x] Find, daemon: the search message (RT-2600)
-- [ ] Find, client: the header's box and its keys (RT-2600)
+- [x] Find, client: the header's bar and its keys (RT-2600)

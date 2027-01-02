@@ -11,7 +11,7 @@ use super::{ChatPanes, LOAD_FAILED_NOTE, SessionChat, UNSUPPORTED_NOTE};
 use crate::chat::{self, PaneView};
 use crate::chat_tail::{TailCard, TailChunk};
 use crate::connection::Connection;
-use crate::gate_log::{LinesPart, Outline};
+use crate::gate_log::{FindPage, LinesPart, Outline};
 use crate::sidebar::session_view_key;
 use crate::summary::SummaryLog;
 use crate::target::HostKey;
@@ -132,7 +132,8 @@ impl RootView {
 
     /// A `GateLogLines` or `GateLogOutline` from `host`: the view of its
     /// run's log takes it for every tab reading it, and scrolls the ones
-    /// whose opening place it settles; else it is dropped.
+    /// whose opening place it settles, and its search goes on; else it is
+    /// dropped.
     fn on_gate_log_view(&mut self, host: &HostKey, msg: DaemonMessage, cx: &mut Context<Self>) {
         let (run, jumps) = match msg {
             DaemonMessage::GateLogLines {
@@ -177,6 +178,7 @@ impl RootView {
         };
         if let Some(jumps) = jumps {
             self.scroll_gate_logs(jumps);
+            self.ask_gate_log_finds();
             cx.notify();
         } else {
             tracing::debug!(pid = run.0, started = %run.1, "part of a gate log nothing views, or of an older view of it: dropped");
@@ -250,6 +252,21 @@ impl RootView {
             msg @ DaemonMessage::GateLogTail { .. } => self.on_gate_log_tail(host, &msg, cx),
             msg @ (DaemonMessage::GateLogLines { .. } | DaemonMessage::GateLogOutline { .. }) => {
                 self.on_gate_log_view(host, msg, cx);
+            }
+            DaemonMessage::GateLogMatches {
+                pid,
+                started,
+                request_id,
+                lines,
+                searched,
+                more,
+            } => {
+                let page = FindPage {
+                    lines,
+                    searched,
+                    more,
+                };
+                self.on_gate_log_matches(host, (pid, started), &request_id, page, cx);
             }
             DaemonMessage::FileMatches {
                 session_id,
@@ -451,7 +468,7 @@ impl RootView {
                 request_id,
                 ?code,
                 message,
-                "the daemon refused a gate log's view, or lines of it"
+                "the daemon refused a gate log's view, lines of it or a search"
             );
             cx.notify();
             return true;

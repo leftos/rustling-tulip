@@ -1705,6 +1705,8 @@ pub struct RootView {
     gate_log_tabs_ui: gate_log_view::GateLogTabs,
     /// The keyboard of the viewer tab shown.
     viewer_focus: FocusHandle,
+    /// The keyboard of the gate log tab a window shows.
+    gate_log_focus: FocusHandle,
     /// The Dashboard opens out, and the tab one waits to activate.
     dashboard_opens: tab_opens::TabOpens,
     /// The `AnswerPrompt`s the Dashboard's ask blocks sent.
@@ -2294,6 +2296,7 @@ impl RootView {
             gate_logs: gate_log::GateLogs::default(),
             gate_log_tabs_ui: HashMap::new(),
             viewer_focus: cx.focus_handle(),
+            gate_log_focus: cx.focus_handle(),
             dashboard_opens: tab_opens::TabOpens::new("dashboard-open"),
             dashboard_answers: dashboard_tab::DashboardAnswers::default(),
             dashboard_drawers: dashboard_tab::DashboardDrawers::default(),
@@ -2569,9 +2572,9 @@ impl RootView {
     }
 
     /// The main window lets go of `key`'s pane, or of a tab's panes or diff,
-    /// as they pop out: a terminal or diff that had the keyboard there hands
-    /// it to the main window's own focus, so the app's shortcuts work there
-    /// again.
+    /// as they pop out: a terminal, diff or gate log that had the keyboard
+    /// there hands it to the main window's own focus, so the app's shortcuts
+    /// work there again.
     fn unfocus_popped_pane(&self, key: &PopoutKey, window: &mut Window, cx: &mut Context<Self>) {
         let pane_ids = match key {
             PopoutKey::Pane { pane_id, .. } => vec![pane_id.clone()],
@@ -2583,7 +2586,10 @@ impl RootView {
             PopoutKey::Session { .. } => return,
         };
         let diff_focused = match key {
-            PopoutKey::Tab { tab_id } => self.diff_tab_focused(tab_id, window, cx),
+            PopoutKey::Tab { tab_id } => {
+                self.diff_tab_focused(tab_id, window, cx)
+                    || self.gate_log_has_keyboard(tab_id, window, cx)
+            }
             PopoutKey::Pane { .. } | PopoutKey::Session { .. } => false,
         };
         let focused = diff_focused
@@ -2717,11 +2723,13 @@ impl RootView {
     }
 
     /// What takes the keyboard in `key`'s pop-out window: a popped diff
-    /// tab's view, else [`Self::popout_terminal`]. A terminal whose pane
-    /// shows its chat is not drawn and takes nothing.
+    /// tab's view or gate log tab, else [`Self::popout_terminal`]. A terminal
+    /// whose pane shows its chat is not drawn and takes nothing.
     pub(crate) fn popout_focus(&self, key: &PopoutKey, cx: &App) -> Option<gpui::FocusHandle> {
         if let PopoutKey::Tab { tab_id } = key
-            && let Some(focus) = self.diff_tab_focus(tab_id, cx)
+            && let Some(focus) = self
+                .diff_tab_focus(tab_id, cx)
+                .or_else(|| self.gate_log_popout_focus(tab_id))
         {
             return Some(focus);
         }
@@ -5211,8 +5219,8 @@ impl RootView {
     /// closing it focuses the tab's pane), the spawn dialog's Open in
     /// follows the tabs and the active tab is saved. The session the last
     /// terminal tab focused is remembered before a diff tab takes over. A
-    /// diff, viewer, follow or Dashboard tab an open waited for is activated, a diff
-    /// or viewer tab that becomes active takes the keyboard, and the
+    /// diff, viewer, follow or Dashboard tab an open waited for is activated, a diff,
+    /// viewer or gate log tab that becomes active takes the keyboard, and the
     /// Dashboard and the Plan board are watched while a tab that draws them is active.
     fn after_tabs_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_focused_session();
@@ -5241,8 +5249,11 @@ impl RootView {
         let active = self.tabs.active_id().map(str::to_owned);
         if active != self.last_active_tab {
             self.last_active_tab = active;
-            if keyboard_free && !self.focus_active_diff_tab(window, cx) {
-                self.focus_active_viewer_tab(window, cx);
+            if keyboard_free
+                && !self.focus_active_diff_tab(window, cx)
+                && !self.focus_active_viewer_tab(window, cx)
+            {
+                self.pass_gate_log_focus(window, cx);
             }
             self.reload_active_viewer(cx);
         }
@@ -7761,6 +7772,8 @@ impl RootView {
             self.close_sc_file_menu(window, cx);
         } else if (self.flyout_open || self.accounts_popover_open()) && ks.key == "escape" {
             self.close_flyout();
+        } else if self.on_gate_log_find_key(ks, window, cx) {
+            cx.notify();
         } else if let Some(key) = font_key(ks) {
             self.close_shell_menu(window, cx);
             self.on_font_key(key, cx);

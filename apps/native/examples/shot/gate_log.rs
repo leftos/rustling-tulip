@@ -1,5 +1,5 @@
-//! The `gate-log` shot: one gate log tab of a finished, failed run, its log
-//! made up line by line.
+//! The `gate-log` shots: one gate log tab of a finished, failed run, its log
+//! made up line by line, and with `gate-log-find` its find bar open.
 
 use chrono::{DateTime, Duration, Utc};
 use protocol::{
@@ -12,6 +12,9 @@ use crate::view::View;
 
 /// The tab's id.
 const GATE_LOG_TAB: &str = "t-gate-log";
+
+/// What the `gate-log-find` shot looks for.
+pub(super) const GATE_LOG_WORD: &str = "watered";
 
 const PID: u32 = 7300;
 const COMMAND: &str = "cargo nextest run --workspace";
@@ -133,6 +136,41 @@ pub(super) fn gate_log_view(msg: &ClientMessage) -> Option<Vec<DaemonMessage>> {
     Some(vec![lines, outline])
 }
 
+/// The reply to a `FindInGateLog`: every line that holds its query; `None` for
+/// any other message.
+pub(super) fn gate_log_matches(msg: &ClientMessage) -> Option<DaemonMessage> {
+    let ClientMessage::FindInGateLog {
+        pid,
+        started,
+        query,
+        from,
+        request_id,
+    } = msg
+    else {
+        return None;
+    };
+    let (lines, _) = log();
+    let held = |line: &GateLogLine| line.text.to_lowercase().contains(&query.to_lowercase());
+    Some(DaemonMessage::GateLogMatches {
+        pid: *pid,
+        started: *started,
+        request_id: request_id.clone(),
+        searched: lines.len() as u64,
+        lines: (0..)
+            .zip(&lines)
+            .filter(|(number, line)| number >= from && held(line))
+            .map(|(number, _)| number)
+            .collect(),
+        more: false,
+    })
+}
+
+/// Whether the find bar counts its matches.
+pub(super) fn gate_log_found(root: &rustling_tulip_native::RootView) -> bool {
+    let count = root.gate_log_find_count(GATE_LOG_TAB);
+    count.is_some_and(|count| count.contains(" of "))
+}
+
 /// Whether the log's lines are drawn.
 pub(super) fn gate_log_reached(root: &rustling_tulip_native::RootView) -> bool {
     root.active_tab_id() == Some(GATE_LOG_TAB)
@@ -230,7 +268,7 @@ fn test_name(test: u64) -> String {
 
 /// The tab list `view` opens with: the fixture's `tabs`, or the gate log tab.
 pub(super) fn tab_list(view: View, now: DateTime<Utc>, tabs: &DaemonMessage) -> DaemonMessage {
-    if view == View::GateLog {
+    if matches!(view, View::GateLog | View::GateLogFind) {
         gate_log_tabs(now)
     } else {
         tabs.clone()

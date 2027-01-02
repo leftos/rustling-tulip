@@ -13,12 +13,13 @@ use gpui::{
 use protocol::{GateLogLine, GateLogLineKind};
 
 use super::bounds_probe;
-use super::links::{line_links, line_text};
+use super::links::{LineMarks, line_links, line_text};
 use crate::driver_id::DriverId as _;
 use crate::follow_tab_view::{PAD_X, PAD_Y, line_size};
-use crate::gate_log::GateLogView;
+use crate::gate_log::{Find, GateLogView, drawn};
 use crate::tool_links::ToolLinks;
 use crate::ui_theme::{UiTheme, theme};
+use crate::viewer_tab_view::{find_current_bg, find_match_bg};
 use crate::{RootView, fonts, new_request_id};
 
 /// The time column's width and the gap after it, in pixels.
@@ -27,6 +28,8 @@ const TIME_GAP: f32 = 14.0;
 /// How far past its last character a text scrolls, in pixels, so a rounded
 /// width never cuts that character.
 const END_SLACK: f32 = 1.0;
+/// How many characters show after a match scrolled to sideways.
+const MATCH_SPARE: f32 = 4.0;
 
 /// The rows a list scrolled by `scroll` shows, `row_height` px tall each, of
 /// `total`.
@@ -96,10 +99,32 @@ impl Sideways {
         past
     }
 
+    /// Shows the stretch `at` of a line `line` px wide, in a text `text` px wide
+    /// whose characters are `cell` px: at the text's start when it shows there,
+    /// else just far enough, with [`MATCH_SPARE`] characters after it.
+    fn reveal(&mut self, at: &Range<f32>, line: f32, text: f32, cell: f32) {
+        // A longer line is cut by a `…` in the column's last character.
+        if line <= self.width || at.end + cell <= self.width {
+            self.reset();
+            return;
+        }
+        let far = at.end + MATCH_SPARE * cell - self.width;
+        self.offset = far.min(at.start).clamp(0.0, self.farthest(text));
+    }
+
     /// Puts the text back at its start.
     pub(super) fn reset(&mut self) {
         self.offset = 0.0;
     }
+}
+
+/// How wide `cells` cells of `cell` px are, in pixels.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a line's character count is far below f32's exact range"
+)]
+fn cells_width(cells: usize, cell: f32) -> f32 {
+    cells as f32 * cell
 }
 
 /// What every row of a tab's list is drawn by.
@@ -114,6 +139,8 @@ struct RowDraw<'a> {
     foldered: bool,
     /// The links already found in texts.
     links: &'a ToolLinks,
+    /// The search of the tab's open find bar.
+    find: Option<&'a Find>,
     t: &'a UiTheme,
 }
 
@@ -171,8 +198,17 @@ impl RowDraw<'_> {
     /// right edge.
     fn text(&self, name: &str, number: u64, line: &GateLogLine, marked: bool) -> Div {
         let tag = format!("gate-log-text-{}-{number}", self.tab_id);
-        let links = line_links(self.links, line, self.foldered);
-        let text = line_text(name, self.tab_id, line, links, self.t)
+        let on = self.find.and_then(Find::line) == Some(number);
+        let marks = LineMarks {
+            links: line_links(self.links, line, self.foldered),
+            places: self.find.map_or_default(|find| find.places(&line.text)),
+            tint: if on {
+                find_current_bg(self.t)
+            } else {
+                find_match_bg(self.t)
+            },
+        };
+        let text = line_text(name, self.tab_id, line, marks, self.t)
             .driver_id(move || tag)
             .ml(px(-self.sideways))
             .text_color(gpui::rgb(text_color(line, marked, self.t)));
@@ -249,14 +285,17 @@ impl RootView {
         }))
         .size_full();
         let (probed, handle) = (tab_id.to_owned(), scroll.clone());
-        let text = self.gate_log_text_width(tab_id, cx);
+        let cell = self.gate_log_cell(cx);
+        let text = self.gate_log_text_width(tab_id, cell);
         // Drawn after the list, which has scrolled by then.
         let probe = bounds_probe(
             move |root, bounds| {
                 let column = bounds.size.width / px(1.0) - 2.0 * PAD_X - TIME_WIDTH - TIME_GAP;
                 let tab = root.gate_log_tabs_ui.get_mut(&probed);
                 let clamped = tab.is_some_and(|tab| tab.sideways.measure(column.max(0.0), text));
-                root.gate_log_drawn(&probed, rows_in_view(&handle, height, total)) || clamped
+                let revealed = root.reveal_gate_log_match(&probed, text, cell);
+                let rows = rows_in_view(&handle, height, total);
+                root.gate_log_drawn(&probed, rows) || clamped || revealed
             },
             cx,
         );
@@ -276,24 +315,53 @@ impl RootView {
             .child(wheel_layer(tab_id, cx))
     }
 
-    /// The width of the longest line held of gate log tab `tab_id`'s log, in
-    /// pixels: its cells times the font's advance.
-    fn gate_log_text_width(&self, tab_id: &str, cx: &App) -> f32 {
+    /// The width of a cell of the lines' font, in pixels: its advance.
+    fn gate_log_cell(&self, cx: &App) -> f32 {
         let (size, _) = line_size(cx);
         let text = cx.text_system();
         let drawn_in = text.resolve_font(&Font {
             weight: fonts::mono_weight(),
             ..font(self.log_family())
         });
-        let advance = text
-            .advance(drawn_in, size, 'm')
-            .map_or(size / px(1.0) * 0.6, |advance| advance.width / px(1.0));
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a line's character count is far below f32's exact range"
-        )]
-        let longest = self.gate_logs.tab(tab_id).map_or(0, GateLogView::longest) as f32;
-        longest * advance
+        text.advance(drawn_in, size, 'm')
+            .map_or(size / px(1.0) * 0.6, |advance| advance.width / px(1.0))
+    }
+
+    /// The width of the longest line held of gate log tab `tab_id`'s log, in
+    /// pixels, its cells `cell` px wide each.
+    fn gate_log_text_width(&self, tab_id: &str, cell: f32) -> f32 {
+        let longest = self.gate_logs.tab(tab_id).map_or(0, GateLogView::longest);
+        cells_width(longest, cell)
+    }
+
+    /// Scrolls gate log tab `tab_id`'s text, `text` px wide with cells of
+    /// `cell` px, sideways to the match find went to, once its line is held and
+    /// the column was drawn; returns whether it did.
+    fn reveal_gate_log_match(&mut self, tab_id: &str, text: f32, cell: f32) -> bool {
+        let Some(tab) = self.gate_log_tabs_ui.get_mut(tab_id) else {
+            return false;
+        };
+        let line = self.gate_logs.tab(tab_id).zip(tab.reveal);
+        let line = line.and_then(|(view, number)| view.line(number));
+        let Some(line) = line.filter(|_| tab.sideways.width > 0.0) else {
+            return false;
+        };
+        tab.reveal = None;
+        let places = self
+            .gate_logs
+            .find(tab_id)
+            .map(|find| find.places(&line.text));
+        let Some(place) = places.and_then(|places| places.into_iter().next()) else {
+            tab.sideways.reset();
+            return true;
+        };
+        let width = |end: usize| {
+            let shown = line.text.get(..end).unwrap_or(&line.text);
+            cells_width(drawn(shown).1, cell)
+        };
+        let at = width(place.start)..width(place.end);
+        tab.sideways.reveal(&at, width(line.text.len()), text, cell);
+        true
     }
 
     /// Turns the wheel over gate log tab `tab_id`'s rows: with Shift held or
@@ -301,7 +369,7 @@ impl RootView {
     /// with no other part goes no further.
     fn turn_gate_log(&mut self, tab_id: &str, event: &ScrollEvent, cx: &mut Context<Self>) {
         let (_, height) = line_size(cx);
-        let text = self.gate_log_text_width(tab_id, cx);
+        let text = self.gate_log_text_width(tab_id, self.gate_log_cell(cx));
         let Some(tab) = self.gate_log_tabs_ui.get_mut(tab_id) else {
             return;
         };
@@ -315,6 +383,7 @@ impl RootView {
         };
         if by != px(0.0) {
             tab.sideways.scroll(-by / px(1.0), text);
+            tab.reveal = None;
             cx.notify();
         }
         if shift || delta.y == px(0.0) {
@@ -342,6 +411,7 @@ impl RootView {
             sideways: tab.sideways.offset,
             foldered: self.gate_log_foldered(tab_id),
             links: &self.chat.tool_links,
+            find: self.gate_logs.find(tab_id),
             t,
         };
         rows.map(|row| draw.row(row as u64).into_any_element())

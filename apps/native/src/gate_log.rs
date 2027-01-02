@@ -2,9 +2,11 @@
 //! gate run, shared by the tabs that read it. A view holds the run's outline,
 //! the lines sent so far under their numbers and the ranges asked for, and
 //! each tab's place in it: whether it follows the end, and the stage and the
-//! failure it was last sent to. Nothing here draws or sends; the callers do, with the
-//! messages it returns.
+//! failure it was last sent to. It also holds the search of its log
+//! ([`find`]). Nothing here draws or sends; the callers do, with the messages
+//! it returns.
 
+mod find;
 mod paths;
 mod text;
 
@@ -20,6 +22,7 @@ use protocol::{
 use crate::gates::RunKey;
 use crate::target::HostKey;
 
+pub(crate) use find::{Find, FindPage};
 pub(crate) use paths::{folders, opened_path};
 pub(crate) use text::{
     WordTone, clock_text, cpu_text, drawn, program_name, short_title, stage_name, stage_took,
@@ -140,6 +143,7 @@ pub(crate) struct GateLogView {
     /// the view hears something unasked.
     given_up: Vec<Range<u64>>,
     refusal: Option<Refusal>,
+    find: Find,
     tabs: BTreeMap<String, Place>,
 }
 
@@ -159,6 +163,7 @@ impl GateLogView {
             asked: HashMap::new(),
             given_up: Vec::new(),
             refusal: None,
+            find: Find::default(),
             tabs: BTreeMap::new(),
         }
     }
@@ -257,6 +262,7 @@ impl GateLogView {
         self.waiting = true;
         self.refusal = None;
         self.asked.clear();
+        self.find.drop_requests();
         self.given_up.clear();
         self.request_id.clone_from(&request_id);
         ClientMessage::ViewGateLog {
@@ -298,6 +304,7 @@ impl GateLogView {
             self.last_at_ms = 0;
             self.longest = 0;
             self.verdict = None;
+            self.find.on_reset();
             for place in self.tabs.values_mut() {
                 place.failure = None;
                 place.stage = None;
@@ -305,6 +312,8 @@ impl GateLogView {
             }
         }
         self.given_up.clear();
+        self.find.on_news();
+        self.find.on_replaced(part.first.min(part.total));
         self.hold(part);
         true
     }
@@ -314,6 +323,7 @@ impl GateLogView {
             return false;
         }
         self.given_up.clear();
+        self.find.on_news();
         self.outline = Some(outline);
         true
     }
@@ -516,6 +526,7 @@ impl GateLogs {
     /// Tab `tab_id` stops reading its view: the `UnviewGateLog` to send, with
     /// its host, when it was the last reader and the daemon runs the view.
     pub(crate) fn close_tab(&mut self, tab_id: &str) -> Option<(HostKey, ClientMessage)> {
+        self.close_find(tab_id);
         let (key, view) = self
             .views
             .iter_mut()
@@ -560,8 +571,8 @@ impl GateLogs {
     }
 
     /// A refusal from `host` answering `request_id`: of a view, which then
-    /// shows it until it is asked for again, or of a range, which is given up.
-    /// Returns whether it answered one.
+    /// shows it until it is asked for again, of a range, which is given up, or
+    /// of a search. Returns whether it answered one.
     pub(crate) fn on_refused(
         &mut self,
         host: &HostKey,
@@ -577,6 +588,10 @@ impl GateLogs {
                     message: message.to_owned(),
                 });
                 view.asked.clear();
+                view.find.drop_requests();
+                return true;
+            }
+            if view.find.refused(request_id) {
                 return true;
             }
             if let Some(range) = view.asked.remove(request_id) {
@@ -595,6 +610,7 @@ impl GateLogs {
                 view.stale = true;
                 view.waiting = true;
                 view.asked.clear();
+                view.find.drop_requests();
             }
         }
     }
@@ -654,6 +670,7 @@ impl GateLogs {
     /// Tab `tab_id` was scrolled by hand, to the end when `at_end`: it follows
     /// the end only while at it, and a tab scrolled up has chosen its place.
     pub(crate) fn scrolled(&mut self, tab_id: &str, at_end: bool) {
+        self.settle_find(tab_id);
         if let Some(place) = self.place_mut(tab_id) {
             place.following = at_end;
             place.stage = None;
@@ -663,6 +680,7 @@ impl GateLogs {
 
     /// Tab `tab_id` follows the end again; returns whether it reads a view.
     pub(crate) fn resume(&mut self, tab_id: &str) -> bool {
+        self.settle_find(tab_id);
         let Some(place) = self.place_mut(tab_id) else {
             return false;
         };
@@ -674,6 +692,7 @@ impl GateLogs {
     /// Tab `tab_id` is sent to `to`, and stops following. A failure stays the
     /// one last sent to when the tab goes to a stage.
     pub(crate) fn sent(&mut self, tab_id: &str, to: SentTo) {
+        self.settle_find(tab_id);
         let Some(place) = self.place_mut(tab_id) else {
             return;
         };

@@ -522,6 +522,12 @@ The paths and web addresses a tool card's Result would link are links here too (
 
 A routed run prints paths of the builder's copy, `…/gate-remote/work/<name>-<hash>/<rest>`; such a path is read as `<rest>` from those same folders (`gate_log/paths.rs`).
 
+The header's Find button, or Ctrl+F, opens a find bar under the header (`gate_log/find.rs` the search, `gate_log_view/find_bar.rs` the bar). The client holds only part of the log, so the daemon searches it (`FindInGateLog`) and answers with line numbers a page at a time, up to 10,000; the count then reads "3 of 10,000+". A growing log is searched on from where the last answer ended.
+
+Matches are counted by line, and every place a line holds the query is tinted. Enter and F3 go to the next one, Shift with either to the previous, and the log scrolls to it, sideways too. A new query goes to the first match at or after the reading place once the search has come that far, and to the log's first match only when there is none. Esc closes the outline if it lies over the log, else the bar. The query stays for the next time the bar opens.
+
+A gate log tab takes the keyboard as a viewer tab does, in a pop-out too, so Ctrl+F reaches it.
+
 The outline is a 270 px column with the headings "Stages", "Failures" and "Most CPU"; a click on a stage or a failure goes to its line, two rows below the top, and marks it. Scrolling by hand marks the stage of the top row instead. A stage a dead run left open counts to the log's last line. A failed run the daemon found no failure in reads "None recognised". A tab narrower than 720 px has an Outline button in its header instead, which opens the column over the log; a pick, a click outside, the button again or Esc in the same window closes it.
 
 A failed run opens at its first failure, or at its command's last line when it lists none; any other run opens at its end and follows. A tab scrolled by hand first keeps its place, and a reconnect keeps it too.
@@ -532,7 +538,7 @@ Once the history marks the run's log overwritten, the tab stops its follow and r
 
 A `not_found` refusal reads "{host}'s daemon no longer knows this gate run, so its log cannot be followed."
 
-Selectors: `follow-tab-state-<id>`, `follow-tab-follow-<id>`, `follow-tab-banner-<id>`, `follow-tab-cut-<id>`, `follow-tab-copy-path-<id>`, `follow-tab-open-<id>`, `gate-log-outline-<id>`, `gate-log-failures-note-<id>`. Notes read "Waiting for the gate's log…" (also while its host has pushed no gate state yet: the tab asks for the log only once the first gate state arrives) and "{host}'s daemon does not follow gate logs" when that daemon lacks `gate_log_tail`.
+Selectors: `follow-tab-state-<id>`, `follow-tab-follow-<id>`, `follow-tab-banner-<id>`, `follow-tab-cut-<id>`, `follow-tab-copy-path-<id>`, `follow-tab-open-<id>`, `gate-log-outline-<id>`, `gate-log-failures-note-<id>`, `gate-log-find-<id>`, `gate-log-find-open-<id>`, `gate-log-find-count-<id>`, `gate-log-find-prev-<id>`, `gate-log-find-next-<id>`. Notes read "Waiting for the gate's log…" (also while its host has pushed no gate state yet: the tab asks for the log only once the first gate state arrives) and "{host}'s daemon does not follow gate logs" when that daemon lacks `gate_log_tail`.
 
 The client sends `TailGateLog` per followed tab, `UntailGateLog` when the last such tab closes, and both again after a reconnect (`ChatTails` in `chat_tail.rs`); a view's `ViewGateLog` and `UnviewGateLog` go the same way (`GateLogs` in `gate_log.rs`). A daemon refusal shows in the danger colour as for a file follow; an older build draws a gate log source as "This tab needs a newer app."
 

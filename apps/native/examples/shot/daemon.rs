@@ -30,7 +30,7 @@ use crate::costs::{costs_opened, shot_costs};
 use crate::dashboard::{dashboard_facts, dashboard_tracks, phone_session_facts};
 use crate::dispatch::{shot_dispatch_runs, shot_run_transcript, shot_subagent_transcript};
 use crate::fixture::{Fixture, pane, parse_message};
-use crate::gate_log::{gate_log_view, tab_list};
+use crate::gate_log::{gate_log_matches, gate_log_view, tab_list};
 use crate::gates::{
     shot_gate_reply, shot_gate_state, shot_host_gate_state, shot_reserved_gate_state,
 };
@@ -87,7 +87,7 @@ fn local_features(view: View) -> Vec<String> {
     if matches!(view, View::Gates | View::GatesHosts | View::GatesReserved) {
         features.push(protocol::FEATURE_GATE_STATE.to_owned());
     }
-    if view == View::GateLog {
+    if matches!(view, View::GateLog | View::GateLogFind) {
         features.extend(
             [
                 protocol::FEATURE_GATE_STATE,
@@ -297,7 +297,7 @@ impl FakeDaemon {
         }
         let gates = match self.view {
             View::Gates => Some(shot_gate_state(self.now)),
-            View::GatesHosts | View::GateLog => {
+            View::GatesHosts | View::GateLog | View::GateLogFind => {
                 Some(shot_host_gate_state(self.now, "LEFTOS-DESK", 16))
             }
             View::GatesReserved => Some(shot_reserved_gate_state(self.now)),
@@ -634,6 +634,9 @@ fn shot_reply(view: View, msg: &ClientMessage) -> Result<Vec<DaemonMessage>> {
     }
     if let Some(replies) = gate_log_view(msg) {
         return Ok(replies);
+    }
+    if let Some(reply) = gate_log_matches(msg) {
+        return Ok(vec![reply]);
     }
     if let ClientMessage::StartAccountLogin { request_id, .. } = msg {
         return Ok(vec![DaemonMessage::AccountLogin {

@@ -86,23 +86,23 @@ const PATH_IDS: PathBoxIds = PathBoxIds {
 };
 /// A find match's tint: the accent, lighter than a selected row's
 /// [`UiTheme::input_selection`], so a match on a selected row still shows.
-fn find_match_bg(t: &UiTheme) -> u32 {
+pub(crate) fn find_match_bg(t: &UiTheme) -> u32 {
     (t.accent << 8) | 0x40
 }
 /// The tint of the match the find bar is on: the accent, stronger.
-fn find_current_bg(t: &UiTheme) -> u32 {
+pub(crate) fn find_current_bg(t: &UiTheme) -> u32 {
     (t.accent << 8) | 0xa6
 }
 /// The find bar's height, its query field's width and the room its count
 /// keeps, in px.
-const FIND_BAR_HEIGHT: f32 = 38.0;
-const FIND_FIELD_WIDTH: f32 = 260.0;
-const FIND_COUNT_WIDTH: f32 = 64.0;
-const FIND_PLACEHOLDER: &str = "Find";
+pub(crate) const FIND_BAR_HEIGHT: f32 = 38.0;
+pub(crate) const FIND_FIELD_WIDTH: f32 = 260.0;
+pub(crate) const FIND_COUNT_WIDTH: f32 = 64.0;
+pub(crate) const FIND_PLACEHOLDER: &str = "Find";
 
 /// A find bar button's action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FindAction {
+pub(crate) enum FindAction {
     Prev,
     Next,
     MatchCase,
@@ -120,7 +120,7 @@ impl FindAction {
         format!("viewer-find-{name}-{tab_id}")
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Prev => "Previous",
             Self::Next => "Next",
@@ -128,7 +128,7 @@ impl FindAction {
         }
     }
 
-    fn tooltip(self) -> &'static str {
+    pub(crate) fn tooltip(self) -> &'static str {
         match self {
             Self::Prev => "Previous match (Shift+Enter)",
             Self::Next => "Next match (Enter)",
@@ -1220,7 +1220,7 @@ fn scroll_to_match(tab: &ViewerTab, line: Option<usize>, row_height: f32) {
     clippy::cast_precision_loss,
     reason = "a row's offset in px stays far below f32's exact range"
 )]
-fn row_in_view(scroll: &UniformListScrollHandle, row_height: f32, line: usize) -> bool {
+pub(crate) fn row_in_view(scroll: &UniformListScrollHandle, row_height: f32, line: usize) -> bool {
     let (offset, height) = {
         let state = scroll.0.borrow();
         (

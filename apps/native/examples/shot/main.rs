@@ -71,7 +71,8 @@
 //! either.
 //! `gate-log` shows a gate log tab of a finished, failed run opened at the
 //! first of its two failures, its stages, failures and busiest programs
-//! beside the log's lines.
+//! beside the log's lines, and `gate-log-find` the same tab with its find
+//! bar open on a word several lines in view hold.
 //! `update` shows Settings scrolled to its
 //! update rows with a ready update in the footer, and `update-notes` the
 //! What's new window the footer's button opens over that ready update.
