@@ -111,6 +111,7 @@ pub(super) fn drive(
         | View::MainTabs
         | View::MainNarrow
         | View::MultiHost
+        | View::GateLog
         | View::SafeStart
         | View::PanesAccent
         | View::UpdateCountdown

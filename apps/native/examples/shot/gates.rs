@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use protocol::DaemonMessage;
 
+use crate::gate_log::gate_log_history;
 use crate::view::View;
 
 /// The fake daemon's `GateHistory` reply to `request_id` at `now` in `view`.
@@ -11,10 +12,10 @@ pub(super) fn shot_gate_reply(
     now: DateTime<Utc>,
     request_id: Option<String>,
 ) -> DaemonMessage {
-    if view == View::GatesReserved {
-        shot_reserved_gate_history(now, request_id)
-    } else {
-        shot_gate_history(now, request_id)
+    match view {
+        View::GatesReserved => shot_reserved_gate_history(now, request_id),
+        View::GateLog => gate_log_history(now, request_id),
+        _ => shot_gate_history(now, request_id),
     }
 }
 

@@ -13,6 +13,7 @@ use crate::consts::{
 };
 use crate::dispatch::{dispatch_reached, subagents_reached};
 use crate::fakes::shot_scan_error_text;
+use crate::gate_log::gate_log_reached;
 use crate::plan::{PLAN_ANSWER_ISSUE, PLAN_START_ISSUE};
 use crate::texts::FOOTER_LOG;
 
@@ -35,6 +36,9 @@ const DASHBOARD_REPO_NARROW_WINDOW_SIZE: (u16, u16) = (1000, 1120);
 
 /// The `costs` shot's window: tall enough for every block of the Costs tab.
 const COSTS_WINDOW_SIZE: (u16, u16) = (1400, 1320);
+
+/// The `gate-log` shot's window: wide enough for the outline beside the log.
+const GATE_LOG_WINDOW_SIZE: (u16, u16) = (1600, 760);
 
 /// The Plan shots' window.
 const PLAN_WINDOW_SIZE: (u16, u16) = (1600, 900);
@@ -139,6 +143,7 @@ pub(super) enum View {
     Gates,
     GatesHosts,
     GatesReserved,
+    GateLog,
     Costs,
     Plan,
     PlanEmpty,
@@ -198,7 +203,7 @@ pub(super) enum View {
 }
 
 impl View {
-    pub(super) const ALL: [Self; 103] = [
+    pub(super) const ALL: [Self; 104] = [
         Self::Main,
         Self::MainCompact,
         Self::MainTabs,
@@ -245,6 +250,7 @@ impl View {
         Self::Gates,
         Self::GatesHosts,
         Self::GatesReserved,
+        Self::GateLog,
         Self::Costs,
         Self::Plan,
         Self::PlanEmpty,
@@ -472,6 +478,7 @@ impl View {
             Self::Gates => "gates",
             Self::GatesHosts => "gates-hosts",
             Self::GatesReserved => "gates-reserved",
+            Self::GateLog => "gate-log",
             Self::Costs => "costs",
             Self::Plan => "plan",
             Self::PlanEmpty => "plan-empty",
@@ -580,6 +587,7 @@ impl View {
     pub(super) fn window_size(self) -> (u16, u16) {
         match self {
             Self::Dashboard => DASHBOARD_WINDOW_SIZE,
+            Self::GateLog => GATE_LOG_WINDOW_SIZE,
             Self::Costs => COSTS_WINDOW_SIZE,
             Self::Plan | Self::PlanEmpty | Self::PlanError | Self::PlanBacklog => PLAN_WINDOW_SIZE,
             Self::PlanDetail | Self::PlanDetailStart | Self::PlanDetailAnswer => {
@@ -723,6 +731,8 @@ impl View {
                         .iter()
                         .all(|host| root.gates_recent_count_on(host).is_some())
             }
+            // The gate log tab over the fake daemon's log, at its first failure.
+            Self::GateLog => gate_log_reached(root),
             // The Costs tab over the fake daemon's report.
             Self::Costs => root.costs_active() && root.costs_report_known(),
             // The Plan tab over the fake daemon's board.

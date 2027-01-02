@@ -30,6 +30,7 @@ use crate::costs::{costs_opened, shot_costs};
 use crate::dashboard::{dashboard_facts, dashboard_tracks, phone_session_facts};
 use crate::dispatch::{shot_dispatch_runs, shot_run_transcript, shot_subagent_transcript};
 use crate::fixture::{Fixture, pane, parse_message};
+use crate::gate_log::{gate_log_view, tab_list};
 use crate::gates::{
     shot_gate_reply, shot_gate_state, shot_host_gate_state, shot_reserved_gate_state,
 };
@@ -85,6 +86,16 @@ fn local_features(view: View) -> Vec<String> {
     // no Gates item or footer pill.
     if matches!(view, View::Gates | View::GatesHosts | View::GatesReserved) {
         features.push(protocol::FEATURE_GATE_STATE.to_owned());
+    }
+    if view == View::GateLog {
+        features.extend(
+            [
+                protocol::FEATURE_GATE_STATE,
+                protocol::FEATURE_GATE_LOG_TAIL,
+                protocol::FEATURE_GATE_LOG_VIEW,
+            ]
+            .map(str::to_owned),
+        );
     }
     // Only the costs shot lists costs, so the other views keep the
     // Dashboard header's API-equiv figure.
@@ -268,7 +279,7 @@ impl FakeDaemon {
         if self.view == View::FirstConnect {
             self.send_layout_chooser(fixture)?;
         } else {
-            self.send(fixture.tabs.clone())?;
+            self.send(tab_list(self.view, self.now, &fixture.tabs))?;
         }
         if matches!(
             self.view,
@@ -286,7 +297,9 @@ impl FakeDaemon {
         }
         let gates = match self.view {
             View::Gates => Some(shot_gate_state(self.now)),
-            View::GatesHosts => Some(shot_host_gate_state(self.now, "LEFTOS-DESK", 16)),
+            View::GatesHosts | View::GateLog => {
+                Some(shot_host_gate_state(self.now, "LEFTOS-DESK", 16))
+            }
             View::GatesReserved => Some(shot_reserved_gate_state(self.now)),
             _ => None,
         };
@@ -608,7 +621,7 @@ fn follow_reply(msg: &ClientMessage) -> Option<DaemonMessage> {
 }
 
 /// The replies to the messages no other arm of [`FakeDaemon::answer`] takes:
-/// a transcript to follow, and the host layouts the rebind dialog or the
+/// a transcript to follow, a gate log to view, and the host layouts the rebind dialog or the
 /// `phone-home-sorted` view's Home asks for.
 fn shot_reply(view: View, msg: &ClientMessage) -> Result<Vec<DaemonMessage>> {
     if let ClientMessage::ListHostLayouts { request_id } = msg {
@@ -618,6 +631,9 @@ fn shot_reply(view: View, msg: &ClientMessage) -> Result<Vec<DaemonMessage>> {
             shot_host_layouts(request_id.as_deref())?
         };
         return Ok(vec![reply]);
+    }
+    if let Some(replies) = gate_log_view(msg) {
+        return Ok(replies);
     }
     if let ClientMessage::StartAccountLogin { request_id, .. } = msg {
         return Ok(vec![DaemonMessage::AccountLogin {

@@ -510,13 +510,25 @@ A tab finds its run by pid and a time within 2 s of its own: the slot start, the
 
 The client keeps, in memory, the last history row each open gate log tab named, across reconnects, so a run that drops out of the history keeps its result, slot and log in its tab. A click on a row whose run a tab already follows focuses that tab.
 
-A bad result adds a banner under the header: "The gate failed with exit <status>.", "The gate failed.", "The gate timed out." or "The gate was abandoned." A muted first line "Earlier lines are not shown" marks a log not read from its start or one the 2,000-line cap cut. Once the history marks the run's log overwritten, the tab stops its follow and reads "A later run has overwritten this log." in place of the lines, as it does on a `log_overwritten` refusal.
+A bad result adds a banner under the header: "The gate failed with exit <status>.", "The gate failed.", "The gate timed out." or "The gate was abandoned." The header and banner are drawn by `gate_log_view.rs`.
+
+On a host whose daemon lists `gate_log_view`, the tab asks for a view of the log (`ViewGateLog`, `docs/wire-protocol.md`) instead of a follow: the command's whole output as numbered lines, with the run's outline beside them (`gate_log.rs` the state and rules, `gate_log_view.rs` with `rows.rs` and `side.rs` the drawing).
+
+The lines are a `uniform_list` over the log's line count. The client asks for the lines it lacks in view and 200 either side (`ReadGateLogLines`), keeps at most 20,000 a log, and draws a line it does not hold yet as an empty row. The margin gives the time since the run began, on a row whose second differs from the row's above it. Status words are coloured, and a failure's lines are tinted in the danger colour.
+
+The outline is a 270 px column with the headings "Stages", "Failures" and "Most CPU"; a click on a stage or a failure goes to its line, two rows below the top, and marks it. Scrolling by hand marks the stage of the top row instead. A stage a dead run left open counts to the log's last line. A failed run the daemon found no failure in reads "None recognised". A tab narrower than 720 px has an Outline button in its header instead, which opens the column over the log; a pick, a click outside, the button again or Esc in the same window closes it.
+
+A failed run opens at its first failure, or at its command's last line when it lists none; any other run opens at its end and follows. A tab scrolled by hand first keeps its place, and a reconnect keeps it too.
+
+Where the daemon lacks `gate_log_view`, the tab shows the follow's last lines, and a muted first line "Earlier lines are not shown" marks a log not read from its start or one the 2,000-line cap cut.
+
+Once the history marks the run's log overwritten, the tab stops its follow and reads "A later run has overwritten this log." in place of the lines, as it does on a `log_overwritten` refusal.
 
 A `not_found` refusal reads "{host}'s daemon no longer knows this gate run, so its log cannot be followed."
 
-Selectors: `follow-tab-state-<id>`, `follow-tab-follow-<id>`, `follow-tab-banner-<id>`, `follow-tab-cut-<id>`, `follow-tab-copy-path-<id>`, `follow-tab-open-<id>`. Notes read "Waiting for the gate's log…" (also while its host has pushed no gate state yet: the tab asks for the log only once the first gate state arrives) and "{host}'s daemon does not follow gate logs" when that daemon lacks `gate_log_tail`.
+Selectors: `follow-tab-state-<id>`, `follow-tab-follow-<id>`, `follow-tab-banner-<id>`, `follow-tab-cut-<id>`, `follow-tab-copy-path-<id>`, `follow-tab-open-<id>`, `gate-log-outline-<id>`, `gate-log-failures-note-<id>`. Notes read "Waiting for the gate's log…" (also while its host has pushed no gate state yet: the tab asks for the log only once the first gate state arrives) and "{host}'s daemon does not follow gate logs" when that daemon lacks `gate_log_tail`.
 
-The client sends `TailGateLog` per followed tab, `UntailGateLog` when the last such tab closes, and both again after a reconnect (`ChatTails` in `chat_tail.rs`). A daemon refusal shows in the danger colour as for a file follow; an older build draws a gate log source as "This tab needs a newer app."
+The client sends `TailGateLog` per followed tab, `UntailGateLog` when the last such tab closes, and both again after a reconnect (`ChatTails` in `chat_tail.rs`); a view's `ViewGateLog` and `UnviewGateLog` go the same way (`GateLogs` in `gate_log.rs`). A daemon refusal shows in the danger colour as for a file follow; an older build draws a gate log source as "This tab needs a newer app."
 
 A client has at most one Dashboard tab (`TabContent::Dashboard`, a non-grid tab like a viewer). The activity rail's Dashboard button sends `OpenDashboardTab` only when no Dashboard tab is listed and otherwise activates the listed one; the daemon answers `DashboardTabOpened`, names the tab "Dashboard" and adds it last. `RestoreTab` and `RestoreTabSnapshot` skip a Dashboard while another is listed (logged at info), and Undo of a closed Dashboard while one is open focuses the open one.
 

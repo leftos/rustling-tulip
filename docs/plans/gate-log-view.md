@@ -79,5 +79,5 @@ The header's Find opens a box over the log's top right, as the file viewer's doe
 ## Steps
 
 - [x] Daemon: the index, the outline and the messages (RT-2598)
-- [ ] Client: the view, its outline and the narrow layout (RT-2599)
+- [x] Client: the view, its outline and the narrow layout (RT-2599)
 - [ ] Find: the search message, the header's box and its keys (RT-2600)

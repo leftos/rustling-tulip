@@ -69,6 +69,9 @@
 //! `gates-reserved` shows one host's panel with two builders reserved by
 //! measuring runs, the runs held back from one and a queue row waiting for
 //! either.
+//! `gate-log` shows a gate log tab of a finished, failed run opened at the
+//! first of its two failures, its stages, failures and busiest programs
+//! beside the log's lines.
 //! `update` shows Settings scrolled to its
 //! update rows with a ready update in the footer, and `update-notes` the
 //! What's new window the footer's button opens over that ready update.
@@ -201,6 +204,7 @@ mod dispatch;
 mod drive;
 mod fakes;
 mod fixture;
+mod gate_log;
 mod gates;
 mod phone;
 mod phone_data;

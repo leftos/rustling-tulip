@@ -92,6 +92,8 @@ mod follow_tab_view;
 pub mod fonts;
 mod footer;
 mod fuzzy;
+mod gate_log;
+mod gate_log_view;
 mod gates;
 mod gates_view;
 mod grid_view;
@@ -1697,6 +1699,10 @@ pub struct RootView {
     follow_opens: tab_opens::TabOpens,
     /// Each follow tab's scroll, by tab id, while the tab is in the layout.
     follow_scrolls: HashMap<String, gpui::ScrollHandle>,
+    /// The gate logs the gate log tabs read as views, and each such tab's
+    /// part of the window.
+    gate_logs: gate_log::GateLogs,
+    gate_log_tabs_ui: gate_log_view::GateLogTabs,
     /// The keyboard of the viewer tab shown.
     viewer_focus: FocusHandle,
     /// The Dashboard opens out, and the tab one waits to activate.
@@ -2285,6 +2291,8 @@ impl RootView {
             viewer_opens: viewer_tab::ViewerOpens::default(),
             follow_opens: tab_opens::TabOpens::new("follow-open"),
             follow_scrolls: HashMap::new(),
+            gate_logs: gate_log::GateLogs::default(),
+            gate_log_tabs_ui: HashMap::new(),
             viewer_focus: cx.focus_handle(),
             dashboard_opens: tab_opens::TabOpens::new("dashboard-open"),
             dashboard_answers: dashboard_tab::DashboardAnswers::default(),
@@ -7745,6 +7753,8 @@ impl RootView {
             && ks.key == "escape"
         {
             self.close_link_menu(window, cx);
+        } else if self.gate_log_outline_open(here) && ks.key == "escape" {
+            self.close_gate_log_outline(here, cx);
         } else if self.sc_picker_open && ks.key == "escape" {
             self.close_sc_picker(window, cx);
         } else if self.changes.file_menu.is_some() && ks.key == "escape" {

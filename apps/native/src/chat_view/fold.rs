@@ -11,6 +11,7 @@ use super::{ChatPanes, LOAD_FAILED_NOTE, SessionChat, UNSUPPORTED_NOTE};
 use crate::chat::{self, PaneView};
 use crate::chat_tail::{TailCard, TailChunk};
 use crate::connection::Connection;
+use crate::gate_log::{LinesPart, Outline};
 use crate::sidebar::session_view_key;
 use crate::summary::SummaryLog;
 use crate::target::HostKey;
@@ -129,6 +130,59 @@ impl RootView {
         }
     }
 
+    /// A `GateLogLines` or `GateLogOutline` from `host`: the view of its
+    /// run's log takes it for every tab reading it, and scrolls the ones
+    /// whose opening place it settles; else it is dropped.
+    fn on_gate_log_view(&mut self, host: &HostKey, msg: DaemonMessage, cx: &mut Context<Self>) {
+        let (run, jumps) = match msg {
+            DaemonMessage::GateLogLines {
+                pid,
+                started,
+                first,
+                lines,
+                total,
+                reset,
+                request_id,
+            } => {
+                let part = LinesPart {
+                    first,
+                    lines,
+                    total,
+                    reset,
+                    request_id,
+                };
+                let run = (pid, started);
+                (run, self.gate_logs.on_lines(host, run, part))
+            }
+            DaemonMessage::GateLogOutline {
+                pid,
+                started,
+                begun_at,
+                stages,
+                failures,
+                more_failures,
+                programs,
+            } => {
+                let outline = Outline {
+                    begun_at,
+                    stages,
+                    failures,
+                    more_failures,
+                    programs,
+                };
+                let run = (pid, started);
+                (run, self.gate_logs.on_outline(host, run, outline))
+            }
+            _ => return,
+        };
+        if let Some(jumps) = jumps {
+            self.scroll_gate_logs(jumps);
+            cx.notify();
+        } else {
+            tracing::debug!(pid = run.0, started = %run.1, "part of a gate log nothing views, or of an older view of it: dropped");
+        }
+    }
+
     /// The summaries some summary pane shows are now `wanted`: unloads the
     /// ones no pane shows any more and loads the new ones.
     pub(super) fn sync_summary_loads(&mut self, wanted: BTreeSet<String>) {
@@ -194,6 +248,9 @@ impl RootView {
             }
             msg @ DaemonMessage::FileTail { .. } => self.on_file_tail(host, &msg, cx),
             msg @ DaemonMessage::GateLogTail { .. } => self.on_gate_log_tail(host, &msg, cx),
+            msg @ (DaemonMessage::GateLogLines { .. } | DaemonMessage::GateLogOutline { .. }) => {
+                self.on_gate_log_view(host, msg, cx);
+            }
             DaemonMessage::FileMatches {
                 session_id,
                 matches,
@@ -385,6 +442,16 @@ impl RootView {
                 ?code,
                 message,
                 "the daemon refused to follow a file; its Tail box shows why"
+            );
+            cx.notify();
+            return true;
+        }
+        if self.gate_logs.on_refused(host, request_id, message, code) {
+            tracing::info!(
+                request_id,
+                ?code,
+                message,
+                "the daemon refused a gate log's view, or lines of it"
             );
             cx.notify();
             return true;

@@ -6,6 +6,7 @@ What changed in each release of rustling-tulip, newest first. Installers are on 
 
 ### Added
 
+- A gate's log opens with its stages and failures listed beside the whole output, and a failed run opens at its first failure.
 - While Claude compacts a conversation, Chat shows "Compacting…" with the time so far, on the desktop and the phone.
 - The Gates view shows the gates of every connected computer, and a click on a busy run there opens its live log.
 - Chat shows what Claude says it is doing, such as "Commit the snapshot and push both repos", over the message box on the desktop and the phone.

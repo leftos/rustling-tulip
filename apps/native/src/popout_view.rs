@@ -395,7 +395,7 @@ impl RootView {
     }
 
     /// A key in a pop-out window: the pane-close dialog it draws takes
-    /// every key, Esc closes a menu it draws, Up, Down and Enter move
+    /// every key, Esc closes a menu or a gate log's outline it draws, Up, Down and Enter move
     /// through and pick its link menu's rows, Ctrl+Shift+M switches its
     /// pane between terminal and chat, and Ctrl+Shift+P opens the jump
     /// palette in the main window. Anything else goes on to its terminal.
@@ -421,6 +421,9 @@ impl RootView {
             self.close_shell_menu(window, cx);
             true
         } else if self.on_popout_link_menu_key(event, window, cx) {
+            true
+        } else if escape && self.gate_log_outline_open(here) {
+            self.close_gate_log_outline(here, cx);
             true
         } else if let Some(key) = crate::keys::pane_view_key(ks) {
             // Swallowed even with nothing to switch: Ctrl+M is Enter and

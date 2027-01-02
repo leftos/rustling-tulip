@@ -12,7 +12,7 @@ use super::handles::PHONE_PANE;
 use super::tool_rows::drawn_tool_result;
 use super::{AGENT_DOWN_TIP, ChatPanes, SessionChat, chat_available, offers_chat};
 use crate::chat::{PaneView, Strip, ViewKey};
-use crate::chat_tail::{NO_OUTPUT, Tail, TailShows};
+use crate::chat_tail::{NO_OUTPUT, Tail, TailShows, gate_key};
 use crate::links::IssueContext;
 use crate::scrollbar::Scrollbar;
 use crate::sidebar::session_view_key;
@@ -537,7 +537,11 @@ impl RootView {
             |host, session_id| listed.contains(&(host.clone(), session_id.to_owned())),
             new_request_id,
         );
-        for (host, msg) in asks {
+        let views = self.gate_logs.resend(
+            |host, (pid, started)| listed.contains(&(host.clone(), gate_key(pid, started))),
+            new_request_id,
+        );
+        for (host, msg) in asks.into_iter().chain(views) {
             self.send_to(&host, msg);
         }
         self.chat.retain_loaded_hosts();

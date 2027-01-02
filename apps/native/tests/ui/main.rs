@@ -44,6 +44,7 @@ mod ui_folder_fetch;
 mod ui_follow_tab;
 mod ui_font_size;
 mod ui_gate_log_tab;
+mod ui_gate_log_view;
 mod ui_gates;
 mod ui_gates_builders;
 mod ui_history;
